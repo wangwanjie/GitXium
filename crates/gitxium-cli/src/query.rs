@@ -362,7 +362,10 @@ fn snapshot(repo: &Repository, source: &DiffSource, paths: &[String]) -> Result<
     for change in &changes {
         (&change.path, &change.old_path, change.kind).hash(&mut hasher);
     }
-    let staged = *source == DiffSource::Staged;
+    let staged = matches!(
+        source,
+        DiffSource::Staged | DiffSource::Local { staged: true, .. }
+    );
     // The object ids and modes git holds for both sides
     // Without the setting `git diff` may rewrite the index, which a read must not do
     let mut git = repo.git().args(["-c", "diff.autoRefreshIndex=false"]);
@@ -374,7 +377,14 @@ fn snapshot(repo: &Repository, source: &DiffSource, paths: &[String]) -> Result<
         "--no-ext-diff",
         "-z",
     ]);
-    if staged {
+    if let DiffSource::Local { commit, .. } = source {
+        // Both the commit and the direction decide what the diff says
+        format!("{source:?}").hash(&mut hasher);
+        if staged {
+            git = git.arg("--cached");
+        }
+        git = git.args(commit);
+    } else if staged {
         git = git.arg("--cached");
     } else if *source == DiffSource::Worktree
         && let Ok(head) = repo.resolve("HEAD")

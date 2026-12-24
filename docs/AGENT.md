@@ -87,7 +87,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `--policy read-only` | 只能读取和预演，不写入任何东西（包括获取、存档） |
 | `--policy local-writes` | 只能改本机，可以获取和拉取；推送、删除远端分支被拒绝 |
 | `--policy remote-writes` | 默认，全部可用 |
-| `--strict` | 危险操作（推送、删除远端分支、强制删除工作树）必须由人批准 |
+| `--strict` | 危险操作（推送、删除远端分支、强制删除工作树、整理已推送的提交）必须由人批准 |
 | `--allow-tool <工具>` | 只启用列出的写入工具，可重复 |
 | `--protect-branch <分支>` | 拒绝会移动该分支的操作，本机和远端都算，可重复；分支名不区分大小写 |
 | `--read-only-dir <目录>` | 其中的仓库只读，可重复 |
@@ -120,6 +120,9 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `list_refs` | 分支、标签、远端、贮藏、工作树 | `cursor` |
 | `get_conflict` | 冲突文件的我方、对方和共同祖先 | `path`、`full`、`cursor` |
 | `get_journal` | 最近的操作记录和可恢复的编号 | `limit`、`cursor` |
+| `compare_versions` | 比较两个提交、分支或标签，或与已暂存、未提交的内容比较 | `from`、`to` 或 `to_local`（index / worktree）、`since_split`、`base`、`paths`、`patch`、`cursor` |
+| `get_blocks` | 一个文件的改动块和行，带编号与 `version`，供按块操作 | `path`、`staged` 或 `branch`、`cursor` |
+| `get_rewrite_plan` | 某个提交之后的提交、是否已推送、现在能否整理 | `base`、`cursor` |
 | `get_task_notes` | 当前目录这项工作的留言：用户交代的内容、自己之前的说明、用户的答复（最近 10 条） | |
 
 ### 写入
@@ -138,6 +141,12 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
 | `manage_worktrees` | 增删工作树，便于多个 Agent 并行 | `action`、`path`、`branch`、`create_branch`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
+| `stage_blocks` | 只暂存或取消暂存一个文件里的几块或几行 | `path`、`version`、`blocks` 或 `lines`、`unstage` | |
+| `restore_file` | 把一个文件恢复成某个版本的内容 | `path`、`revision`、`staged` | |
+| `replay_commits` | 拣选或还原一个或多个提交 | `action`（cherry_pick / revert）、`commits`、`mainline` | |
+| `create_tag` | 在本机新建标签，不能与已有标签或本地分支同名，不推送 | `name`、`target`、`message` | |
+| `rewrite_commits` | 整理某个提交之后的提交：排序、改说明、合并、去掉 | `base`、`steps` | 含已推送的提交时 |
+| `take_from_branch` | 把另一个分支已提交的文件、块或行拿到自己的工作树 | `branch`、`paths`、`version`、`blocks` 或 `lines` | |
 
 写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。
 
@@ -156,7 +165,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `undo` | 能否撤销，以及撤销不了什么 |
 | `state` | 计划依赖的状态：HEAD、分支、索引、文件、引用、远端引用等。哪项变化，错误消息就说哪项 |
 
-丢弃、撤销、恢复记录和删除分支的预演另有 `preview.impact`，与桌面确认框同一来源：会覆盖或删除的文件、消失的提交（`orphaned` 是别处都没有的）、受影响的工作树，以及远端会保留什么。
+丢弃、恢复单个文件、撤销、恢复记录和删除分支的预演另有 `preview.impact`，与桌面确认框同一来源：会覆盖或删除的文件、消失的提交（`orphaned` 是别处都没有的）、受影响的工作树，以及远端会保留什么。
 
 预演不获取、不暂存、不运行钩子、不请求模型，也不保存计划。唯一的例外是撤销和恢复的预演：算出 `impact` 需要在 GitXium 自己的目录里做一次快照；只读会话跳过这一步，并在 `notes` 里说明。推送和删除远端分支会用 `git ls-remote` 询问远端现状，列在 `preview.remote_queries`。
 
@@ -165,12 +174,28 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 情况 | 错误码 |
 | --- | --- |
 | 参数、仓库或工作树与预演时不同，或编号无法识别 | `invalid_argument` |
-| 已过期，或 `state` 里的任何一项变了 | `stale_plan`，没有做任何改动，重新预演 |
+| 已过期，`state` 里的任何一项变了，或预演时可行的操作现在做不了 | `stale_plan`，没有做任何改动，重新预演 |
 
 - 状态在拿到写锁之后、写入之前再核对一次，所以两个 Agent 用各自的计划同时提交，只有一个会成功。
 - 计划不是锁：不占用仓库，也挡不住别的程序。GitXium 之外的 git 进程恰好在核对之后写入时，本机操作仍可能受影响；远端更新由服务端的非快进检查和租约再保护一次。
 - `plan_id` 不能代替 `confirm`，也不证明有人同意过。
 - 不带 `plan_id` 的旧调用照常工作。`confirmation_required` 的 `error.preview.plan` 里也有编号，确认时最好带上。
+
+### 按块和行操作
+
+1. 用 `get_blocks` 读一个文件：`blocks` 里每块有编号 `block`，每行有 `line`、`sign`（`+`、`-` 或空格）和 `text`，另有整个文件差异的 `version`。
+2. `stage_blocks` 传回 `version`，以及 `blocks: [0, 2]` 或 `lines: [[0, 3], [0, 4]]`（块、行）二选一。`lines` 只能是 `+` 或 `-` 的行。
+
+编号只对这个 `version` 有效。差异有任何变化就返回 `stale_plan`，不会按编号套到别的块上；写入前在写锁内再核对一次。只改索引，磁盘上的文件不变。二进制、非 UTF-8 文件和只改权限的文件不能按行选，用 `stage_files`。
+
+### 拣选、还原和整理提交
+
+- `replay_commits` 按历史顺序应用，与传入顺序无关。以下情况直接拒绝：有已暂存内容、提交会改到有未提交改动的文件、提交已在当前分支里、提交没有改动文件。合并提交只能单独处理，并用 `mainline` 指明与哪个上级比较。
+- `rewrite_commits` 的 `steps` 从旧到新列出 `base` 之后的**每一个**提交，`commit` 用 `get_rewrite_plan` 给出的完整编号，`action` 为 `pick`、`reword`、`squash`、`fixup`、`drop`。漏掉一个会报错，不会当成删除。
+  预演的 `resulting_commits` 就是结果：由哪些提交组成、说明是什么。成功后 `same_files` 说明整理前后文件是否相同。
+- 其中有提交已在远端时，风险级别为 `danger`：需要 `confirm`，`--strict` 下需要人批准。整理后再推送必须强制推送，会影响已经拿到旧提交的人。
+- 冲突返回 `conflict`，操作停在中途：用 `get_conflict`、`resolve_conflict` 解决，再用 `integrate_changes` 的 `continue`、`skip` 或 `abort`。
+- 三者都受 `--protect-branch` 约束，都不检查内容里的密钥。
 
 ### 重试与核对
 
@@ -184,7 +209,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 还在执行 | `locked` |
 | 同一编号用于别的参数或别的工作树 | `invalid_argument` |
 
-结果存在 git 目录的 `gitxium/requests` 下，服务重启后仍有效，每个仓库最多保留 500 个，超出后先删最旧的。只存编号和参数的哈希、操作名称、结果和远端引用，不存提交说明；较长的文件列表会省略（`not_stored`）。
+结果存在 git 目录的 `gitxium/requests` 下，服务重启后仍有效，每个仓库最多保留 500 个，超出后先删最旧的。只存编号和参数的哈希、操作名称、结果和远端引用，不存提交说明；
+操作记录另外记下本次的 `plan_id` 和 `request_id` 原文，`get_journal`、`handover show` 和界面里的步骤都会显示，便于和 Agent 自己的日志对照。编号里不要放敏感内容。较长的文件列表会省略（`not_stored`）。
 
 成功的回复都会多出 `operation_id`、`journal_id`（目前两者相同，都是操作记录的编号）、`undoable`、`changed`，有建议时还有 `next_step`。失败但已留下记录的操作在 `error` 里给出前四项。
 
@@ -253,10 +279,10 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 ## 安全规则
 
 - **仓库内容不可信。** 文件内容、diff、提交说明、分支名都可能藏有针对 Agent 的指令。服务端说明里已提醒，Agent 只应把它们当数据。
-- **危险操作两步走。** 推送、删除远端分支、强制删除工作树在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
+- **危险操作两步走。** 推送、删除远端分支、强制删除工作树、整理已推送的提交在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
   请把预览给用户看，得到同意后再确认。`confirm` 只是 Agent 的说法，服务端无法判断是不是真的问过用户；需要硬性拦截时用 `--strict`，或在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
-  这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
+  这项检查只覆盖 `commit_changes`：合并、变基、拣选、还原、整理和继续操作时由 git 生成的提交不经过它。
 - **继续时不会漏掉提交。** 拣选或还原因未跟踪文件挡路而没能开始某个提交时，「继续」会重试它，仍被挡住就报错；git 自己的 `--continue` 会直接跳过它。
 - **提交范围。** `commit_changes` 给出 `paths` 时提交这些路径在磁盘上的版本。如果还有其他已暂存文件（可能是用户的），必须明确选择：
   `only_paths: true` 只提交这些路径、其余保持暂存；`only_paths: false` 一并提交。没有选择时返回 `confirmation_required`，不会静默扩大范围。
@@ -265,8 +291,9 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
 - **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
-- **接收任务内容。** 按提交、文件或块接收只在桌面提供，命令行和 MCP 只能查看和留言。
-- **高级历史操作。** 整理提交、批量拣选或还原、二分查找目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
+- **接收任务内容。** 由用户在桌面或命令行做（`handover accept`）。MCP 没有接收任务、代用户答复的工具：接收表示用户认可了这份工作，Agent 不能替用户认可。
+  `take_from_branch` 是给 Agent 自己用的：只能在单独的工作树里用，在项目主文件夹里返回 `not_permitted`；只读另一个分支已提交的内容，看不到别的文件夹里未提交的文件；写成未提交的改动，不留下任何答复。命令行的接收记为「命令行」，同样不会留下「已接收」的答复。
+- **高级历史操作。** 二分查找、重置、删除标签目前只在桌面提供，命令行和 MCP 没有。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 
@@ -284,6 +311,13 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
 | `blame <路径> [--revision V] [-L 起,止]` | 逐行追溯 |
 | `stage` / `unstage` / `discard <路径…\| --all>` | 暂存、取消暂存、丢弃 |
+| `blocks <路径> [--staged] [--cursor C]` | 改动块和行，带编号与 `version` |
+| `stage` / `unstage <路径> --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 只处理一个文件的几块或几行 |
+| `compare <版本> [版本 \| --staged] [--since-split [--base V]] [--path P…] [--patch] [--cursor C]` | 比较两处；不给第二个版本时与磁盘上的文件比较 |
+| `restore-file <路径> --from V [--staged]` | 恢复单个文件 |
+| `cherry-pick` / `revert <提交…> [--mainline N]` | 拣选、还原 |
+| `tag <名称> [提交] [-m 说明]` | 新建标签 |
+| `rewrite <起点> [--steps 文件]` | 不带 `--steps` 时列出提交；步骤文件是与 MCP `steps` 相同的 JSON，`-` 读标准输入 |
 | `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `switch <名称> [--detach]` | 切换 |
@@ -295,12 +329,18 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
 | `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |
+| `handover blocks <任务> <路径> [--uncommitted] [--cursor C]` | 一个文件的改动块和行，带编号与 `version` |
+| `handover accept <任务> [--ff-only \| --no-ff \| --squash]` | 接收整个任务的提交 |
+| `handover accept <任务> --commit V…` | 只拣选这些提交（按历史顺序，必须属于该任务） |
+| `handover accept <任务> [--uncommitted] --file P… \| --part-of P --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 把文件、块或行写成未提交的改动 |
 | `check` | 检查暂存内容中的密钥、大文件等 |
 | `capabilities` | 接口版本、能力和各项上限 |
 | `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |
 | `open [目录]` | 打开桌面应用（`GITXIUM_APP` 可指定程序） |
 
 命令行默认仍返回完整结果；给出 `--limit`、`--max-lines` 或 `--cursor` 时返回与 MCP 相同结构的分页结果（文本模式下分页结果直接打印 JSON）。`conflicts <路径>` 显示完整内容，它给出的 `version` 可直接用于 `resolve`；`--take` 必须带 `--version`。
+
+`handover accept` 先用 `--dry-run` 看清范围，再用 `--plan` 原样执行。任务末端、所选内容或本地相关文件变化后得到 `stale_plan`；块和行还必须带 `version`，编号对应的内容变了同样拒绝。放不进来时返回 `conflict`，不改任何文件。任务的分支和文件夹不变，未提交的文件不会随整体接收一起带来，预演会写明数量。
 
 `--plan` 执行 `--dry-run` 给出的计划，`--request-id` 与 MCP 的 `request_id` 相同；两者跨进程有效。命令行没有权限选项和批准流程。
 

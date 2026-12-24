@@ -161,6 +161,55 @@ async fn one_block_or_file_is_taken_after_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn one_line_is_taken_from_the_menu_or_the_bar(cx: &mut TestAppContext) {
+    let scene = scene();
+    let repo = &scene.repo;
+    let ui = Ui::repo(cx, repo, false).await;
+    show_tasks(&ui, cx).await;
+    ui.wait_for(cx, "task-file:c:shared.txt").await;
+    ui.click(cx, "task-file:c:shared.txt");
+    ui.wait(cx, |window, _| {
+        window.try_find(("hunk-actions", 1usize)).is_some()
+    })
+    .await;
+    // Without selected lines there is nothing to take
+    ui.act(cx, |window, _| assert!(window.try_find("take-lines").is_none()));
+    let mut found = None;
+    for step in 1..30u8 {
+        let y = f32::from(step) * 8.;
+        ui.right_click_at(cx, "diff-lines", 200., y);
+        let entries = ui.menu(cx);
+        assert!(!entries.iter().any(|(label, _)| label.contains("tage")));
+        if entries
+            .iter()
+            .any(|(label, _)| label.starts_with("Take these lines"))
+        {
+            found = Some(y);
+            break;
+        }
+        ui.close_menu(cx).await;
+    }
+    let y = found.expect("no changed line found");
+    // The first one is the old line, without the new one that replaces it
+    ui.choose(cx, "Take these lines");
+    ui.wait_for(cx, "cancel").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "cancel").await;
+    assert_eq!(repo.read("shared.txt"), lines("a", "z"));
+    // The bar offers the same while the line is selected
+    ui.right_click_at(cx, "diff-lines", 200., y);
+    ui.close_menu(cx).await;
+    ui.click(cx, "take-lines");
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    let expected = lines("a", "z")[2..].to_owned();
+    ui.wait(cx, |_, _| repo.read("shared.txt") == expected).await;
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M mine.txt\n M shared.txt");
+    repo.repo.undo().unwrap();
+    assert_eq!(repo.read("shared.txt"), lines("a", "z"));
+}
+
+#[gpui_kit::test]
 async fn parts_that_do_not_fit_are_only_explained(cx: &mut TestAppContext) {
     let scene = scene();
     scene.repo.write("shared.txt", lines("draft", "z"));
@@ -367,4 +416,79 @@ async fn find_searches_an_open_diff_and_otherwise_says_so(cx: &mut TestAppContex
         count.label().is_some_and(|label| label.contains('2'))
     })
     .await;
+}
+
+/// Rewrites when the operations of one folder happened, and when its HEAD moved.
+fn age(repo: &TestRepo, work: &Repository) {
+    let key = work.worktree_id().unwrap();
+    let path = repo.path().join(".git/gitxium/journal.jsonl");
+    let mut text = String::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+        if entry["worktree"] == key.as_str() {
+            entry["time"] = 1_000.into();
+        }
+        text.push_str(&format!("{entry}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let path = work.git_dir().join("logs/HEAD");
+    let mut text = String::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let (who, rest) = line.split_once("> ").unwrap();
+        let (_, rest) = rest.split_once(' ').unwrap();
+        text.push_str(&format!("{who}> 1000 {rest}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+}
+
+#[gpui_kit::test]
+async fn tasks_are_filtered_by_their_latest_activity(cx: &mut TestAppContext) {
+    let scene = scene();
+    age(&scene.repo, &scene.two);
+    let ui = Ui::repo(cx, &scene.repo, false).await;
+    show_tasks(&ui, cx).await;
+    ui.wait_for(cx, "task:two").await;
+    ui.click(cx, "task:two");
+    ui.choose_in(cx, "tasks-period", "Last 7 days").await;
+    ui.wait_gone(cx, "task:two").await;
+    // The details follow to a task that is listed, and the rest is not kept secret
+    ui.wait_for(cx, &format!("task-commit:{}", scene.commits[0]))
+        .await;
+    ui.wait_for(cx, "tasks-older").await;
+    ui.choose_in(cx, "tasks-period", "Any time").await;
+    ui.wait_for(cx, "task:two").await;
+    ui.act(cx, |window, _| assert!(window.try_find("tasks-older").is_none()));
+}
+
+#[gpui_kit::test]
+async fn operations_are_filtered_by_time_and_name_their_plan(cx: &mut TestAppContext) {
+    use gitxium_core::fingerprint::Execution;
+    let repo = TestRepo::new();
+    repo.commit("shared.txt", "1\n", "Base");
+    repo.repo.create_branch("old", None, false).unwrap();
+    age(&repo, &repo.repo);
+    let agent = Repository::open(repo.path()).unwrap().with_actor(Actor::Agent);
+    let execution = Execution::new(None).from_call(Some("gxp1.123.abc".into()), Some("task-7".into()));
+    let agent = agent.with_execution(std::sync::Arc::new(execution));
+    agent.create_branch("new", None, false).unwrap();
+    let entries = repo.repo.journal(10).unwrap();
+    let row = |ix: usize| format!("journal:{}", entries[ix].id);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("3"));
+    ui.wait_for(cx, &row(1)).await;
+    let planned = format!("planned:{}", entries[0].id);
+    ui.act(cx, |window, _| {
+        let label = window.find(id(planned)).label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("As previewed") && label.contains("gxp1.123.abc") && label.contains("task-7"),
+            "{label}"
+        );
+        let other = id(format!("planned:{}", entries[1].id));
+        assert!(window.try_find(other).is_none());
+    });
+    ui.choose_in(cx, "journal-period", "Last 24 hours").await;
+    ui.wait_gone(cx, &row(1)).await;
+    ui.wait_for(cx, &row(0)).await;
+    ui.choose_in(cx, "journal-period", "Any time").await;
+    ui.wait_for(cx, &row(1)).await;
 }

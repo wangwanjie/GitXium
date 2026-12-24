@@ -114,9 +114,25 @@ fn question(preview: &Preview, plan: &Plan) -> String {
     for commit in preview.commits.iter().take(LIST) {
         let _ = writeln!(text, "Commit: {}", quoted(&commit.subject));
     }
-    let total = preview.push.as_ref().map_or(0, |push| push.commit_count);
+    let total = preview
+        .push
+        .as_ref()
+        .map_or(preview.commits.len(), |push| push.commit_count);
     if total > LIST {
         let _ = writeln!(text, "… {total} commits in total");
+    }
+    // A rewrite: what replaces these commits, and what is lost
+    for commit in preview.resulting_commits.iter().take(LIST) {
+        let subject = commit.message.lines().next().unwrap_or_default();
+        let _ = writeln!(text, "Becomes: {}", quoted(subject));
+    }
+    if preview.resulting_commits.len() > LIST {
+        let _ = writeln!(text, "… {} new commits in total", preview.resulting_commits.len());
+    }
+    if !preview.resulting_commits.is_empty() || preview.action == "rebase.interactive" {
+        for note in preview.notes.iter().take(LIST) {
+            let _ = writeln!(text, "Note: {}", quoted(note));
+        }
     }
     if preview.push.as_ref().is_some_and(|push| push.force) {
         text.push_str("Force push: commits on the remote can be replaced.\n");

@@ -6,7 +6,7 @@ use gitxium_core::{
     Repository,
     content::is_missing_object,
     index::LineEdit,
-    model::{DiffLine, DiffOptions, DiffSource, Hunk, LineKind, LineSelection},
+    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -60,16 +60,16 @@ pub struct DiffTarget {
     pub path: String,
 }
 
-/// Takes over the block with this index.
-pub type TakeBlock = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// Takes over blocks or lines of the diff that was on screen when they were chosen.
+pub type TakePart = Rc<dyn Fn(LineSelection, Arc<PreparedDiff>, &mut Window, &mut App)>;
 
 /// For a file that does not belong to the folder of the repository, or whose blocks go somewhere else.
 #[derive(Clone)]
 pub struct Elsewhere {
     /// The worktree to read from; `None` reads from the repository itself.
     pub folder: Option<PathBuf>,
-    /// `None` only shows the blocks.
-    pub take: Option<TakeBlock>,
+    /// `None` only shows the changes.
+    pub take: Option<TakePart>,
 }
 
 pub struct DiffPane {
@@ -185,17 +185,6 @@ impl DiffPane {
         }
     }
 
-    /// The blocks on screen.
-    pub fn hunks(&self) -> Vec<Hunk> {
-        let content = self.content.value.as_ref();
-        content.map_or_else(Vec::new, |content| content.file.hunks.clone())
-    }
-
-    /// Whether what is on screen may be replaced any moment.
-    pub fn is_loading(&self) -> bool {
-        self.content.is_loading()
-    }
-
     /// Reads the same file again, keeping the scroll position. An unchanged diff is left alone.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -294,6 +283,13 @@ impl DiffPane {
                 .value
                 .as_ref()
                 .is_some_and(|content| !content.file.lossy && !content.file.truncated)
+    }
+
+    /// Takes parts of this file over; `None` while its lines are not what core counts.
+    fn take(&self) -> Option<TakePart> {
+        let content = self.content.value.as_ref()?;
+        let take = self.elsewhere.as_ref()?.take.clone()?;
+        (!self.ignore_whitespace && !content.file.truncated).then_some(take)
     }
 
     fn selection(&self, cx: &App) -> Option<LineSelection> {
@@ -622,6 +618,16 @@ impl DiffPane {
                     ))
             }
             .separator();
+        } else if let Some(take) = self.take()
+            && let Some(lines) = self.selection(cx)
+        {
+            let content = content.clone();
+            menu = menu
+                .item(
+                    PopupMenuItem::new(t!("app.handover.take_lines"))
+                        .on_click(move |_, window, cx| take(lines.clone(), content.clone(), window, cx)),
+                )
+                .separator();
         }
         let text = if picked.is_empty() {
             range
@@ -676,63 +682,77 @@ impl DiffPane {
 
     /// Commands for the selected lines, shown only while there is a selection.
     fn render_selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let staged = self.is_staged()?;
-        if !self.allows_partial() {
+        let take = self.take();
+        let staged = self.is_staged().filter(|_| self.allows_partial());
+        if take.is_none() && staged.is_none() {
             return None;
         }
         let LineSelection::Lines(lines) = self.selection(cx)? else {
             return None;
         };
+        let bar = h_flex()
+            .h_10()
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(common::selection(cx))
+            .text_sm()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(t!("app.diff.selected", count = lines.len())),
+            );
+        if let Some(take) = take {
+            let button = Button::new("take-lines")
+                .small()
+                .primary()
+                .label(t!("app.handover.take_lines"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let (Some(lines), Some(content)) = (this.selection(cx), this.content.value.clone()) {
+                        take(lines, content, window, cx);
+                    }
+                }));
+            return Some(bar.child(button).into_any_element());
+        }
+        let staged = staged?;
         let primary = if staged { Partial::Unstage } else { Partial::Stage };
         Some(
-            h_flex()
-                .h_10()
-                .flex_none()
-                .px_3()
-                .gap_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .bg(common::selection(cx))
-                .text_sm()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(t!("app.diff.selected", count = lines.len())),
-                )
-                .child(
-                    Button::new("stage-lines")
+            bar.child(
+                Button::new("stage-lines")
+                    .small()
+                    .primary()
+                    .label(if staged {
+                        t!("app.diff.unstage_lines")
+                    } else {
+                        t!("app.diff.stage_lines")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(selection) = this.selection(cx) {
+                            this.apply(primary, selection, cx);
+                        }
+                    })),
+            )
+            .when(!staged, |this| {
+                this.child(
+                    Button::new("discard-lines")
                         .small()
-                        .primary()
-                        .label(if staged {
-                            t!("app.diff.unstage_lines")
-                        } else {
-                            t!("app.diff.stage_lines")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .label(t!("app.diff.discard_lines"))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(selection) = this.selection(cx) {
-                                this.apply(primary, selection, cx);
+                                this.apply(Partial::Discard, selection, cx);
                             }
                         })),
                 )
-                .when(!staged, |this| {
-                    this.child(
-                        Button::new("discard-lines")
-                            .small()
-                            .label(t!("app.diff.discard_lines"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(selection) = this.selection(cx) {
-                                    this.apply(Partial::Discard, selection, cx);
-                                }
-                            })),
-                    )
-                })
-                .into_any_element(),
+            })
+            .into_any_element(),
         )
     }
 
-    fn render_text(&self, content: &PreparedDiff, cx: &mut Context<Self>) -> AnyElement {
+    fn render_text(&self, content: &Arc<PreparedDiff>, cx: &mut Context<Self>) -> AnyElement {
         let hovered = self.hovered.clone();
         let diff = Diff::new(&self.diff)
             .on_line_hover(move |line, _, _| *hovered.borrow_mut() = line.cloned())
@@ -743,11 +763,7 @@ impl DiffPane {
                     .clone()
                     .map(|(line, span)| DiffSpanHighlight::new(line, span)),
             );
-        let take = self
-            .elsewhere
-            .as_ref()
-            .filter(|_| !self.ignore_whitespace && !content.file.truncated)
-            .and_then(|elsewhere| elsewhere.take.clone());
+        let take = self.take();
         let staged = self.is_staged().filter(|_| self.allows_partial());
         if staged.is_none() && take.is_none() {
             return diff.into_any_element();
@@ -761,13 +777,14 @@ impl DiffPane {
             DiffGutterMarker::new(("hunk", ix), position.clone()).with_label(t!("app.diff.hunk_actions"))
         });
         let positions: Arc<[_]> = content.anchors.clone().into();
+        let shown = content.clone();
         diff.gutter_markers(markers)
             .render_gutter_marker(move |marker, _, _| {
                 let ix = positions
                     .iter()
                     .position(|position| position == marker.position())
                     .unwrap_or(0);
-                let (owner, take) = (owner.clone(), take.clone());
+                let (owner, take, shown) = (owner.clone(), take.clone(), shown.clone());
                 Button::new(("hunk-actions", ix))
                     .ghost()
                     .xsmall()
@@ -777,10 +794,12 @@ impl DiffPane {
                     .tooltip(marker.label().clone())
                     .dropdown_menu(move |menu, _, _| {
                         if let Some(take) = take.clone() {
-                            return menu.item(
-                                PopupMenuItem::new(t!("app.handover.take_block"))
-                                    .on_click(move |_, window, cx| take(ix, window, cx)),
-                            );
+                            let shown = shown.clone();
+                            return menu.item(PopupMenuItem::new(t!("app.handover.take_block")).on_click(
+                                move |_, window, cx| {
+                                    take(LineSelection::Hunks(vec![ix]), shown.clone(), window, cx);
+                                },
+                            ));
                         }
                         let item = |label: String, action: Partial| {
                             let owner = owner.clone();
@@ -908,7 +927,6 @@ impl Render for DiffPane {
             .bg(cx.theme().background)
             .child(self.render_header(cx))
             .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
-            .children(self.render_selection_bar(cx))
             .when_some(notice, |this, notice| {
                 this.child(
                     div()
@@ -922,7 +940,9 @@ impl Render for DiffPane {
                 )
             })
             .child(
-                div()
+                // The bar appears with the selection a right click makes. The click has to stay inside this element,
+                // or its menu would not show
+                v_flex()
                     .id("diff-lines")
                     .test_support()
                     .flex_1()
@@ -932,7 +952,8 @@ impl Render for DiffPane {
                             this.point_at(cx);
                         }
                     }))
-                    .child(self.render_body(window, cx))
+                    .children(self.render_selection_bar(cx))
+                    .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
                     .context_menu(move |menu, _, cx| match owner.upgrade() {
                         Some(view) => view.read(cx).line_menu(menu, &owner, cx),
                         None => menu,

@@ -181,7 +181,7 @@ impl Repository {
     }
 
     /// Resolves the steps and makes sure they cover exactly the commits after `base`.
-    fn check_steps(&self, base: &str, steps: &[RebaseStep]) -> Result<Vec<RebaseStep>> {
+    pub(crate) fn check_steps(&self, base: &str, steps: &[RebaseStep]) -> Result<Vec<RebaseStep>> {
         let mut resolved = vec![];
         for step in steps {
             resolved.push(RebaseStep {

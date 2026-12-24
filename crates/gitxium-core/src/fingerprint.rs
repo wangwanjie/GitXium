@@ -19,6 +19,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     error::{GitError, Result},
+    handover::plain,
     index::{clean_paths, covers},
     journal::{Raw, nul_split},
     repo::Repository,
@@ -99,6 +100,8 @@ pub struct Execution {
     /// Checked once: afterwards the operation itself changes the state.
     checked: AtomicBool,
     request: Option<String>,
+    pub(crate) plan_id: Option<String>,
+    pub(crate) request_id: Option<String>,
     entry: OnceLock<String>,
 }
 
@@ -109,6 +112,13 @@ impl Execution {
             request,
             ..Self::default()
         }
+    }
+
+    /// The plan this carries out and the name the caller gave the request, for whoever reads the journal later.
+    pub fn from_call(mut self, plan_id: Option<String>, request_id: Option<String>) -> Self {
+        self.plan_id = plan_id;
+        self.request_id = request_id.map(|id| plain(&id));
+        self
     }
 
     pub fn expecting(mut self, watched: Vec<Watch>, state: Fingerprint) -> Self {

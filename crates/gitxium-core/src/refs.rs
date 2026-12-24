@@ -236,7 +236,7 @@ impl Repository {
     }
 
     /// Validates a name supplied by the user, so it can be neither an option nor special syntax such as `@{-1}`.
-    pub(crate) fn check_ref_name(&self, namespace: &str, name: &str) -> Result<()> {
+    pub fn check_ref_name(&self, namespace: &str, name: &str) -> Result<()> {
         let invalid = || {
             GitError::invalid(format!("invalid name: {name:?}"))
                 .with_hint("Avoid spaces and the characters ~ ^ : ? * [ \\, and do not start with a dash.")

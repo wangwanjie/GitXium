@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use gitxium_core::handover::Check;
 
-use crate::{conflicts::Take, handover, plan, policy::Level};
+use crate::{blocks::Choice, conflicts::Take, handover, plan, policy::Level};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -119,10 +119,86 @@ pub enum Command {
         #[arg(short = 'L', long, value_name = "START,END")]
         lines: Option<String>,
     },
-    /// Stage files.
-    Stage(Paths),
-    /// Remove files from the index.
-    Unstage(Paths),
+    /// Stage files, or chosen blocks or lines of one file.
+    Stage {
+        #[command(flatten)]
+        paths: Paths,
+        #[command(flatten)]
+        choice: Choose,
+    },
+    /// Remove files, or chosen blocks or lines of one file, from the index.
+    Unstage {
+        #[command(flatten)]
+        paths: Paths,
+        #[command(flatten)]
+        choice: Choose,
+    },
+    /// Blocks and lines of one changed file, with the numbers `stage` and `unstage` take.
+    Blocks {
+        path: String,
+        /// Staged changes instead of unstaged ones.
+        #[arg(long)]
+        staged: bool,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Compare two commits, branches or tags, or one with uncommitted work.
+    Compare {
+        from: String,
+        /// Without it, the files on disk.
+        to: Option<String>,
+        /// Compare with what is staged.
+        #[arg(long, conflicts_with = "to")]
+        staged: bool,
+        /// Only what the second side changed since both split.
+        #[arg(long)]
+        since_split: bool,
+        /// Which of several common ancestors counts.
+        #[arg(long, value_name = "REVISION", requires = "since_split")]
+        base: Option<String>,
+        /// Limit to this file or folder; repeatable.
+        #[arg(long = "path", value_name = "PATH")]
+        paths: Vec<String>,
+        /// Patches instead of the list of files.
+        #[arg(short, long)]
+        patch: bool,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Bring back one file as it was in a version.
+    RestoreFile {
+        path: String,
+        #[arg(long, value_name = "REVISION")]
+        from: String,
+        /// Change what is staged instead of the file on disk.
+        #[arg(long)]
+        staged: bool,
+    },
+    /// Copy commits onto the current branch.
+    CherryPick(Replay),
+    /// Add commits that take other commits back.
+    Revert(Replay),
+    /// Create a tag; `branch` lists them.
+    Tag {
+        name: String,
+        #[arg(default_value = "HEAD")]
+        target: String,
+        /// Makes an annotated tag.
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// List the commits after a base, or rewrite them from a list of steps.
+    Rewrite {
+        /// The last commit that stays as it is.
+        base: String,
+        /// JSON list of `{"action": "pick|reword|squash|fixup|drop", "commit": ID, "message": TEXT}`, oldest
+        /// first, with every commit; `-` reads standard input.
+        #[arg(long, value_name = "FILE", conflicts_with = "cursor")]
+        steps: Option<PathBuf>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Throw away unstaged changes (restorable with undo).
     Discard(Paths),
     /// Commit staged changes after checking them for secrets.
@@ -379,6 +455,69 @@ pub enum StashCommand {
     },
 }
 
+/// Commits to copy or take back, in any order.
+#[derive(Debug, Args)]
+pub struct Replay {
+    #[arg(required = true, value_name = "COMMIT")]
+    pub commits: Vec<String>,
+    /// For a single merge commit: the parent it is compared with, counted from 1.
+    #[arg(long, value_name = "N")]
+    pub mainline: Option<usize>,
+}
+
+/// Blocks or lines by the numbers a listing gave them.
+#[derive(Debug, Args)]
+pub struct Choose {
+    /// Version of the listing; refused when the blocks changed since.
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<String>,
+    /// Such as `0,2`.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "version")]
+    pub blocks: Vec<usize>,
+    /// `<block>:<line>` or `<block>:<first>-<last>`, such as `0:3,2:5-7`.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "version", conflicts_with = "blocks", value_parser = parse_lines)]
+    pub lines: Vec<Lines>,
+}
+
+/// Neighbouring lines of one block.
+#[derive(Debug, Clone, Copy)]
+pub struct Lines {
+    block: usize,
+    first: usize,
+    last: usize,
+}
+
+/// More lines than any diff on screen has; a typing error must not take all memory.
+const MOST_LINES: usize = 100_000;
+
+fn parse_lines(text: &str) -> Result<Lines, String> {
+    let read = || {
+        let (block, lines) = text.split_once(':')?;
+        let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+        Some(Lines {
+            block: block.parse().ok()?,
+            first: first.parse().ok()?,
+            last: last.parse().ok()?,
+        })
+    };
+    read()
+        .filter(|lines| lines.first <= lines.last && lines.last - lines.first < MOST_LINES)
+        .ok_or_else(|| "expected <block>:<line> or <block>:<first>-<last>".to_owned())
+}
+
+impl Choose {
+    pub fn choice(&self) -> Choice {
+        let lines = self.lines.iter();
+        Choice {
+            version: self.version.clone(),
+            blocks: self.blocks.clone(),
+            lines: lines
+                .flat_map(|lines| (lines.first..=lines.last).map(|line| (lines.block, line)))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum HandoverCommand {
     /// Every folder or branch with work in it.
@@ -387,6 +526,51 @@ pub enum HandoverCommand {
     Show { task: String },
     /// Notes about the work in this folder.
     Notes,
+    /// Blocks and lines of one changed file of a task, with the numbers `accept` takes.
+    Blocks {
+        task: String,
+        path: String,
+        /// Look at the uncommitted changes in the folder of the task instead of its commits.
+        #[arg(long)]
+        uncommitted: bool,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Take a whole task over, or some of its commits, files, blocks or lines. The task itself stays as it is.
+    ///
+    /// Preview it with the global --dry-run, then carry out exactly that with --plan. Without a choice, all commits
+    /// are brought in as `merge` does.
+    #[command(group = clap::ArgGroup::new("part").multiple(false))]
+    Accept {
+        task: String,
+        /// Copy only this commit; repeatable.
+        #[arg(long = "commit", value_name = "REVISION", group = "part")]
+        commits: Vec<String>,
+        /// The parent a merge commit is compared with, counted from 1.
+        #[arg(long, value_name = "N", requires = "commits")]
+        mainline: Option<usize>,
+        /// Take this file as an uncommitted change; repeatable.
+        #[arg(long = "file", value_name = "PATH", group = "part")]
+        files: Vec<String>,
+        /// Take only the chosen blocks or lines of this file.
+        #[arg(long, value_name = "PATH", group = "part", requires = "version")]
+        part_of: Option<String>,
+        #[command(flatten)]
+        choice: Choose,
+        /// Files, blocks and lines come from the uncommitted changes in the folder of the task.
+        #[arg(long, conflicts_with = "commits")]
+        uncommitted: bool,
+        /// Only move the branch forward, never create a merge commit.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        ff_only: bool,
+        /// Always create a merge commit.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        no_ff: bool,
+        /// Stage everything as one change and leave the commit to you.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        squash: bool,
+    },
     /// Leave a statement about the work in this folder. Nothing in it is checked.
     Submit {
         title: String,

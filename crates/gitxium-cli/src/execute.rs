@@ -98,7 +98,8 @@ fn prepare(repo: &Repository, call: &Call, operation: &Operation, cancel: &Cance
     let mut add = |name: &str, value: String| state.0.insert(name.to_owned(), value);
     // Covers choices made from the state, such as what a commit takes along
     add("operation", digest(format!("{operation:?}")));
-    if goes_back && let Some(impact) = &preview.impact {
+    let restores = goes_back || matches!(operation, Operation::RestoreFile { .. });
+    if restores && let Some(impact) = &preview.impact {
         add("effect", impact.state.clone());
     }
     if let Some(candidate) = &preview.candidate {
@@ -190,16 +191,14 @@ pub fn execute(
         }
         None => None,
     };
-    let operation = build().map_err(|error| match (&token, error.code) {
-        // The plan was made when there was nothing to decide
-        (Some(_), ErrorCode::ConfirmationRequired) => GitError::stale("other staged files"),
-        _ => error,
-    })?;
+    // A plan was only made because everything worked then
+    let since_plan = |error| if token.is_some() { outdated(error) } else { error };
+    let operation = build().map_err(since_plan)?;
     operation.validate()?;
     call.policy.check_operation(&operation)?;
     let danger = operation.risk() == Risk::Danger;
     let prepared = if danger || token.is_some() || !call.policy.protected.is_empty() {
-        Some(prepare(repo, call, &operation, cancel)?)
+        Some(prepare(repo, call, &operation, cancel).map_err(since_plan)?)
     } else {
         None
     };
@@ -230,7 +229,27 @@ pub fn execute(
             settle_earlier_pushes(repo, &push.remote)?;
         }
     }
-    carry_out(repo, &operation, prepared, claim, cancel, on_progress)
+    carry_out(repo, call, &operation, prepared, claim, cancel, on_progress)
+}
+
+/// The same arguments were fine when the plan was made, so an error about them means that something else changed.
+fn outdated(error: GitError) -> GitError {
+    match error.code {
+        ErrorCode::ConfirmationRequired => GitError::stale("other staged files"),
+        ErrorCode::InvalidArgument
+        | ErrorCode::DirtyWorktree
+        | ErrorCode::NothingToCommit
+        | ErrorCode::NonFastForward
+        | ErrorCode::Conflict
+        | ErrorCode::NotFound
+        | ErrorCode::AlreadyExists => GitError {
+            code: ErrorCode::StalePlan,
+            message: format!("no longer possible as previewed: {}", error.message),
+            hint: Some("Nothing was changed. Look at the current state, then preview it again.".into()),
+            ..error
+        },
+        _ => error,
+    }
 }
 
 fn unconfirmed(call: &Call, operation: &Operation, prepared: &Prepared) -> Failure {
@@ -324,6 +343,7 @@ fn remote_check(operation: &Operation, preview: Option<&Preview>) -> Option<Remo
 
 fn carry_out(
     repo: &Repository,
+    call: &Call,
     operation: &Operation,
     prepared: Option<Prepared>,
     mut claim: Option<Claim>,
@@ -334,7 +354,8 @@ fn carry_out(
     if let Some(claim) = &mut claim {
         claim.begin(operation.action(), remote.clone())?;
     }
-    let mut execution = Execution::new(claim.as_ref().map(|claim| claim.key.clone()));
+    let mut execution = Execution::new(claim.as_ref().map(|claim| claim.key.clone()))
+        .from_call(call.plan.clone(), call.request.clone());
     let mut bound = Bound::default();
     if let Some(prepared) = prepared {
         execution = execution.expecting(prepared.watched, prepared.local);
@@ -342,10 +363,12 @@ fn carry_out(
             candidate: prepared.preview.candidate.map(|candidate| candidate.id),
             push: prepared.preview.push,
             remote_branch: prepared.preview.remote_branch,
-            effect: prepared
-                .preview
-                .impact
-                .filter(|_| matches!(operation, Operation::Undo | Operation::Restore { .. })),
+            effect: prepared.preview.impact.filter(|_| {
+                matches!(
+                    operation,
+                    Operation::Undo | Operation::Restore { .. } | Operation::RestoreFile { .. }
+                )
+            }),
         };
     }
     let execution = Arc::new(execution);
@@ -388,21 +411,31 @@ fn describe(data: &mut Value, outcome: Option<&Outcome>, next: Option<&str>) {
 
 fn next_step(operation: &Operation) -> Option<&'static str> {
     Some(match operation {
-        Operation::Stage { .. } | Operation::Unstage { .. } => {
+        Operation::Stage { .. } | Operation::Unstage { .. } | Operation::EditLines { .. } => {
             "Check the staged changes, then commit when the user wants it."
         }
         Operation::Commit { .. } => {
             "Compare the new commit with what was asked for. It is not pushed; push only when the user wants it."
         }
         Operation::Fetch { .. } => "Look at the status for new commits; nothing was merged.",
-        Operation::Merge { .. } | Operation::Pull { .. } | Operation::Rebase { .. } => {
-            "Look at the history and run the project's tests before pushing."
-        }
+        Operation::Merge { .. }
+        | Operation::Pull { .. }
+        | Operation::Rebase { .. }
+        | Operation::Integrate { .. }
+        | Operation::Rewrite { .. }
+        | Operation::Replay { .. } => "Look at the history and run the project's tests before pushing.",
         Operation::Continue | Operation::Skip | Operation::Resolve { .. } => {
             "Look at the status for remaining conflicts; continue when there are none."
         }
         Operation::HandOver { .. } => {
             "The user can look at it in GitXium. Their answer is in the task notes; it permits nothing beyond what it says."
+        }
+        Operation::RestoreFile { .. } => {
+            "Look at the change this makes, then commit it when the user wants it."
+        }
+        Operation::TagCreate { .. } => "The tag is not pushed; push it only when the user wants it.",
+        Operation::TakeParts { .. } => {
+            "Look at the uncommitted changes. The task was left as it is and has no answer yet."
         }
         Operation::Push { .. } => "The remote accepted it. Undo does not take it back there.",
         _ => return None,

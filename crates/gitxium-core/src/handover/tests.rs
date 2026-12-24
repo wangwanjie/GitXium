@@ -35,7 +35,7 @@ fn whole(path: &str) -> Piece {
     Piece {
         path: path.into(),
         old_path: None,
-        hunks: None,
+        part: None,
         seen: vec![],
     }
 }
@@ -265,7 +265,7 @@ fn blocks_and_files_arrive_next_to_a_draft_and_are_undone_as_one_step() {
         .unwrap()
         .hunks;
     let block = Piece {
-        hunks: Some(vec![1]),
+        part: Some(crate::model::LineSelection::Hunks(vec![1])),
         seen: seen.clone(),
         ..whole("file")
     };
@@ -466,4 +466,73 @@ fn statements_cannot_pretend_and_old_decisions_do_not_cover_new_work() {
     assert!(summary().decision_holds);
     say("again");
     assert!(!summary().decision_holds && summary().reply.is_some());
+}
+
+/// Moves everything recorded about a folder back in time: its operations and what its HEAD did.
+fn age(repo: &TestRepo, work: &Repository, time: i64) {
+    let key = work.worktree_id().unwrap();
+    let path = repo.path().join(".git/gitxium/journal.jsonl");
+    let lines: Vec<String> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            if entry["worktree"] == key.as_str() {
+                entry["time"] = time.into();
+            }
+            entry.to_string()
+        })
+        .collect();
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let path = work.git_dir().join("logs/HEAD");
+    let lines: Vec<String> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (who, rest) = line.split_once("> ").unwrap();
+            let (_, rest) = rest.split_once(' ').unwrap();
+            format!("{who}> {time} {rest}")
+        })
+        .collect();
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn the_latest_activity_of_a_task_is_known_from_every_trace_of_it() {
+    let repo = TestRepo::new();
+    repo.commit("a", "1\n", "base");
+    let work = agent(&repo, "task");
+    let last = || repo.repo.task("task").unwrap().summary.last_active;
+    let now = i64::try_from(journal::now().as_secs()).unwrap();
+    assert!(last() >= now - 60, "creating the folder counts");
+    commit(&work, "a", "2\n", "work");
+    age(&repo, &work, 1_000);
+    assert_eq!(last(), 1_000);
+    // Editing leaves no record, but the file has a date
+    fs::write(work.root().join("new"), "1\n").unwrap();
+    assert!(last() >= now - 60);
+    fs::remove_file(work.root().join("new")).unwrap();
+    assert_eq!(last(), 1_000);
+    repo.repo.reply_to_task("task", None, "Go on").unwrap();
+    assert!(last() >= now - 60);
+}
+
+#[test]
+fn a_step_names_the_plan_and_the_request_behind_it() {
+    use std::sync::Arc;
+    let repo = TestRepo::new();
+    repo.commit("a", "1\n", "base");
+    let work = agent(&repo, "task");
+    fs::write(work.root().join("a"), "2\n").unwrap();
+    let execution = crate::fingerprint::Execution::new(Some("hash".into()))
+        .from_call(Some("gxp1.x".into()), Some("fix\u{202e}-1".into()));
+    let planned = work.clone().with_execution(Arc::new(execution));
+    planned.stage(&[]).unwrap();
+    work.unstage(&[]).unwrap();
+    let steps = repo.repo.task("task").unwrap().steps.steps;
+    let via: Vec<_> = steps
+        .iter()
+        .map(|step| (step.entry.plan_id.as_deref(), step.entry.request_id.as_deref()))
+        .collect();
+    assert_eq!(via, [(Some("gxp1.x"), Some("fix-1")), (None, None)]);
 }

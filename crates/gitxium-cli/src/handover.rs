@@ -3,17 +3,23 @@
 use std::fmt::Write as _;
 
 use gitxium_core::{
-    Repository,
-    handover::{Check, CheckResult, Content, Decision, Note, Statement, Task, TaskSummary},
-    model::Actor,
+    ErrorCode, GitError, Repository, Result as GitResult,
+    handover::{
+        Check, CheckResult, Content, Decision, Note, Piece, Statement, Task, TaskFile, TaskSource,
+        TaskSummary,
+    },
+    integration::Strategy,
+    model::{Actor, DiffSource},
+    sequence::ReplayAction,
 };
 use serde_json::json;
 
 use crate::{
     args::HandoverCommand,
-    commands::{Outcome, reply},
+    blocks::{self, Choice},
+    commands::{Outcome, Reply, reply},
     ops::Operation,
-    output, query,
+    output, query, rewriting,
 };
 
 pub fn parse_check(text: &str) -> Result<Check, String> {
@@ -56,8 +62,186 @@ pub fn operation(command: Option<&HandoverCommand>) -> Option<Operation> {
     }
 }
 
+/// One side of a task, pinned to what it was when it was looked at.
+struct Side<'a> {
+    files: &'a [TaskFile],
+    source: TaskSource,
+}
+
+fn side(task: &Task, uncommitted: bool) -> GitResult<Side<'_>> {
+    if task.summary.here {
+        return Err(GitError::invalid(
+            "this work is in the current folder already, together with everything else here",
+        )
+        .with_hint("Stage or commit the parts you want; nobody can tell whose they are."));
+    }
+    if !uncommitted {
+        let Some(base) = &task.base else {
+            return Err(GitError::invalid(
+                "the task shares no commit with the current branch",
+            ));
+        };
+        return Ok(Side {
+            files: &task.files,
+            source: TaskSource::Committed {
+                from: base.id.clone(),
+                to: task.summary.head.clone(),
+            },
+        });
+    }
+    let (Some(folder), Some(content)) = (&task.summary.folder, &task.content) else {
+        return Err(GitError::new(
+            ErrorCode::Conflict,
+            "the uncommitted changes of the task cannot be taken",
+        )
+        .with_hint("Its folder is gone, too much is changed, or it has conflicts. Look at it there."));
+    };
+    Ok(Side {
+        files: &task.uncommitted,
+        source: TaskSource::Uncommitted {
+            folder: folder.clone(),
+            content: content.clone(),
+        },
+    })
+}
+
+impl Side<'_> {
+    fn file(&self, path: &str) -> GitResult<&TaskFile> {
+        self.files
+            .iter()
+            .find(|file| file.change.path == path)
+            .ok_or_else(|| {
+                GitError::new(
+                    ErrorCode::NotFound,
+                    format!("{path} is not changed in this part of the task"),
+                )
+                .with_hint("`handover show` lists the files; --uncommitted selects those without a commit.")
+            })
+    }
+
+    /// Where the blocks of its files are read.
+    fn blocks(&self, repo: &Repository) -> GitResult<(Repository, DiffSource)> {
+        Ok(match &self.source {
+            TaskSource::Committed { from, to } => (
+                repo.clone(),
+                DiffSource::Range {
+                    from: from.clone(),
+                    to: to.clone(),
+                    three_dot: false,
+                },
+            ),
+            TaskSource::Uncommitted { folder, .. } => (Repository::open(folder)?, DiffSource::Worktree),
+        })
+    }
+
+    fn piece(&self, repo: &Repository, path: &str, choice: &Choice) -> GitResult<Piece> {
+        let file = self.file(path)?;
+        let (part, seen) = if choice.is_empty() {
+            (None, vec![])
+        } else {
+            let (from, source) = self.blocks(repo)?;
+            let (selection, seen) = choice.of(&blocks::load(&from, &source, path)?)?;
+            (Some(selection), seen)
+        };
+        Ok(Piece {
+            path: file.change.path.clone(),
+            old_path: file.change.old_path.clone(),
+            part,
+            seen,
+        })
+    }
+}
+
+/// Works out what `handover accept` takes. The decision about the task is left to the person.
+pub fn accept(repo: &Repository, command: &HandoverCommand) -> GitResult<Operation> {
+    let HandoverCommand::Accept {
+        task: id,
+        commits,
+        mainline,
+        files,
+        part_of,
+        choice,
+        uncommitted,
+        ff_only,
+        no_ff,
+        squash,
+    } = command
+    else {
+        return Err(GitError::invalid("not an acceptance"));
+    };
+    let choice = choice.choice();
+    if part_of.is_none() && !choice.is_empty() {
+        return Err(GitError::invalid(
+            "--version, --blocks and --lines need --part-of with the file",
+        ));
+    }
+    let task = repo.task(id)?;
+    if !commits.is_empty() {
+        side(&task, false)?;
+        let mut chosen = vec![];
+        for commit in commits {
+            gitxium_core::repo::check_revision(commit)?;
+            let commit = repo.resolve(commit)?;
+            // A mistyped name must not bring in something else
+            if !task.commits.iter().any(|known| known.id == commit) {
+                return Err(GitError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "{} is not one of the commits of this task",
+                        output::short(&commit)
+                    ),
+                )
+                .with_hint("`handover show` lists them."));
+            }
+            chosen.push(commit);
+        }
+        return rewriting::replay(repo, ReplayAction::CherryPick, &chosen, *mainline);
+    }
+    let paths: Vec<&String> = files.iter().chain(part_of).collect();
+    if !paths.is_empty() {
+        let side = side(&task, *uncommitted)?;
+        let pieces: GitResult<Vec<Piece>> =
+            paths.iter().map(|path| side.piece(repo, path, &choice)).collect();
+        return Ok(blocks::take(side.source, pieces?, id.clone()));
+    }
+    if *uncommitted {
+        return Err(GitError::invalid("--uncommitted needs --file or --part-of")
+            .with_hint("Name the files; uncommitted work is never taken as a whole without looking."));
+    }
+    side(&task, false)?;
+    let source = match &task.summary.branch {
+        Some(branch) => format!("refs/heads/{branch}"),
+        None => task.summary.head.clone(),
+    };
+    let strategy = if *ff_only {
+        Strategy::FastForward
+    } else if *no_ff {
+        Strategy::MergeCommit
+    } else if *squash {
+        Strategy::Squash
+    } else {
+        Strategy::Merge
+    };
+    rewriting::integrate(repo, &source, strategy, task.uncommitted.len())
+}
+
 pub fn read(repo: &Repository, command: Option<&HandoverCommand>) -> Outcome {
     match command {
+        Some(HandoverCommand::Blocks {
+            task,
+            path,
+            uncommitted,
+            cursor,
+        }) => {
+            let task = repo.task(task)?;
+            let side = side(&task, *uncommitted)?;
+            side.file(path)?;
+            let (from, source) = side.blocks(repo)?;
+            let size = (query::PAGE_LINES, query::PAGE_BYTES);
+            let data = blocks::view(&from, &source, path, cursor.as_deref(), size)?;
+            let text = blocks::text(&data);
+            Ok(Reply { data, text })
+        }
         Some(HandoverCommand::Show { task }) => {
             let task = repo.task(task)?;
             reply(&task, task_text(&task))
@@ -120,6 +304,11 @@ fn task_text(task: &Task) -> String {
             output::short(&commit.id),
             output::one_line(&commit.subject)
         );
+    }
+    if !task.files.is_empty() {
+        text.push_str("changed by its commits:\n");
+        let files: Vec<_> = task.files.iter().map(|file| file.change.clone()).collect();
+        text.push_str(&output::files_text(&files));
     }
     if !task.uncommitted.is_empty() {
         text.push_str("uncommitted, origin unknown:\n");

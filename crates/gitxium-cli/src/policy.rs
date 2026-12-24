@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::ops::{Operation, Preview};
 
 /// Tools that change something, for `--allow-tool`.
-pub const WRITE_TOOLS: [&str; 12] = [
+pub const WRITE_TOOLS: [&str; 18] = [
     "stage_files",
     "commit_changes",
     "discard_changes",
@@ -21,6 +21,12 @@ pub const WRITE_TOOLS: [&str; 12] = [
     "stash_changes",
     "manage_worktrees",
     "undo_operation",
+    "stage_blocks",
+    "restore_file",
+    "replay_commits",
+    "create_tag",
+    "rewrite_commits",
+    "take_from_branch",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
@@ -156,6 +162,9 @@ impl Policy {
             | Operation::Merge { .. }
             | Operation::Rebase { .. }
             | Operation::Pull { .. }
+            | Operation::Replay { .. }
+            | Operation::Rewrite { .. }
+            | Operation::Integrate { .. }
             | Operation::Continue
             | Operation::Skip
             | Operation::Abort => current(),

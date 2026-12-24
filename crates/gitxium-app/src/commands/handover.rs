@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gitxium_core::handover::{Acceptance, Decision, Piece, TaskSource};
+use gitxium_core::{
+    handover::{Acceptance, Decision, Piece, TaskSource},
+    model::LineSelection,
+};
 use gpui_kit::{
     ParentElement as _, SharedString, Styled as _,
     component::{ActiveTheme as _, WindowExt as _, scroll::ScrollableElement as _, v_flex},
@@ -52,8 +55,15 @@ fn confirm_acceptance(
         .pieces
         .iter()
         .take(MAX_NAMED)
-        .map(|piece| match piece.hunks {
-            Some(_) => t!("app.handover.accept_block", name = piece.path),
+        .map(|piece| match &piece.part {
+            Some(LineSelection::Hunks(_)) => t!("app.handover.accept_block", name = piece.path),
+            Some(LineSelection::Lines(lines)) => {
+                t!(
+                    "app.handover.accept_lines",
+                    name = piece.path,
+                    count = lines.len()
+                )
+            }
             None => piece.path.clone(),
         })
         .collect();

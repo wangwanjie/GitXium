@@ -1,5 +1,7 @@
 //! The Model Context Protocol server: task-shaped tools over stdio, confined to allowed directories.
 
+pub mod edits;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -21,7 +23,7 @@ use gitxium_core::{
 };
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
-    handler::server::{tool::ToolCallContext, wrapper::Parameters},
+    handler::server::{router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters},
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ServerCapabilities,
         ServerConfig,
@@ -49,6 +51,7 @@ use crate::{
 
 const INSTRUCTIONS: &str = "GitXium works on local Git repositories with previews and undo.\n\
 get_capabilities tells what this session may do. Start with repo_status, then get_diff to see what changed. Commit with commit_changes; it refuses content that looks like a secret. \
+To commit only a part of a file, read get_blocks and use stage_blocks. \
 Call save_checkpoint before a risky series of edits and undo_operation to go back. \
 Every writing tool accepts dry_run to preview; pass the plan_id it returns to do exactly that. Operations that affect a \
 remote or cannot be fully undone return confirmation_required with a preview: show it to the user and repeat with \
@@ -763,7 +766,7 @@ fn gate(dry_run: bool, confirmed: bool) -> Gate {
     Gate { dry_run, confirmed }
 }
 
-#[tool_router]
+#[tool_router(router = basic_tools)]
 impl Server {
     #[tool(
         description = "What this session may do: interface version, allowed folders, current worktree, policy, whether a person can be asked for approval, and page and time limits. Changes nothing.",
@@ -1297,7 +1300,13 @@ impl Server {
     }
 }
 
-#[tool_handler]
+impl Server {
+    fn tools() -> ToolRouter<Self> {
+        Self::basic_tools() + Self::edit_tools()
+    }
+}
+
+#[tool_handler(router = Self::tools())]
 impl ServerHandler for Server {
     /// Keeps answers to an approval question apart from the arguments, which the agent writes.
     async fn call_tool(
@@ -1309,7 +1318,7 @@ impl ServerHandler for Server {
             responses: request.input_responses.take(),
             state: request.request_state.take(),
         });
-        Self::tool_router()
+        Self::tools()
             .call(ToolCallContext::new(self, request, context))
             .await
     }

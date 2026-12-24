@@ -160,6 +160,16 @@ fn scope(operation: &Operation, preview: &Preview) -> String {
         Operation::Fetch { .. } => "remote-tracking branches and tags; no local branches or files".into(),
         Operation::Checkpoint { .. } => "a snapshot; nothing else changes".into(),
         Operation::HandOver { .. } => "a note for the user; nothing else changes".into(),
+        Operation::EditLines { .. } => "one file in the index; no file on disk changes".into(),
+        Operation::RestoreFile { .. } => "one file; no branch moves and nothing is pushed".into(),
+        Operation::TagCreate { .. } => "one new tag; nothing is pushed".into(),
+        Operation::Rewrite { .. } => {
+            "the listed commits, on the current branch only; other branches keep the old ones, and nothing is pushed".into()
+        }
+        Operation::TakeParts { .. } => format!(
+            "{} file(s) in this worktree; no branch moves and nothing is staged or pushed",
+            preview.taken.len()
+        ),
         _ if files > 0 => format!("{files} file(s) in this worktree; nothing is pushed"),
         _ => "this repository only; nothing is pushed".into(),
     }
@@ -180,9 +190,21 @@ fn not_covered(operation: &Operation, preview: &Preview) -> Vec<&'static str> {
         Operation::Merge { .. }
         | Operation::Rebase { .. }
         | Operation::StashApply { .. }
+        | Operation::Integrate { .. }
+        | Operation::Rewrite { .. }
+        | Operation::Replay { .. }
         | Operation::Continue
         | Operation::Skip => gaps.push("Conflicts were not worked out in advance."),
         _ => {}
+    }
+    if matches!(
+        operation,
+        Operation::Integrate { .. }
+            | Operation::Replay { .. }
+            | Operation::Rewrite { .. }
+            | Operation::TakeParts { .. }
+    ) {
+        gaps.push("The content was not checked for secrets.");
     }
     if preview.remote_error.is_some() {
         gaps.push("The current state of the remote is unknown.");
@@ -195,6 +217,11 @@ fn undo_limits(operation: &Operation, preview: &Preview) -> Vec<&'static str> {
         return vec![REMOTE_UNDO_NOTE];
     }
     match operation {
+        Operation::Rewrite { plan, .. } if plan.published() > 0 => {
+            vec![
+                "Undo brings the old commits back here; what others do with a published rewrite is out of reach.",
+            ]
+        }
         Operation::WorktreeRemove { force: true, .. } => {
             vec!["Uncommitted changes in that worktree are lost for good."]
         }

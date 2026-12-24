@@ -2,8 +2,10 @@
 
 mod approval;
 mod args;
+mod blocks;
 mod capabilities;
 mod commands;
+mod compare;
 mod conflicts;
 mod execute;
 mod handover;
@@ -15,6 +17,7 @@ mod plan;
 mod policy;
 mod query;
 mod requests;
+mod rewriting;
 
 use std::{io::Write, process::ExitCode};
 

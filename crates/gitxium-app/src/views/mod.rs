@@ -22,6 +22,7 @@ pub mod list;
 pub mod luggage;
 pub mod menu_bar;
 pub mod palette;
+pub mod period;
 pub mod preview;
 pub mod rebase_plan;
 pub mod replay;

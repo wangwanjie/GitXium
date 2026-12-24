@@ -6,13 +6,12 @@ pub mod registry;
 pub mod scene;
 pub mod target;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, Entity, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate, WeakEntity,
-    Window, WindowId,
-    component::{WindowExt as _, menu::PopupMenuItem, notification::Notification},
+    Action, App, Entity, InteractiveElement, KeyBinding, KeyBindingContextPredicate, WeakEntity, Window,
+    WindowId, component::menu::PopupMenuItem,
 };
 
 use self::{
@@ -20,7 +19,7 @@ use self::{
     scene::Scene,
     target::{Object, Target},
 };
-use crate::{shell::Shell, state::RepoState};
+use crate::{shell::Shell, state::RepoState, windows};
 
 gpui_kit::actions!(
     gitxium,
@@ -29,6 +28,7 @@ gpui_kit::actions!(
         CloneRepository,
         CreateRepository,
         CloseTab,
+        NewWindow,
         NextTab,
         PreviousTab,
         OpenSettings,
@@ -90,21 +90,10 @@ impl PartialEq for Invoke {
 #[action(namespace = gitxium, no_json)]
 pub struct OpenProject(pub PathBuf);
 
-/// The shell of each window, so that menus and dialogs outside its element tree reach it.
-#[derive(Default)]
-struct Shells(HashMap<WindowId, WeakEntity<Shell>>);
-
-impl Global for Shells {}
-
-pub fn register_shell(shell: WeakEntity<Shell>, window: &Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    cx.default_global::<Shells>().0.insert(id, shell);
-}
-
-fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
-    let id = window.window_handle().window_id();
-    cx.try_global::<Shells>()?.0.get(&id)?.upgrade()
-}
+/// Brings another window to the front, from the list in the menu.
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = gitxium, no_json)]
+pub struct ShowWindow(pub WindowId);
 
 /// The latest reason shown, because a notice does not expose its text to tests.
 #[cfg(test)]
@@ -112,7 +101,7 @@ fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
 pub struct LastRefusal(pub String);
 
 #[cfg(test)]
-impl Global for LastRefusal {}
+impl gpui_kit::Global for LastRefusal {}
 
 /// Runs a command, or says why it cannot run. This is the only way in: every menu, button and key ends up here.
 ///
@@ -120,18 +109,13 @@ impl Global for LastRefusal {}
 pub fn perform(command: &'static Command, target: Option<Target>, window: &mut Window, cx: &mut App) {
     // The caller may be the very view the command changes
     window.defer(cx, move |window, cx| {
-        let Some(shell) = shell(window, cx) else {
+        let Some(shell) = windows::shell_of(window.window_handle().window_id(), cx) else {
             return;
         };
         match prepare(command, target, &shell, window, cx) {
             Ok(Some(call)) => command.run(call, window, cx),
             Ok(None) => shell.update(cx, |shell, cx| shell.ask_object(command, window, cx)),
-            Err(reason) => {
-                struct Refused;
-                #[cfg(test)]
-                cx.set_global(LastRefusal(reason.clone()));
-                window.push_notification(Notification::warning(reason).id::<Refused>(), cx);
-            }
+            Err(reason) => windows::refuse(reason, window, cx),
         }
     });
 }
@@ -269,7 +253,31 @@ pub fn init(cx: &mut App) {
     }
     cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
+    listen_without_window(cx);
     menus::install_empty(cx);
+}
+
+/// macOS keeps the menu bar after the last window is closed. Windows and lists of windows do not need one either.
+fn listen_without_window(cx: &mut App) {
+    cx.on_action(|_: &NewWindow, cx| windows::open_new(cx, |_, _, _| {}));
+    cx.on_action(|action: &ShowWindow, cx| windows::bring_forward(action.0, None, cx));
+    cx.on_action(|action: &OpenProject, cx| {
+        let path = action.0.clone();
+        open_first(cx, move |shell, window, cx| shell.open(path, window, cx));
+    });
+    cx.on_action(|_: &OpenRepository, cx| open_first(cx, Shell::choose_repository));
+    cx.on_action(|_: &CloneRepository, cx| open_first(cx, Shell::clone_repository));
+    cx.on_action(|_: &CreateRepository, cx| open_first(cx, Shell::create));
+}
+
+/// With a window these belong to that window, which has not taken them because a dialog is open.
+fn open_first(
+    cx: &mut App,
+    then: impl FnOnce(&mut Shell, &mut Window, &mut gpui_kit::Context<Shell>) + 'static,
+) {
+    if windows::all(cx).is_empty() {
+        windows::open_new(cx, then);
+    }
 }
 
 fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {

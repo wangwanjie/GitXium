@@ -5,19 +5,23 @@ use gitxium_core::{
     model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status},
 };
 use gitxium_i18n::t;
-use gpui_kit::App;
+use gpui_kit::{App, WindowId};
 
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
     impact::entry_name_in,
     settings::{Settings, settings},
     state::RepoState,
+    windows::{self, OpenWindow},
 };
 
 pub struct Scene<'a> {
     pub repo: Option<&'a RepoState>,
     pub settings: &'a Settings,
     pub tabs: usize,
+    pub windows: &'a [OpenWindow],
+    /// The window asked for, where there is one.
+    pub window: Option<WindowId>,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -63,6 +67,7 @@ pub enum Need {
     /// The entry is the step that undo takes back next.
     NextEntry,
     OtherTabs,
+    OtherWindows,
     /// The recent list is not empty.
     Recent,
 }
@@ -74,6 +79,8 @@ impl<'a> Scene<'a> {
             repo,
             settings: settings(cx),
             tabs: 0,
+            windows: windows::all(cx),
+            window: None,
         }
     }
 
@@ -149,6 +156,7 @@ impl<'a> Scene<'a> {
             }
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
+            Need::OtherWindows => require(self.windows.len() > 1, || t!("app.reason.only_window")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }

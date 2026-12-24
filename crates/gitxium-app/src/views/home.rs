@@ -48,6 +48,10 @@ pub struct Home {
 impl EventEmitter<HomeEvent> for Home {}
 
 impl Home {
+    pub fn is_cloning(&self) -> bool {
+        self.cloning.is_some()
+    }
+
     /// Asks for the address, then for the folder to put the copy into.
     pub fn clone_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cloning.is_some() {
@@ -238,6 +242,7 @@ impl Home {
             .context_menu(move |menu, _, cx| {
                 [
                     &registry::OPEN_PROJECT,
+                    &registry::OPEN_IN_NEW_WINDOW,
                     &registry::REVEAL_PROJECT,
                     &registry::COPY_PROJECT_PATH,
                     &registry::FORGET_PROJECT,

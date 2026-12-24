@@ -13,6 +13,7 @@ pub mod history_row;
 pub mod home;
 pub mod integration;
 pub mod journal;
+pub mod luggage;
 pub mod menu_bar;
 pub mod palette;
 pub mod rebase_plan;

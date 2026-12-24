@@ -41,6 +41,7 @@ use crate::{
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
+        luggage::{SimpleWork, TabView},
     },
 };
 
@@ -129,6 +130,54 @@ impl SimpleChanges {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        view.file = self.current.clone();
+        view.staged = false;
+        view.filter = self.filter.read(cx).value().to_string();
+    }
+
+    pub fn pack(&self, cx: &App) -> SimpleWork {
+        SimpleWork {
+            excluded: self.excluded.clone(),
+            settled: self.settled,
+            arrived: self.arrived.clone(),
+            collapsed: self.collapsed.clone(),
+            files: self.files.clone(),
+            message: self.commit_box.read(cx).pack(cx),
+            conflict: self.conflict.read(cx).pack(cx),
+        }
+    }
+
+    pub fn unpack(
+        &mut self,
+        view: &TabView,
+        work: Option<SimpleWork>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter.update(cx, |filter, cx| {
+            filter.set_value(view.filter.clone(), window, cx);
+        });
+        if let Some(work) = work {
+            self.commit_box
+                .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
+            if let Some(conflict) = work.conflict {
+                self.conflict
+                    .update(cx, |view, cx| view.unpack(conflict, window, cx));
+            }
+            self.excluded = work.excluded;
+            self.settled = work.settled;
+            self.arrived = work.arrived;
+            self.collapsed = work.collapsed;
+            // Known to the user already, so they do not count as new when the list is compared
+            self.files = work.files;
+        }
+        if view.file.is_some() {
+            self.current = view.file.clone();
+        }
+        self.on_status(cx);
     }
 
     fn on_status(&mut self, cx: &mut Context<Self>) {

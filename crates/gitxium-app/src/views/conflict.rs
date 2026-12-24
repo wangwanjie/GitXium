@@ -44,6 +44,14 @@ enum Choice {
     Both,
 }
 
+/// Choices and edits that are not saved, for the window their tab moves to.
+pub struct ConflictDraft {
+    path: String,
+    file: Arc<ConflictFile>,
+    choices: Vec<Option<Choice>>,
+    text: Option<String>,
+}
+
 pub struct ConflictView {
     repo: Entity<RepoState>,
     path: Option<String>,
@@ -65,6 +73,43 @@ impl ConflictView {
             editor: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
         }
+    }
+
+    /// `None` when nothing has been decided yet.
+    pub fn pack(&self, cx: &App) -> Option<ConflictDraft> {
+        let (Some(path), Some(file)) = (&self.path, &self.file.value) else {
+            return None;
+        };
+        let text = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string());
+        let typed = text
+            .as_ref()
+            .is_some_and(|text| *text != compose(file, &self.choices));
+        (typed || self.choices.iter().any(Option::is_some)).then(|| ConflictDraft {
+            path: path.clone(),
+            file: file.clone(),
+            choices: self.choices.clone(),
+            text,
+        })
+    }
+
+    pub fn unpack(&mut self, draft: ConflictDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.reset(draft.file.parts.len());
+        self.path = Some(draft.path);
+        self.file.value = Some(draft.file);
+        self.choices = draft.choices;
+        self.editor = draft.text.map(|text| Self::new_editor(text, window, cx));
+        // The file is read again; the choices stay as long as it is the same
+        self.load(cx);
+        cx.notify();
+    }
+
+    fn new_editor(text: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        editor
     }
 
     /// Shows a file. The same path is read again, because a later rebase step may conflict there too.
@@ -150,8 +195,7 @@ impl ConflictView {
             && let Some(file) = &self.file.value
         {
             let text = compose(file, &self.choices);
-            let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
-            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            let editor = Self::new_editor(text, window, cx);
             editor.update(cx, |editor, cx| editor.focus(window, cx));
             self.editor = Some(editor);
         }

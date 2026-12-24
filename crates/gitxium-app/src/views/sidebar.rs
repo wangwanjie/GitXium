@@ -34,8 +34,9 @@ use crate::{
 /// Branch names longer than this may be cut off at the default width.
 const LONG_NAME: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Page {
+    #[default]
     Changes,
     History,
     Journal,

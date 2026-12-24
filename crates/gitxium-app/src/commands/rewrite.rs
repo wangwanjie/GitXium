@@ -32,20 +32,12 @@ fn inspect<T: Send + 'static>(
     let work = repo.update(cx, |state, cx| {
         state.run(Op::quiet(NAME), cx, move |repo, _, _| read(repo))
     });
-    let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(value) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| {
-                // Something else was opened in the meantime; it must not be covered by surprise
-                if !window.has_active_dialog(cx) {
-                    then(&repo, value, window, cx);
-                }
-            });
-        })
-        .detach();
+    present_when(repo.clone(), work, cx, |repo, value, window, cx| {
+        // Something else was opened in the meantime; it must not be covered by surprise
+        if !window.has_active_dialog(cx) {
+            then(repo, value, window, cx);
+        }
+    });
 }
 
 /// Opens the dialog that rearranges the commits after `base`.
@@ -117,8 +109,8 @@ pub fn integrate_commit(repo: &Entity<RepoState>, id: String, window: &mut Windo
 // ---- Stopped operations ----
 
 /// Continues, and once a rebase is through, shows what became of the commits.
-pub fn continue_ongoing(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    finish(repo, "continue", Repository::continue_ongoing, window, cx);
+pub fn continue_ongoing(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
+    finish(repo, "continue", Repository::continue_ongoing, cx);
 }
 
 /// Skipping leaves out a commit, so it first says which one.
@@ -126,7 +118,7 @@ pub fn skip_ongoing(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
     let progress = repo.read(cx).sequence.value.clone().flatten();
     let current = progress.as_ref().and_then(|progress| progress.current.clone());
     let (Some(progress), Some((title, stop))) = (progress, current) else {
-        finish(repo, "skip", Repository::skip_ongoing, window, cx);
+        finish(repo, "skip", Repository::skip_ongoing, cx);
         return;
     };
     let repo = repo.clone();
@@ -145,7 +137,7 @@ pub fn skip_ongoing(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
         },
         window,
         cx,
-        move |window, cx| {
+        move |_, cx| {
             let expected = expected.clone();
             let skip = move |repo: &Repository| {
                 // The operation may have moved on to another commit while the question was open
@@ -155,7 +147,7 @@ pub fn skip_ongoing(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
                 }
                 repo.skip_ongoing()
             };
-            finish(&repo, "skip", skip, window, cx);
+            finish(&repo, "skip", skip, cx);
         },
     );
 }
@@ -165,7 +157,6 @@ fn finish(
     repo: &Entity<RepoState>,
     name: &'static str,
     work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
-    window: &mut Window,
     cx: &mut App,
 ) {
     // Everyday mode does not talk about commits getting new IDs
@@ -177,19 +168,12 @@ fn finish(
             Ok(before.and_then(|before| outcome(repo, &before)))
         })
     });
-    window
-        .spawn(cx, async move |cx| {
-            if let Some(Some(result)) = work.await
-                && explain
-            {
-                let _ = cx.update(|window, cx| {
-                    if !window.has_active_dialog(cx) {
-                        rebase_plan::show_result(&result, window, cx);
-                    }
-                });
-            }
-        })
-        .detach();
+    let result = async move { work.await.flatten().filter(|_| explain) };
+    present_when(repo.clone(), result, cx, |_, result, window, cx| {
+        if !window.has_active_dialog(cx) {
+            rebase_plan::show_result(&result, window, cx);
+        }
+    });
 }
 
 /// `None` unless `before` was a rebase that is finished now. The operation itself succeeded, so a failure to compare

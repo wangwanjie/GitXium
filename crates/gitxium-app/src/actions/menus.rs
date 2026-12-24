@@ -3,15 +3,16 @@
 use std::path::PathBuf;
 
 use gitxium_i18n::{t, translate};
-use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, component::input};
+use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, WindowId, component::input};
 
 use super::{
-    OpenProject,
+    OpenProject, ShowWindow,
     registry::{self as all, Command},
     scene::Scene,
     target::{Kind, Object},
     unavailable,
 };
+use crate::windows;
 
 /// Commands of the focused text field. The repository's own undo is in the repository menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,8 @@ enum Node {
     Separator,
     /// Recently opened repositories.
     Recent,
+    /// All open windows.
+    Windows,
     /// Provided by macOS.
     Services,
     Group(Title, &'static [Node]),
@@ -89,6 +92,7 @@ const APPLICATION: &[Node] = &[
 ];
 
 const FILE: &[Node] = &[
+    C(&all::NEW_WINDOW),
     C(&all::OPEN),
     Node::Group(
         Title::Plain("app.menu.recent"),
@@ -230,6 +234,11 @@ const WINDOW: &[Node] = &[
     C(&all::NEXT_TAB),
     C(&all::PREVIOUS_TAB),
     C(&all::CLOSE_OTHERS),
+    Separator,
+    C(&all::MOVE_TO_NEW_WINDOW),
+    C(&all::MOVE_TO_WINDOW),
+    Separator,
+    Node::Windows,
 ];
 
 const HELP: &[Node] = &[C(&all::MENU_BAR), C(&all::ABOUT)];
@@ -248,6 +257,12 @@ pub enum Entry {
     },
     Text(TextEdit),
     Project(PathBuf, String),
+    Window {
+        id: WindowId,
+        title: String,
+        /// The window the menu belongs to.
+        current: bool,
+    },
     Separator,
     Services,
     Group(String, Vec<Entry>),
@@ -297,6 +312,14 @@ fn entries<'a>(
                     .into_iter()
                     .map(|(path, name)| Entry::Project(path, name)),
             ),
+            Node::Windows => {
+                let names = windows::names(scene.windows);
+                out.extend(names.into_iter().map(|(id, title)| Entry::Window {
+                    id,
+                    title,
+                    current: scene.window == Some(id),
+                }));
+            }
             Node::Group(title, nodes) => {
                 let title = match title {
                     Title::Plain(key) => translate(key, &[]),
@@ -369,6 +392,13 @@ fn native(entry: Entry) -> MenuItem {
             disabled: false,
         },
         Entry::Project(path, name) => MenuItem::action(name, OpenProject(path)),
+        Entry::Window { id, title, current } => MenuItem::Action {
+            name: title.into(),
+            action: Box::new(ShowWindow(id)),
+            os_action: None,
+            checked: current,
+            disabled: false,
+        },
         Entry::Separator => MenuItem::separator(),
         Entry::Services => MenuItem::os_submenu(t!("app.menu.services"), SystemMenuType::Services),
         Entry::Group(title, entries) => {

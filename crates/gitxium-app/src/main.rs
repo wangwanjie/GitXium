@@ -14,12 +14,11 @@ mod state;
 mod tests;
 mod themes;
 mod views;
+mod windows;
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, component::TitleBar, px, size,
-};
+use gpui_kit::App;
 
 use crate::settings::AppSettings;
 
@@ -29,6 +28,7 @@ fn init(config: PathBuf, cx: &mut App) {
     cx.set_global(AppSettings::load(config));
     settings::apply_language(cx);
     themes::init(cx);
+    windows::init(cx);
     actions::init(cx);
     let mut applied = settings::settings(cx).clone();
     cx.observe_global::<AppSettings>(move |cx| {
@@ -63,26 +63,17 @@ fn requested_paths() -> Vec<PathBuf> {
 
 fn main() {
     let paths = requested_paths();
-    gpui_kit::application()
-        .with_assets(icons::AppAssets)
-        .run(move |cx| {
-            init(settings::config_dir(), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
-                window_min_size: Some(size(px(880.), px(560.))),
-                app_id: Some("cn.vanjay.GitXium".into()),
-                ..TitleBar::window_options()
-            };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| shell::Shell::new(paths, window, cx))
-            })
-            .detach_and_log_err(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+    let application = gpui_kit::application().with_assets(icons::AppAssets);
+    // macOS keeps the application after the last window; clicking its icon brings a window back.
+    // Elsewhere closing the last window quits, which is the default
+    application.on_reopen(|cx| {
+        if windows::all(cx).is_empty() {
+            windows::open_first(Vec::new(), cx);
+        }
+    });
+    application.run(move |cx| {
+        init(settings::config_dir(), cx);
+        windows::open_first(paths, cx);
+        cx.activate(true);
+    });
 }

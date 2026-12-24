@@ -32,21 +32,14 @@ pub fn start_bisect(repo: &Entity<RepoState>, good: Option<String>, window: &mut
         },
         window,
         cx,
-        move |answers, window, cx| {
+        move |answers, _, cx| {
             let (good, bad) = (answers.text(0).to_owned(), answers.text(1).to_owned());
             let op = Op::quiet("app.bisect.checking");
             let work = repo.update(cx, |state, cx| {
                 state.run(op, cx, move |repo, _, _| repo.inspect_bisect(&good, &bad))
             });
             let repo = repo.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let Some(plan) = work.await else {
-                        return;
-                    };
-                    let _ = cx.update(|window, cx| confirm_bisect(&repo, plan, window, cx));
-                })
-                .detach();
+            present_when(repo, work, cx, confirm_bisect);
         },
     );
 }
@@ -121,7 +114,7 @@ pub fn undo_bisect_mark(repo: &Entity<RepoState>, path: &Path, cx: &mut App) {
 }
 
 /// Ends a search. Files changed in its folder are mentioned first, because they leave together with it.
-pub fn end_bisect(repo: &Entity<RepoState>, session: &BisectSession, window: &mut Window, cx: &mut App) {
+pub fn end_bisect(repo: &Entity<RepoState>, session: &BisectSession, _: &mut Window, cx: &mut App) {
     if is_bisecting(repo.read(cx)) {
         return;
     }
@@ -138,20 +131,21 @@ pub fn end_bisect(repo: &Entity<RepoState>, session: &BisectSession, window: &mu
         })
     });
     let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(changes) = work.await else {
-                return;
+    cx.spawn(async move |cx| {
+        let Some(changes) = work.await else {
+            return;
+        };
+        cx.update(|cx| {
+            let shown = repo.clone();
+            let end = move |force: bool, cx: &mut App| {
+                let path = path.clone();
+                run(&repo, op.clone(), cx, move |repo| repo.end_bisect(&path, force));
             };
-            let _ = cx.update(|window, cx| {
-                let end = move |force: bool, cx: &mut App| {
-                    let path = path.clone();
-                    run(&repo, op.clone(), cx, move |repo| repo.end_bisect(&path, force));
-                };
-                if changes == 0 {
-                    end(false, cx);
-                    return;
-                }
+            if changes == 0 {
+                end(false, cx);
+                return;
+            }
+            windows::present(&shown, cx, move |window, cx| {
                 confirm(
                     Confirmation {
                         title: t!("app.bisect.end_title"),
@@ -165,6 +159,7 @@ pub fn end_bisect(repo: &Entity<RepoState>, session: &BisectSession, window: &mu
                     move |_, cx| end(true, cx),
                 );
             });
-        })
-        .detach();
+        });
+    })
+    .detach();
 }

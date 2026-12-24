@@ -24,6 +24,7 @@ use crate::{
         target::{Object, Target},
     },
     shell::Shell,
+    windows,
 };
 
 struct Open {
@@ -145,6 +146,11 @@ fn fill(
                 perform(&registry::OPEN_PROJECT, Some(target.clone()), window, cx);
             }))
         }
+        Entry::Window { id, title, current } => menu.item(
+            PopupMenuItem::new(title)
+                .checked(current)
+                .on_click(move |_, _, cx| windows::bring_forward(id, None, cx)),
+        ),
         Entry::Separator => menu.separator(),
         Entry::Services => menu,
         Entry::Group(title, entries) => {

@@ -12,22 +12,14 @@ use super::*;
 const MAX_NAMED: usize = 6;
 
 /// Examines a worktree and asks before removing it. When something speaks against it, only the reason is shown.
-pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, window: &mut Window, cx: &mut App) {
+pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, _: &mut Window, cx: &mut App) {
     let path = worktree.path.clone();
     let work = repo.update(cx, |state, cx| {
         state.run(Op::quiet("app.worktree.checking"), cx, move |repo, _, _| {
             repo.inspect_worktree_removal(&path)
         })
     });
-    let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(plan) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| confirm_removal(&repo, plan, window, cx));
-        })
-        .detach();
+    present_when(repo.clone(), work, cx, confirm_removal);
 }
 
 fn confirm_removal(repo: &Entity<RepoState>, plan: WorktreeRemoval, window: &mut Window, cx: &mut App) {

@@ -31,6 +31,7 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
+    luggage::TabView,
 };
 use crate::{
     actions::{Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious},
@@ -60,6 +61,8 @@ pub struct HistoryView {
     matches: Option<Matches>,
     selected: Option<String>,
     selected_ix: Option<usize>,
+    /// The selection comes from another window or session, and the commit may be gone.
+    returning: bool,
     marks: selection::Marks,
     /// First visible commit, used to keep the viewport in place when commits appear above it.
     anchor: Option<(String, usize)>,
@@ -122,6 +125,7 @@ impl HistoryView {
             matches: None,
             selected: None,
             selected_ix: None,
+            returning: false,
             marks: selection::Marks::default(),
             anchor: None,
             detail,
@@ -140,6 +144,32 @@ impl HistoryView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        view.commit = self.selected.clone();
+        view.search = self.search.read(cx).value().to_string();
+        view.search_content = self.search_content;
+    }
+
+    pub fn unpack(&mut self, view: &TabView, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value(view.search.clone(), window, cx));
+        self.search_content = view.search_content;
+        if !view.search.trim().is_empty() {
+            self.matches = Some(Matches {
+                rows: Arc::default(),
+                searching: true,
+            });
+        }
+        if let Some(commit) = &view.commit {
+            self.selected = Some(commit.clone());
+            self.selected_ix = None;
+            self.returning = true;
+            self.detail
+                .update(cx, |detail, cx| detail.show(Some(commit.clone()), cx));
+        }
+        self.on_rows_changed(cx);
     }
 
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
@@ -239,6 +269,15 @@ impl HistoryView {
             known.or_else(|| list.position(id))
         });
         self.marks.shift(before, self.selected_ix, &list);
+        if self.returning {
+            if let Some(ix) = self.selected_ix {
+                self.returning = false;
+                self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            } else if !self.list(cx).is_loading() {
+                self.returning = false;
+                self.selected = None;
+            }
+        }
         if self.selected.is_none()
             && let Some(first) = list.get(0)
         {

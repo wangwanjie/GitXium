@@ -46,6 +46,7 @@ mod recovery;
 mod rescue;
 mod rewrite;
 mod sync;
+mod windows;
 
 struct Ui {
     handle: AnyWindowHandle,
@@ -563,11 +564,7 @@ async fn a_missing_identity_is_asked_for_and_the_commit_continues(cx: &mut TestA
         window.input("Lin Chen", cx);
         window.press("tab", cx);
         window.input("lin@example.com", cx);
-        // Never write to the global configuration from a test
-        let global = window.find(("prompt-toggle", 0usize));
-        assert_eq!(global.checked(), Some(true));
-        window.click(("prompt-toggle", 0usize), cx);
-        window.render_frame(cx);
+        // Everything beyond this project is the user's explicit choice
         assert_eq!(window.find(("prompt-toggle", 0usize)).checked(), Some(false));
         window.click("prompt-submit", cx);
     });

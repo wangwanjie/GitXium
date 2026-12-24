@@ -28,6 +28,7 @@ use super::{
     common,
     conflict::ConflictView,
     diff_pane::{DiffPane, DiffTarget},
+    luggage::{ProfessionalWork, TabView},
 };
 use crate::{
     actions::{
@@ -90,6 +91,8 @@ pub struct ChangesView {
     status: Arc<Status>,
     /// The file whose diff is shown.
     current: Option<Key>,
+    /// The file to return to once the files are known.
+    wanted: Option<(bool, String)>,
     /// Where the current file was, so staging it moves on to its neighbour.
     current_row: usize,
     selected: BTreeSet<Key>,
@@ -119,6 +122,7 @@ impl ChangesView {
             rows: Rc::default(),
             status: Arc::default(),
             current: None,
+            wanted: None,
             current_row: 0,
             selected: BTreeSet::new(),
             diff,
@@ -134,6 +138,39 @@ impl ChangesView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView) {
+        view.file = self.current.as_ref().map(|(_, path)| path.clone());
+        view.staged = matches!(self.current, Some((Group::Staged, _)));
+    }
+
+    pub fn pack(&self, cx: &App) -> ProfessionalWork {
+        ProfessionalWork {
+            message: self.commit_box.read(cx).pack(cx),
+            conflict: self.conflict.read(cx).pack(cx),
+        }
+    }
+
+    pub fn unpack(
+        &mut self,
+        view: &TabView,
+        work: Option<ProfessionalWork>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(work) = work {
+            self.commit_box
+                .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
+            if let Some(conflict) = work.conflict {
+                self.conflict
+                    .update(cx, |view, cx| view.unpack(conflict, window, cx));
+            }
+        }
+        if let Some(path) = &view.file {
+            self.wanted = Some((view.staged, path.clone()));
+            self.on_status(cx);
+        }
     }
 
     fn key(&self, row: usize) -> Option<Key> {
@@ -165,6 +202,18 @@ impl ChangesView {
         let present: std::collections::HashSet<Key> =
             (0..self.rows.len()).filter_map(|row| self.key(row)).collect();
         self.selected.retain(|key| present.contains(key));
+        if let Some((staged, path)) = self.wanted.take() {
+            let groups = if staged {
+                [Group::Staged, Group::Conflicts, Group::Unstaged]
+            } else {
+                [Group::Conflicts, Group::Unstaged, Group::Staged]
+            };
+            let known = groups.map(|group| (group, path.clone()));
+            if let Some(key) = known.into_iter().find(|key| self.row_of(key).is_some()) {
+                self.selected = BTreeSet::from([key.clone()]);
+                self.current = Some(key);
+            }
+        }
         let row = self.current.as_ref().and_then(|key| self.row_of(key));
         match row {
             Some(row) => self.current_row = row,

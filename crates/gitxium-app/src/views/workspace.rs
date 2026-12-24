@@ -1,6 +1,5 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
-use gitxium_core::Repository;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -19,8 +18,10 @@ use gpui_kit::{
 use super::{
     blame::{BlameEvent, BlameView},
     changes::ChangesView,
+    commit_box::CommitBox,
     history::HistoryView,
     journal::JournalView,
+    luggage::{Luggage, TabView},
     rescue::{RescueEvent, RescueView, Section},
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
@@ -68,14 +69,20 @@ pub struct Workspace {
     journal: Entity<JournalView>,
     rescue: Entity<RescueView>,
     file_page: Option<(String, FilePage)>,
+    /// What this tab brought from another window and what the views of a mode have not taken yet.
+    luggage: Luggage,
     _file_subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SelectionChanged> for Workspace {}
 
 impl Workspace {
-    pub fn new(repo: Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| RepoState::new(repo, cx));
+    pub fn new(
+        state: Entity<RepoState>,
+        luggage: Luggage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.observe_global_in::<AppSettings>(window, |this, window, cx| {
             this.ensure_mode(window, cx);
@@ -98,23 +105,77 @@ impl Workspace {
         .detach();
         let mut this = Self {
             state,
-            page: Page::Changes,
+            page: luggage.view.page,
             professional: None,
             simple: None,
             journal,
             rescue,
             file_page: None,
+            luggage,
             _file_subscriptions: Vec::new(),
         };
         this.ensure_mode(window, cx);
+        this.rescue
+            .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
         this
+    }
+
+    /// Where the user is, in terms that survive the views.
+    pub fn view(&self, cx: &App) -> TabView {
+        let mut view = self.luggage.view.clone();
+        view.page = self.page;
+        if let Some(views) = &self.professional {
+            views.history.read(cx).describe(&mut view, cx);
+        }
+        // Both modes list the changes, and the one in use knows which file is meant
+        if settings(cx).simple {
+            if let Some(simple) = &self.simple {
+                simple.changes.read(cx).describe(&mut view, cx);
+            }
+        } else if let Some(views) = &self.professional {
+            views.changes.read(cx).describe(&mut view);
+        }
+        view
+    }
+
+    /// Everything the user would miss in another window. What was never unpacked travels on.
+    pub fn pack(&mut self, cx: &App) -> Luggage {
+        let simple = self.simple.as_ref();
+        let professional = self.professional.as_ref();
+        Luggage {
+            view: self.view(cx),
+            simple: simple
+                .map(|views| views.changes.read(cx).pack(cx))
+                .or_else(|| self.luggage.simple.take()),
+            professional: professional
+                .map(|views| views.changes.read(cx).pack(cx))
+                .or_else(|| self.luggage.professional.take()),
+        }
+    }
+
+    /// Saving a version or writing a message is still going on in one of the commit boxes.
+    pub fn is_working(&self, cx: &App) -> bool {
+        self.commit_boxes(cx)
+            .any(|commit_box| commit_box.read(cx).is_working())
+    }
+
+    fn commit_boxes<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<CommitBox>> {
+        let simple = self.simple.iter().map(|views| &views.changes.read(cx).commit_box);
+        let professional = self
+            .professional
+            .iter()
+            .map(|views| &views.changes.read(cx).commit_box);
+        simple.chain(professional)
     }
 
     fn ensure_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if settings(cx).simple {
             if self.simple.is_none() {
+                let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
+                let (view, work) = (self.luggage.view.clone(), self.luggage.simple.take());
+                changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
                 self.simple = Some(Simple {
-                    changes: cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx)),
+                    changes,
                     timeline: cx.new(|cx| TimelineView::new(self.state.clone(), cx)),
                 });
             }
@@ -123,6 +184,9 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_page(self.page, cx));
             let changes = cx.new(|cx| ChangesView::new(self.state.clone(), window, cx));
             let history = cx.new(|cx| HistoryView::new(self.state.clone(), None, window, cx));
+            let (view, work) = (self.luggage.view.clone(), self.luggage.professional.take());
+            changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
+            history.update(cx, |history, cx| history.unpack(&view, window, cx));
             let subscriptions = vec![
                 cx.subscribe_in(
                     &sidebar,
@@ -280,7 +344,7 @@ impl Workspace {
     }
 
     /// The commit box of the current mode, once its page was opened.
-    fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+    fn commit_box(&self, cx: &App) -> Option<Entity<CommitBox>> {
         if settings(cx).simple {
             self.simple
                 .as_ref()
@@ -301,12 +365,8 @@ impl Workspace {
 
     /// Texts copied into input fields must follow a language or mode change.
     pub fn relabel(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut boxes = Vec::new();
-        if let Some(simple) = &self.simple {
-            boxes.push(simple.changes.read(cx).commit_box.clone());
-        }
+        let boxes: Vec<_> = self.commit_boxes(cx).cloned().collect();
         if let Some(professional) = &self.professional {
-            boxes.push(professional.changes.read(cx).commit_box.clone());
             professional
                 .history
                 .update(cx, |history, cx| history.relabel(window, cx));

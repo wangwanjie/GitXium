@@ -19,7 +19,7 @@ impl Ui {
         self.choose_entry(cx, entry).await;
     }
 
-    async fn choose_entry(&self, cx: &mut TestAppContext, entry: &str) {
+    pub(super) async fn choose_entry(&self, cx: &mut TestAppContext, entry: &str) {
         self.wait_for(cx, "popup-menu").await;
         let entry = entry.to_owned();
         self.act(cx, |window, cx| {

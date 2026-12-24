@@ -28,7 +28,7 @@ pub const IMAGE_LIMIT: u64 = 16 << 20;
 pub const MAX_LIMIT: u64 = 64 << 20;
 
 /// Git LFS never writes pointers above this size.
-const POINTER_SIZE: u64 = 1024;
+pub(crate) const POINTER_SIZE: u64 = 1024;
 
 /// Where a file is read from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -533,7 +533,7 @@ impl Repository {
     }
 }
 
-fn not_found(path: &str) -> GitError {
+pub(crate) fn not_found(path: &str) -> GitError {
     GitError::new(ErrorCode::NotFound, format!("file not found: {path}"))
         .with_hint("The file may have been deleted or renamed.")
 }
@@ -614,7 +614,7 @@ fn media_type(data: &[u8]) -> Option<&'static str> {
 }
 
 /// ID and size named by a Git LFS pointer.
-fn lfs_pointer(data: &[u8]) -> Option<(String, u64)> {
+pub(crate) fn lfs_pointer(data: &[u8]) -> Option<(String, u64)> {
     let text = std::str::from_utf8(data).ok()?;
     if !text.starts_with("version https://git-lfs.github.com/spec/") {
         return None;

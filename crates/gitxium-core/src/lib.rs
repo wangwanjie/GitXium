@@ -31,6 +31,7 @@ pub mod storage;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod tree;
 pub mod watch;
 pub mod worktree;
 

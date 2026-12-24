@@ -39,6 +39,7 @@ macro_rules! primary {
 
 // Below the macro, which they use
 mod actions;
+mod browse;
 mod commits;
 mod compare;
 mod menus;

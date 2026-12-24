@@ -36,7 +36,10 @@ use super::{
     preview::{Items, PreviewList},
 };
 use crate::{
-    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious, target::Object},
+    actions::{
+        Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious,
+        target::{Kind, Object},
+    },
     icons::IconName,
     settings::{settings, update_settings},
     state::{
@@ -184,8 +187,11 @@ impl HistoryView {
         this
     }
 
-    pub fn selection(&self) -> Option<Object> {
-        self.selected.clone().map(Object::Commit)
+    pub fn selection(&self, kind: Kind, cx: &App) -> Option<Object> {
+        match kind {
+            Kind::Files => self.detail.read(cx).selection(),
+            _ => self.selected.clone().map(Object::Commit),
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

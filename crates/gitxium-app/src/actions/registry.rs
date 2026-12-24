@@ -18,7 +18,7 @@ use super::{
     *,
 };
 use crate::{
-    commands,
+    commands::{self, Version},
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
@@ -430,6 +430,12 @@ commands! {
     GO_FORWARD = command("view.forward", "app.nav.forward", IconName::ArrowRight, "forward next",
         Run::Workspace(|view, window, cx| view.step(false, window, cx)))
         .on(|| Box::new(NavigateForward)).keys(FORWARD_KEYS).reads().advanced();
+    BROWSE_COMMIT = command("commit.browse", "app.browse.commit", IconName::FolderTree, "browse files tree ls-tree",
+        Run::Page(Workspace::browse))
+        .wants(Kind::Commit).named("app.browse.files").reads().advanced();
+    BROWSE_REF = command("branch.browse", "app.browse.ref", IconName::FolderTree, "browse files tree branch tag",
+        Run::Page(Workspace::browse))
+        .wants(Kind::Ref).named("app.browse.files").reads().advanced();
     FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
         Run::Workspace(Workspace::filter))
         .reads().advanced();
@@ -728,6 +734,28 @@ commands! {
     FILE_HISTORY = command("file.history", "app.file.history", IconName::Clock, "file history log follow",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_file_history(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads().advanced();
+    RESTORE_FILE = command("file.restore", "app.file.restore", IconName::ArchiveRestore, "restore file checkout",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_from(repo, files, Version::This, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).advanced();
+    RESTORE_FILE_BEFORE = command("file.restore_before", "app.file.restore_before", IconName::ArchiveRestore,
+        "restore file deleted parent",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_from(repo, files, Version::Before, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::BeforeVersion]).advanced();
+    RESTORE_FILE_INDEX = command("file.restore_index", "app.file.restore_index", IconName::ArchiveRestore,
+        "restore file staged index",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_staged(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).advanced();
+    EXPORT_FILE = command("file.export", "app.file.export", IconName::Save, "export file save as",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::export_file(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).reads().advanced();
     COPY_PATH = command("file.copy_path", "app.file.copy_path", IconName::Copy, "copy path",
         Run::Object(|_, object, window, cx| with_files(object, |files| {
             let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();

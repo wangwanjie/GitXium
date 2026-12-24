@@ -54,6 +54,10 @@ pub enum Need {
     Recorded,
     FromUnstaged,
     FromStaged,
+    /// Picked in a commit, which has the file.
+    InVersion,
+    /// Picked as a change of a commit that replaced or deleted an earlier version.
+    BeforeVersion,
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
@@ -258,12 +262,13 @@ impl<'a> Scene<'a> {
             Need::OneFile => require(files.files.len() == 1, t!("app.reason.one_file")),
             Need::OnDisk => {
                 let gone = any(ChangeKind::Deleted)
-                    || matches!(files.source, FileSource::Commit(_)) && !self.all_still_exist(files);
+                    || matches!(files.source, FileSource::Commit(_) | FileSource::Tree(_))
+                        && !self.all_still_exist(files);
                 require(!gone, t!("app.reason.deleted"))
             }
             Need::Recorded => {
                 let recorded = match files.source {
-                    FileSource::Commit(_) => true,
+                    FileSource::Commit(_) | FileSource::Tree(_) => true,
                     _ => !any(ChangeKind::Untracked) && !any(ChangeKind::Added),
                 };
                 require(recorded, t!("app.reason.not_recorded"))
@@ -277,6 +282,27 @@ impl<'a> Scene<'a> {
                 FileSource::Staged => Some(Ok(())),
                 FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
                 _ => Some(Err(t!("app.reason.not_staged"))),
+            },
+            Need::InVersion => match files.source {
+                FileSource::Commit(_) | FileSource::Tree(_) => {
+                    if files.files.iter().any(|file| file.is_submodule) {
+                        return Some(Err(t!("app.reason.submodule")));
+                    }
+                    require(!any(ChangeKind::Deleted), t!("app.reason.deleted_there"))
+                }
+                _ => Some(Err(t!("app.reason.pick_version_file"))),
+            },
+            Need::BeforeVersion => match files.source {
+                FileSource::Commit(_) => {
+                    if files.files.iter().any(|file| file.is_submodule) {
+                        return Some(Err(t!("app.reason.submodule")));
+                    }
+                    require(
+                        !any(ChangeKind::Added) && !any(ChangeKind::Copied),
+                        t!("app.reason.nothing_before"),
+                    )
+                }
+                _ => Some(Err(t!("app.reason.pick_changed_file"))),
             },
             _ => None,
         }

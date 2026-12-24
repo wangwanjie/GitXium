@@ -20,7 +20,10 @@ pub enum FileSource {
     Unstaged,
     /// Simple mode's list, which does not tell staged from unstaged.
     Worktree,
+    /// Changed by a commit.
     Commit(Oid),
+    /// As it was in a commit, whether changed by it or not.
+    Tree(Oid),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,7 +72,7 @@ impl Files {
             FileSource::Staged => present(&[&status.staged]),
             FileSource::Unstaged => present(&[&status.unstaged]),
             FileSource::Worktree => present(&[&status.conflicts, &status.staged, &status.unstaged]),
-            FileSource::Commit(_) => true,
+            FileSource::Commit(_) | FileSource::Tree(_) => true,
         }
     }
 }

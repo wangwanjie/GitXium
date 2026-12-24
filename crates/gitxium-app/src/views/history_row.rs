@@ -118,6 +118,7 @@ pub fn commit_menu(
     let target = Target::new(repo, Object::Commit(id.to_owned()));
     let menu = [
         &registry::PREVIEW_COMMIT,
+        &registry::BROWSE_COMMIT,
         &registry::COMPARE_BASE_COMMIT,
         &registry::COMPARE_COMMIT,
         &registry::COMPARE_COMMIT_FOLDER,

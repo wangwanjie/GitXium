@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gitxium_core::model::{CommitDetail, DiffSource};
+use gitxium_core::model::{CommitDetail, DiffSource, FileChange};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -83,6 +83,15 @@ impl CommitDetailView {
     pub fn first_file(&self) -> Option<(String, String)> {
         let detail = self.detail.value.as_ref()?;
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
+    }
+
+    /// The opened file as an object for commands.
+    pub fn selection(&self) -> Option<Object> {
+        let detail = self.detail.value.as_ref()?;
+        let current = Some(&detail.id) == self.id.as_ref();
+        let open = self.open_file.as_ref().filter(|_| current)?;
+        let file = detail.files.iter().find(|file| file.path == *open)?;
+        Some(changed_file(detail, file))
     }
 
     /// The files of the commit, starting at the opened one.
@@ -324,6 +333,13 @@ fn preview_from(detail: &Arc<CommitDetail>, ix: usize) -> PreviewList {
     })
 }
 
+fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
+    Object::Files(Files {
+        source: FileSource::Commit(detail.id.clone()),
+        files: vec![file.clone()],
+    })
+}
+
 /// Commands for one file of a commit.
 fn file_menu(
     menu: PopupMenu,
@@ -335,13 +351,15 @@ fn file_menu(
     let Some(file) = detail.files.get(ix) else {
         return menu;
     };
-    let object = Object::Files(Files {
-        source: FileSource::Commit(detail.id.clone()),
-        files: vec![file.clone()],
-    });
-    let target = Target::new(repo, object);
-    let groups: [&[&'static registry::Command]; 3] = [
+    let target = Target::new(repo, changed_file(detail, file));
+    let groups: [&[&'static registry::Command]; 4] = [
         &[&registry::PREVIEW_FILES],
+        &[
+            &registry::RESTORE_FILE,
+            &registry::RESTORE_FILE_BEFORE,
+            &registry::RESTORE_FILE_INDEX,
+            &registry::EXPORT_FILE,
+        ],
         &[&registry::BLAME, &registry::FILE_HISTORY],
         &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
     ];

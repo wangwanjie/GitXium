@@ -465,6 +465,7 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
     };
     let look = &[
         &registry::PREVIEW_REF,
+        &registry::BROWSE_REF,
         &registry::COMPARE_BASE_REF,
         &registry::COMPARE_REF,
         &registry::COMPARE_REF_FOLDER,

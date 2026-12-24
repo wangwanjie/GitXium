@@ -207,6 +207,11 @@ pub fn question(impact: &Impact, cx: &App) -> Question {
             t!("app.impact.file_effect"),
             t!("app.compare.restore_file"),
         ),
+        Change::StageFile { path, .. } => (
+            t!("app.impact.stage_title", name = path),
+            t!("app.impact.stage_effect"),
+            t!("app.file.restore_index"),
+        ),
         Change::Reset { mode, .. } => (
             t!("app.impact.reset_title", name = name),
             match mode {

@@ -43,6 +43,8 @@ const MAX_SIDE: u32 = 4_096;
 /// Which file to show.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContentRequest {
+    /// A file as it is in one place.
+    At { source: ContentSource, path: String },
     /// What a change leaves behind, or the version before it if the change deletes the file.
     Change {
         source: DiffSource,
@@ -597,6 +599,7 @@ fn read(
     cancel: &Cancel,
 ) -> Result<(bool, Option<FileContent>)> {
     Ok(match request {
+        ContentRequest::At { source, path } => (false, Some(repo.read_content(source, path, limit, cancel)?)),
         ContentRequest::Change {
             source,
             path,

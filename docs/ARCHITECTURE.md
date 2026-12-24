@@ -28,7 +28,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | 文件 | 内容 | 归属 |
 | --- | --- | --- |
 | error / runner / model / repo / testing | 契约与基础 | 主会话 |
-| history / search / graph / status / diff / blame / content / compare / watch | 读取 | read 会话 |
+| history / search / graph / status / diff / blame / content / tree / compare / watch | 读取 | read 会话 |
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
 | ai | 模型接入 | agent 会话 |

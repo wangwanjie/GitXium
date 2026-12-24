@@ -1,6 +1,7 @@
 //! Views of both modes and the pieces they share.
 
 pub mod blame;
+pub mod browser;
 pub mod changes;
 pub mod commit_box;
 pub mod commit_detail;

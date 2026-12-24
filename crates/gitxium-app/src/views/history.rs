@@ -210,6 +210,19 @@ impl HistoryView {
         self.focus.focus(window, cx);
     }
 
+    /// From the search field into the list: to the selected commit if it is among the results, otherwise the first.
+    fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.row_count(cx) == 0 {
+            return;
+        }
+        self.focus.focus(window, cx);
+        if self.selected_ix.and_then(|ix| self.row_of_commit(ix)).is_none() {
+            self.marks.clear();
+            self.select_row(0, cx);
+        }
+        cx.notify();
+    }
+
     pub fn describe(&self, view: &mut TabView, cx: &App) {
         view.commit = self.selected.clone();
         view.search = self.input.read(cx).value().to_string();

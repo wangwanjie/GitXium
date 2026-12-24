@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -84,18 +84,29 @@ impl HistoryView {
             .px_3()
             .gap_2()
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .id("history-search")
-                        .small()
-                        .cleanable(true)
-                        .aria_label(t!("app.history.search"))
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .small()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // One line has no other use for the key, and the results are right below
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "down" && !key.modifiers.modified() {
+                            cx.stop_propagation();
+                            this.enter_results(window, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&self.input)
+                            .id("history-search")
+                            .small()
+                            .cleanable(true)
+                            .aria_label(t!("app.history.search"))
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    ),
             )
             .when(self.is_searching(), |this| this.child(Spinner::new().small()))
             .when_some(self.status(cx), |this, status| {

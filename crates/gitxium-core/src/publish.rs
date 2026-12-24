@@ -109,15 +109,31 @@ impl Repository {
             .iter()
             .map(|update| update.destination.as_str())
             .collect();
-        let present = self.remote_refs(&plan.remote, &names, cancel)?;
+        let mut everywhere = Vec::new();
+        for (ix, place) in self.push_places(&plan.remote)?.iter().enumerate() {
+            match self.refs_at(place, &names, cancel) {
+                Ok(refs) => everywhere.push(refs),
+                Err(error) if ix == 0 || error.code == ErrorCode::Cancelled => return Err(error),
+                // A mirror out of reach must not keep the others from getting anything; the push itself reports it
+                Err(_) => everywhere.push(HashMap::new()),
+            }
+        }
         for update in &mut plan.updates {
-            update.previous = present.get(&update.destination).cloned();
-            update.effect = match &update.previous {
+            let mut present = everywhere.iter().map(|place| place.get(&update.destination));
+            // One address without it is enough to have something to send
+            let previous = present
+                .clone()
+                .find(|id| *id != Some(&update.object))
+                .or_else(|| present.next())
+                .flatten()
+                .cloned();
+            update.effect = match &previous {
                 None => PushEffect::Create,
                 Some(id) if *id == update.object => PushEffect::UpToDate,
                 Some(_) if update.destination.starts_with("refs/tags/") => PushEffect::Occupied,
                 Some(_) => PushEffect::Update,
             };
+            update.previous = previous;
         }
         plan.checked = true;
         Ok(plan)
@@ -141,6 +157,11 @@ impl Repository {
             .iter()
             .map(|place| self.refs_at(place, names, cancel))
             .collect()
+    }
+
+    /// Whether a push goes to the one address the remote-tracking branches come from.
+    pub(crate) fn pushes_where_it_fetches(&self, remote: &str) -> Result<bool> {
+        Ok(self.push_places(remote)? == [remote])
     }
 
     /// Never empty.

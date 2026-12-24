@@ -54,6 +54,7 @@ mod preview;
 mod recovery;
 mod rescue;
 mod rewrite;
+mod scenarios;
 mod session;
 mod sync;
 mod tidy;

@@ -23,6 +23,7 @@ use crate::{
 const MAX_COMMITS: usize = 50;
 const CHECKS_FILE: &str = "sync.json";
 const PUSHES_FILE: &str = "pushes.json";
+const INCOMPLETE_FILE: &str = "incomplete-pushes.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +89,22 @@ impl PendingPush {
         };
         self.remote == other.remote && sent(self) == sent(other)
     }
+
+    /// Whether these updates wrote to every ref this push was about.
+    fn is_covered_by(&self, updates: &[PushUpdate]) -> bool {
+        self.updates.iter().all(|update| {
+            updates
+                .iter()
+                .any(|newer| newer.destination == update.destination)
+        })
+    }
+}
+
+/// Which addresses of the remote have everything a push sent.
+enum Arrival {
+    Everywhere,
+    InPart,
+    Nowhere,
 }
 
 /// What asking the remote about a pending push found.
@@ -218,7 +235,7 @@ impl Repository {
             plan.outgoing = list(format!("{theirs}..HEAD"))?;
             plan.incoming = list(format!("HEAD..{theirs}"))?;
         }
-        plan.state = match (&tracked, &plan.target_id) {
+        let state = match (&tracked, &plan.target_id) {
             (None, Some(_)) => SyncState::SameName,
             (None, None) => SyncState::Unpublished,
             (Some(_), None) => SyncState::UpstreamGone,
@@ -229,6 +246,10 @@ impl Repository {
                 _ => SyncState::Diverged,
             },
         };
+        plan.state = state;
+        if plan.state == SyncState::UpToDate {
+            return self.fill_incomplete(plan);
+        }
         if matches!(
             plan.state,
             SyncState::Unpublished | SyncState::UpstreamGone | SyncState::Ahead | SyncState::Diverged
@@ -242,6 +263,42 @@ impl Repository {
             }
             plan.push = Some(push);
         }
+        Ok(())
+    }
+
+    /// The remote-tracking branch follows one address. When a push broke off before the others had it, there is still
+    /// something to send although nothing here shows it.
+    fn fill_incomplete(&self, plan: &mut SyncPlan) -> Result<()> {
+        let (Some(remote), Some(target)) = (&plan.remote, &plan.target) else {
+            return Ok(());
+        };
+        let destination = target
+            .strip_prefix(&format!("{remote}/"))
+            .map(|name| format!("refs/heads/{name}"));
+        let incomplete = self.incomplete_pushes();
+        let Some(update) = incomplete
+            .iter()
+            .filter(|push| push.remote == *remote)
+            .flat_map(|push| &push.updates)
+            .find(|update| Some(&update.destination) == destination.as_ref())
+        else {
+            return Ok(());
+        };
+        let mut push = self.push_plan(&upload(plan))?;
+        let known = update.previous.as_ref().filter(|id| self.resolve(id).is_ok());
+        let range = known.map_or_else(|| "HEAD".to_owned(), |id| format!("{id}..HEAD"));
+        let (commits, count) = self.log_range(&[&range], MAX_COMMITS)?;
+        push.commit_count = count;
+        push.commits = commits
+            .iter()
+            .map(|commit| PushCommit {
+                id: commit.id.clone(),
+                subject: commit.subject.clone(),
+            })
+            .collect();
+        plan.outgoing = Commits { count, commits };
+        plan.state = SyncState::Ahead;
+        plan.push = Some(push);
         Ok(())
     }
 
@@ -315,9 +372,12 @@ impl Repository {
             if update.effect == PushEffect::UpToDate {
                 // Someone sent the same commits already; only our record of it is missing
                 self.fetch(Some(remote), cancel, on_progress)?;
+                self.forget_incomplete(remote, std::slice::from_ref(update))?;
                 return self.track(plan.branch.as_deref(), push.sets_upstream, plan.target.as_deref());
             }
-            if update.previous != plan.target_id {
+            // Only comparable when it goes exactly to where the remote-tracking branch comes from. Otherwise git itself
+            // refuses to replace anything.
+            if update.previous != plan.target_id && self.pushes_where_it_fetches(remote)? {
                 return Err(GitError::stale(format!(
                     "{} has moved on the remote",
                     plan.target.as_deref().unwrap_or(remote)
@@ -371,9 +431,9 @@ impl Repository {
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<PushOutcome> {
-        let outcome = if self.check_remote(&pending.remote).is_err() {
+        let arrival = if self.check_remote(&pending.remote).is_err() {
             // The remote was removed here, so nobody is left to ask
-            PushOutcome::NotArrived
+            Arrival::Nowhere
         } else {
             self.verify(pending, cancel, on_progress)?
         };
@@ -382,7 +442,45 @@ impl Repository {
         if self.is_open(pending) {
             self.store_pushes(|pushes| pushes.retain(|other| !other.sends_the_same(pending)))?;
         }
-        Ok(outcome)
+        match arrival {
+            Arrival::Everywhere => {
+                self.forget_incomplete(&pending.remote, &pending.updates)?;
+                Ok(PushOutcome::Arrived)
+            }
+            Arrival::InPart => {
+                self.note_incomplete(pending)?;
+                Ok(PushOutcome::NotArrived)
+            }
+            Arrival::Nowhere => Ok(PushOutcome::NotArrived),
+        }
+    }
+
+    fn note_incomplete(&self, push: &PendingPush) -> Result<()> {
+        let mut incomplete = self.incomplete_pushes();
+        // The oldest one knows best what the remaining addresses had before
+        if incomplete
+            .iter()
+            .any(|other| other.remote == push.remote && other.is_covered_by(&push.updates))
+        {
+            return Ok(());
+        }
+        incomplete.push(push.clone());
+        self.store(INCOMPLETE_FILE, &incomplete)
+    }
+
+    /// Pushes that perhaps only some addresses of their remote received.
+    fn incomplete_pushes(&self) -> Vec<PendingPush> {
+        self.stored(INCOMPLETE_FILE)
+    }
+
+    fn forget_incomplete(&self, remote: &str, sent: &[PushUpdate]) -> Result<()> {
+        let mut incomplete = self.incomplete_pushes();
+        let before = incomplete.len();
+        incomplete.retain(|push| !(push.remote == remote && push.is_covered_by(sent)));
+        if incomplete.len() == before {
+            return Ok(());
+        }
+        self.store(INCOMPLETE_FILE, &incomplete)
     }
 
     /// Whether the result of this push is still recorded as unknown.
@@ -397,23 +495,23 @@ impl Repository {
         pending: &PendingPush,
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
-    ) -> Result<PushOutcome> {
+    ) -> Result<Arrival> {
         let names = pending
             .updates
             .iter()
             .map(|update| update.destination.as_str())
             .collect::<Vec<_>>();
         let everywhere = self.remote_refs_everywhere(&pending.remote, &names, cancel)?;
-        let mut arrived = true;
+        let (mut arrived, mut missing) = (false, false);
         let mut fetched = false;
         let expected = everywhere
             .iter()
             .flat_map(|present| pending.updates.iter().map(move |update| (present, update)));
         for (present, update) in expected {
-            match present.get(&update.destination) {
-                Some(id) if *id == update.object => {}
-                None => arrived = false,
-                Some(id) if Some(id) == update.previous.as_ref() => arrived = false,
+            let has_it = match present.get(&update.destination) {
+                Some(id) if *id == update.object => true,
+                None => false,
+                Some(id) if Some(id) == update.previous.as_ref() => false,
                 Some(id) => {
                     // Someone continued from there, or something else took its place
                     if !fetched {
@@ -424,12 +522,18 @@ impl Repository {
                         .git()
                         .args(["merge-base", "--is-ancestor", &update.object, id])
                         .output()?;
-                    arrived &= contained.code == 0;
+                    contained.code == 0
                 }
-            }
+            };
+            arrived |= has_it;
+            missing |= !has_it;
         }
-        if !arrived {
-            return Ok(PushOutcome::NotArrived);
+        if missing {
+            return Ok(if arrived {
+                Arrival::InPart
+            } else {
+                Arrival::Nowhere
+            });
         }
         if !fetched {
             self.fetch(Some(&pending.remote), cancel, on_progress)?;
@@ -442,7 +546,7 @@ impl Repository {
                 .map(|name| format!("{}/{name}", pending.remote));
             self.track(branch, pending.sets_upstream, target.as_deref())?;
         }
-        Ok(PushOutcome::Arrived)
+        Ok(Arrival::Everywhere)
     }
 
     /// Finishes what an interrupted first push would have configured.
@@ -482,17 +586,19 @@ impl Repository {
     pub(crate) fn push_settled(&self, pending: &PendingPush, sent: bool) -> Result<()> {
         self.store_pushes(|pushes| {
             pushes.retain(|other| {
-                let superseded = sent
-                    && other.remote == pending.remote
-                    && other.updates.iter().all(|update| {
-                        pending
-                            .updates
-                            .iter()
-                            .any(|newer| newer.destination == update.destination)
-                    });
+                let superseded =
+                    sent && other.remote == pending.remote && other.is_covered_by(&pending.updates);
                 other != pending && !superseded
             });
-        })
+        })?;
+        if sent {
+            self.forget_incomplete(&pending.remote, &pending.updates)
+        } else if pending.urls.len() > 1 {
+            // An earlier address may have accepted it before a later one refused or was out of reach
+            self.note_incomplete(pending)
+        } else {
+            Ok(())
+        }
     }
 
     fn store_pushes(&self, change: impl FnOnce(&mut Vec<PendingPush>)) -> Result<()> {
@@ -997,5 +1103,123 @@ mod tests {
             .remote_refs_everywhere("origin", &names, &Cancel::new())
             .unwrap();
         assert_eq!((&there[0][names[0]], &there[1][names[0]]), (&new, &old));
+    }
+
+    /// T09, starting from work of others that was merged in.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_whose_push_got_no_answer_is_neither_made_nor_sent_twice() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        others_publish(&repo, &origin, "theirs");
+        repo.commit("mine", "1", "mine");
+        repo.repo
+            .fetch(Some("origin"), &Cancel::new(), &mut quiet)
+            .unwrap();
+        repo.repo.merge("origin/main", Default::default()).unwrap();
+        let merge = repo.git(&["rev-parse", "HEAD"]);
+        hook(
+            &origin,
+            "post-receive",
+            "echo x >> \"$GIT_DIR/received\"; kill -9 $PPID",
+        );
+        let error = push(&repo, &plan(&repo)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::OutcomeUnknown, "{}", error.message);
+        assert!(push(&repo, &plan(&repo)).is_err());
+        assert_eq!(verify(&repo).unwrap(), Some(PushOutcome::Arrived));
+        assert_eq!(fs::read_to_string(origin.join("received")).unwrap(), "x\n");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), merge);
+        assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+        assert_eq!(plan(&repo).state, SyncState::UpToDate);
+    }
+
+    /// With two push addresses the connection breaks after the first one has everything.
+    #[cfg(unix)]
+    /// `origin` fetches from the first and pushes to both.
+    fn with_second_address(repo: &TestRepo) -> (PathBuf, PathBuf) {
+        let origin = repo.add_origin();
+        let second = repo.sibling("second.git");
+        repo.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            &origin.to_string_lossy(),
+            &second.to_string_lossy(),
+        ]);
+        for place in [&origin, &second] {
+            repo.git(&[
+                "remote",
+                "set-url",
+                "--add",
+                "--push",
+                "origin",
+                &place.to_string_lossy(),
+            ]);
+        }
+        (origin, second)
+    }
+
+    #[test]
+    fn an_address_out_of_reach_gets_the_commits_later() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let (origin, second) = with_second_address(&repo);
+        let mine = repo.commit("mine", "1", "mine");
+        let away = second.with_extension("away");
+        fs::rename(&second, &away).unwrap();
+        push(&repo, &plan(&repo)).unwrap_err();
+        assert_eq!(at(&origin, &["rev-parse", "main"]), mine);
+        fs::rename(&away, &second).unwrap();
+        let rest = plan(&repo);
+        assert_eq!((rest.state, rest.outgoing.count), (SyncState::Ahead, 1));
+        push(&repo, &rest).unwrap();
+        assert_eq!(at(&second, &["rev-parse", "main"]), mine);
+        assert_eq!(plan(&repo).state, SyncState::UpToDate);
+    }
+
+    #[test]
+    fn a_fork_behind_the_fetched_remote_can_be_pushed_to() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let fork = repo.sibling("fork.git");
+        repo.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            &origin.to_string_lossy(),
+            &fork.to_string_lossy(),
+        ]);
+        let theirs = repo.commit("upstream", "1", "upstream");
+        repo.git(&["push", "-q", "origin", "main"]);
+        repo.git(&["remote", "set-url", "--push", "origin", &fork.to_string_lossy()]);
+        let mine = repo.commit("mine", "1", "mine");
+        push(&repo, &plan(&repo)).unwrap();
+        assert_eq!(at(&fork, &["rev-parse", "main"]), mine);
+        assert_eq!(at(&origin, &["rev-parse", "main"]), theirs);
+    }
+
+    #[test]
+    fn a_push_to_two_addresses_can_be_finished_after_it_broke_in_between() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let (origin, second) = with_second_address(&repo);
+        let mine = repo.commit("mine", "1", "mine");
+        hook(&second, "pre-receive", "kill -9 $PPID");
+        assert_eq!(
+            push(&repo, &plan(&repo)).unwrap_err().code,
+            ErrorCode::OutcomeUnknown
+        );
+        assert_eq!(at(&origin, &["rev-parse", "main"]), mine);
+        assert_eq!(verify(&repo).unwrap(), Some(PushOutcome::NotArrived));
+        fs::remove_file(second.join("test-hooks/pre-receive")).unwrap();
+        // Checking again moves origin/main to what the first address has, which must not hide the rest
+        repo.repo.sync_check(None, &Cancel::new(), &mut |_| {}).unwrap();
+        let rest = plan(&repo);
+        assert_eq!((rest.state, rest.outgoing.count), (SyncState::Ahead, 1));
+        push(&repo, &rest).unwrap();
+        assert_eq!(at(&second, &["rev-parse", "main"]), mine);
+        assert_eq!(plan(&repo).state, SyncState::UpToDate);
     }
 }

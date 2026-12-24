@@ -139,6 +139,22 @@ async fn a_change_during_editing_is_not_overwritten(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_new_branch_for_pushed_commits_does_not_throw_the_draft_away(cx: &mut TestAppContext) {
+    let repo = attempts();
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    organize(&ui, cx, "HEAD~3").await;
+    ui.wait_for(cx, "draft:2").await;
+    ui.press(cx, "down");
+    ui.press(cx, "d");
+    ui.click(cx, "draft-branch");
+    // The question about the draft comes first
+    ui.wait_for(cx, "ok").await;
+    assert!(ui.act(cx, |window, _| window.try_find("rewrite-view").is_some()));
+    assert_eq!(repo.repo.journal(5).unwrap(), vec![]);
+}
+
+#[gpui_kit::test]
 async fn merges_are_explained_instead_of_flattened(cx: &mut TestAppContext) {
     let repo = attempts();
     repo.git(&["switch", "-qc", "side", "HEAD~1"]);

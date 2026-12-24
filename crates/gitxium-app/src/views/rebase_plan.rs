@@ -774,6 +774,9 @@ impl Render for RebasePlanView {
                             .label(t!("app.rewrite.new_branch"))
                             .disabled(self.running)
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if !this.may_close(window, cx) {
+                                    return;
+                                }
                                 this.close(window, cx);
                                 let repo = branch_repo.clone();
                                 window.defer(cx, move |window, cx| {
@@ -845,17 +848,19 @@ pub fn show_result(result: &Rewritten, window: &mut Window, cx: &mut App) {
                         t!("app.rewrite.done_different")
                     }))
                     .child(
-                        h_flex()
-                            .items_start()
-                            .gap_4()
-                            .child(column(
-                                t!("app.rewrite.before", count = result.before.len()),
-                                &result.before,
-                            ))
-                            .child(column(
-                                t!("app.rewrite.after", count = result.after.len()),
-                                &result.after,
-                            )),
+                        div().max_h(rems(24.)).overflow_y_scrollbar().child(
+                            h_flex()
+                                .items_start()
+                                .gap_4()
+                                .child(column(
+                                    t!("app.rewrite.before", count = result.before.len()),
+                                    &result.before,
+                                ))
+                                .child(column(
+                                    t!("app.rewrite.after", count = result.after.len()),
+                                    &result.after,
+                                )),
+                        ),
                     )
                     .child(
                         div()

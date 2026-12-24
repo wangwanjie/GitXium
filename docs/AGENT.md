@@ -128,6 +128,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
+- **推送途中断线时结果未知。** 返回原有的错误码（如 `cancelled`、`command_failed`），`hint` 会说明远端可能已经收到。先获取并比较，不要直接重推。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 
 ## 命令行

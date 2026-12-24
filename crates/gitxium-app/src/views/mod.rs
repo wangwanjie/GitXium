@@ -16,5 +16,6 @@ pub mod palette;
 pub mod settings_dialog;
 pub mod sidebar;
 pub mod simple;
+pub mod sync_status;
 pub mod toolbar;
 pub mod workspace;

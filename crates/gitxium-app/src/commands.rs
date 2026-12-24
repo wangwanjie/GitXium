@@ -4,6 +4,7 @@
 mod publish;
 mod recover;
 mod refs;
+mod sync;
 
 use std::path::PathBuf;
 
@@ -26,6 +27,7 @@ use crate::{
 pub use publish::*;
 pub use recover::*;
 pub use refs::*;
+pub use sync::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -55,49 +57,6 @@ fn run_network(
 
 // ---- Synchronization ----
 
-/// Fetches, integrates remote commits and pushes local ones, in that order.
-pub fn sync(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
-        add_remote(repo, true, window, cx);
-        return;
-    }
-    with_push_remote(repo, window, cx, |repo, remote, _, cx| {
-        run_network(repo, "app.command.sync", cx, move |repo, cancel, progress| {
-            sync_now(repo, remote, cancel, progress)
-        });
-    });
-}
-
-/// `remote` is where a branch without an upstream is published.
-fn sync_now(
-    repo: &Repository,
-    remote: Option<String>,
-    cancel: &Cancel,
-    progress: &mut (dyn FnMut(Progress) + Send),
-) -> Result<()> {
-    repo.fetch(None, cancel, progress)?;
-    let status = repo.status()?;
-    if status.behind > 0 {
-        // Diverged branches are merged: unlike rebasing, that never rewrites what the user already saved
-        let mode = if status.ahead > 0 {
-            PullMode::Merge
-        } else {
-            PullMode::FastForward
-        };
-        repo.pull(mode, cancel, progress)?;
-    }
-    let status = repo.status()?;
-    let publish = status.upstream.is_none() && status.branch.is_some() && status.head.is_some();
-    if status.ahead > 0 || publish {
-        let options = PushOptions {
-            remote,
-            ..PushOptions::default()
-        };
-        repo.push(&options, cancel, progress)?;
-    }
-    Ok(())
-}
-
 /// Fetches one remote, or all of them. A name that no longer exists is an error, never "all".
 pub fn fetch(repo: &Entity<RepoState>, remote: Option<String>, window: &mut Window, cx: &mut App) {
     if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
@@ -115,7 +74,7 @@ pub fn pull(repo: &Entity<RepoState>, mode: PullMode, cx: &mut App) {
     });
 }
 
-/// Asks for a remote. With `then_sync`, the first synchronization follows immediately.
+/// Asks for a remote. With `then_sync`, it is checked right away; uploading is confirmed separately.
 pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
     let first = repo
@@ -141,18 +100,22 @@ pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window
         },
         window,
         cx,
-        move |answers, _, cx| {
+        move |answers, window, cx| {
             let (url, name) = (answers.text(0).to_owned(), answers.text(1).to_owned());
-            if then_sync {
-                run_network(&repo, "app.command.sync", cx, move |repo, cancel, progress| {
-                    repo.add_remote(&name, &url)?;
-                    sync_now(repo, Some(name), cancel, progress)
-                });
-            } else {
-                run(&repo, Op::new("remote.add"), cx, move |repo| {
+            let chosen = name.clone();
+            let added = repo.update(cx, |state, cx| {
+                state.run(Op::new("remote.add"), cx, move |repo, _, _| {
                     repo.add_remote(&name, &url)
-                });
-            }
+                })
+            });
+            let repo = repo.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    if added.await.is_some() && then_sync {
+                        let _ = cx.update(|window, cx| start(&repo, Some(chosen), false, window, cx));
+                    }
+                })
+                .detach();
         },
     );
 }

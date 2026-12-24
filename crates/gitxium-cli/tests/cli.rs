@@ -344,12 +344,14 @@ fn stash_round_trip() {
     ok(t.path(), &["stash", "apply"]);
     assert_eq!(t.read("a.txt"), "wip\n");
     t.git(&["checkout", "--", "a.txt"]);
-    fails(t.path(), &["stash", "drop", "0"], "confirmation_required", 17);
     ok(t.path(), &["stash", "pop"]);
     assert_eq!(ok(t.path(), &["stash", "list"])["stashes"], serde_json::json!([]));
     ok(t.path(), &["stash", "push"]);
-    ok(t.path(), &["stash", "drop", "0", "--yes"]);
+    ok(t.path(), &["stash", "drop", "0"]);
     assert_eq!(ok(t.path(), &["stash", "list"])["stashes"], serde_json::json!([]));
+    ok(t.path(), &["undo"]);
+    let restored = ok(t.path(), &["stash", "list"]);
+    assert_eq!(restored["stashes"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -396,6 +398,25 @@ fn checkpoint_journal_undo_and_redo() {
     assert_eq!(t.git(&["log", "-1", "--format=%s"]), "first");
     ok(t.path(), &["redo"]);
     assert_eq!(t.git(&["log", "-1", "--format=%s"]), "second");
+}
+
+#[test]
+fn undo_says_that_a_push_stays_on_the_remote() {
+    let t = seeded();
+    t.add_origin();
+    t.write("a.txt", "4\n");
+    ok(t.path(), &["stage", "a.txt"]);
+    ok(t.path(), &["commit", "-m", "second"]);
+    ok(t.path(), &["push", "--yes"]);
+    let preview = ok(t.path(), &["--dry-run", "undo"]);
+    assert!(
+        preview["preview"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("remote")
+    );
+    assert!(ok(t.path(), &["undo"])["note"].as_str().is_some());
+    assert_eq!(t.git(&["log", "-1", "--format=%s"]), "first");
 }
 
 #[test]

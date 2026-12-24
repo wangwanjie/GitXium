@@ -95,10 +95,24 @@ impl PushPlan {
     }
 }
 
+/// The remote and the full ref there that a branch tracks.
+type Upstream = Option<(String, String)>;
+
 impl Repository {
     /// Works out what `push` would send, from what is known locally.
     pub fn push_plan(&self, options: &PushOptions) -> Result<PushPlan> {
         self.refs_to_send(options).map(|(plan, _)| plan)
+    }
+
+    /// The same for a caller that has just read the names of the remotes and what the checked out branch tracks.
+    pub(crate) fn push_plan_with(
+        &self,
+        options: &PushOptions,
+        remotes: &[String],
+        upstream: Upstream,
+    ) -> Result<PushPlan> {
+        self.refs_to_send_with(options, Some((remotes, upstream)))
+            .map(|(plan, _)| plan)
     }
 
     /// Like `push_plan`, and also asks the remote what it has now. Changes nothing, not even remote-tracking branches.
@@ -316,6 +330,15 @@ impl Repository {
 
     /// The refs to send, and how the journal names them.
     fn refs_to_send(&self, options: &PushOptions) -> Result<(PushPlan, String)> {
+        self.refs_to_send_with(options, None)
+    }
+
+    /// `known` holds the names of the remotes and what the branch to send tracks.
+    fn refs_to_send_with(
+        &self,
+        options: &PushOptions,
+        known: Option<(&[String], Upstream)>,
+    ) -> Result<(PushPlan, String)> {
         let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
         let tag = given(&options.tag);
         if let Some(tag) = &tag {
@@ -333,26 +356,26 @@ impl Repository {
             return Err(GitError::invalid("no branch is checked out")
                 .with_hint("Create a branch here first, or choose which branch to push."));
         }
-        let upstream = match &branch {
-            Some(branch) => self.upstream_of(branch)?.filter(|(remote, _)| remote != "."),
-            None => None,
+        let (remotes, upstream) = match (known, &branch) {
+            (Some((remotes, upstream)), _) => (remotes.to_vec(), upstream),
+            (None, Some(branch)) => (self.remote_names()?, self.upstream_of(branch)?),
+            (None, None) => (self.remote_names()?, None),
         };
+        let upstream = upstream.filter(|(remote, _)| remote != ".");
         let remote = match (given(&options.remote), &upstream) {
             (Some(remote), _) => remote,
             (None, Some((remote, _))) => remote.clone(),
             (None, None) => {
-                let remotes = self.git().arg("remote").run()?.text();
-                let mut remotes = remotes.lines();
-                match (remotes.next(), remotes.next()) {
-                    (Some(only), None) => only.to_owned(),
-                    (None, _) => {
+                match remotes.as_slice() {
+                    [only] => only.clone(),
+                    [] => {
                         return Err(
                             GitError::new(ErrorCode::NoUpstream, "this repository has no remote")
                                 .with_hint("Add a remote first."),
                         );
                     }
                     // A guess could publish private work in the wrong place
-                    (Some(_), Some(_)) => {
+                    _ => {
                         return Err(GitError::new(
                             ErrorCode::NoUpstream,
                             "there are several remotes and no upstream that says which one to use",
@@ -362,7 +385,7 @@ impl Repository {
                 }
             }
         };
-        self.check_remote(&remote)?;
+        self.check_remote_in(&remote, &remotes)?;
         // The checked out branch only helped to find the remote; it must not be published with the tags
         let branch = branch.filter(|_| !options.tags_only && tag.is_none());
 

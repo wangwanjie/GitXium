@@ -1,5 +1,7 @@
 //! Every operation is run, undone and redone; the state is compared through git and the disk, not through snapshots.
 
+mod reuse;
+
 use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{

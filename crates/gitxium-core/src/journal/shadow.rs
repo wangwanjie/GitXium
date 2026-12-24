@@ -12,6 +12,8 @@ use std::{
 };
 
 use super::{
+    files::{IndexKey, index_key, parse_index},
+    known::Known,
     raw::{Raw, nul_joined, nul_split},
     state::{IndexEntry, Omitted, Stamp},
 };
@@ -27,7 +29,7 @@ pub(super) struct Shadow<'a> {
     repo: &'a Repository,
     pub dir: PathBuf,
     /// Options that switch off lossy content filters.
-    overrides: Vec<String>,
+    pub overrides: Vec<String>,
 }
 
 /// Copies an index together with its time; `false` when there is none yet. Git compares that time with the times of
@@ -96,6 +98,26 @@ impl<'a> Shadow<'a> {
         Ok(Self { repo, dir, overrides })
     }
 
+    /// Continues with the options of a shadow opened before, under the same lock.
+    pub fn with(repo: &'a Repository, overrides: Vec<String>) -> Self {
+        let dir = repo.git_dir().join("gitxium").join("shadow");
+        Self { repo, dir, overrides }
+    }
+
+    /// The length of a binary object ID. `create` wrote the format down.
+    pub fn hash_len(&self) -> usize {
+        let config = fs::read_to_string(self.dir.join("config")).unwrap_or_default();
+        if config.contains("objectFormat = sha256") {
+            32
+        } else {
+            20
+        }
+    }
+
+    pub fn index_key(&self) -> Option<IndexKey> {
+        index_key(&fs::read(self.index()).ok()?, self.hash_len())
+    }
+
     pub fn git(&self) -> Git {
         let mut git = self
             .repo
@@ -104,6 +126,8 @@ impl<'a> Shadow<'a> {
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", self.repo.root())
             .env("GIT_OBJECT_DIRECTORY", self.repo.common_dir().join("objects"));
+        // The checksum tells whether the index is still the one a tree was made from
+        git = git.args(["-c", "index.skipHash=false"]);
         for option in &self.overrides {
             git = git.args(["-c", option]);
         }
@@ -115,30 +139,36 @@ impl<'a> Shadow<'a> {
     }
 
     /// Records the worktree and returns its tree. `tracked_ignored` lists files that match an ignore rule but are
-    /// tracked by the user's index, so they still belong to the snapshot.
+    /// tracked by the user's index, so they still belong to the snapshot. `entries` are those of that index.
     pub fn sync(
         &self,
         tracked_ignored: &dyn Fn() -> Result<Vec<Raw>>,
-        seed: &dyn Fn() -> Result<Vec<IndexEntry>>,
+        entries: &[IndexEntry],
         seed_index: &Path,
+        known: Option<&Known>,
     ) -> Result<(Oid, Omitted)> {
         if !self.index().is_file() {
             // Split indexes cannot be read from here; the scan then builds one from scratch
-            if self.seed(seed_index, &seed()?).is_err() {
+            if self.seed(seed_index, entries).is_err() {
                 let _ = fs::remove_file(self.index());
             }
         }
-        match self.scan(&tracked_ignored()?) {
+        match self.scan(tracked_ignored, entries, known) {
             Ok(result) => Ok(result),
             Err(_) => {
                 // Pruned objects or a damaged index: start over without the cache
                 let _ = fs::remove_file(self.index());
-                self.scan(&tracked_ignored()?)
+                self.scan(tracked_ignored, entries, None)
             }
         }
     }
 
-    fn scan(&self, tracked_ignored: &[Raw]) -> Result<(Oid, Omitted)> {
+    fn scan(
+        &self,
+        tracked_ignored: &dyn Fn() -> Result<Vec<Raw>>,
+        entries: &[IndexEntry],
+        known: Option<&Known>,
+    ) -> Result<(Oid, Omitted)> {
         let list = |args: &[&str]| -> Result<Vec<Raw>> {
             let output = self
                 .git()
@@ -152,7 +182,21 @@ impl<'a> Shadow<'a> {
             (list(&["-m", "-d", "-o"]), super::joined(ignored))
         });
         let (changed, ignored) = (changed?, ignored?);
-        let known: HashSet<&Raw> = ignored.iter().collect();
+        let data = fs::read(self.index()).unwrap_or_default();
+        let own = parse_index(&data, self.hash_len()).map(|index| index.entries);
+        let tracked = |path: &&Raw| {
+            entries
+                .binary_search_by(|entry| entry.path.cmp(path))
+                .is_ok_and(|ix| entries[ix].mode != "160000")
+        };
+        let tracked_ignored = match own {
+            // Both lists are at hand already
+            Some(own) if !self.lacks(&own, entries, &changed) => {
+                ignored.iter().filter(tracked).cloned().collect()
+            }
+            _ => tracked_ignored()?,
+        };
+        let present: HashSet<&Raw> = ignored.iter().collect();
         let wanted: HashSet<&Raw> = tracked_ignored.iter().collect();
         // Files that became ignored leave the snapshot: undo must never touch ignored files
         let mut drop: Vec<Raw> = ignored
@@ -166,7 +210,7 @@ impl<'a> Shadow<'a> {
         let mut seen = HashSet::new();
         for path in changed
             .iter()
-            .chain(tracked_ignored.iter().filter(|path| !known.contains(path)))
+            .chain(tracked_ignored.iter().filter(|path| !present.contains(path)))
         {
             // A trailing slash marks a nested repository, which has its own history
             if path.0.ends_with(b"/") || dropped.contains(path) || !seen.insert(path) {
@@ -188,8 +232,47 @@ impl<'a> Shadow<'a> {
         }
         if !add.is_empty() {
             self.add(add)?;
+        } else if drop.is_empty()
+            && let Some(tree) =
+                known.and_then(|known| known.shadow_tree(index_key(&data, self.hash_len()).as_ref()))
+        {
+            // Nothing was written to the index since that tree was made from it
+            return Ok((tree, omitted));
         }
         Ok((self.git().arg("write-tree").run()?.line(), omitted))
+    }
+
+    /// Whether a file of the user's index exists although this index does not have it and the scan did not list it.
+    /// Such a file is ignored, or something unusual that git should judge.
+    fn lacks(&self, own: &[IndexEntry], entries: &[IndexEntry], changed: &[Raw]) -> bool {
+        let listed: HashSet<&Raw> = changed.iter().collect();
+        // Both are sorted by path, so one pass is enough
+        let mut own = own.iter().map(|entry| &entry.path).peekable();
+        // With a sparse checkout most files are missing, and whole folders at a time
+        let mut gone: Option<Vec<u8>> = None;
+        for path in entries.iter().map(|entry| &entry.path) {
+            while own.next_if(|mine| *mine < path).is_some() {}
+            if own.peek() == Some(&path) || listed.contains(path) {
+                continue;
+            }
+            if gone.as_ref().is_some_and(|dir| path.0.starts_with(dir)) {
+                continue;
+            }
+            if fs::symlink_metadata(path.under(self.repo.root())).is_ok() {
+                // A trailing slash marks a repository, such as a submodule, that no rule covers
+                let mut folder = path.clone();
+                folder.0.push(b'/');
+                if !listed.contains(&folder) {
+                    return true;
+                }
+            } else if let Some(slash) = path.0.iter().rposition(|byte| *byte == b'/') {
+                let dir = Raw::from(&path.0[..slash]);
+                if fs::symlink_metadata(dir.under(self.repo.root())).is_err() {
+                    gone = Some(path.0[..=slash].to_vec());
+                }
+            }
+        }
+        false
     }
 
     pub fn add<'p>(&self, paths: impl IntoIterator<Item = &'p Raw>) -> Result<()> {

@@ -242,14 +242,17 @@ impl Repository {
 
     /// Accepts only configured remotes, so an address or option can never slip in as a name.
     pub(crate) fn check_remote(&self, name: &str) -> Result<()> {
-        if self
-            .git()
-            .arg("remote")
-            .run()?
-            .text()
-            .lines()
-            .any(|line| line == name)
-        {
+        self.check_remote_in(name, &self.remote_names()?)
+    }
+
+    pub(crate) fn remote_names(&self) -> Result<Vec<String>> {
+        let names = self.git().arg("remote").run()?.text();
+        Ok(names.lines().map(str::to_owned).collect())
+    }
+
+    /// For callers that have the names already.
+    pub(crate) fn check_remote_in(&self, name: &str, remotes: &[String]) -> Result<()> {
+        if remotes.iter().any(|remote| remote == name) {
             return Ok(());
         }
         Err(
@@ -401,14 +404,25 @@ impl Repository {
 
     /// Remote name and full ref the branch is configured to track.
     pub(crate) fn upstream_of(&self, branch: &str) -> Result<Option<(String, String)>> {
-        let read = |key: &str| -> Result<Option<String>> {
-            let output = self
-                .git()
-                .args(["config", "--get", &format!("branch.{branch}.{key}")])
-                .output()?;
-            Ok((output.code == 0).then(|| output.line()))
-        };
-        Ok(read("remote")?.zip(read("merge")?))
+        // Compared here, because the name may contain characters with a meaning in patterns
+        let output = self
+            .git()
+            .args(["config", "-z", "--get-regexp", r"^branch\..*\.(remote|merge)$"])
+            .output()?
+            .text();
+        let (mut remote, mut merge) = (None, None);
+        for record in output.split('\0') {
+            // Without a line break the key has no value
+            let (key, value) = record.split_once('\n').unwrap_or((record, ""));
+            let name = key.strip_prefix("branch.").and_then(|key| key.rsplit_once('.'));
+            // The last value wins, as with `git config --get`
+            match name.filter(|(name, _)| *name == branch) {
+                Some((_, "remote")) => remote = Some(value.to_owned()),
+                Some((_, "merge")) => merge = Some(value.to_owned()),
+                _ => {}
+            }
+        }
+        Ok(remote.zip(merge))
     }
 
     /// Deletes a remote branch.
@@ -508,6 +522,31 @@ mod tests {
         fs::write(repo.root().join(name), text).unwrap();
         repo.stage(&[]).unwrap();
         repo.commit(name, &CommitOptions::default()).unwrap();
+    }
+
+    #[test]
+    fn upstream_belongs_to_exactly_this_branch() {
+        let repo = TestRepo::new();
+        for (key, value) in [
+            ("branch.a+b.remote", "one"),
+            ("branch.a+b.merge", "refs/heads/x"),
+            ("branch.aab.remote", "two"),
+            ("branch.aab.merge", "refs/heads/y"),
+            ("branch.v1.0.remote", "three"),
+            ("branch.v1.0.merge", "refs/heads/z"),
+            ("branch.v1.remote", "four"),
+        ] {
+            repo.git(&["config", key, value]);
+        }
+        // With several values the last one counts
+        repo.git(&["config", "--add", "branch.v1.0.merge", "refs/heads/last"]);
+        let upstream = |name: &str| repo.repo.upstream_of(name).unwrap();
+        let pair = |remote: &str, merge: &str| Some((remote.to_owned(), merge.to_owned()));
+        assert_eq!(upstream("a+b"), pair("one", "refs/heads/x"));
+        assert_eq!(upstream("aab"), pair("two", "refs/heads/y"));
+        assert_eq!(upstream("v1.0"), pair("three", "refs/heads/last"));
+        assert_eq!(upstream("v1"), None);
+        assert_eq!(upstream("other"), None);
     }
 
     #[test]

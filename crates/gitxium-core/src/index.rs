@@ -114,9 +114,7 @@ impl Repository {
         // Filtering here instead of passing the paths avoids the command line length limit
         let list = |args: &[&str]| -> Result<Vec<Raw>> {
             let output = self.git().args(["ls-files", "-z"]).args(args).run()?;
-            Ok(nul_split(&output.stdout)
-                .filter(|file| covers(paths, file))
-                .collect())
+            Ok(nul_split(&output.stdout).collect())
         };
         if self.conflicted()?.iter().any(|path| covers(paths, path)) {
             return Err(
@@ -124,11 +122,26 @@ impl Repository {
                     .with_hint("Resolve the conflicts or abort the operation first."),
             );
         }
-        let modified: HashSet<Raw> = list(&["-m", "-d"])?.into_iter().collect();
-        let mut untracked: BTreeSet<Raw> = list(&["-o", "--exclude-standard"])?.into_iter().collect();
-        untracked.extend(added);
+        let mut modified: HashSet<Raw> = HashSet::new();
+        let mut untracked: BTreeSet<Raw> = added.into_iter().collect();
+        // `? path` for untracked files, `C path` or `R path` for changed and deleted ones
+        for record in list(&["-t", "-m", "-d", "-o", "--exclude-standard"])? {
+            let Some(path) = record
+                .0
+                .get(2..)
+                .map(Raw::from)
+                .filter(|path| covers(paths, path))
+            else {
+                continue;
+            };
+            if record.0.starts_with(b"? ") {
+                untracked.insert(path);
+            } else {
+                modified.insert(path);
+            }
+        }
         if modified.is_empty() && untracked.is_empty() {
-            if paths.is_empty() || !list(&["-c"])?.is_empty() {
+            if paths.is_empty() || list(&["-c"])?.iter().any(|file| covers(paths, file)) {
                 return Ok(());
             }
             return Err(
@@ -347,9 +360,9 @@ impl Repository {
             }
             // With a slash at the end it is an untracked repository, which nothing here touches
             // Only a folder is worth asking Git about: there may be thousands of files
-            let is_folder =
-                || fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| entry.is_dir());
-            if !path.0.ends_with(b"/") && is_folder() && !self.is_submodule(path)? {
+            let folder = !path.0.ends_with(b"/")
+                && fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| entry.is_dir());
+            if folder && !self.is_submodule(path)? {
                 self.refuse_folder(path)?;
             }
             self.refuse_file_above(path)?;

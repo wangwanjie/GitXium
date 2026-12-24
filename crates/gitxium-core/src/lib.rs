@@ -1,8 +1,10 @@
 //! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod ai;
+pub mod autofetch;
 pub mod bisect;
 pub mod blame;
+pub mod branches;
 pub mod candidate;
 pub mod cloning;
 pub mod commit;

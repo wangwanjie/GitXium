@@ -254,7 +254,9 @@ impl Repository {
                 }
             }
             git = git.args(["--", remote]);
-            let every_tag = options.tag.is_none() && (options.tags || options.tags_only);
+            let every_tag = options.refs.is_empty()
+                && options.tag.is_none()
+                && (options.tags || options.tags_only);
             for update in &plan.updates {
                 if !(every_tag && update.source.starts_with("refs/tags/")) {
                     git = git.arg(format!("{}:{}", update.source, update.destination));
@@ -295,6 +297,9 @@ impl Repository {
 
     /// The refs to send, and how the journal names them.
     fn refs_to_send(&self, options: &PushOptions) -> Result<(PushPlan, String)> {
+        if !options.refs.is_empty() {
+            return self.chosen_refs(options);
+        }
         let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
         let tag = given(&options.tag);
         if let Some(tag) = &tag {
@@ -402,19 +407,75 @@ impl Repository {
             (None, Some(tag)) => tag.clone(),
             (None, None) => "tags".to_owned(),
         };
-        let urls = self
-            .git()
-            .args(["remote", "get-url", "--push", "--all", "--", &remote])
-            .run()?
-            .text()
-            .lines()
-            .map(redact)
-            .collect();
+        let urls = self.push_urls(&remote)?;
         let (commits, commit_count) = self.unpublished(&remote, &updates)?;
         let plan = PushPlan {
             urls,
             sets_upstream: branch.is_some() && upstream.is_none(),
             force: options.force && branch.is_some(),
+            commits,
+            commit_count,
+            updates,
+            remote,
+            checked: false,
+        };
+        Ok((plan, label))
+    }
+
+    fn push_urls(&self, remote: &str) -> Result<Vec<String>> {
+        let output = self
+            .git()
+            .args(["remote", "get-url", "--push", "--all", "--", remote])
+            .run()?;
+        Ok(output.text().lines().map(redact).collect())
+    }
+
+    /// Plans sending branches and tags that were picked one by one.
+    fn chosen_refs(&self, options: &PushOptions) -> Result<(PushPlan, String)> {
+        let remote = options
+            .remote
+            .clone()
+            .filter(|remote| !remote.is_empty())
+            .ok_or_else(|| GitError::invalid("name the remote to push to"))?;
+        self.check_remote(&remote)?;
+        let mut updates: Vec<PushUpdate> = vec![];
+        // Tracking is set for all or none, and must never move a branch away from another remote
+        let (mut untracked, mut elsewhere) = (false, false);
+        for name in &options.refs {
+            if updates.iter().any(|update| update.source == *name) {
+                continue;
+            }
+            let mut destination = name.clone();
+            let mut previous = None;
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                self.check_ref_name("refs/heads/", branch)?;
+                match self.upstream_of(branch)? {
+                    Some((tracked, merge)) if tracked == remote => destination = merge,
+                    Some(_) => elsewhere = true,
+                    None => untracked = true,
+                }
+                previous = destination
+                    .strip_prefix("refs/heads/")
+                    .and_then(|name| self.object_of(&format!("refs/remotes/{remote}/{name}")).ok());
+            } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+                self.check_ref_name("refs/tags/", tag)?;
+            } else {
+                return Err(GitError::invalid(format!("not a branch or tag: {name:?}")));
+            }
+            updates.push(PushUpdate {
+                source: name.clone(),
+                destination,
+                object: self.object_of(name)?,
+                effect: PushEffect::Unknown,
+                previous,
+            });
+        }
+        let label = crate::branches::label(updates.iter().map(|update| update.source.as_str()));
+        let (commits, commit_count) = self.unpublished(&remote, &updates)?;
+        let plan = PushPlan {
+            urls: self.push_urls(&remote)?,
+            sets_upstream: untracked && !elsewhere,
+            force: false,
             commits,
             commit_count,
             updates,

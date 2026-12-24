@@ -6,7 +6,8 @@ use crate::{
     repo::Repository,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResetMode {
     /// Only move the branch; keep the index and worktree.
     Soft,

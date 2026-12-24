@@ -5,6 +5,7 @@
 //! `refs/gitxium/snapshots`, invisible to pushes, and `journal.jsonl` lists the operations.
 
 mod apply;
+mod outline;
 mod raw;
 mod shadow;
 mod state;
@@ -27,6 +28,7 @@ use self::{
     state::{Snapshot, State},
 };
 pub(crate) use self::{
+    outline::{Outline, fingerprint, stamp},
     raw::{Raw, nul_joined, nul_split},
     shadow::unsaveable,
 };
@@ -88,7 +90,6 @@ struct Record {
     worktree: String,
     before: Oid,
     after: Option<Oid>,
-    changed: bool,
     /// Why undo is impossible.
     reason: Option<String>,
     configs: Vec<String>,
@@ -213,11 +214,11 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                     success: false,
                     undone_by: None,
                     undoable: false,
+                    changed: true,
                 },
                 worktree,
                 before,
                 after: None,
-                changed: true,
                 reason: Some("the operation was interrupted".into()),
                 configs: vec![config],
             }),
@@ -233,7 +234,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 if let Some(record) = find(&mut records, &id) {
                     record.entry.success = success;
                     record.entry.undoable = undoable;
-                    record.changed = changed;
+                    record.entry.changed = changed;
                     record.reason = reason;
                     record.after = after;
                     record.configs.extend(config);
@@ -361,6 +362,26 @@ fn incomplete(repo: &Repository, before: &State, after: &State) -> Option<String
         .map(|(_, path)| format!("the files of the worktree {path} could not be kept"))
 }
 
+fn is_local(entry: &JournalEntry) -> bool {
+    entry.changed && !PASSIVE.contains(&entry.action.as_str())
+}
+
+/// The entry `undo` takes back; `entries` are the newest first. It may turn out not to be undoable.
+pub fn next_undo<'a>(entries: impl IntoIterator<Item = &'a JournalEntry>) -> Option<&'a JournalEntry> {
+    entries.into_iter().find(|entry| {
+        is_local(entry) && entry.undone_by.is_none() && !matches!(entry.action.as_str(), "undo" | "redo")
+    })
+}
+
+/// The undo that `redo` takes back; `entries` are the newest first.
+pub fn next_redo<'a>(entries: impl IntoIterator<Item = &'a JournalEntry>) -> Option<&'a JournalEntry> {
+    entries
+        .into_iter()
+        // Operations undone since then are part of the same undo chain
+        .find(|entry| is_local(entry) && entry.action != "redo" && entry.undone_by.is_none())
+        .filter(|entry| entry.action == "undo" && entry.success)
+}
+
 fn not_restorable(reason: &str) -> GitError {
     GitError::new(
         ErrorCode::ConfirmationRequired,
@@ -464,23 +485,36 @@ impl Repository {
 
     /// Restores the state before an entry ran, or a checkpoint's content. Restoring adds a new entry, so it can be undone too.
     pub fn restore_snapshot(&self, id: &str) -> Result<JournalEntry> {
+        self.restore_snapshot_as(id, None)
+    }
+
+    /// Restores only while that still does what `expected`, the digest of an outline, stands for.
+    pub(crate) fn restore_snapshot_as(&self, id: &str, expected: Option<&str>) -> Result<JournalEntry> {
         let _guard = self.exclusive();
         let lock = lock(self)?;
         let records = read(self)?;
-        let record = records
-            .iter()
-            .find(|record| record.entry.id == id)
-            .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no journal entry {id}")))?;
-        if record.worktree != worktree_key(self)? {
-            return Err(GitError::invalid("this snapshot belongs to another worktree")
-                .with_hint("Open that worktree and restore it there."));
-        }
+        let record = self.snapshot_record(&records, id)?;
         let target = if record.entry.action == "checkpoint" {
             &record.entry.target
         } else {
             &record.entry.action
         };
-        self.go_back(lock, &records, record, "restore", target, Mode::Restore)
+        self.go_back(lock, &records, record, "restore", target, Mode::Restore, expected)
+    }
+
+    fn snapshot_record<'a>(&self, records: &'a [Record], id: &str) -> Result<&'a Record> {
+        let record = records
+            .iter()
+            .find(|record| record.entry.id == id)
+            .ok_or_else(|| {
+                GitError::new(ErrorCode::NotFound, format!("no journal entry {id}"))
+                    .with_hint("Old entries are removed over time. Choose a newer one.")
+            })?;
+        if record.worktree != worktree_key(self)? {
+            return Err(GitError::invalid("this snapshot belongs to another worktree")
+                .with_hint("Open that worktree and restore it there."));
+        }
+        Ok(record)
     }
 
     /// Undoes the latest operation that has not been undone.
@@ -488,25 +522,39 @@ impl Repository {
     /// Only what the operation changed is reverted; later edits elsewhere stay. Fetches, pushes and checkpoints are
     /// skipped, because there is nothing local to take back.
     pub fn undo(&self) -> Result<JournalEntry> {
+        self.undo_as(None, None)
+    }
+
+    /// Undoes only while `id` is still the entry to undo, and only what `expected` stands for.
+    pub(crate) fn undo_as(&self, id: Option<&str>, expected: Option<&str>) -> Result<JournalEntry> {
         let _guard = self.exclusive();
         let lock = lock(self)?;
         let records = read(self)?;
+        let record = self.undo_record(&records, id)?;
+        self.go_back(
+            lock,
+            &records,
+            record,
+            "undo",
+            &record.entry.action,
+            Mode::Undo,
+            expected,
+        )
+    }
+
+    fn undo_record<'a>(&self, records: &'a [Record], id: Option<&str>) -> Result<&'a Record> {
         let key = worktree_key(self)?;
-        let record = records
-            .iter()
-            .rfind(|record| {
-                record.worktree == key
-                    && record.changed
-                    && record.entry.undone_by.is_none()
-                    && !PASSIVE.contains(&record.entry.action.as_str())
-                    && !matches!(record.entry.action.as_str(), "undo" | "redo")
-            })
-            .ok_or_else(|| {
-                GitError::new(ErrorCode::NotFound, "nothing to undo")
-                    .with_hint("Operations appear here once you change something.")
-            })?;
-        let entry = self.go_back(lock, &records, record, "undo", &record.entry.action, Mode::Undo)?;
-        Ok(entry)
+        let own = || records.iter().rev().filter(|record| record.worktree == key);
+        let next = next_undo(own().map(|record| &record.entry)).ok_or_else(|| {
+            GitError::new(ErrorCode::NotFound, "nothing to undo")
+                .with_hint("Operations appear here once you change something.")
+        })?;
+        if id.is_some_and(|id| id != next.id) {
+            return Err(GitError::stale("the operation that undo takes back"));
+        }
+        own()
+            .find(|record| record.entry.id == next.id)
+            .ok_or_else(|| GitError::new(ErrorCode::NotFound, "nothing to undo"))
     }
 
     /// Redoes the latest undo. A new operation after the undo makes it final.
@@ -515,22 +563,22 @@ impl Repository {
         let lock = lock(self)?;
         let records = read(self)?;
         let key = worktree_key(self)?;
-        let mut candidates = records.iter().rev().filter(|record| {
-            record.worktree == key
-                && record.changed
-                && !PASSIVE.contains(&record.entry.action.as_str())
-                && record.entry.action != "redo"
-                // Operations undone since then are part of the same undo chain
-                && record.entry.undone_by.is_none()
-        });
-        let record = candidates
-            .next()
-            .filter(|record| record.entry.action == "undo" && record.entry.success)
+        let own = || records.iter().rev().filter(|record| record.worktree == key);
+        let record = next_redo(own().map(|record| &record.entry))
+            .and_then(|next| own().find(|record| record.entry.id == next.id))
             .ok_or_else(|| {
                 GitError::new(ErrorCode::NotFound, "nothing to redo")
                     .with_hint("Redo is available right after an undo.")
             })?;
-        self.go_back(lock, &records, record, "redo", &record.entry.target, Mode::Undo)
+        self.go_back(
+            lock,
+            &records,
+            record,
+            "redo",
+            &record.entry.target,
+            Mode::Undo,
+            None,
+        )
     }
 
     /// Prunes old snapshots, keeping the latest `keep`; returns how many were removed.
@@ -548,15 +596,14 @@ impl Repository {
             .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no journal entry {id}")))
     }
 
-    fn go_back(
+    /// Works out what undoing (`Mode::Undo`) or restoring a record would do. Everything that can be refused is
+    /// refused here, before the first change.
+    fn plan_return(
         &self,
-        lock: fs::File,
         records: &[Record],
         record: &Record,
-        action: &str,
-        target: &str,
         mode: Mode,
-    ) -> Result<JournalEntry> {
+    ) -> Result<(String, Snapshot, apply::Plan)> {
         let before = state::load(self, &record.before)?;
         let id = next_id(records);
         let current = state::capture(self, &id, None)?;
@@ -585,8 +632,41 @@ impl Repository {
                 current.state.clone()
             }
         };
-        // Everything that can be refused is refused here, before the first change
         let plan = apply::plan(self, &before, &after, &current.state, mode)?;
+        Ok((id, current, plan))
+    }
+
+    /// Describes going back without doing it. Only GitXium's own cache is written.
+    pub(crate) fn outline_return(&self, id: &str, undo: bool) -> Result<Outline> {
+        let _guard = self.exclusive();
+        let _lock = lock(self)?;
+        let records = read(self)?;
+        let (record, mode) = if undo {
+            (self.undo_record(&records, Some(id))?, Mode::Undo)
+        } else {
+            (self.snapshot_record(&records, id)?, Mode::Restore)
+        };
+        let (_, current, plan) = self.plan_return(&records, record, mode)?;
+        outline::describe(self, &records, record, &current.state, &plan, mode)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn go_back(
+        &self,
+        lock: fs::File,
+        records: &[Record],
+        record: &Record,
+        action: &str,
+        target: &str,
+        mode: Mode,
+        expected: Option<&str>,
+    ) -> Result<JournalEntry> {
+        let (id, current, plan) = self.plan_return(records, record, mode)?;
+        if let Some(expected) = expected
+            && outline::digest(self, record, &plan)? != expected
+        {
+            return Err(GitError::stale("what this step would restore"));
+        }
         let pending = self::record(self, lock, id.clone(), action, target, current)?;
         let result = apply::apply(self, &plan);
         if result.is_ok() && mode == Mode::Undo {

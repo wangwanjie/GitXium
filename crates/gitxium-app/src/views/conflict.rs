@@ -9,7 +9,8 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Render, SharedString, Styled as _, Window,
+    ListAlignment, ListState, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
+    Window,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -484,6 +485,7 @@ impl Render for ConflictView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = v_flex()
             .id("conflict-view")
+            .test_support()
             .size_full()
             .min_w_0()
             .bg(cx.theme().background);

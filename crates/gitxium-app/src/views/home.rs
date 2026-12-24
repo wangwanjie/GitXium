@@ -381,6 +381,8 @@ impl Render for Home {
                     .children(cloning)
                     .child(
                         v_flex()
+                            // The rows carry their own padding for the hover color
+                            .mx(rems(-0.75))
                             .gap_1()
                             .child(
                                 div()

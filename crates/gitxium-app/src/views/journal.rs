@@ -236,6 +236,7 @@ impl Render for JournalView {
         v_flex()
             .id("journal-view")
             .test_support()
+            .test_support()
             .size_full()
             .track_focus(&self.focus)
             .bg(cx.theme().background)

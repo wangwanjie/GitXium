@@ -309,7 +309,7 @@
   "app.simple.changes": "自分の変更",
   "app.simple.clean_hint": "ファイルを編集すると、すぐここに表示されます。",
   "app.simple.clean_title": "すべて保存済みです",
-  "app.simple.conflicted": "両方で変更",
+  "app.simple.conflicted": "競合",
   "app.simple.current_version": "現在のバージョン",
   "app.simple.discard": "変更を破棄",
   "app.simple.include": "{name} を含める",

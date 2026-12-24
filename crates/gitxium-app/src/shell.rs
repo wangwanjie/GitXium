@@ -1,9 +1,11 @@
 //! The window: repository tabs, the home page, global commands and notifications.
 
+mod notices;
+
 use std::path::{Path, PathBuf};
 
-use gitxium_core::{GitError, Repository, model::JournalEntry};
-use gitxium_i18n::{action_name, t};
+use gitxium_core::{GitError, Repository};
+use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -13,7 +15,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::AppMenuBar,
-        notification::Notification,
         tooltip::Tooltip,
         v_flex,
     },
@@ -24,16 +25,15 @@ use gpui_kit::{
 
 use crate::{
     actions::*,
-    commands, dialogs, format,
+    commands, dialogs,
     icons::IconName,
     settings::{AppSettings, Appearance, settings, update_settings},
-    state::{Completion, RepoEvent, RepoState},
+    state::RepoEvent,
     themes,
     views::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
-        journal::actor_name,
-        palette, settings_dialog, toolbar,
+        palette, settings_dialog,
         workspace::{Workspace, WorkspaceEvent},
     },
 };
@@ -68,10 +68,6 @@ impl Tab {
         )
     }
 }
-
-/// Marks success notices, so a new one replaces the previous instead of piling up.
-struct SuccessNotice;
-struct ExternalNotice;
 
 pub struct Shell {
     tabs: Vec<Tab>,
@@ -123,10 +119,10 @@ impl Shell {
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
         };
         this.focus.focus(window, cx);
-        if paths.is_empty() {
-            if let Some(active) = active {
-                this.activate(active, window, cx);
-            }
+        if paths.is_empty()
+            && let Some(active) = active
+        {
+            this.activate(active, window, cx);
         }
         for path in paths {
             this.open(path, window, cx);
@@ -213,8 +209,10 @@ impl Shell {
                 &state,
                 window,
                 |_, state, event: &RepoEvent, window, cx| match event {
-                    RepoEvent::Finished(completion) => notify_finished(state, completion, window, cx),
-                    RepoEvent::External(entry) => notify_external(entry, window, cx),
+                    RepoEvent::Finished(completion) => {
+                        notices::notify_finished(state, completion, window, cx)
+                    }
+                    RepoEvent::External(entry) => notices::notify_external(entry, window, cx),
                     _ => {}
                 },
             ),
@@ -527,73 +525,6 @@ fn toggle_appearance(cx: &mut App) {
     update_settings(cx, |settings| {
         settings.appearance = if dark { Appearance::Light } else { Appearance::Dark };
     });
-}
-
-/// Reports how an operation ended, with "undo" or the details one click away.
-fn notify_finished(state: &Entity<RepoState>, completion: &Completion, window: &mut Window, cx: &mut App) {
-    let name = toolbar::op_name(completion.op.name);
-    if let Some(error) = completion.error.clone() {
-        if error.code == gitxium_core::ErrorCode::Cancelled {
-            return;
-        }
-        let title = t!("app.notice.failed", name = name);
-        let message = format!("{}\n{}", format::error_title(&error), format::error_hint(&error));
-        window.push_notification(
-            Notification::error(message)
-                .title(title)
-                .autohide(false)
-                .action(move |_, _, _| {
-                    let error = error.clone();
-                    Button::new("error-details")
-                        .small()
-                        .label(t!("app.common.show_details"))
-                        .on_click(move |_, window, cx| dialogs::show_error(error.clone(), window, cx))
-                }),
-            cx,
-        );
-        return;
-    }
-    if completion.op.quiet {
-        return;
-    }
-    let repo = state.clone();
-    let notice = Notification::success(t!("app.notice.done", name = name)).id::<SuccessNotice>();
-    let undo = completion.op.name != "undo";
-    let notice = if completion.op.undoable && completion.op.name != "checkpoint" {
-        notice
-            .action(move |_, _, cx| {
-                let repo = repo.clone();
-                Button::new("notice-undo")
-                    .small()
-                    .label(if undo {
-                        t!("app.common.undo")
-                    } else {
-                        t!("app.common.redo")
-                    })
-                    .on_click(cx.listener(move |notice, _, window, cx| {
-                        notice.dismiss(window, cx);
-                        if undo {
-                            commands::undo(&repo, cx);
-                        } else {
-                            commands::redo(&repo, cx);
-                        }
-                    }))
-            })
-            // An action normally pins a notice, but undo stays available in the toolbar
-            .autohide(true)
-    } else {
-        notice
-    };
-    window.push_notification(notice, cx);
-}
-
-fn notify_external(entry: &JournalEntry, window: &mut Window, cx: &mut App) {
-    let text = t!(
-        "app.notice.external",
-        actor = actor_name(entry.actor),
-        action = action_name(&entry.action)
-    );
-    window.push_notification(Notification::info(text).id::<ExternalNotice>(), cx);
 }
 
 impl Render for Shell {

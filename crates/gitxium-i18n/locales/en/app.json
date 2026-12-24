@@ -309,7 +309,7 @@
   "app.simple.changes": "My changes",
   "app.simple.clean_hint": "Edited files show up here right away.",
   "app.simple.clean_title": "Everything is saved",
-  "app.simple.conflicted": "Changed on both sides",
+  "app.simple.conflicted": "Conflict",
   "app.simple.current_version": "Current version",
   "app.simple.discard": "Discard changes",
   "app.simple.include": "Include {name}",

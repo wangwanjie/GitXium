@@ -444,10 +444,7 @@ impl RepoState {
             branch: status.branch.clone(),
             dirty: !status.is_clean(),
         };
-        let known = crate::settings::settings(cx)
-            .recent
-            .iter()
-            .any(|recent| *recent == entry);
+        let known = crate::settings::settings(cx).recent.contains(&entry);
         if !known {
             remember_repo(cx, entry);
         }

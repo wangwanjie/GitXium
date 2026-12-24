@@ -253,6 +253,7 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
         h_flex()
             .id("ongoing")
             .test_support()
+            .test_support()
             .role(gpui_kit::Role::Status)
             .flex_none()
             .px_3()

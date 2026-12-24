@@ -309,7 +309,7 @@
   "app.simple.changes": "我的變更",
   "app.simple.clean_hint": "修改檔案後，會立刻顯示在這裡。",
   "app.simple.clean_title": "全部已儲存",
-  "app.simple.conflicted": "兩邊都改了",
+  "app.simple.conflicted": "有衝突",
   "app.simple.current_version": "目前版本",
   "app.simple.discard": "放棄變更",
   "app.simple.include": "包含 {name}",

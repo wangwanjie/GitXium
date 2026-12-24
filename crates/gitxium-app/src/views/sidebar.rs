@@ -573,6 +573,7 @@ impl Render for Sidebar {
         let view = cx.entity();
         v_flex()
             .id("sidebar")
+            .test_support()
             .size_full()
             .relative()
             .bg(cx.theme().sidebar)

@@ -9,7 +9,7 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -453,6 +453,7 @@ impl Render for Workspace {
         };
         v_flex()
             .id("workspace")
+            .test_support()
             .size_full()
             .child(toolbar::toolbar(&self.state, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))

@@ -1,1 +1,411 @@
+//! Key flows driven through a headless window against real temporary repositories.
 
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use gitxium_core::{model::Actor, testing::TestRepo};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, SharedString, TestAppContext, Window, WindowOptions,
+    test::{TestAppContextExt as _, TestWindowExt as _},
+};
+use tempfile::TempDir;
+
+use crate::{
+    settings::{Appearance, Settings, settings, update_settings},
+    shell::Shell,
+    themes,
+    views::sidebar::Page,
+};
+
+/// Test time, which advances by itself between frames: this many seconds are 100 frames each.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The language is global to the process, so only one window test may run at a time.
+static LANGUAGE: Mutex<()> = Mutex::new(());
+
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+struct Ui {
+    handle: AnyWindowHandle,
+    shell: Entity<Shell>,
+    config: TempDir,
+    _serial: MutexGuard<'static, ()>,
+}
+
+fn id(text: impl Into<SharedString>) -> SharedString {
+    text.into()
+}
+
+impl Ui {
+    async fn open(cx: &mut TestAppContext, paths: Vec<PathBuf>, edit: impl FnOnce(&mut Settings)) -> Self {
+        let serial = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
+        // Git and the file watcher answer from real threads
+        cx.executor().allow_parking();
+        let config = tempfile::tempdir().unwrap();
+        let mut initial = Settings {
+            language: Some("en".into()),
+            appearance: Appearance::Light,
+            ..Settings::default()
+        };
+        edit(&mut initial);
+        std::fs::write(
+            config.path().join("settings.json"),
+            serde_json::to_vec(&initial).unwrap(),
+        )
+        .unwrap();
+        cx.update(|cx| crate::init(config.path().to_owned(), cx));
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                    cx.new(|cx| Shell::new(paths, window, cx))
+                })
+            })
+            .await
+            .unwrap();
+        Self {
+            handle: handle.into(),
+            shell,
+            config,
+            _serial: serial,
+        }
+    }
+
+    async fn repo(cx: &mut TestAppContext, repo: &TestRepo, simple: bool) -> Self {
+        let ui = Self::open(cx, vec![repo.path().to_owned()], |settings| {
+            settings.simple = simple
+        })
+        .await;
+        ui.wait(cx, |window, _| window.try_find("workspace").is_some())
+            .await;
+        ui
+    }
+
+    async fn wait(&self, cx: &mut TestAppContext, ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        cx.wait_for(self.handle, TIMEOUT, ready).await;
+    }
+
+    async fn wait_for(&self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.wait(cx, |window, _| window.try_find(name.clone()).is_some())
+            .await;
+    }
+
+    async fn wait_gone(&self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.wait(cx, |window, _| window.try_find(name.clone()).is_none())
+            .await;
+    }
+
+    fn act<R>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let result = act(window, cx);
+            window.render_frame(cx);
+            result
+        })
+        .unwrap()
+    }
+
+    fn click(&self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.act(cx, |window, cx| window.click(name, cx));
+    }
+
+    fn click_in(&self, cx: &mut TestAppContext, row: &str, button: &'static str) {
+        let row = id(row.to_owned());
+        self.act(cx, |window, cx| window.within(row).click(button, cx));
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    fn page(&self, cx: &mut TestAppContext) -> Page {
+        self.act(cx, |_, cx| self.shell.read(cx).workspace().unwrap().read(cx).page)
+    }
+
+    /// Types a commit message; an empty form moves the focus into it.
+    fn type_message(&self, cx: &mut TestAppContext, text: &str) {
+        self.press(cx, primary!("enter"));
+        self.act(cx, |window, cx| window.input(text, cx));
+    }
+
+    async fn wait_subject(&self, cx: &mut TestAppContext, repo: &TestRepo, subject: &str) {
+        self.wait(cx, |_, _| repo.git(&["log", "-1", "--format=%s"]) == subject)
+            .await;
+    }
+}
+
+fn changed_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n2\n3\n", "First");
+    repo.commit("two.txt", "a\nb\n", "Second");
+    repo.write("one.txt", "1\n2 changed\n3\n");
+    repo.write("two.txt", "a\nb\nc\n");
+    repo.write("new.txt", "new\n");
+    repo
+}
+
+fn conflicted_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("note.txt", "base\n", "Base");
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    repo.commit("note.txt", "theirs\n", "Theirs");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("note.txt", "ours\n", "Ours");
+    assert!(repo.repo.merge("other", Default::default()).is_err());
+    repo
+}
+
+#[gpui_kit::test]
+async fn home_is_shown_without_a_repository(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.wait_for(cx, "home-open").await;
+    assert!(ui.act(cx, |_, cx| ui.shell.read(cx).workspace().is_none()));
+}
+
+#[gpui_kit::test]
+async fn a_missing_folder_is_reported(cx: &mut TestAppContext) {
+    let missing = tempfile::tempdir().unwrap().path().join("gone");
+    let ui = Ui::open(cx, vec![missing], |_| {}).await;
+    ui.wait_for(cx, "close-error").await;
+}
+
+#[gpui_kit::test]
+async fn opening_a_repository_lists_changes_and_remembers_it(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    for name in ["change:one.txt", "change:two.txt", "change:new.txt"] {
+        ui.wait_for(cx, name).await;
+    }
+    let file = ui.config.path().join("settings.json");
+    ui.wait(cx, |_, _| {
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved.recent.len() == 1 && saved.open_tabs.len() == 1
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn simple_mode_saves_the_chosen_files_and_undoes(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:two.txt").await;
+    ui.click_in(cx, "change:two.txt", "include");
+    ui.type_message(cx, "Save two files");
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "Save two files").await;
+    ui.wait_gone(cx, "change:one.txt").await;
+    ui.wait_for(cx, "change:two.txt").await;
+    assert_eq!(
+        repo.git(&["show", "--format=", "--name-only", "HEAD"]),
+        "new.txt\none.txt"
+    );
+
+    ui.wait_for(cx, "notice-undo").await;
+    ui.click(cx, "undo");
+    ui.wait_subject(cx, &repo, "Second").await;
+    ui.wait_for(cx, "change:one.txt").await;
+    assert_eq!(repo.read("one.txt"), "1\n2 changed\n3\n");
+
+    ui.click(cx, "redo");
+    ui.wait_subject(cx, &repo, "Save two files").await;
+}
+
+#[gpui_kit::test]
+async fn professional_mode_stages_files_and_commits_only_them(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click_in(cx, "unstaged:one.txt", "toggle-stage");
+    ui.wait_for(cx, "staged:one.txt").await;
+    ui.click(cx, "stage-all");
+    ui.wait_for(cx, "staged:new.txt").await;
+    ui.click_in(cx, "staged:new.txt", "toggle-stage");
+    ui.wait_for(cx, "unstaged:new.txt").await;
+    ui.type_message(cx, "Commit the index");
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "Commit the index").await;
+    ui.wait_gone(cx, "staged:one.txt").await;
+    assert_eq!(repo.git(&["status", "--porcelain"]), "?? new.txt");
+}
+
+#[gpui_kit::test]
+async fn one_hunk_can_be_staged_from_the_diff(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+    repo.commit("file.txt", &lines("a", "z"), "Base");
+    repo.write("file.txt", lines("A", "Z"));
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:file.txt").await;
+    ui.click(cx, "unstaged:file.txt");
+    ui.wait(cx, |window, _| {
+        window.try_find(("hunk-actions", 1usize)).is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| window.click(("hunk-actions", 1usize), cx));
+    ui.press(cx, "down");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "staged:file.txt").await;
+    let staged = repo.git(&["diff", "--cached"]);
+    assert!(staged.contains("+Z") && !staged.contains("+A"), "{staged}");
+}
+
+#[gpui_kit::test]
+async fn modes_switch_in_place_and_are_saved(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "mode");
+    ui.wait_for(cx, "sidebar").await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    let file = ui.config.path().join("settings.json");
+    ui.wait(cx, |_, _| {
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        !saved.simple
+    })
+    .await;
+    ui.click(cx, "mode");
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.wait_gone(cx, "sidebar").await;
+}
+
+#[gpui_kit::test]
+async fn language_and_theme_change_without_a_restart(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    for (language, title) in [("zh-Hans", "改动"), ("ja", "変更"), ("en", "Changes")] {
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.language = Some(language.into()));
+        });
+        ui.act(cx, |_, _| {
+            assert_eq!(gitxium_i18n::current_language().code(), language);
+            assert_eq!(gitxium_i18n::t!("app.nav.changes"), title);
+        });
+    }
+    let light = ui.act(cx, |_, cx| cx.theme().background);
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.appearance = Appearance::Dark);
+    });
+    let dark = ui.act(cx, |_, cx| cx.theme().background);
+    assert!(light.l > 0.8 && dark.l < 0.3, "{light:?} {dark:?}");
+    assert_eq!(
+        ui.act(cx, |_, cx| settings(cx).dark_theme.clone()),
+        themes::DEFAULT_DARK
+    );
+}
+
+#[gpui_kit::test]
+async fn pages_open_from_the_keyboard_and_the_palette(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &latest).await;
+    assert_eq!(ui.page(cx), Page::History);
+    ui.press(cx, primary!("k"));
+    ui.act(cx, |window, cx| window.input("journal", cx));
+    ui.wait(cx, |window, cx| {
+        window.press("enter", cx);
+        window.try_find("journal-view").is_some()
+    })
+    .await;
+    assert_eq!(ui.page(cx), Page::Journal);
+}
+
+#[gpui_kit::test]
+async fn history_search_filters_and_clears(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let (latest, first) = (
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "HEAD~"]),
+    );
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &latest).await;
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("First", cx));
+    ui.wait_gone(cx, &latest).await;
+    ui.wait_for(cx, &first).await;
+    ui.press(cx, "escape");
+    ui.wait_for(cx, &latest).await;
+}
+
+#[gpui_kit::test]
+async fn changes_made_by_an_agent_appear_with_their_actor(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.press(cx, primary!("3"));
+    ui.wait_for(cx, "journal-view").await;
+    let agent = repo.repo.clone().with_actor(Actor::Agent);
+    let entry = agent.checkpoint("Before the refactoring").unwrap();
+    assert_eq!(entry.actor, Actor::Agent);
+    ui.press(cx, primary!("r"));
+    ui.wait_for(cx, &format!("journal:{}", entry.id)).await;
+}
+
+#[gpui_kit::test]
+async fn suspicious_content_asks_before_committing(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    repo.write(".env", "PASSWORD=hunter2hunter2\n");
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:.env").await;
+    ui.type_message(cx, "Add settings");
+    ui.press(cx, primary!("enter"));
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "First");
+    ui.click(cx, "ok");
+    ui.wait_subject(cx, &repo, "Add settings").await;
+}
+
+#[gpui_kit::test]
+async fn a_conflict_is_resolved_and_the_merge_continues(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "ongoing").await;
+    ui.wait_for(cx, "conflict-view").await;
+    ui.wait(cx, |window, _| window.try_find(("use-both", 0usize)).is_some())
+        .await;
+    ui.act(cx, |window, cx| window.click(("use-both", 0usize), cx));
+    ui.click(cx, "save-resolution");
+    ui.wait_gone(cx, "conflict-view").await;
+    assert_eq!(repo.read("note.txt"), "ours\ntheirs\n");
+    ui.click(cx, "ongoing-continue");
+    ui.wait_gone(cx, "ongoing").await;
+    assert_eq!(repo.git(&["log", "-1", "--format=%P"]).split(' ').count(), 2);
+}
+
+#[gpui_kit::test]
+async fn sync_sends_local_versions_to_the_remote(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    repo.add_origin();
+    let latest = repo.commit("one.txt", "2\n", "Second");
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "sync").await;
+    ui.wait(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        state.read(cx).status().is_some()
+    })
+    .await;
+    ui.click(cx, "sync");
+    ui.wait(cx, |_, _| {
+        repo.git(&["ls-remote", "origin", "refs/heads/main"])
+            .starts_with(&latest)
+    })
+    .await;
+}

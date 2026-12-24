@@ -143,7 +143,7 @@ fn repository() -> Vec<Entry> {
 
 fn command_items(entries: &[Entry]) -> impl Iterator<Item = CommandItem> {
     entries.iter().map(|entry| {
-        let (label, icon) = (SharedString::from(entry.label.clone()), entry.icon.clone());
+        let (label, icon) = (SharedString::from(entry.label.clone()), entry.icon);
         let action = entry.action.boxed_clone();
         // The palette is a dialog outside the shell, so the shortcut must be looked up in the shell's context
         CommandItem::new()
@@ -160,7 +160,7 @@ fn command_items(entries: &[Entry]) -> impl Iterator<Item = CommandItem> {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(Icon::new(icon.clone()).text_color(cx.theme().muted_foreground))
+                    .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .children(key)
             })
@@ -259,10 +259,10 @@ pub fn open(
                         if let (Some(repo), Some(name)) = (&repo, branches.get(index.row)) {
                             commands::switch_to(repo, name.clone(), cx);
                         }
-                    } else if index.section == recent_section {
-                        if let Some(recent) = recent.get(index.row) {
-                            open_path(recent.path.clone(), window, cx);
-                        }
+                    } else if index.section == recent_section
+                        && let Some(recent) = recent.get(index.row)
+                    {
+                        open_path(recent.path.clone(), window, cx);
                     }
                 }))
             })

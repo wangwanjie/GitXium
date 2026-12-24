@@ -51,5 +51,7 @@
   "action.bisect.mark": "标记测试结果",
   "action.bisect.end": "结束定位问题",
   "action.snapshots.clean": "清理旧快照",
-  "action.restore_file": "恢复单个文件"
+  "action.restore_file": "恢复单个文件",
+  "action.identity.clear": "移除此项目的提交身份",
+  "action.ignore.add": "忽略文件"
 }

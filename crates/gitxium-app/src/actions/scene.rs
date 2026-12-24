@@ -51,6 +51,8 @@ pub enum Need {
     OnDisk,
     /// Git has recorded the file before.
     Recorded,
+    /// Git does not know the file yet.
+    Untracked,
     FromUnstaged,
     FromStaged,
     OtherWorktree,
@@ -252,6 +254,11 @@ impl<'a> Scene<'a> {
                     _ => !any(ChangeKind::Untracked) && !any(ChangeKind::Added),
                 };
                 require(recorded, t!("app.reason.not_recorded"))
+            }
+            Need::Untracked => {
+                let new = !files.files.is_empty()
+                    && files.files.iter().all(|file| file.kind == ChangeKind::Untracked);
+                require(new, t!("app.reason.already_recorded"))
             }
             Need::FromUnstaged => match files.source {
                 FileSource::Unstaged => Some(Ok(())),

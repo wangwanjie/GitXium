@@ -51,5 +51,7 @@
   "action.bisect.mark": "Mark tested version",
   "action.bisect.end": "End finding a bad commit",
   "action.snapshots.clean": "Clean old snapshots",
-  "action.restore_file": "Restore one file"
+  "action.restore_file": "Restore one file",
+  "action.identity.clear": "Remove this project's author",
+  "action.ignore.add": "Ignore files"
 }

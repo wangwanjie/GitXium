@@ -2,6 +2,8 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod identity;
+mod ignore;
 mod publish;
 mod recover;
 mod refs;
@@ -29,6 +31,8 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use identity::*;
+pub use ignore::*;
 pub use publish::*;
 pub use recover::*;
 pub use refs::*;

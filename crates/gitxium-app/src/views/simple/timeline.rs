@@ -15,6 +15,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        menu::{ContextMenuExt as _, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -26,7 +27,10 @@ use gpui_kit::{
 
 use super::compare::CompareView;
 use crate::{
-    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
+    actions::{
+        Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious, items, registry,
+        target::{Object, Target},
+    },
     commands, format,
     icons::IconName,
     state::{CommitList, RepoEvent, RepoState},
@@ -35,7 +39,7 @@ use crate::{
         common,
         diff_pane::{DiffPane, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
-        list,
+        list::{self, RowAnchor},
     },
 };
 
@@ -64,6 +68,7 @@ pub struct TimelineView {
     comparing: Option<Entity<CompareView>>,
     /// The version the keyboard is on.
     current: Option<String>,
+    anchor: RowAnchor,
     find: Finder,
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
@@ -113,6 +118,7 @@ impl TimelineView {
             viewing: None,
             comparing: None,
             current: None,
+            anchor: RowAnchor::default(),
             find: None,
             detail,
             diff,
@@ -155,6 +161,11 @@ impl TimelineView {
         if let Some(row) = next {
             self.select_row(row, cx);
         }
+    }
+
+    pub fn selection(&self) -> Option<Object> {
+        let id = self.comparing.is_none().then_some(self.current.clone())??;
+        Some(Object::Commit(id))
     }
 
     fn is_open(&self) -> bool {
@@ -310,6 +321,11 @@ impl TimelineView {
             .map(|count| t!("app.common.file_count", count = count));
         let mut facts = vec![commit.author.to_string(), format::relative(commit.time)];
         facts.extend(files);
+        let (menu_target, title) = (
+            Target::new(&self.repo, Object::Commit(commit.id.clone())),
+            commit.subject.clone(),
+        );
+        let menu_id = commit.id.clone();
         div()
             .h(rems(ROW_HEIGHT))
             .w_full()
@@ -388,6 +404,30 @@ impl TimelineView {
                                 .on_click(move |_, window, cx| {
                                     commands::restore_version(&repo, restore_id.clone(), window, cx);
                                 }),
+                        )
+                    })
+                    .when(selected, |this| this.child(self.anchor.mark()))
+                    .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.current = Some(menu_id.clone());
+                        cx.notify();
+                    }))
+                    .context_menu(move |menu, _, cx| {
+                        let menu = items(
+                            menu.label(title.clone()),
+                            &[
+                                &registry::RESTORE_VERSION,
+                                &registry::COMMIT_BRANCH,
+                                &registry::COMMIT_TAG,
+                            ],
+                            &menu_target,
+                            cx,
+                        );
+                        items(
+                            menu.separator(),
+                            &[&registry::COPY_SHORT_COMMIT, &registry::COPY_COMMIT],
+                            &menu_target,
+                            cx,
                         )
                     }),
             )
@@ -548,6 +588,7 @@ impl Render for TimelineView {
         let needed = top_version.unwrap_or(0) + READ_AHEAD;
         self.repo.update(cx, |repo, _| repo.history_needed = needed);
         let open = self.is_open();
+        self.anchor.clear();
         let body = if open {
             self.render_viewing(cx)
         } else {
@@ -580,6 +621,13 @@ impl Render for TimelineView {
                         // Away from a button in some row, which would keep Space and Enter
                         this.focus.focus(window, cx);
                         this.step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                        if let Some(row) = this.current_row() {
+                            this.focus.focus(window, cx);
+                            this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                            this.anchor.open_menu(window, cx);
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                         if list::owns_key(&this.focus, window, cx)

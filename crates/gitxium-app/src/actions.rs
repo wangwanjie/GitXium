@@ -12,7 +12,11 @@ use std::{collections::HashMap, path::PathBuf};
 use gitxium_i18n::t;
 use gpui_kit::{
     Action, App, Entity, Global, InteractiveElement, WeakEntity, Window, WindowId,
-    component::{WindowExt as _, menu::PopupMenuItem, notification::Notification},
+    component::{
+        WindowExt as _,
+        menu::{PopupMenu, PopupMenuItem},
+        notification::Notification,
+    },
 };
 
 use self::{
@@ -52,6 +56,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         SelectNext,
         SelectPrevious,
+        ExtendNext,
+        ExtendPrevious,
         ToggleStage,
         StageSelected,
         UnstageSelected,
@@ -215,6 +221,26 @@ fn entry(command: &'static Command, label: String, check: &Result<(), String>) -
     } else {
         item
     }
+}
+
+/// A menu entry for what only the view with the menu can do, such as commands for selected lines.
+pub fn own_item(
+    label: String,
+    check: &Result<(), String>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::new(with_reason(label, check))
+        .disabled(check.is_err())
+        .on_click(move |_, window, cx| run(window, cx))
+}
+
+/// Several entries for one object. What only professional mode has would be noise in a menu of simple mode.
+pub fn items(menu: PopupMenu, commands: &[&'static Command], target: &Target, cx: &App) -> PopupMenu {
+    let simple = crate::settings::settings(cx).simple;
+    commands
+        .iter()
+        .filter(|command| !(simple && command.advanced))
+        .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
 fn with_reason(label: String, check: &Result<(), String>) -> String {

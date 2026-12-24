@@ -273,6 +273,20 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// A press moves the keyboard to the row, so that it is still there after a menu has closed.
+    fn render_other(&self, row: &Row, element: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let key = row.key();
+        div()
+            .w_full()
+            .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.current = Some(key.clone());
+                cx.notify();
+            }))
+            .child(element)
+            .into_any_element()
+    }
+
     fn render_page(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.page == page || (page == Page::Journal && self.page == Page::Rescue);
@@ -426,7 +440,7 @@ impl Sidebar {
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
             let menu = add(
-                menu,
+                menu.label(target.object.name()),
                 &target,
                 &[
                     &registry::FETCH_REMOTE,
@@ -465,7 +479,17 @@ impl Sidebar {
         )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
-            let menu = add(menu, &target, &[&registry::POP_STASH, &registry::APPLY_STASH], cx);
+            let menu = menu.label(stash_title(&target.object.name()));
+            let menu = add(
+                menu,
+                &target,
+                &[
+                    &registry::POP_STASH,
+                    &registry::APPLY_STASH,
+                    &registry::COPY_STASH,
+                ],
+                cx,
+            );
             add(menu.separator(), &target, &[&registry::DROP_STASH], cx)
         })
         .into_any_element()
@@ -504,9 +528,13 @@ impl Sidebar {
             })
             .context_menu(move |menu, _, cx| {
                 let menu = add(
-                    menu,
+                    menu.label(target.object.name()),
                     &target,
-                    &[&registry::OPEN_WORKTREE, &registry::REVEAL_WORKTREE],
+                    &[
+                        &registry::OPEN_WORKTREE,
+                        &registry::REVEAL_WORKTREE,
+                        &registry::COPY_WORKTREE_PATH,
+                    ],
                     cx,
                 );
                 add(menu.separator(), &target, &[&registry::REMOVE_WORKTREE], cx)
@@ -557,7 +585,14 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
     } else {
         &registry::SWITCH
     };
-    let menu = add(menu, &target, &[checkout, &registry::REF_BRANCH], cx).separator();
+    let menu = menu.label(info.name.clone());
+    let menu = add(
+        menu,
+        &target,
+        &[checkout, &registry::LOCATE_REF, &registry::REF_BRANCH],
+        cx,
+    )
+    .separator();
     let menu = add(
         menu,
         &target,
@@ -575,7 +610,13 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
         RefKind::Tag => push_tag_items(menu, repo, info, cx),
         RefKind::RemoteBranch => menu,
     };
-    let menu = add(menu, &target, &[&registry::COPY_REF], cx).separator();
+    let menu = add(
+        menu,
+        &target,
+        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
+        cx,
+    )
+    .separator();
     add(menu, &target, &[&registry::DELETE_REF], cx)
 }
 
@@ -649,7 +690,7 @@ impl Render for Sidebar {
                                 if current.as_ref() == Some(&row.key()) {
                                     this.render_current(element, cx)
                                 } else {
-                                    element
+                                    this.render_other(row, element, cx)
                                 }
                             })
                             .collect::<Vec<_>>()

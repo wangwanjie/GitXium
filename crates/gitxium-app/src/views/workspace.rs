@@ -24,7 +24,7 @@ use super::{
     journal::JournalView,
     rescue::{RescueEvent, RescueView, Section},
     sidebar::{Page, Sidebar, SidebarEvent},
-    simple::{SimpleChanges, TimelineView},
+    simple::{Include, SimpleChanges, TimelineView},
     sync_status, toolbar,
 };
 use crate::{
@@ -51,6 +51,7 @@ struct Professional {
 struct Simple {
     changes: Entity<SimpleChanges>,
     timeline: Entity<TimelineView>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A page about one file, shown over the current page until it is closed.
@@ -113,9 +114,16 @@ impl Workspace {
     fn ensure_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if settings(cx).simple {
             if self.simple.is_none() {
+                let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
+                let timeline = cx.new(|cx| TimelineView::new(self.state.clone(), cx));
+                let subscriptions = [
+                    cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
+                    cx.observe(&timeline, |_, _, cx| cx.emit(SelectionChanged)),
+                ];
                 self.simple = Some(Simple {
-                    changes: cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx)),
-                    timeline: cx.new(|cx| TimelineView::new(self.state.clone(), cx)),
+                    changes,
+                    timeline,
+                    _subscriptions: subscriptions,
                 });
             }
         } else if self.professional.is_none() {
@@ -211,11 +219,20 @@ impl Workspace {
         self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
     }
 
+    /// Ticks files in simple mode's list.
+    pub fn include(&mut self, files: &Files, include: Include, cx: &mut Context<Self>) {
+        if let Some(simple) = &self.simple {
+            simple
+                .changes
+                .update(cx, |changes, cx| changes.include(files, include, cx));
+        }
+    }
+
     pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = files.single().map(|file| file.path.clone()) else {
             return;
         };
-        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), cx));
+        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), files.line, cx));
         self._file_subscriptions = vec![cx.subscribe_in(
             &blame,
             window,
@@ -347,12 +364,18 @@ impl Workspace {
     pub fn selection(&self, kind: Kind, _: &Window, cx: &App) -> Option<Object> {
         let object = match self.page {
             Page::Changes if self.file_page.is_none() => {
-                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
-                views.changes.read(cx).selection()
+                if settings(cx).simple {
+                    self.simple.as_ref()?.changes.read(cx).selection()
+                } else {
+                    self.professional.as_ref()?.changes.read(cx).selection()
+                }
             }
             Page::History => {
-                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
-                views.history.read(cx).selection()
+                if settings(cx).simple {
+                    self.simple.as_ref()?.timeline.read(cx).selection()
+                } else {
+                    self.professional.as_ref()?.history.read(cx).selection()
+                }
             }
             _ => None,
         };

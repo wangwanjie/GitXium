@@ -33,8 +33,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected, ToggleStage, UnstageSelected,
-        item,
+        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected,
+        ToggleStage, UnstageSelected, items,
         keymap::is_repeat,
         perform,
         registry::{self, Command},
@@ -274,6 +274,32 @@ impl ChangesView {
         }
     }
 
+    /// Row of the current file. After a range was selected that is its moving end, not `current_row`.
+    fn cursor(&self) -> usize {
+        let current = self.current.as_ref();
+        (0..self.rows.len())
+            .find(|row| current.is_some() && self.key(*row).as_ref() == current)
+            .unwrap_or(self.current_row)
+    }
+
+    /// Grows or shrinks the range, which stays in the group it began in.
+    fn extend(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let row = if forward {
+            Some(cursor + 1)
+        } else {
+            cursor.checked_sub(1)
+        };
+        let group = |row: usize| self.key(row).map(|(group, _)| group);
+        if let Some(row) = row
+            && group(row).is_some()
+            && group(row) == group(self.current_row)
+        {
+            self.click(row, Modifiers::shift(), cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     /// Paths of the selected files in a group. Renames also cover the old path.
     fn selected_paths(&self, group: Group) -> Vec<String> {
         let files = group.files(&self.status).iter();
@@ -344,36 +370,44 @@ impl ChangesView {
             .filter(|file| self.selected.contains(&(*group, file.path.clone())))
             .cloned()
             .collect();
-        (!files.is_empty()).then(|| {
-            Object::Files(Files {
-                source: group.source(),
-                files,
-            })
-        })
+        (!files.is_empty()).then(|| Object::Files(Files::new(group.source(), files)))
     }
 
     fn file_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
         let Some(object) = self.selection() else {
             return menu;
         };
+        let title = match &object {
+            Object::Files(files) => files.title(),
+            _ => object.name(),
+        };
+        let menu = menu.label(title);
         let target = Target::new(&self.repo, object);
         let index: &[&'static Command] = match self.current {
             Some((Group::Staged, _)) => &[&registry::UNSTAGE_FILES],
             Some((Group::Unstaged, _)) => &[&registry::STAGE_FILES, &registry::DISCARD_FILES],
             _ => &[],
         };
-        let add = |menu: PopupMenu, commands: &[&'static Command]| {
-            commands
-                .iter()
-                .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-        };
-        let mut menu = add(menu, index);
+        let mut menu = items(menu, index, &target, cx);
         if !index.is_empty() {
             menu = menu.separator();
         }
-        add(
+        let menu = items(
             menu,
-            &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+            &[
+                &registry::OPEN_FILE,
+                &registry::REVEAL_FILE,
+                &registry::FILE_HISTORY,
+                &registry::BLAME,
+            ],
+            &target,
+            cx,
+        );
+        items(
+            menu.separator(),
+            &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
+            &target,
+            cx,
         )
     }
 
@@ -598,6 +632,12 @@ impl Render for ChangesView {
                                         this.focus.focus(window, cx);
                                         this.step(false, cx);
                                     }))
+                                    .on_action(
+                                        cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, cx)),
+                                    )
+                                    .on_action(
+                                        cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, cx)),
+                                    )
                                     .on_action(cx.listener(|this, _: &ToggleStage, window, cx| {
                                         if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
                                             this.toggle_stage(cx);
@@ -621,7 +661,7 @@ impl Render for ChangesView {
                                     .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                                         if this.current.is_some() {
                                             this.scroll
-                                                .scroll_to_item(this.current_row, ScrollStrategy::Nearest);
+                                                .scroll_to_item(this.cursor(), ScrollStrategy::Nearest);
                                             this.anchor.open_menu(window, cx);
                                         }
                                     }))

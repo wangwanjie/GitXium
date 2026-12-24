@@ -15,6 +15,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        menu::{ContextMenuExt as _, ShowContextMenu},
         scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
@@ -27,10 +28,11 @@ use gpui_kit::{
 use super::{
     common,
     find::{self, FindBar, FindEvent, Finder},
+    list::RowAnchor,
 };
 use crate::{
     actions::{
-        LIST_CONTEXT, SelectNext, SelectPrevious, ShowRescue, perform, registry,
+        LIST_CONTEXT, SelectNext, SelectPrevious, ShowRescue, items, perform, registry,
         target::{Object, Target},
     },
     format,
@@ -46,6 +48,7 @@ pub struct JournalView {
     marked: Option<String>,
     /// It still has to be scrolled to, because the list may not contain it yet.
     seek: bool,
+    anchor: RowAnchor,
     find: Finder,
 }
 
@@ -58,6 +61,7 @@ impl JournalView {
             scroll: UniformListScrollHandle::new(),
             marked: None,
             seek: false,
+            anchor: RowAnchor::default(),
             find: None,
         }
     }
@@ -169,9 +173,34 @@ impl JournalView {
             .filter(|entry| entry.undoable)
             .map(|entry| entry.id.clone());
         let repo = self.repo.clone();
+        let (view, anchor) = (cx.entity().downgrade(), self.anchor.clone());
         uniform_list("journal", entries.len(), move |range, _, cx| {
             range
-                .map(|ix| render_entry(&entries, ix, next_undo.as_deref(), marked.as_deref(), &repo, cx))
+                .map(|ix| {
+                    let id = entries[ix].id.clone();
+                    let (view, target) = (view.clone(), Target::new(&repo, Object::Entry(id.clone())));
+                    let title = entry_title(&entries[ix], cx);
+                    let is_marked = marked.as_ref() == Some(&id);
+                    render_entry(&entries, ix, next_undo.as_deref(), marked.as_deref(), &repo, cx)
+                        .when(is_marked, |this| this.child(anchor.mark()))
+                        .capture_any_mouse_down(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.focus.focus(window, cx);
+                                this.marked = Some(id.clone());
+                                cx.notify();
+                            });
+                        })
+                        .context_menu(move |menu, _, cx| {
+                            let menu = items(
+                                menu.label(title.clone()),
+                                &[&registry::UNDO_ENTRY, &registry::RESTORE_ENTRY],
+                                &target,
+                                cx,
+                            );
+                            items(menu.separator(), &[&registry::COPY_ENTRY], &target, cx)
+                        })
+                        .into_any_element()
+                })
                 .collect::<Vec<_>>()
         })
         .size_full()
@@ -203,7 +232,7 @@ fn render_entry(
     marked: Option<&str>,
     repo: &Entity<RepoState>,
     cx: &App,
-) -> AnyElement {
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let entry = &entries[ix];
     let theme = cx.theme();
     let checkpoint = entry.action == "checkpoint";
@@ -222,11 +251,7 @@ fn render_entry(
         .id(SharedString::from(format!("journal:{}", entry.id)))
         .test_support()
         .role(gpui_kit::Role::ListItem)
-        .aria_label(format!(
-            "{} {}",
-            format::action(&entry.action, cx),
-            target(entry, cx)
-        ))
+        .aria_label(entry_title(entry, cx))
         .h(rems(3.4))
         .w_full()
         .px_4()
@@ -328,7 +353,10 @@ fn render_entry(
                     }),
             )
         })
-        .into_any_element()
+}
+
+fn entry_title(entry: &JournalEntry, cx: &App) -> String {
+    format!("{} {}", format::action(&entry.action, cx), target(entry, cx))
 }
 
 /// Undo and redo name the action they reversed; everything else names a branch, file or message.
@@ -342,9 +370,9 @@ fn target(entry: &JournalEntry, cx: &App) -> String {
 
 impl Render for JournalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         v_flex()
             .id("journal-view")
-            .test_support()
             .test_support()
             .size_full()
             .bg(cx.theme().background)
@@ -401,6 +429,13 @@ impl Render for JournalView {
                         // Away from a button in some row, which would keep Space and Enter
                         this.focus.focus(window, cx);
                         this.step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                        if let Some(ix) = this.current(cx) {
+                            this.focus.focus(window, cx);
+                            this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                            this.anchor.open_menu(window, cx);
+                        }
                     }))
                     .child(self.render_list(window, cx))
                     .child(Scrollbar::vertical(&self.scroll)),

@@ -8,7 +8,7 @@ use crate::{
     settings::SpaceKey,
 };
 
-fn staged(repo: &TestRepo) -> String {
+pub(super) fn staged(repo: &TestRepo) -> String {
     repo.git(&["diff", "--cached", "--name-only"])
 }
 
@@ -38,7 +38,7 @@ impl Ui {
         })
     }
 
-    fn selected(&self, cx: &mut TestAppContext, rows: &[&str]) -> Vec<String> {
+    pub(super) fn selected(&self, cx: &mut TestAppContext, rows: &[&str]) -> Vec<String> {
         let mut selected = Vec::new();
         for row in rows {
             let name = id((*row).to_owned());

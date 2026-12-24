@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gitxium_core::{
     commit::ResetMode,
     integrate::MergeMode,
-    model::{RefInfo, RefKind},
+    model::{FileChange, RefInfo, RefKind},
     remote::PullMode,
 };
 use gitxium_i18n::{Language, t, translate, translate_in};
@@ -14,7 +14,7 @@ use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::W
 
 use super::{
     scene::{Need, Scene, missing},
-    target::{Files, Kind, Object},
+    target::{FileSource, Files, Kind, Object},
     *,
 };
 use crate::{
@@ -23,7 +23,9 @@ use crate::{
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
     state::RepoState,
-    views::{rescue::Section, settings_dialog, shortcuts, sidebar::Page, workspace::Workspace},
+    views::{
+        rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
+    },
 };
 
 /// Where a command makes sense. Keys only conflict within overlapping scopes.
@@ -486,6 +488,10 @@ commands! {
     COPY_COMMIT = command("commit.copy_id", "app.history.copy_id", IconName::Copy, "copy commit id hash sha",
         Run::Commit(|_, id, window, cx| copy(id, window, cx)))
         .reads().keys(&["secondary-shift-c"]);
+    COPY_SHORT_COMMIT = command("commit.copy_short_id", "app.history.copy_short_id", IconName::Copy,
+        "copy short commit id hash sha",
+        Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
+        .reads();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -552,6 +558,18 @@ commands! {
     COPY_REF = command("branch.copy_name", "app.branch.copy_name", IconName::Copy, "copy branch tag name",
         Run::Ref(|_, info, window, cx| copy(info.name.clone(), window, cx)))
         .reads();
+    COPY_REF_COMMIT = command("branch.copy_commit", "app.branch.copy_commit", IconName::Copy,
+        "copy commit id of branch tag rev-parse",
+        Run::Ref(|_, info, window, cx| copy(info.target.clone(), window, cx)))
+        .reads();
+    LOCATE_REF = command("branch.locate", "app.branch.locate", IconName::GitCommitHorizontal,
+        "show branch tag in history log",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Ref { info, .. } = object {
+                view.reveal(&info.target, window, cx);
+            }
+        }))
+        .wants(Kind::Ref).reads().advanced();
     PUSH_TAG = command("tag.push", "app.tag.push_one", IconName::ArrowUpToLine, "push tag",
         Run::Object(|repo, object, window, cx| {
             if let Object::Ref { info, remote } = object {
@@ -616,7 +634,23 @@ commands! {
         }))
         .wants(Kind::Stash);
 
+    COPY_STASH = command("stash.copy_id", "app.stash.copy_id", IconName::Copy, "copy stash id hash sha",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                copy(stash.id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Stash).reads();
+
     // ---- One worktree ----
+    COPY_WORKTREE_PATH = command("worktree.copy_path", "app.worktree.copy_path", IconName::Copy,
+        "copy worktree path",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Worktree(worktree) = object {
+                copy(worktree.path.display().to_string(), window, cx);
+            }
+        }))
+        .wants(Kind::Worktree).reads().professional();
     OPEN_WORKTREE = command("worktree.open", "app.worktree.open", IconName::FolderOpen, "worktree open",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Worktree(worktree) = object {
@@ -657,7 +691,43 @@ commands! {
         }))
         .wants(Kind::Entry).needs(&[Need::UndoableEntry]);
 
+    COPY_ENTRY = command("journal.copy_id", "app.journal.copy_id", IconName::Copy, "copy operation id",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Entry(id) = object {
+                copy(id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Entry).reads().menu_only();
+
     // ---- Files ----
+    INCLUDE = command("changes.include", "app.simple.include_file", IconName::Check, "include in commit",
+        Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::Yes, cx))))
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+    LEAVE_OUT = command("changes.leave_out", "app.simple.leave_out", IconName::Minus, "exclude from commit",
+        Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::No, cx))))
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+    INCLUDE_ONLY = command("changes.include_only", "app.simple.include_only", IconName::Check,
+        "commit only this file",
+        Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::Only, cx))))
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+    DISCARD_CHANGES = command("changes.discard_all_of", "app.simple.discard_changes", IconName::Undo2,
+        "discard restore",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::discard(repo, files.paths(), true, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::FromWorktree, Need::Unconflicted]).menu_only();
+    RESTORE_FILE = command("file.restore", "app.file.restore", IconName::ArchiveRestore,
+        "restore checkout file from commit",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            if let (FileSource::Commit(id), Some(file)) = (&files.source, files.single()) {
+                commands::restore_file(repo, id.clone(), file.path.clone(), window, cx);
+            }
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InCommit, Need::Settled]).menu_only();
+    BLAME_LINE = command("file.blame_line", "app.file.blame_line", IconName::User, "blame line",
+        Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk, Need::KnownLine])
+        .reads().advanced().menu_only();
     STAGE_FILES = command("changes.stage", "app.changes.stage", IconName::Plus, "stage add index",
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::stage(repo, files.paths(), cx))))
         .wants(Kind::Files).named("app.changes.stage_files").needs(&[Need::FromUnstaged]).advanced();
@@ -678,6 +748,16 @@ commands! {
     COPY_PATH = command("file.copy_path", "app.file.copy_path", IconName::Copy, "copy path",
         Run::Object(|_, object, window, cx| with_files(object, |files| {
             let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+            copy(paths.join("\n"), window, cx);
+        })))
+        .wants(Kind::Files).reads();
+    COPY_FULL_PATH = command("file.copy_full_path", "app.file.copy_full_path", IconName::Copy,
+        "copy absolute full path",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            let root = repo.read(cx).path();
+            // Git's paths always use "/", which Windows does not show anywhere
+            let full = |file: &FileChange| file.path.split('/').fold(root.to_owned(), |path, part| path.join(part));
+            let paths: Vec<String> = files.files.iter().map(|file| full(file).display().to_string()).collect();
             copy(paths.join("\n"), window, cx);
         })))
         .wants(Kind::Files).reads();
@@ -812,6 +892,11 @@ commands! {
         .on(|| Box::new(SelectNext)).keys(&["j", "down"]).reads();
     LIST_PREVIOUS = command("list.previous", "app.command.list_previous", IconName::ArrowUp, "", Run::List)
         .on(|| Box::new(SelectPrevious)).keys(&["k", "up"]).reads();
+    LIST_EXTEND_NEXT = command("list.extend_next", "app.command.list_extend_next", IconName::ArrowDown, "", Run::List)
+        .on(|| Box::new(ExtendNext)).keys(&["shift-down"]).reads();
+    LIST_EXTEND_PREVIOUS = command("list.extend_previous", "app.command.list_extend_previous", IconName::ArrowUp, "",
+        Run::List)
+        .on(|| Box::new(ExtendPrevious)).keys(&["shift-up"]).reads();
     LIST_TOGGLE = command("list.toggle", "app.command.list_toggle", IconName::Check, "", Run::List)
         .on(|| Box::new(ToggleStage));
     LIST_STAGE = command("list.stage", "app.command.list_stage", IconName::Plus, "", Run::List)

@@ -9,13 +9,14 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
+    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
+        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -27,8 +28,10 @@ use gpui_kit::{
 
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected, ToggleStage, keymap::is_repeat,
+        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected, ToggleStage, item, items,
+        keymap::is_repeat,
         registry,
+        target::{FileSource, Files, Object, Target},
     },
     commands, format,
     icons::IconName,
@@ -40,9 +43,18 @@ use crate::{
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
-        list,
+        list::{self, RowAnchor},
     },
 };
+
+/// Whether a file goes into the next version.
+#[derive(Debug, Clone, Copy)]
+pub enum Include {
+    Yes,
+    No,
+    /// This one and nothing else.
+    Only,
+}
 
 pub struct SimpleChanges {
     repo: Entity<RepoState>,
@@ -53,6 +65,7 @@ pub struct SimpleChanges {
     diff: Entity<DiffPane>,
     conflict: Entity<ConflictView>,
     pub commit_box: Entity<CommitBox>,
+    anchor: RowAnchor,
     find: Finder,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -80,6 +93,7 @@ impl SimpleChanges {
             diff,
             conflict,
             commit_box,
+            anchor: RowAnchor::default(),
             find: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -202,6 +216,48 @@ impl SimpleChanges {
         cx.notify();
     }
 
+    pub fn include(&mut self, files: &Files, include: Include, cx: &mut Context<Self>) {
+        let Some(file) = files.single() else {
+            return;
+        };
+        match include {
+            Include::Yes => self.set_included(&file.path, true, cx),
+            Include::No => self.set_included(&file.path, false, cx),
+            Include::Only => {
+                self.toggle_all(false, cx);
+                self.set_included(&file.path, true, cx);
+            }
+        }
+    }
+
+    /// The highlighted file, whatever is ticked.
+    pub fn selection(&self) -> Option<Object> {
+        let file = self.files.get(self.current_ix()?)?.clone();
+        Some(Object::Files(Files::new(FileSource::Worktree, vec![file])))
+    }
+
+    fn file_menu(&self, menu: PopupMenu, path: &str, cx: &App) -> PopupMenu {
+        let Some(file) = self.files.iter().find(|file| file.path == path) else {
+            return menu;
+        };
+        let files = Files::new(FileSource::Worktree, vec![file.clone()]);
+        let menu = menu.label(files.title());
+        let target = Target::new(&self.repo, Object::Files(files));
+        let toggle = if self.excluded.contains(path) {
+            &registry::INCLUDE
+        } else {
+            &registry::LEAVE_OUT
+        };
+        [
+            &[toggle, &registry::INCLUDE_ONLY][..],
+            &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
+            &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
+        ]
+        .into_iter()
+        .fold(menu, |menu, group| items(menu, group, &target, cx).separator())
+        .item(item(&registry::DISCARD_CHANGES, &target, cx))
+    }
+
     fn toggle_current(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.current.clone() {
             let included = self.excluded.contains(&path);
@@ -285,6 +341,7 @@ impl SimpleChanges {
         let (hover, active) = (theme.list_hover, common::selection(cx));
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
+        let (owner, menu_path) = (cx.entity().downgrade(), path.clone());
         h_flex()
             .id(SharedString::from(format!("change:{path}")))
             .test_support()
@@ -335,10 +392,23 @@ impl SimpleChanges {
                     }),
                 )
             })
+            .when(selected, |this| this.child(self.anchor.mark()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(ix, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    // Only the highlight moves; the ticks stay as they are
+                    this.focus.focus(window, cx);
+                    this.select(ix, cx);
+                }),
+            )
+            .context_menu(move |menu, _, cx| match owner.upgrade() {
+                Some(owner) => owner.read(cx).file_menu(menu, &menu_path, cx),
+                None => menu,
+            })
             .into_any_element()
     }
 
@@ -402,6 +472,7 @@ fn merge_changes(status: &Status) -> Vec<FileChange> {
 
 impl Render for SimpleChanges {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         let is_conflict = self
             .current_ix()
             .is_some_and(|ix| self.files[ix].kind == ChangeKind::Conflicted);
@@ -459,6 +530,12 @@ impl Render for SimpleChanges {
                                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                                         if list::owns_key(&this.focus, window, cx) {
                                             this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                                        if let Some(ix) = this.current_ix() {
+                                            this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                                            this.anchor.open_menu(window, cx);
                                         }
                                     }))
                                     .child(self.render_files(window, cx))

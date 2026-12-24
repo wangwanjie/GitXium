@@ -55,6 +55,13 @@ pub enum Need {
     Recorded,
     FromUnstaged,
     FromStaged,
+    /// Simple mode's list of changes.
+    FromWorktree,
+    /// None of the files is in conflict.
+    Unconflicted,
+    /// The commit the file was picked in has it.
+    InCommit,
+    KnownLine,
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
@@ -268,6 +275,13 @@ impl<'a> Scene<'a> {
                 FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
                 _ => Some(Err(t!("app.reason.not_staged"))),
             },
+            Need::FromWorktree => require(files.source == FileSource::Worktree, t!("app.reason.simple_only")),
+            Need::Unconflicted => require(!any(ChangeKind::Conflicted), t!("app.reason.conflicted_files")),
+            Need::InCommit => {
+                let there = matches!(files.source, FileSource::Commit(_)) && !any(ChangeKind::Deleted);
+                require(there, t!("app.reason.not_in_commit"))
+            }
+            Need::KnownLine => require(files.line.is_some(), t!("app.reason.line_unknown")),
             _ => None,
         }
     }

@@ -42,6 +42,7 @@ mod actions;
 mod commits;
 mod keys;
 mod menus;
+mod objects;
 mod recovery;
 mod rescue;
 mod sync;

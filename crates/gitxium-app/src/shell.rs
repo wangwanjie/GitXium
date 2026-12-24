@@ -360,11 +360,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(other) = windows::elsewhere(&key, self.window, cx) {
-            windows::bring_forward(other.window_id(), Some(key), cx);
+        let path = repo.root().to_path_buf();
+        if let Some((window, tab)) = windows::elsewhere(&key, &path, self.window, cx) {
+            windows::bring_forward(window, Some(tab), cx);
             return;
         }
-        let path = repo.root().to_path_buf();
         let known = self
             .tabs
             .iter()
@@ -462,6 +462,10 @@ impl Shell {
                     let Some(ix) = this.tabs.iter().position(|tab| tab.path == path) else {
                         return;
                     };
+                    // Opened by its path in the meantime; a second view would take the place of what was written there
+                    if matches!(this.tabs[ix].content, Content::Ready(_)) {
+                        return;
+                    }
                     match result {
                         Ok((repo, key)) => {
                             if this.gave_way(ix, &key, window, cx) {
@@ -494,7 +498,7 @@ impl Shell {
             .iter()
             .position(|tab| tab.key == key)
             .filter(|twin| *twin != ix);
-        let other = windows::elsewhere(key, self.window, cx);
+        let other = windows::elsewhere(key, &self.tabs[ix].path, self.window, cx);
         if twin.is_none() && other.is_none() {
             return false;
         }
@@ -502,7 +506,7 @@ impl Shell {
         self.remove(ix, window, cx);
         match other {
             _ if !was_active => {}
-            Some(other) => windows::bring_forward(other.window_id(), Some(key.to_owned()), cx),
+            Some((window, tab)) => windows::bring_forward(window, Some(tab), cx),
             None => self.show_key(key, window, cx),
         }
         true

@@ -121,12 +121,18 @@ pub fn worktree_key(root: &Path) -> PathBuf {
     root.canonicalize().unwrap_or_else(|_| root.to_owned())
 }
 
-/// The other window that has this worktree open.
-pub fn elsewhere(key: &Path, own: WindowId, cx: &App) -> Option<AnyWindowHandle> {
+/// The tab another window has for this worktree. A tab that was not opened yet is only known by its path.
+pub fn elsewhere(key: &Path, path: &Path, own: WindowId, cx: &App) -> Option<(WindowId, PathBuf)> {
     all(cx)
         .iter()
-        .find(|window| window.id() != own && window.tabs.iter().any(|tab| tab.key == key))
-        .map(|window| window.handle)
+        .filter(|window| window.id() != own)
+        .find_map(|window| {
+            let tab = window
+                .tabs
+                .iter()
+                .find(|tab| tab.key == key || tab.path == path)?;
+            Some((window.id(), tab.key.clone()))
+        })
 }
 
 /// Whether the folder name alone would not tell this repository from another open one.

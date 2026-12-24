@@ -235,6 +235,14 @@ impl Shell {
 
     pub fn drop_tabs(&mut self, keys: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.stop_looking(Some(keys), cx);
+        // Going to a tab that stays first keeps the others from being opened one after the other
+        let stays = |tab: &Tab| !keys.contains(&tab.key);
+        if self.active.is_some_and(|ix| !stays(&self.tabs[ix]))
+            && keys.len() > 1
+            && let Some(ix) = self.tabs.iter().position(stays)
+        {
+            self.activate(ix, window, cx);
+        }
         for key in keys {
             let Some(ix) = self.tabs.iter().position(|tab| tab.key == *key) else {
                 continue;

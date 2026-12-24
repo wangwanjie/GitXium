@@ -1,6 +1,6 @@
 //! Keys belong to what has the focus: text, a control, a list or a dialog, and never to two of them.
 
-use gpui_kit::{InputEvent as _, KeyDownEvent, component::WindowExt as _};
+use gpui_kit::{InputEvent as _, KeyDownEvent, KeyUpEvent, component::WindowExt as _};
 
 use super::*;
 use crate::{
@@ -36,6 +36,29 @@ impl Ui {
                 .read(cx)
                 .commit_message(cx)
         })
+    }
+
+    fn press_down(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| {
+            let event = KeyDownEvent {
+                keystroke: keymap::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    fn release(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| {
+            let keystroke = keymap::parse(key).unwrap();
+            window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        });
+    }
+
+    fn shows(&self, cx: &mut TestAppContext, name: &str) -> bool {
+        let name = id(name.to_owned());
+        self.act(cx, |window, _| window.try_find(name).is_some())
     }
 
     pub(super) fn selected(&self, cx: &mut TestAppContext, rows: &[&str]) -> Vec<String> {
@@ -80,8 +103,12 @@ async fn typing_lists_and_menus_do_not_mix(cx: &mut TestAppContext) {
     assert!(!ui.has_dialog(cx));
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 
+    // Neither does Space, which picks a candidate
+    ui.press(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
     ui.act(cx, |window, cx| window.input(" s j", cx));
     assert!(ui.message(cx).ends_with(" s j"), "{:?}", ui.message(cx));
+    assert!(!ui.shows(cx, "quick-preview"));
     assert_eq!(staged(&repo), "");
 
     // Leaves the text alone and goes back to the list by the keyboard
@@ -89,6 +116,23 @@ async fn typing_lists_and_menus_do_not_mix(cx: &mut TestAppContext) {
     assert!(ui.message(cx).ends_with(" s j"));
     ui.click(cx, "unstaged:one.txt");
     assert!(ui.is_focused(cx, "changes-list"));
+    // Space looks and stages nothing, however long it is held; Escape leads back to the row
+    ui.press_down(cx, "space");
+    ui.hold(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.release(cx, "space");
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert!(ui.is_focused(cx, "changes-list"));
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press_down(cx, "space");
+    ui.hold(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
+    ui.release(cx, "space");
+    assert_eq!(ui.selected(cx, &["unstaged:one.txt"]), ["unstaged:one.txt"]);
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
     let rows = ["unstaged:one.txt", "unstaged:two.txt", "unstaged:new.txt"];
     ui.act(cx, |window, cx| {
         let shift = gpui_kit::Modifiers::shift();
@@ -520,4 +564,100 @@ async fn space_follows_the_chosen_scheme(cx: &mut TestAppContext) {
     ui.click(cx, "unstaged:one.txt");
     ui.press(cx, "space");
     ui.wait_for(cx, "staged:one.txt").await;
+    assert!(!ui.shows(cx, "quick-preview"));
+    // Looking has the key that Space does not have there
+    ui.settle(cx).await;
+    ui.click(cx, "unstaged:two.txt");
+    ui.press(cx, "p");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "p");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert_eq!(staged(&repo), "one.txt");
+
+    // The choice takes effect at once
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.space = SpaceKey::Preview);
+    });
+    ui.press(cx, "p");
+    assert!(!ui.shows(cx, "quick-preview"));
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    assert_eq!(staged(&repo), "one.txt");
+}
+
+/// A focused check box keeps Space in the preview scheme too, and simple mode's lists open the preview.
+#[gpui_kit::test]
+async fn space_looks_in_every_list_but_not_from_a_control(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["branch", "topic"]);
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "change:one.txt");
+    let box_state = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            let include = window.within(id("change:one.txt")).find("include");
+            (include.focused() == Some(true), include.checked())
+        })
+    };
+    let mut steps = 0;
+    while !box_state(cx).0 {
+        ui.press(cx, "tab");
+        steps += 1;
+        assert!(steps < 40);
+    }
+    ui.press(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert_eq!(box_state(cx), (true, Some(false)));
+    ui.click(cx, "change:one.txt");
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    ui.press(cx, primary!("2"));
+    ui.wait(cx, |window, _| window.try_find(("version", 1usize)).is_some())
+        .await;
+    ui.press(cx, "down");
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "space");
+
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.simple = false)
+    });
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    ui.wait_for(cx, &head).await;
+    ui.click(cx, &head);
+    ui.wait(cx, |window, _| {
+        window.try_find(("commit-file-row", 0usize)).is_some()
+    })
+    .await;
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    // One file of the commit
+    ui.act(cx, |window, cx| {
+        window.right_click(("commit-file-row", 0usize), cx)
+    });
+    ui.press(cx, "escape");
+    ui.press(cx, "space");
+    ui.wait(cx, |window, _| {
+        let title = window.try_find("preview-title");
+        title.is_some_and(|title| title.label().is_some_and(|label| label.starts_with("two.txt")))
+    })
+    .await;
+
+    // Finding works inside, and leaves one layer at a time
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("b", cx));
+    ui.wait(cx, |window, _| {
+        window
+            .try_find("find-count")
+            .is_some_and(|count| count.label() == Some("1 of 1"))
+    })
+    .await;
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "find-bar") && ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "quick-preview"));
 }

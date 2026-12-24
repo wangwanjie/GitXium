@@ -5,7 +5,9 @@ pub mod bisect;
 pub mod blame;
 pub mod candidate;
 pub mod commit;
+pub mod compare;
 pub mod conflict;
+pub mod content;
 pub mod diff;
 pub mod error;
 pub mod fingerprint;
@@ -29,6 +31,7 @@ pub mod rescue;
 pub mod rewrite;
 pub mod runner;
 pub mod safety;
+pub mod search;
 pub mod sequence;
 pub mod stash;
 pub mod status;
@@ -36,6 +39,7 @@ pub mod storage;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod tree;
 pub mod watch;
 pub mod worktree;
 

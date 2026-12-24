@@ -11,9 +11,10 @@ use std::{
 };
 
 use crate::{
-    diff::{check_path, lossy, parse_changes},
+    content::{ContentSource, is_missing_object},
+    diff::{UNCOUNTED, check_path, lossy, parse_changes, parse_entries},
     error::{ErrorCode, GitError, Result},
-    model::{CommitDetail, DiffSource, Oid, Signature},
+    model::{CommitDetail, DiffSource, FileChange, Oid, Signature},
     repo::{Repository, check_revision},
     runner::{Cancel, Git},
 };
@@ -24,7 +25,7 @@ const BATCH: usize = 5000;
 /// Filtering by path can take long between hits, so partial batches are delivered after this time.
 const FLUSH_AFTER: Duration = Duration::from_millis(150);
 /// All branches, tags and HEAD. Leaves out stashes, notes and our own snapshots; HEAD may not exist yet.
-const ALL_REFS: &[&str] = &["--ignore-missing", "--branches", "--tags", "--remotes", "HEAD"];
+pub(crate) const ALL_REFS: &[&str] = &["--ignore-missing", "--branches", "--tags", "--remotes", "HEAD"];
 
 /// History query.
 #[derive(Debug, Clone, Default)]
@@ -35,6 +36,8 @@ pub struct HistoryQuery {
     /// Commits keep their real parents, which may be missing from the result, so do not draw a graph for it.
     pub path: Option<String>,
     pub first_parent: bool,
+    /// Treats a file as new where it was renamed, instead of continuing with its old name.
+    pub no_follow: bool,
     pub limit: Option<usize>,
 }
 
@@ -112,11 +115,23 @@ impl Repository {
 
     /// Full commit information and its files, relative to the first parent.
     pub fn commit_detail(&self, revision: &str) -> Result<CommitDetail> {
+        match self.commit_with(revision, &["--raw", "--numstat", "-z"], parse_changes) {
+            Err(error) if self.is_offline() && is_missing_object(&error) => {
+                self.commit_with(revision, &UNCOUNTED, parse_entries)
+            }
+            detail => detail,
+        }
+    }
+
+    fn commit_with(
+        &self,
+        revision: &str,
+        args: &[&str],
+        parse: fn(&[u8]) -> Vec<FileChange>,
+    ) -> Result<CommitDetail> {
         const FIELDS: usize = 10;
         let format = "%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%b%x00";
-        let output = self
-            .show_command(revision, format, &["--raw", "--numstat", "-z"], &[])?
-            .run()?;
+        let output = self.show_command(revision, format, args, &[])?.run()?;
         let mut fields = output.stdout.splitn(FIELDS + 1, |byte| *byte == 0);
         let mut next = || lossy(fields.next().unwrap_or_default());
         let id = next();
@@ -137,39 +152,8 @@ impl Repository {
             committer,
             subject,
             body,
-            files: parse_changes(fields.next().unwrap_or_default()),
+            files: parse(fields.next().unwrap_or_default()),
         })
-    }
-
-    /// Searches changed content (`git log -S`), reporting commit IDs newest first.
-    pub fn search_content(
-        &self,
-        text: &str,
-        cancel: &Cancel,
-        on_hit: &mut dyn FnMut(String) -> bool,
-    ) -> Result<()> {
-        if text.is_empty() || text.contains('\0') {
-            return Err(GitError::invalid("search text must not be empty"));
-        }
-        self.git()
-            .args(["-c", "log.showSignature=false"])
-            .args([
-                "log",
-                "-z",
-                "--format=%H",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--find-renames",
-            ])
-            // Attached to the option, so text starting with `-` stays text
-            .arg(format!("-S{text}"))
-            .args(ALL_REFS)
-            .arg("--")
-            .cancel(cancel)
-            .stream(0, |record| {
-                let id = lossy(record);
-                id.is_empty() || on_hit(id)
-            })
     }
 
     /// Reads a file: `Staged` from the index, `Worktree` and `Unstaged` from disk, `Commit` from that commit, `Range` from `to`.
@@ -186,6 +170,11 @@ impl Repository {
                 // `<revision>:<path>` must not be split at a colon inside the revision
                 format!("{}:{path}", self.resolve(revision)?)
             }
+            DiffSource::Local { .. } => match self.content_sides(source)?.1 {
+                ContentSource::Worktree => return self.read_worktree_file(path),
+                ContentSource::Index => format!(":0:{path}"),
+                ContentSource::Commit { id } => format!("{id}:{path}"),
+            },
         };
         let output = self.git().args(["cat-file", "blob", &object]).run();
         Ok(output
@@ -242,7 +231,7 @@ impl Repository {
         if let Some(path) = path {
             check_path(path)?;
             // Following renames only works for single files
-            if !self.root().join(path).is_dir() {
+            if !query.no_follow && !self.root().join(path).is_dir() {
                 git = git.arg("--follow");
             }
         }
@@ -1270,27 +1259,6 @@ mod tests {
         assert_eq!(
             repo.repo.commit_detail("nope").unwrap_err().code,
             ErrorCode::NotFound
-        );
-    }
-
-    #[test]
-    fn content_search() {
-        let repo = TestRepo::new();
-        let added = repo.commit("a", "x\n--needle 针\n", "add");
-        repo.commit("a", "x\n--needle 针\ny\n", "unrelated");
-        let removed = repo.commit("a", "x\n", "remove");
-        let mut hits = vec![];
-        repo.repo
-            .search_content("--needle 针", &Cancel::new(), &mut |id| {
-                hits.push(id);
-                true
-            })
-            .unwrap();
-        assert_eq!(hits, [removed, added]);
-        assert!(
-            repo.repo
-                .search_content("", &Cancel::new(), &mut |_| true)
-                .is_err()
         );
     }
 

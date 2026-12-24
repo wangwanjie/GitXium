@@ -2,7 +2,10 @@
 
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
-use gitxium_core::model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection};
+use gitxium_core::{
+    content::is_missing_object,
+    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
@@ -63,6 +66,8 @@ pub struct DiffPane {
     ignore_whitespace: bool,
     /// Simple mode shows the diff without staging and history commands.
     readonly: bool,
+    /// Reports missing objects instead of downloading them.
+    offline: bool,
     /// Keeps the keyboard here while there is no text to give it to.
     focus: FocusHandle,
     find: Finder,
@@ -98,6 +103,7 @@ impl DiffPane {
             diff,
             ignore_whitespace: false,
             readonly: false,
+            offline: false,
             focus: cx.focus_handle(),
             find: None,
             found: None,
@@ -111,8 +117,30 @@ impl DiffPane {
         self
     }
 
+    /// Never downloads what a partial clone left out.
+    pub fn offline(mut self) -> Self {
+        self.offline = true;
+        self
+    }
+
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.diff.read(cx).focus_handle(cx).contains_focused(window, cx)
+    }
+
     pub fn target(&self) -> Option<&DiffTarget> {
         self.target.as_ref()
+    }
+
+    /// What is highlighted, without the unchanged lines around it.
+    #[cfg(test)]
+    pub fn changed_lines(&self) -> Vec<String> {
+        let content = self.content.value.iter();
+        content
+            .flat_map(|content| &content.file.hunks)
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind != LineKind::Context)
+            .map(|line| line.text.clone())
+            .collect()
     }
 
     /// Shows another file, or nothing.
@@ -138,7 +166,10 @@ impl DiffPane {
             return;
         };
         let generation = self.content.begin();
-        let repo = self.repo.read(cx).repo.clone();
+        let mut repo = self.repo.read(cx).repo.clone();
+        if self.offline {
+            repo = repo.offline();
+        }
         let options = DiffOptions {
             ignore_whitespace: self.ignore_whitespace,
             max_lines: MAX_LINES,
@@ -316,12 +347,13 @@ impl DiffPane {
     /// The file on show, as an object for menus.
     pub fn file_target(&self) -> Option<Target> {
         let source = match &self.target.as_ref()?.source {
-            DiffSource::Unstaged => FileSource::Unstaged,
+            DiffSource::Unstaged | DiffSource::Local { commit: None, .. } => FileSource::Unstaged,
             DiffSource::Staged => FileSource::Staged,
             DiffSource::Worktree => FileSource::Worktree,
-            DiffSource::Commit { id } | DiffSource::Range { to: id, .. } | DiffSource::Restoring { id } => {
-                FileSource::Commit(id.clone())
-            }
+            DiffSource::Commit { id }
+            | DiffSource::Range { to: id, .. }
+            | DiffSource::Restoring { id }
+            | DiffSource::Local { commit: Some(id), .. } => FileSource::Commit(id.clone()),
         };
         let files = vec![self.content.value.as_ref()?.file.change.clone()];
         Some(Target::new(&self.repo, Object::Files(Files::new(source, files))))
@@ -717,6 +749,9 @@ impl DiffPane {
             return common::empty(IconName::File, title, hint, cx);
         }
         if let Some(error) = &self.content.error {
+            if is_missing_object(error) {
+                return super::content_pane::missing(cx);
+            }
             let owner = cx.entity().downgrade();
             return common::error(
                 "diff-error",

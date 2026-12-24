@@ -39,13 +39,17 @@ macro_rules! primary {
 
 // Below the macro, which they use
 mod actions;
+mod browse;
 mod closing;
 mod commits;
+mod compare;
 mod conflicts;
 mod first_use;
 mod keys;
 mod menus;
+mod navigation;
 mod objects;
+mod preview;
 mod recovery;
 mod rescue;
 mod rewrite;

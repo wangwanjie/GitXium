@@ -155,6 +155,13 @@ pub enum DiffSource {
         to: String,
         three_dot: bool,
     },
+    /// A commit to the index or the worktree, without untracked files. Without a commit, the index to the worktree.
+    Local {
+        commit: Option<String>,
+        staged: bool,
+        /// Swaps both sides.
+        reverse: bool,
+    },
     /// Worktree to a revision: what going back to that version would change. Untracked files are left out.
     Restoring { id: String },
 }
@@ -236,6 +243,12 @@ pub struct BlameLine {
     pub time: i64,
     pub summary: String,
     pub text: String,
+    /// Commit and name of the file before `commit` changed it; `None` when that commit added the file.
+    #[serde(skip)]
+    pub previous: Option<(Oid, String)>,
+    /// Line number in the version of `commit`.
+    #[serde(skip)]
+    pub original_line: u32,
 }
 
 /// A section of a conflicted file.

@@ -1,8 +1,8 @@
 //! Information about one commit and its files.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-use gitxium_core::model::CommitDetail;
+use gitxium_core::model::{CommitDetail, DiffSource, FileChange};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
@@ -25,10 +25,11 @@ use gpui_kit::{
 use super::{
     common,
     list::{self, RowAnchor},
+    preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, items, perform, registry,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
     format,
@@ -94,6 +95,36 @@ impl CommitDetailView {
     pub fn first_file(&self) -> Option<(String, String)> {
         let detail = self.detail.value.as_ref()?;
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
+    }
+
+    /// The opened or highlighted file as an object for commands.
+    pub fn selection(&self) -> Option<Object> {
+        let detail = self.detail.value.as_ref()?;
+        let current = Some(&detail.id) == self.id.as_ref();
+        let open = self
+            .open_file
+            .as_ref()
+            .or(self.current.as_ref())
+            .filter(|_| current)?;
+        let file = detail.files.iter().find(|file| file.path == *open)?;
+        Some(changed_file(detail, file))
+    }
+
+    /// The files of the commit, starting at the opened one.
+    pub fn preview(&self) -> Option<PreviewList> {
+        self.preview_of(self.id.as_ref()?, self.open_file.as_ref()?)
+    }
+
+    pub fn preview_of(&self, commit: &str, path: &str) -> Option<PreviewList> {
+        let detail = self.detail.value.clone().filter(|detail| detail.id == commit)?;
+        let ix = detail.files.iter().position(|file| file.path == path)?;
+        Some(preview_from(&detail, ix))
+    }
+
+    /// The highlighted file.
+    fn current_file(&self) -> Option<Object> {
+        let detail = self.detail.value.as_ref()?;
+        Some(changed_file(detail, detail.files.get(self.current_ix()?)?))
     }
 
     fn current_ix(&self) -> Option<usize> {
@@ -305,6 +336,10 @@ impl CommitDetailView {
                             this.open_current(cx);
                         }
                     }))
+                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                        let target = this.current_file().map(|file| Target::new(&this.repo, file));
+                        list::preview(&registry::PREVIEW_FILES, target, &this.focus, window, cx);
+                    }))
                     .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                         if let Some(ix) = this.current_ix() {
                             this.focus.focus(window, cx);
@@ -380,21 +415,42 @@ impl CommitDetailView {
     }
 }
 
+fn preview_from(detail: &Arc<CommitDetail>, ix: usize) -> PreviewList {
+    let detail = detail.clone();
+    PreviewList::Files(Items {
+        count: detail.files.len(),
+        ix,
+        get: Rc::new(move |ix| {
+            let source = DiffSource::Commit {
+                id: detail.id.clone(),
+            };
+            Some(PreviewFile::new(source, detail.files.get(ix)?))
+        }),
+    })
+}
+
+fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
+    let source = FileSource::Commit(detail.id.clone());
+    Object::Files(Files::new(source, vec![file.clone()]))
+}
+
 /// Opening is about the file on disk, so it is refused once that is gone or a new one of the same name.
 fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
-    let menu = items(
-        menu,
-        &[&registry::RESTORE_FILE, &registry::FILE_HISTORY, &registry::BLAME],
-        target,
-        cx,
-    );
-    let menu = items(
-        menu.separator(),
+    let groups: [&[&'static registry::Command]; 4] = [
+        &[&registry::PREVIEW_FILES],
+        &[
+            &registry::RESTORE_FILE,
+            &registry::RESTORE_FILE_BEFORE,
+            &registry::RESTORE_FILE_INDEX,
+            &registry::EXPORT_FILE,
+        ],
+        &[&registry::FILE_HISTORY, &registry::BLAME],
         &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
-        target,
-        cx,
-    );
-    items(menu.separator(), &[&registry::COPY_PATH], target, cx)
+    ];
+    let menu = groups
+        .iter()
+        .fold(menu, |menu, group| items(menu, group, target, cx).separator());
+    items(menu, &[&registry::COPY_PATH], target, cx)
 }
 
 impl Render for CommitDetailView {

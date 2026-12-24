@@ -113,7 +113,7 @@ impl Repository {
             _ => None,
         };
         let checked_out = match kind {
-            ConflictKind::Submodule => self.submodule_commit(path, "HEAD"),
+            ConflictKind::Submodule => self.checked_out_submodule(path, "HEAD"),
             _ => None,
         };
         let on_disk = if kind == ConflictKind::Submodule {
@@ -161,10 +161,13 @@ impl Repository {
     fn side_version(&self, path: &str, stage: &Stage) -> Result<SideVersion> {
         if stage.mode == "160000" {
             return Ok(SideVersion {
-                commit: Some(self.submodule_commit(path, &stage.oid).unwrap_or(CommitTitle {
-                    id: stage.oid.clone(),
-                    subject: String::new(),
-                })),
+                commit: Some(
+                    self.checked_out_submodule(path, &stage.oid)
+                        .unwrap_or(CommitTitle {
+                            id: stage.oid.clone(),
+                            subject: String::new(),
+                        }),
+                ),
                 ..SideVersion::default()
             });
         }
@@ -181,7 +184,7 @@ impl Repository {
     }
 
     /// `None` when the submodule is not checked out or lacks the commit.
-    fn submodule_commit(&self, path: &str, revision: &str) -> Option<CommitTitle> {
+    fn checked_out_submodule(&self, path: &str, revision: &str) -> Option<CommitTitle> {
         let folder = self.root().join(path);
         // Without its own repository, git would answer for the outer one
         fs::symlink_metadata(folder.join(".git")).ok()?;
@@ -279,7 +282,7 @@ impl Repository {
             return none;
         };
         // Comparing whole versions takes a while, so only when the name is new
-        if self.tree_entry(base, path)?.is_some() {
+        if self.entry_at(base, path)?.is_some() {
             return none;
         }
         let find = |tree: &Option<String>| -> Result<Option<String>> {
@@ -299,7 +302,7 @@ impl Repository {
         Ok((side(&stages[1], &trees.ours)?, side(&stages[2], &trees.theirs)?))
     }
 
-    fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<Stage>> {
+    fn entry_at(&self, tree: &str, path: &str) -> Result<Option<Stage>> {
         let output = self
             .git()
             .args([
@@ -481,7 +484,7 @@ impl Repository {
             // The index has a merged version under both names, possibly with markers inside
             let original = |tree: &Option<String>, path: &str| -> Result<Stage> {
                 tree.as_ref()
-                    .map(|tree| self.tree_entry(tree, path))
+                    .map(|tree| self.entry_at(tree, path))
                     .transpose()?
                     .flatten()
                     .ok_or_else(|| GitError::stale(format!("the conflicted file {path}")))

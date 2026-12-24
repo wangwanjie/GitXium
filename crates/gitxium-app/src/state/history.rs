@@ -49,6 +49,14 @@ impl CommitList {
         self.chunks.iter().flat_map(|chunk| chunk.iter())
     }
 
+    /// Whether both come from one reading of the history, so that one continues the other.
+    pub fn is_same_load(&self, other: &Self) -> bool {
+        match (self.chunks.first(), other.chunks.first()) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+
     pub fn position(&self, id: &str) -> Option<usize> {
         self.iter().position(|row| row.commit.id == id)
     }

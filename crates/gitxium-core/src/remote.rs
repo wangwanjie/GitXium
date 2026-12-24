@@ -390,12 +390,29 @@ impl Repository {
 
     /// Deletes a remote branch.
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
+        self.delete_remote_branch_if(remote, branch, None)
+    }
+
+    /// Deletes a remote branch, provided the remote still has it at `expected`; the remote itself checks that.
+    pub fn delete_remote_branch_if(&self, remote: &str, branch: &str, expected: Option<&str>) -> Result<()> {
         self.check_remote(remote)?;
         self.check_ref_name("refs/heads/", branch)?;
         self.mutate("remote.branch.delete", &format!("{remote}/{branch}"), |git| {
-            git.args(["-c", &format!("remote.{remote}.mirror=false")])
-                .args(["push", "--delete", "--", remote, &format!("refs/heads/{branch}")])
-                .run()?;
+            let name = format!("refs/heads/{branch}");
+            let mut git = git
+                .args(["-c", &format!("remote.{remote}.mirror=false")])
+                .args(["push", "--delete"]);
+            if let Some(expected) = expected {
+                git = git.arg(format!("--force-with-lease={name}:{expected}"));
+            }
+            git.args(["--", remote, &name])
+                .run()
+                .map_err(|error| match expected {
+                    Some(_) if error.message.contains("stale info") => {
+                        GitError::stale(format!("{branch} on {remote}"))
+                    }
+                    _ => error,
+                })?;
             Ok(())
         })
     }

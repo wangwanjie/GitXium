@@ -1,7 +1,7 @@
 //! Publishing to a remote: works out exactly which refs would be sent, so that what is shown before a push and what
 //! the push does are the same list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -103,40 +103,14 @@ impl Repository {
     /// Like `push_plan`, and also asks the remote what it has now. Changes nothing, not even remote-tracking branches.
     pub fn inspect_push(&self, options: &PushOptions, cancel: &Cancel) -> Result<PushPlan> {
         let mut plan = self.push_plan(options)?;
-        let push_url = self
-            .git()
-            .args(["remote", "get-url", "--push", "--", &plan.remote])
-            .run()?
-            .line();
-        let fetch_url = self
-            .git()
-            .args(["remote", "get-url", "--", &plan.remote])
-            .run()?
-            .line();
-        // By name when possible, because settings such as a proxy belong to the name
-        let place = if push_url == fetch_url {
-            plan.remote.clone()
-        } else {
-            push_url
-        };
-        let mut git = self
-            .git()
-            .cancel(cancel)
-            .args(["ls-remote", "--refs", "--", &place]);
-        git = match plan.updates.as_slice() {
-            [only] => git.arg(&only.destination),
-            _ => git.args(["refs/heads/*", "refs/tags/*"]),
-        };
-        let output = git.run()?.text();
-        let present: HashMap<&str, &str> = output
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(id, name)| (name, id))
+        let names: Vec<&str> = plan
+            .updates
+            .iter()
+            .map(|update| update.destination.as_str())
             .collect();
+        let present = self.remote_refs(&plan.remote, &names, cancel)?;
         for update in &mut plan.updates {
-            update.previous = present
-                .get(update.destination.as_str())
-                .map(|id| (*id).to_owned());
+            update.previous = present.get(&update.destination).cloned();
             update.effect = match &update.previous {
                 None => PushEffect::Create,
                 Some(id) if *id == update.object => PushEffect::UpToDate,
@@ -146,6 +120,39 @@ impl Repository {
         }
         plan.checked = true;
         Ok(plan)
+    }
+
+    /// What these full ref names point to on the remote right now, asked with `ls-remote`. Missing ones are left out.
+    pub fn remote_refs(&self, remote: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
+        self.check_remote(remote)?;
+        let push_url = self
+            .git()
+            .args(["remote", "get-url", "--push", "--", remote])
+            .run()?
+            .line();
+        let fetch_url = self.git().args(["remote", "get-url", "--", remote]).run()?.line();
+        // By name when possible, because settings such as a proxy belong to the name
+        let place = if push_url == fetch_url {
+            remote.to_owned()
+        } else {
+            push_url
+        };
+        let mut git = self
+            .git()
+            .cancel(cancel)
+            .args(["ls-remote", "--refs", "--", &place]);
+        git = match names {
+            [only] => git.arg(only),
+            _ => git.args(["refs/heads/*", "refs/tags/*"]),
+        };
+        let output = git.run()?.text();
+        let names: HashSet<&str> = names.iter().copied().collect();
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(_, name)| names.contains(name))
+            .map(|(id, name)| (name.to_owned(), id.to_owned()))
+            .collect())
     }
 
     /// Pushes.

@@ -8,6 +8,7 @@ use std::{
 use crate::{
     candidate::Overlay,
     error::{GitError, Result},
+    fingerprint::Execution,
     model::{Actor, Oid},
     runner::Git,
 };
@@ -30,6 +31,7 @@ pub struct Repository {
     actor: Actor,
     /// Set for the view of a commit that has not been made; such a view is read-only.
     overlay: Option<Arc<Overlay>>,
+    execution: Option<Arc<Execution>>,
 }
 
 impl Repository {
@@ -77,6 +79,7 @@ impl Repository {
             }),
             actor: Actor::User,
             overlay: None,
+            execution: None,
         })
     }
 
@@ -93,6 +96,16 @@ impl Repository {
     pub fn with_actor(mut self, actor: Actor) -> Self {
         self.actor = actor;
         self
+    }
+
+    /// A handle for one operation that is checked against its preview and reports its journal entry.
+    pub fn with_execution(mut self, execution: Arc<Execution>) -> Self {
+        self.execution = Some(execution);
+        self
+    }
+
+    pub(crate) fn execution(&self) -> Option<&Execution> {
+        self.execution.as_deref()
     }
 
     pub fn actor(&self) -> Actor {

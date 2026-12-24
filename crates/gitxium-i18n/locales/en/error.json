@@ -83,6 +83,14 @@
     "stale_plan": {
       "title": "Changed since the preview",
       "hint": "Nothing was changed. Look at the new preview, then confirm again."
+    },
+    "result_unknown": {
+      "title": "Result unknown",
+      "hint": "The change may or may not have arrived. Check the remote before you try again."
+    },
+    "not_permitted": {
+      "title": "Not permitted",
+      "hint": "The current permissions do not allow this, or it was not approved."
     }
   }
 }

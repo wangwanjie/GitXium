@@ -196,7 +196,7 @@ fn a_file_removed_outside_can_be_accepted_as_removed() {
     stops(&repo, &["merge", "topic"]);
     fs::remove_file(repo.path().join("f")).unwrap();
     let now = details(&repo, "f");
-    assert_eq!(now.on_disk, OnDisk::Changed(None));
+    assert_eq!(now.on_disk, OnDisk::Deleted);
     repo.repo
         .resolve_conflict_if("f", &Resolution::Worktree, Some(&now.version))
         .unwrap();

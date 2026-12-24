@@ -5,7 +5,7 @@ use std::fs;
 
 use super::{ConflictOrigin, Stage, Stages, keep_line_endings, origin::Trees, parse_merged};
 use crate::{
-    error::{GitError, Result},
+    error::{ErrorCode, GitError, Result},
     journal::nul_split,
     model::{ConflictFile, ConflictPart},
     repo::Repository,
@@ -58,8 +58,9 @@ pub enum RenameChoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnDisk {
     AsGitLeftIt,
-    /// Edited, replaced or deleted. The text, if it is one.
+    /// Edited or replaced. The text, for a file that could be merged as text.
     Changed(Option<String>),
+    Deleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,11 +247,13 @@ impl Repository {
             ])
             .args([from, to])
             .run()?;
-        let fields: Vec<String> = nul_split(&output.stdout).map(|field| field.text()).collect();
-        Ok(fields
-            .chunks_exact(3)
-            .map(|change| (change[1].clone(), change[2].clone()))
-            .collect())
+        // Status, old name and new name of each
+        let mut fields = nul_split(&output.stdout).map(|field| field.text());
+        let mut renames = vec![];
+        while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+            renames.push((old, new));
+        }
+        Ok(renames)
     }
 
     /// What the file was called before our and before their side renamed it to `path`.
@@ -366,7 +369,7 @@ impl Repository {
         let Some(metadata) = metadata else {
             return Ok(match (ours, theirs) {
                 (None, None) => OnDisk::AsGitLeftIt,
-                _ => OnDisk::Changed(None),
+                _ => OnDisk::Deleted,
             });
         };
         if kind == ConflictKind::Link {
@@ -424,6 +427,20 @@ impl Repository {
             return Ok(OnDisk::AsGitLeftIt);
         }
         Ok(OnDisk::Changed(Some(keep_line_endings(text, file))))
+    }
+
+    /// Whether deciding on the basis of `details` would still find what they describe.
+    pub fn conflict_is_current(&self, details: &ConflictDetails, version: &str) -> Result<bool> {
+        let now = match &details.rename {
+            Some(rename) => self.rename_version(rename),
+            None => self.conflict_version(&details.file.path),
+        };
+        match now {
+            Ok(now) => Ok(now == version),
+            // Decided by someone else
+            Err(error) if error.code == ErrorCode::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn rename_version(&self, rename: &RenameConflict) -> Result<String> {

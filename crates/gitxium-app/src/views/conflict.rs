@@ -1,21 +1,26 @@
-//! Resolving one conflicted file: section by section, as a whole, or by editing the result.
+//! Resolving one conflicted file: what is being combined, a decision for each conflict, and the resulting file.
+
+mod decision;
+mod sides;
 
 use std::sync::Arc;
 
 use gitxium_core::{
-    conflict::Resolution,
-    model::{ConflictFile, ConflictPart},
+    Repository, Result,
+    conflict::{ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers},
+    model::{ChangeKind, ConflictPart},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
-    Window,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Textarea, TextareaState},
+        input::{Editor, Redo, Undo},
+        resizable::{resizable_panel, v_resizable},
         scroll::Scrollbar,
         v_flex,
     },
@@ -26,10 +31,13 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
-    commands,
     icons::IconName,
     settings::settings,
-    state::{Load, Op, RepoState, repo::SLOW_AFTER},
+    state::{
+        ConflictDraft, Load, Op, RepoState,
+        repo::SLOW_AFTER,
+        resolution::{Choice, HunkState, is_textual},
+    },
 };
 
 /// Longer sections are shortened on screen; the result always contains every line.
@@ -37,22 +45,19 @@ const MAX_SHOWN_LINES: usize = 200;
 /// Unchanged lines shown around each conflict.
 const CONTEXT_LINES: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Ours,
-    Theirs,
-    Both,
-}
-
 pub struct ConflictView {
     repo: Entity<RepoState>,
     path: Option<String>,
-    file: Load<Arc<ConflictFile>>,
-    /// One entry per part; always `None` for common parts.
-    choices: Vec<Option<Choice>>,
-    /// The whole result as text once the user chose to edit it.
-    editor: Option<Entity<TextareaState>>,
+    content: Load<Arc<ConflictDetails>>,
+    /// The result of the shown file. It lives in the repository state and survives choosing another file.
+    draft: Option<Entity<ConflictDraft>>,
+    /// The conflict "next" and "previous" start from, counted from 0.
+    current: usize,
+    show_base: bool,
+    /// A decision is being checked or written.
+    busy: bool,
     list: ListState,
+    _draft: Option<Subscription>,
 }
 
 impl ConflictView {
@@ -60,20 +65,25 @@ impl ConflictView {
         Self {
             repo,
             path: None,
-            file: Load::default(),
-            choices: Vec::new(),
-            editor: None,
+            content: Load::default(),
+            draft: None,
+            current: 0,
+            show_base: false,
+            busy: false,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            _draft: None,
         }
     }
 
-    /// Shows a file. The same path is read again, because a later rebase step may conflict there too.
+    /// Shows a file. The same path is read again, because a later rebase step may conflict there too, or somebody may
+    /// have worked on the file.
     pub fn show(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         if self.path != path {
             self.path = path;
-            self.file.clear();
-            self.choices.clear();
-            self.editor = None;
+            self.content.clear();
+            self.draft = None;
+            self._draft = None;
+            self.busy = false;
             cx.notify();
         }
         self.load(cx);
@@ -83,23 +93,25 @@ impl ConflictView {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let generation = self.file.begin();
+        let generation = self.content.begin();
         let repo = self.repo.read(cx).repo.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { repo.conflict(&path).map(Arc::new) })
+                .background_spawn({
+                    let path = path.clone();
+                    async move { repo.conflict_details(&path).map(ConflictDraft::prepare) }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let before = this.file.value.clone();
-                if !this.file.finish(generation, result) {
+                let (details, prepared) = match result {
+                    Ok(prepared) => (Ok(prepared.details.clone()), Some(prepared)),
+                    Err(error) => (Err(error), None),
+                };
+                if !this.content.finish(generation, details) {
                     return;
                 }
-                if let Some(file) = &this.file.value
-                    && before.as_ref() != Some(file)
-                {
-                    this.choices = vec![None; file.parts.len()];
-                    this.editor = None;
-                    this.list.reset(file.parts.len());
+                if let Some(prepared) = prepared {
+                    this.install(path, prepared, cx);
                 }
                 cx.notify();
             });
@@ -108,7 +120,7 @@ impl ConflictView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW_AFTER).await;
             let _ = this.update(cx, |this, cx| {
-                if this.file.mark_slow(generation) {
+                if this.content.mark_slow(generation) {
                     cx.notify();
                 }
             });
@@ -116,168 +128,538 @@ impl ConflictView {
         .detach();
     }
 
-    fn unresolved(&self) -> usize {
-        let Some(file) = &self.file.value else {
-            return 0;
+    /// Goes on with the result begun for this conflict, or begins one.
+    fn install(
+        &mut self,
+        path: String,
+        prepared: crate::state::resolution::Prepared,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.repo.read(cx).conflict_drafts.get(&path).cloned();
+        let draft = match known {
+            Some(draft) if draft.read(cx).is_about(&prepared.details) => {
+                draft.update(cx, |draft, cx| draft.refresh(prepared.details, cx));
+                draft
+            }
+            known => {
+                // Work on another conflict in the same file is not thrown away without a word
+                let earlier = known
+                    .filter(|draft| draft.read(cx).touched)
+                    .map(|draft| draft.read(cx).result(cx).to_string().into());
+                let draft = cx.new(|_| ConflictDraft::new(prepared, earlier));
+                self.repo.update(cx, |state, _| {
+                    state.conflict_drafts.insert(path, draft.clone());
+                });
+                draft
+            }
         };
-        file.parts
-            .iter()
-            .zip(&self.choices)
-            .filter(|(part, choice)| matches!(part, ConflictPart::Conflict { .. }) && choice.is_none())
-            .count()
+        if self.draft.as_ref() == Some(&draft) {
+            return;
+        }
+        self.current = 0;
+        self.list.reset(draft.read(cx).details.file.parts.len() + 1);
+        self._draft = Some(cx.observe(&draft, |_, _, cx| cx.notify()));
+        self.draft = Some(draft);
     }
 
-    fn choose(&mut self, ix: usize, choice: Choice, cx: &mut Context<Self>) {
-        if let Some(slot) = self.choices.get_mut(ix) {
-            // Choosing the same side again takes the choice back
-            *slot = Some(choice).filter(|choice| *slot != Some(*choice));
-            self.list.remeasure_items(ix..ix + 1);
-            cx.notify();
+    /// Runs a decision, unless the file is no longer as shown. The draft does not count as unsaved once it went through.
+    fn decide(
+        &mut self,
+        draft: Entity<ConflictDraft>,
+        work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        cx.notify();
+        let repo = self.repo.read(cx).repo.clone();
+        let (details, version) = {
+            let draft = draft.read(cx);
+            (draft.details.clone(), draft.version().to_owned())
+        };
+        // The change itself checks again. Looking first means that the new state is shown instead of an error
+        let current = cx.background_spawn(async move { repo.conflict_is_current(&details, &version) });
+        cx.spawn(async move |this, cx| {
+            let is_stale = matches!(current.await, Ok(false));
+            let running = this.update(cx, |this, cx| {
+                if is_stale {
+                    this.busy &= this.draft.as_ref() != Some(&draft);
+                    this.load(cx);
+                    cx.notify();
+                    return None;
+                }
+                Some(this.repo.update(cx, |state, cx| {
+                    state.run(Op::new("conflict.resolve"), cx, |repo, _, _| work(repo))
+                }))
+            });
+            let Ok(Some(running)) = running else {
+                return;
+            };
+            let saved = running.await.is_some();
+            draft.update(cx, |draft, _| draft.touched &= !saved);
+            let _ = this.update(cx, |this, cx| {
+                if this.draft.as_ref() == Some(&draft) {
+                    this.busy = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Decides about the whole file, provided it still is as shown.
+    fn resolve(&mut self, resolution: Resolution, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft.clone() {
+            self.resolve_draft(draft, resolution, cx);
         }
     }
 
-    fn resolve(&mut self, resolution: Resolution, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
+    fn resolve_draft(
+        &mut self,
+        draft: Entity<ConflictDraft>,
+        resolution: Resolution,
+        cx: &mut Context<Self>,
+    ) {
+        let (path, version) = {
+            let draft = draft.read(cx);
+            (draft.details.file.path.clone(), draft.version().to_owned())
+        };
+        self.decide(
+            draft,
+            move |repo| repo.resolve_conflict_if(&path, &resolution, Some(&version)),
+            cx,
+        );
+    }
+
+    /// Checks the result for forgotten markers, then saves it.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.clone() else {
             return;
         };
-        commands::run(&self.repo, Op::new("conflict.resolve"), cx, move |repo| {
-            repo.resolve_conflict(&path, &resolution)
+        if self.busy || !can_save(draft.read(cx)) {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let (text, revision) = {
+            let draft = draft.read(cx);
+            (draft.result(cx), draft.revision)
+        };
+        let details = draft.read(cx).details.clone();
+        let check = cx.background_spawn(async move {
+            let text = text.to_string();
+            let leftover = leftover_markers(&text, &details.file).first().copied();
+            (leftover, keep_line_endings(text, &details.file))
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let (leftover, text) = check.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Going to another file meanwhile does not take the decision back
+                let is_shown = this.draft.as_ref() == Some(&draft);
+                this.busy &= !is_shown;
+                cx.notify();
+                // Typed in the meantime: what was checked is not what would be expected in the file
+                if draft.read(cx).revision != revision || !can_save(draft.read(cx)) {
+                    return;
+                }
+                match leftover {
+                    Some(line) if is_shown => {
+                        draft.update(cx, |draft, cx| draft.show_leftover(line, window, cx));
+                    }
+                    Some(line) => draft.update(cx, |draft, _| draft.leftover = Some(line)),
+                    None => this.resolve_draft(draft, Resolution::Content(text), cx),
+                }
+            });
+        })
+        .detach();
     }
 
-    fn toggle_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.take().is_none()
-            && let Some(file) = &self.file.value
-        {
-            let text = compose(file, &self.choices);
-            let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
-            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
-            self.editor = Some(editor);
-        }
+    /// Goes to a conflict in the list and in the result.
+    fn go_to(&mut self, conflict: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let Some(part) = draft.read(cx).part_of(conflict) else {
+            return;
+        };
+        self.current = conflict;
+        self.list.scroll_to(ListOffset {
+            item_ix: part + 1,
+            offset_in_item: px(0.),
+        });
+        draft.update(cx, |draft, cx| draft.show_conflict(part, window, cx));
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let text = match (&self.editor, &self.file.value) {
-            (Some(editor), _) => editor.read(cx).value().to_string(),
-            (None, Some(file)) => compose(file, &self.choices),
-            (None, None) => return,
-        };
-        self.resolve(Resolution::Content(text), cx);
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.draft.as_ref().map_or(0, |draft| draft.read(cx).count());
+        if count > 0 {
+            let next = self.current + if forward { 1 } else { count - 1 };
+            self.go_to(next % count, window, cx);
+        }
     }
 
-    fn render_header(&self, file: &ConflictFile, cx: &mut Context<Self>) -> AnyElement {
-        let simple = settings(cx).simple;
-        let textual = is_textual(file);
-        let whole = |id: &'static str, label: String, resolution: fn() -> Resolution| {
-            Button::new(id)
-                .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.resolve(resolution(), cx)))
+    fn choose(&mut self, part: usize, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.draft {
+            let conflict = (0..draft.read(cx).count()).find(|ix| draft.read(cx).part_of(*ix) == Some(part));
+            self.current = conflict.unwrap_or(0);
+            draft.update(cx, |draft, cx| draft.choose(part, choice, window, cx));
+        }
+    }
+
+    /// Undo and redo inside the result, never of the repository.
+    fn edit_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else {
+            return;
         };
+        let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        let action: Box<dyn gpui_kit::Action> = if forward { Box::new(Redo) } else { Box::new(Undo) };
+        window.dispatch_action(action, cx);
+    }
+
+    /// Other files with results that are not saved yet.
+    fn unsaved_elsewhere(&self, cx: &App) -> Vec<String> {
+        let state = self.repo.read(cx);
+        let open = state.status().map(|status| status.conflicts.as_slice());
+        open.unwrap_or_default()
+            .iter()
+            .filter(|file| Some(&file.path) != self.path.as_ref())
+            .filter(|file| {
+                let draft = state.conflict_drafts.get(&file.path);
+                draft.is_some_and(|draft| draft.read(cx).touched)
+            })
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
+    fn render_header(&self, details: &ConflictDetails, cx: &Context<Self>) -> AnyElement {
         v_flex()
             .flex_none()
-            .p_3()
-            .gap_2()
+            .px_3()
+            .py_2()
+            .gap_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(common::change_badge(
-                        gitxium_core::model::ChangeKind::Conflicted,
-                        cx,
-                    ))
-                    .child(common::path_label(&file.path, cx)),
+                    .child(common::change_badge(ChangeKind::Conflicted, cx))
+                    .child(common::path_label(&details.file.path, cx)),
             )
             .child(
                 div()
+                    .id("conflict-operation")
+                    .test_support()
+                    .aria_label(sides::operation(&details.origin))
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(describe(file, simple)),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(whole(
-                        "take-ours",
-                        if file.ours_deleted {
-                            t!("app.conflict.delete_file")
-                        } else {
-                            t!("app.conflict.whole_ours")
-                        },
-                        || Resolution::Ours,
-                    ))
-                    .child(whole(
-                        "take-theirs",
-                        if file.theirs_deleted {
-                            t!("app.conflict.delete_file")
-                        } else {
-                            t!("app.conflict.whole_theirs")
-                        },
-                        || Resolution::Theirs,
-                    ))
-                    .when(textual, |this| {
-                        this.child(
-                            Button::new("edit-result")
-                                .small()
-                                .icon(IconName::Pencil)
-                                .label(t!("app.conflict.edit"))
-                                .selected(self.editor.is_some())
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_editor(window, cx))),
-                        )
-                    }),
+                    .child(sides::operation(&details.origin)),
             )
             .into_any_element()
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let edited = self.editor.as_ref().map(|editor| editor.read(cx).value());
-        let (ready, text) = match edited {
-            Some(text) if has_markers(&text) => (false, t!("app.conflict.markers_left")),
-            Some(_) => (true, t!("app.conflict.ready")),
-            None => match self.unresolved() {
-                0 => (true, t!("app.conflict.ready")),
-                count => (false, t!("app.conflict.remaining", count = count)),
-            },
+    /// Scrolls with the conflicts, so that a small window keeps room for them and the result.
+    fn render_intro(&self, details: &ConflictDetails, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(sides::sources(details, settings(cx).simple, cx))
+            .child(self.render_file_actions(details, cx))
+            .into_any_element()
+    }
+
+    /// What can be done with a text file as a whole.
+    fn render_file_actions(&self, details: &ConflictDetails, cx: &Context<Self>) -> AnyElement {
+        let blocked = self.busy
+            || self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.read(cx).outside.is_some());
+        let (ours, theirs) = sides::names(details.origin.cause);
+        let whole = |id: &'static str, side: String, resolution: fn() -> Resolution| {
+            Button::new(id)
+                .small()
+                .label(t!("app.conflict.whole", side = side))
+                .disabled(blocked)
+                .on_click(cx.listener(move |this, _, _, cx| this.resolve(resolution(), cx)))
         };
         h_flex()
-            .flex_none()
-            .p_3()
-            .gap_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .flex_wrap()
+            .gap_2()
+            .child(whole("take-ours", ours, || Resolution::Ours))
+            .child(whole("take-theirs", theirs, || Resolution::Theirs))
+            .when(details.base.is_some(), |this| {
+                this.child(
+                    Button::new("show-base")
+                        .small()
+                        .label(t!("app.conflict.show_base"))
+                        .selected(self.show_base)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_base = !this.show_base;
+                            this.list.remeasure();
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Something that has to be known before going on.
+    fn render_notices(&self, draft: &ConflictDraft, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut notices = vec![];
+        let notice = |id: &'static str, text: String, buttons: Vec<Button>, cx: &App| {
+            h_flex()
+                .id(id)
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .flex_none()
+                .flex_wrap()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().warning.opacity(0.12))
+                .text_sm()
+                .child(div().flex_1().min_w(px(240.)).child(text))
+                .children(buttons)
+                .into_any_element()
+        };
+        if let Some(outside) = &draft.outside {
+            let keep = Button::new("keep-mine")
+                .small()
+                .label(t!("app.conflict.outside_keep"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(draft) = &this.draft {
+                        draft.update(cx, |draft, cx| draft.keep_mine(cx));
+                    }
+                }));
+            let (text, take) = match &outside.on_disk {
+                OnDisk::Changed(Some(_)) => (
+                    t!("app.conflict.outside"),
+                    Button::new("take-outside")
+                        .label(t!("app.conflict.outside_take"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(draft) = &this.draft {
+                                draft.update(cx, |draft, cx| draft.take_outside(window, cx));
+                            }
+                        })),
+                ),
+                other => (
+                    if *other == OnDisk::Deleted {
+                        t!("app.conflict.outside_deleted")
+                    } else {
+                        t!("app.conflict.outside_other")
+                    },
+                    Button::new("take-disk")
+                        .label(t!("app.conflict.take_disk"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(draft) = &this.draft {
+                                draft.update(cx, |draft, cx| draft.keep_mine(cx));
+                            }
+                            this.resolve(Resolution::Worktree, cx);
+                        })),
+                ),
+            };
+            notices.push(notice(
+                "conflict-outside",
+                text,
+                vec![take.small().disabled(self.busy), keep],
+                cx,
+            ));
+        }
+        if let Some(earlier) = &draft.earlier {
+            let earlier = earlier.clone();
+            let copy = Button::new("copy-earlier")
+                .small()
+                .label(t!("app.common.copy"))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(earlier.to_string()));
+                });
+            let close = Button::new("drop-earlier")
+                .small()
+                .label(t!("app.common.close"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(draft) = &this.draft {
+                        draft.update(cx, |draft, cx| {
+                            draft.earlier = None;
+                            cx.notify();
+                        });
+                    }
+                }));
+            notices.push(notice(
+                "conflict-earlier",
+                t!("app.conflict.earlier"),
+                vec![copy, close],
+                cx,
+            ));
+        }
+        notices
+    }
+
+    fn render_result(
+        &self,
+        draft: &Entity<ConflictDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
+        let touched = draft.read(cx).touched;
+        v_flex()
+            .id("conflict-result")
+            .test_support()
+            .size_full()
+            // At the end of the history of this text, undo must not go on with the repository
+            .on_action(|_: &Undo, _, _| {})
+            .on_action(|_: &Redo, _, _| {})
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                h_flex()
+                    .flex_none()
+                    .px_3()
+                    .py_1()
+                    .gap_1()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_semibold()
+                            .child(t!("app.conflict.result")),
+                    )
+                    .child(
+                        common::icon_button("result-undo", IconName::Undo2, t!("app.conflict.undo"))
+                            .disabled(!touched)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.edit_history(false, window, cx)),
+                            ),
+                    )
+                    .child(
+                        common::icon_button("result-redo", IconName::Redo2, t!("app.conflict.redo"))
+                            .disabled(!touched)
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_history(true, window, cx))),
+                    )
+                    .child(
+                        Button::new("result-reset")
+                            .small()
+                            .ghost()
+                            .label(t!("app.conflict.start_over"))
+                            .disabled(!touched)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(draft) = &this.draft {
+                                    draft.update(cx, |draft, cx| draft.start_over(window, cx));
+                                }
+                            })),
+                    ),
             )
             .child(
-                Button::new("save-resolution")
-                    .primary()
-                    .label(t!("app.conflict.save"))
-                    .disabled(!ready)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                div().flex_1().min_h_0().child(
+                    Editor::new(&editor)
+                        .h(gpui_kit::relative(1.))
+                        .bordered(false)
+                        .aria_label(t!("app.conflict.result")),
+                ),
             )
             .into_any_element()
     }
 
-    fn render_part(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(file) = self.file.value.clone() else {
+    fn render_footer(&self, draft: &ConflictDraft, cx: &Context<Self>) -> AnyElement {
+        let (count, undecided) = (draft.count(), draft.undecided());
+        let text = if draft.outside.is_some() {
+            t!("app.conflict.outside_first")
+        } else if let Some(line) = draft.leftover {
+            t!("app.conflict.marker_line", line = line)
+        } else if undecided > 0 {
+            t!("app.conflict.remaining", count = undecided, total = count)
+        } else if draft.is_located() {
+            t!("app.conflict.ready")
+        } else {
+            t!("app.conflict.unlocated")
+        };
+        let elsewhere = self.unsaved_elsewhere(cx);
+        v_flex()
+            .flex_none()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .when(!elsewhere.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("conflict-unsaved")
+                        .test_support()
+                        .px_3()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(t!("app.conflict.unsaved_elsewhere", names = elsewhere.join(", "))),
+                )
+            })
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(
+                        common::icon_button(
+                            "previous-conflict",
+                            IconName::ArrowUp,
+                            t!("app.conflict.previous"),
+                        )
+                        .disabled(count == 0)
+                        .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
+                    )
+                    .child(
+                        common::icon_button("next-conflict", IconName::ArrowDown, t!("app.conflict.next"))
+                            .disabled(count == 0)
+                            .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
+                    )
+                    .when(count > 0, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_sm()
+                                .child(format!("{}/{count}", self.current + 1)),
+                        )
+                    })
+                    // On the left, because notices cover the right corner
+                    .child(
+                        Button::new("save-resolution")
+                            .primary()
+                            .label(t!("app.conflict.save"))
+                            .disabled(self.busy || !can_save(draft))
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("conflict-state")
+                            .test_support()
+                            .role(gpui_kit::Role::Status)
+                            .aria_label(text.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The first item is the introduction, the others are the parts of the file.
+    fn render_item(&self, item: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(draft) = &self.draft else {
             return div().into_any_element();
         };
-        match file.parts.get(ix) {
+        let details = draft.read(cx).details.clone();
+        let Some(ix) = item.checked_sub(1) else {
+            return self.render_intro(&details, cx);
+        };
+        match details.file.parts.get(ix) {
             Some(ConflictPart::Common { text }) => {
-                render_common(text, ix == 0, ix + 1 == file.parts.len(), cx)
+                render_common(text, ix == 0, ix + 1 == details.file.parts.len(), cx)
             }
-            Some(ConflictPart::Conflict { ours, theirs, .. }) => {
-                self.render_conflict(ix, &file, ours, theirs, cx)
+            Some(ConflictPart::Conflict { ours, base, theirs }) => {
+                self.render_conflict(ix, draft, &details, [ours, theirs], base.as_deref(), cx)
             }
             None => div().into_any_element(),
         }
@@ -286,43 +668,50 @@ impl ConflictView {
     fn render_conflict(
         &self,
         ix: usize,
-        file: &ConflictFile,
-        ours: &str,
-        theirs: &str,
-        cx: &mut Context<Self>,
+        draft: &Entity<ConflictDraft>,
+        details: &ConflictDetails,
+        [ours, theirs]: [&str; 2],
+        base: Option<&str>,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        let choice = self.choices.get(ix).copied().flatten();
-        let (ours_color, theirs_color) = (cx.theme().chart_1, cx.theme().chart_2);
+        let (state, is_current) = {
+            let draft = draft.read(cx);
+            (draft.state_of(ix), draft.part_of(self.current) == Some(ix))
+        };
+        let chosen = |choice: Choice| state == Some(HunkState::Chosen(choice));
+        let uses = |choice: Choice| chosen(choice) || chosen(Choice::Both) && choice != Choice::Base;
+        let dimmed = |choice: Choice| matches!(state, Some(HunkState::Chosen(_))) && !uses(choice);
+        let theme = cx.theme();
+        let (ours_color, theirs_color, base_color) = (theme.chart_1, theme.chart_2, theme.muted_foreground);
+        let (ours_name, theirs_name) = sides::names(details.origin.cause);
         let button = |id: &'static str, label: String, value: Choice| {
             Button::new((id, ix))
                 .small()
                 .label(label)
-                .selected(choice == Some(value))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(ix, value, cx)))
+                .selected(chosen(value))
+                .disabled(state.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, value, window, cx)))
         };
-        let side = |title: String, label: &str, text: &str, color: Hsla, used: bool, cx: &App| {
+        let side = |title: String, text: &str, color: Hsla, dimmed: bool, cx: &App| {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .when(choice.is_some() && !used, |this| this.opacity(0.45))
+                .when(dimmed, |this| this.opacity(0.45))
                 .child(
-                    h_flex()
+                    div()
                         .px_3()
                         .py_1()
-                        .gap_2()
                         .text_xs()
+                        .font_semibold()
+                        .truncate()
                         .bg(color.opacity(0.16))
-                        .child(div().flex_none().font_semibold().child(title))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(label.to_owned()),
-                        ),
+                        .child(title),
                 )
                 .child(render_lines(text, Some(color.opacity(0.07)), cx))
         };
+        let line = || div().w(px(1.)).flex_none().bg(cx.theme().border);
+        let base = base.filter(|_| self.show_base);
+        let use_side = |side: &String| t!("app.conflict.use", side = side);
         div()
             .px_3()
             .py_2()
@@ -330,10 +719,10 @@ impl ConflictView {
                 v_flex()
                     .rounded(cx.theme().radius)
                     .border_1()
-                    .border_color(if choice.is_some() {
-                        cx.theme().border
-                    } else {
-                        cx.theme().warning
+                    .border_color(match state {
+                        Some(HunkState::Undecided) => cx.theme().warning,
+                        _ if is_current => cx.theme().primary,
+                        _ => cx.theme().border,
                     })
                     .overflow_hidden()
                     .child(
@@ -341,92 +730,78 @@ impl ConflictView {
                             .p_2()
                             .gap_2()
                             .flex_wrap()
-                            .child(button("use-ours", t!("app.conflict.use_ours"), Choice::Ours))
-                            .child(button(
-                                "use-theirs",
-                                t!("app.conflict.use_theirs"),
-                                Choice::Theirs,
-                            ))
-                            .child(button("use-both", t!("app.conflict.use_both"), Choice::Both)),
+                            .child(button("use-ours", use_side(&ours_name), Choice::Ours))
+                            .child(button("use-theirs", use_side(&theirs_name), Choice::Theirs))
+                            .child(button("use-both", t!("app.conflict.use_both"), Choice::Both))
+                            .when(base.is_some(), |this| {
+                                this.child(button("use-base", t!("app.conflict.use_base"), Choice::Base))
+                            })
+                            .when(state == Some(HunkState::Edited), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.conflict.edited")),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()
                             .items_stretch()
+                            .child(side(ours_name, ours, ours_color, dimmed(Choice::Ours), cx))
+                            .when_some(base, |this, base| {
+                                this.child(line()).child(side(
+                                    t!("app.conflict.base"),
+                                    base,
+                                    base_color,
+                                    dimmed(Choice::Base),
+                                    cx,
+                                ))
+                            })
+                            .child(line())
                             .child(side(
-                                t!("app.conflict.ours"),
-                                &file.ours_label,
-                                ours,
-                                ours_color,
-                                matches!(choice, Some(Choice::Ours | Choice::Both)),
-                                cx,
-                            ))
-                            .child(div().w(px(1.)).flex_none().bg(cx.theme().border))
-                            .child(side(
-                                t!("app.conflict.theirs"),
-                                &file.theirs_label,
+                                theirs_name,
                                 theirs,
                                 theirs_color,
-                                matches!(choice, Some(Choice::Theirs | Choice::Both)),
+                                dimmed(Choice::Theirs),
                                 cx,
                             )),
                     ),
             )
             .into_any_element()
     }
-}
 
-/// Whether the file can be merged section by section.
-fn is_textual(file: &ConflictFile) -> bool {
-    !file.binary && !file.ours_deleted && !file.theirs_deleted
-}
-
-fn describe(file: &ConflictFile, simple: bool) -> String {
-    if file.ours_deleted || file.theirs_deleted {
-        t!("app.conflict.deleted_hint")
-    } else if file.binary {
-        t!("app.conflict.binary_hint")
-    } else if simple {
-        t!("app.conflict.simple_hint")
-    } else {
-        t!("app.conflict.hint")
+    /// Both versions above, what comes out of them below.
+    fn render_merge(
+        &self,
+        draft: &Entity<ConflictDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parts = div()
+            .relative()
+            .size_full()
+            .child(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix: usize, _, cx| this.render_item(ix, cx)),
+                )
+                .size_full(),
+            )
+            .child(Scrollbar::vertical(&self.list));
+        v_resizable("conflict-split")
+            .child(resizable_panel().size_range(px(90.)..px(10_000.)).child(parts))
+            .child(
+                resizable_panel()
+                    .size_range(px(90.)..px(10_000.))
+                    .child(self.render_result(draft, window, cx)),
+            )
+            .into_any_element()
     }
 }
 
-/// The resulting file. Undecided conflicts keep standard markers, so editing starts from something familiar.
-fn compose(file: &ConflictFile, choices: &[Option<Choice>]) -> String {
-    let mut text = String::new();
-    for (part, choice) in file.parts.iter().zip(choices) {
-        match (part, choice) {
-            (ConflictPart::Common { text: common }, _) => text.push_str(common),
-            (ConflictPart::Conflict { ours, .. }, Some(Choice::Ours)) => text.push_str(ours),
-            (ConflictPart::Conflict { theirs, .. }, Some(Choice::Theirs)) => text.push_str(theirs),
-            (ConflictPart::Conflict { ours, theirs, .. }, Some(Choice::Both)) => {
-                push_lines(&mut text, ours);
-                text.push_str(theirs);
-            }
-            (ConflictPart::Conflict { ours, theirs, .. }, None) => {
-                text.push_str(&format!("<<<<<<< {}\n", file.ours_label));
-                push_lines(&mut text, ours);
-                text.push_str("=======\n");
-                push_lines(&mut text, theirs);
-                text.push_str(&format!(">>>>>>> {}\n", file.theirs_label));
-            }
-        }
-    }
-    text
-}
-
-/// Appends text that something else follows, so it must end with a newline.
-fn push_lines(target: &mut String, text: &str) {
-    target.push_str(text);
-    if !text.is_empty() && !text.ends_with('\n') {
-        target.push('\n');
-    }
-}
-
-fn has_markers(text: &str) -> bool {
-    text.lines()
-        .any(|line| line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> "))
+fn can_save(draft: &ConflictDraft) -> bool {
+    draft.outside.is_none() && draft.undecided() == 0
 }
 
 /// Unchanged text, reduced to the lines next to a conflict.
@@ -489,8 +864,8 @@ impl Render for ConflictView {
             .size_full()
             .min_w_0()
             .bg(cx.theme().background);
-        let Some(file) = self.file.value.clone() else {
-            if let Some(error) = self.file.error.clone() {
+        let Some(draft) = self.draft.clone() else {
+            if let Some(error) = self.content.error.clone() {
                 let owner = cx.entity().downgrade();
                 return root.child(common::error(
                     "conflict-error",
@@ -502,74 +877,19 @@ impl Render for ConflictView {
                     cx,
                 ));
             }
-            return root.when(self.file.is_slow(), |this| this.child(common::loading_rows(cx)));
+            return root.when(self.content.is_slow(), |this| {
+                this.child(common::loading_rows(cx))
+            });
         };
-        let textual = is_textual(&file);
-        let body = if let Some(editor) = &self.editor {
-            div()
-                .size_full()
-                .p_3()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(Textarea::new(editor).h_full().aria_label(t!("app.conflict.edit")))
-                .into_any_element()
-        } else if textual {
-            div()
-                .relative()
-                .size_full()
-                .child(
-                    list(
-                        self.list.clone(),
-                        cx.processor(|this, ix: usize, _, cx| this.render_part(ix, cx)),
-                    )
-                    .size_full(),
-                )
-                .child(Scrollbar::vertical(&self.list))
-                .into_any_element()
-        } else {
-            common::empty(
-                IconName::File,
-                t!("app.conflict.choose_title"),
-                t!("app.conflict.choose_hint"),
-                cx,
-            )
-        };
-        root.child(self.render_header(&file, cx))
-            .child(div().flex_1().min_h_0().child(body))
-            .when(textual, |this| this.child(self.render_footer(cx)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file() -> ConflictFile {
-        ConflictFile {
-            path: "a.txt".into(),
-            binary: false,
-            ours_label: "main".into(),
-            theirs_label: "topic".into(),
-            ours_deleted: false,
-            theirs_deleted: false,
-            parts: vec![
-                ConflictPart::Common { text: "top\n".into() },
-                ConflictPart::Conflict {
-                    ours: "one\n".into(),
-                    base: None,
-                    theirs: "two".into(),
-                },
-            ],
+        let details = draft.read(cx).details.clone();
+        let root = root.child(self.render_header(&details, cx));
+        if !is_textual(&details) {
+            return root.child(self.render_decision(&details, cx));
         }
-    }
-
-    #[test]
-    fn composes_each_choice() {
-        let with = |choice| compose(&file(), &[None, choice]);
-        assert_eq!(with(Some(Choice::Ours)), "top\none\n");
-        assert_eq!(with(Some(Choice::Theirs)), "top\ntwo");
-        assert_eq!(with(Some(Choice::Both)), "top\none\ntwo");
-        let undecided = with(None);
-        assert!(has_markers(&undecided));
-        assert_eq!(undecided, "top\n<<<<<<< main\none\n=======\ntwo\n>>>>>>> topic\n");
+        let merge = self.render_merge(&draft, window, cx);
+        let shown = draft.read(cx);
+        root.children(self.render_notices(shown, cx))
+            .child(div().flex_1().min_h_0().child(merge))
+            .child(self.render_footer(shown, cx))
     }
 }

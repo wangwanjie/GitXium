@@ -17,6 +17,7 @@ use gitxium_core::{
     identity::IdentityInfo,
     runner::Cancel,
     safety::{Finding, FindingKind},
+    signing::SigningKey,
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -51,8 +52,10 @@ use crate::{
 };
 
 mod message_menu;
+mod options;
 
 use message_menu::MessageHelp;
+use options::OneTime;
 
 /// Names listed in a hint before the rest is only counted.
 const MAX_NAMES: usize = 3;
@@ -85,6 +88,7 @@ pub struct CommitDraft {
     message: String,
     amend: bool,
     sign_off: bool,
+    once: OneTime,
     proposal: Option<Proposal>,
     draft_input: Option<DraftInput>,
     saved: Option<usize>,
@@ -112,7 +116,17 @@ pub struct CommitBox {
     proposal: Option<Proposal>,
     /// Adds a `Signed-off-by` line.
     sign_off: bool,
+    once: OneTime,
+    /// Keys that can sign, once somebody was about to look at them.
+    keys: Option<Vec<SigningKey>>,
+    reading_keys: bool,
+    /// The commit is uploaded as soon as it is made.
+    then_push: bool,
     help: MessageHelp,
+    /// Position among the earlier messages, and what was written before looking through them.
+    browsing: Option<(usize, String)>,
+    /// The earlier message in the editor, to tell it from what the user types.
+    shown_message: Option<String>,
     reading_help: Option<Task<()>>,
     /// Who the commit will be made as; `None` until it is read.
     author: Option<IdentityInfo>,
@@ -131,8 +145,13 @@ impl CommitBox {
         let subscriptions = vec![
             cx.subscribe(&message, |this, message, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    if !message.read(cx).value().is_empty() {
+                    let text = message.read(cx).value();
+                    if !text.is_empty() {
                         this.saved = None;
+                    }
+                    if this.shown_message.as_deref() != Some(text.as_ref()) {
+                        // Typed on: this is a message of its own from now on
+                        this.browsing = None;
                     }
                     cx.notify();
                 }
@@ -142,7 +161,7 @@ impl CommitBox {
                 RepoEvent::Status => this.compare_with_index(cx),
                 RepoEvent::Refs => this.read_help(cx),
                 RepoEvent::Finished(done) => match done.op.name {
-                    "identity.set" | "identity.clear" => this.read_author(cx),
+                    "identity.set" | "identity.clear" | "signing.set" => this.read_author(cx),
                     "undo" | "redo" => {
                         this.saved = None;
                         this.read_author(cx);
@@ -164,7 +183,13 @@ impl CommitBox {
             draft_input: None,
             proposal: None,
             sign_off: false,
+            once: OneTime::default(),
+            keys: None,
+            reading_keys: false,
+            then_push: false,
             help: MessageHelp::default(),
+            browsing: None,
+            shown_message: None,
             reading_help: None,
             author: None,
             saved: None,
@@ -229,6 +254,7 @@ impl CommitBox {
             message: self.message.read(cx).value().to_string(),
             amend: self.amend,
             sign_off: self.sign_off,
+            once: self.once.clone(),
             proposal,
             draft_input: self.draft_input.clone(),
             saved: self.saved,
@@ -240,6 +266,7 @@ impl CommitBox {
             .update(cx, |message, cx| message.set_value(draft.message, window, cx));
         self.amend = draft.amend;
         self.sign_off = draft.sign_off;
+        self.once = draft.once;
         self.proposal = draft.proposal;
         self.draft_input = draft.draft_input;
         self.saved = draft.saved;
@@ -326,8 +353,17 @@ impl CommitBox {
         !self.busy && status.conflicts.is_empty() && self.has_message(cx) && has_content
     }
 
+    /// Commits, and uploads the result right away.
+    pub fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(true, window, cx);
+    }
+
     /// Checks exactly what would be committed first, then commits that or shows what was found.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(false, window, cx);
+    }
+
+    fn start(&mut self, then_push: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
             if !self.busy {
                 self.focus(window, cx);
@@ -335,14 +371,15 @@ impl CommitBox {
             return;
         }
         self.busy = true;
+        self.then_push = then_push;
         cx.notify();
         let repo = self.repo.read(cx).repo.clone();
-        let scope = self.scope.clone();
+        let (scope, checks) = (self.scope.clone(), settings(cx).checks);
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx
                 .background_spawn(async move {
                     let candidate = repo.candidate(&scope, &Cancel::new())?;
-                    let findings = candidate.check();
+                    let findings = candidate.check_with(checks);
                     let files = candidate.info.files.len();
                     let id = candidate.info.id;
                     Ok::<_, GitError>((Checked { scope, id, files }, findings))
@@ -379,8 +416,18 @@ impl CommitBox {
         let options = CommitOptions {
             amend: self.amend,
             sign_off: self.sign_off,
+            skip_hooks: self.once.skip_hooks,
+            author: self.once.author.clone(),
+            sign: self.once.sign.clone(),
             ..CommitOptions::default()
         };
+        // A commit that others have is replaced, so the upload has to replace it as well
+        let replaces = self.amend
+            && self
+                .repo
+                .read(cx)
+                .status()
+                .is_some_and(|status| status.upstream.is_some() && status.ahead == 0);
         let name = if self.amend { "commit.amend" } else { "commit" };
         // Answered with a form; the notice about failed operations leaves this error out
         let identity_missing = Arc::new(AtomicBool::new(false));
@@ -401,6 +448,8 @@ impl CommitBox {
                 this.busy = false;
                 if let Some(done) = outcome {
                     this.amend = false;
+                    this.once = OneTime::default();
+                    this.browsing = None;
                     this.stop_draft();
                     this.draft_input = None;
                     this.proposal = None;
@@ -411,6 +460,13 @@ impl CommitBox {
                             .update(cx, |message, cx| message.set_value("", window, cx));
                     }
                     report_differences(&done, window, cx);
+                    if std::mem::take(&mut this.then_push) {
+                        if replaces {
+                            commands::force_push(&this.repo, window, cx);
+                        } else {
+                            commands::push_saved(&this.repo, done.id, cx);
+                        }
+                    }
                 } else if identity_missing.load(Ordering::SeqCst) {
                     this.ask_identity(checked, window, cx);
                 }
@@ -737,7 +793,7 @@ impl CommitBox {
 
     /// What is worth knowing about the commit before it is made, and what a draft was written from.
     fn hints(&self, cx: &App) -> Vec<String> {
-        let mut hints = vec![];
+        let mut hints = self.once_hints();
         if !self.whole_files.is_empty() {
             hints.push(t!(
                 "app.commit.whole_files",
@@ -810,6 +866,8 @@ pub fn finding_name(kind: FindingKind) -> String {
         FindingKind::Unwanted => t!("app.safety.unwanted"),
         FindingKind::ConflictMarker => t!("app.safety.conflict_marker"),
         FindingKind::Unchecked => t!("app.safety.unchecked_files"),
+        FindingKind::Whitespace => t!("commit.whitespace"),
+        FindingKind::Todo => t!("commit.todo"),
     }
 }
 
@@ -889,11 +947,29 @@ impl Render for CommitBox {
             .border_color(cx.theme().border)
             .children(self.render_saved(cx))
             .children(self.render_proposal(cx))
-            .child(Textarea::new(&self.message).aria_label(if simple {
-                t!("app.simple.message_label")
-            } else {
-                t!("app.commit.message_label")
-            }))
+            .child(
+                div()
+                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        let keystroke = &event.keystroke;
+                        let older = match keystroke.key.as_str() {
+                            "up" => true,
+                            "down" => false,
+                            _ => return,
+                        };
+                        if keystroke.modifiers == gpui_kit::Modifiers::alt()
+                            && this.browse_messages(older, window, cx)
+                        {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(Textarea::new(&self.message).aria_label(if simple {
+                        t!("app.simple.message_label")
+                    } else {
+                        t!("app.commit.message_label")
+                    })),
+            )
+            .when(!simple, |this| this.child(self.render_conventions(cx)))
             .when(!simple && has_head, |this| {
                 this.child(
                     Checkbox::new("amend")
@@ -936,6 +1012,14 @@ impl Render for CommitBox {
                     .when(!simple, |this| this.child(self.render_message_menu(cx)))
                     .child(div().flex_1())
                     .when(!simple, |this| this.child(self.render_review(cx)))
+                    .child(
+                        Button::new("commit-push")
+                            .icon(IconName::ArrowUpToLine)
+                            .accessibility_label(t!("commit.and_push"))
+                            .tooltip(t!("commit.and_push"))
+                            .disabled(!self.can_commit(cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.commit_and_push(window, cx))),
+                    )
                     .child(
                         Button::new("commit")
                             .primary()

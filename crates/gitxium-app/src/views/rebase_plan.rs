@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gitxium_core::{
     integrate::RebaseAction,
+    integration::RebaseOptions,
     rebuild::Obstacle,
     rewrite::{CommitTitle, RebaseBlocker, RebasePlan, Rewritten},
 };
@@ -71,6 +72,8 @@ pub struct RebasePlanView {
     repo: Entity<RepoState>,
     plan: RebasePlan,
     draft: RebaseDraft,
+    /// What the user allowed so that the history can be organized in spite of uncommitted changes.
+    options: RebaseOptions,
     selected: usize,
     editor: Entity<TextareaState>,
     focus: FocusHandle,
@@ -170,6 +173,7 @@ impl RebasePlanView {
             repo,
             draft: RebaseDraft::new(plan.commits.clone()),
             plan,
+            options: RebaseOptions::default(),
             selected: 0,
             editor,
             focus: cx.focus_handle().tab_stop(true),
@@ -189,7 +193,18 @@ impl RebasePlanView {
     }
 
     fn blocked(&self) -> bool {
-        !self.plan.blockers.is_empty()
+        !self.plan.blockers_with(self.options).is_empty()
+    }
+
+    /// Goes on with whatever can be allowed for this plan.
+    fn allow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = RebaseOptions {
+            autostash: true,
+            keep_merges: true,
+        };
+        self.show_message(window, cx);
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     /// Puts the message of the selected result into the editor.
@@ -394,6 +409,9 @@ impl RebasePlanView {
         if self.draft.dropped() > 0 {
             effect.push(t!("app.rewrite.effect_dropped", count = self.draft.dropped()));
         }
+        if self.options.autostash {
+            effect.push(t!("merge.autostash"));
+        }
         if published > 0 {
             effect.push(t!("app.rewrite.effect_published", count = published));
         }
@@ -425,10 +443,10 @@ impl RebasePlanView {
         }
         self.running = true;
         cx.notify();
-        let (plan, steps) = (self.plan.clone(), self.draft.plan());
+        let (plan, steps, options) = (self.plan.clone(), self.draft.plan(), self.options);
         let work = self.repo.update(cx, |repo, cx| {
             repo.run(Op::new("rebase.interactive"), cx, move |repo, _, _| {
-                repo.rebase_planned(&plan, &steps)
+                repo.rebase_planned_with(&plan, &steps, options)
             })
         });
         let repo = self.repo.read(cx).repo.clone();
@@ -795,6 +813,12 @@ impl RebasePlanView {
     }
 
     fn render_blocked(&self, cx: &mut Context<Self>) -> AnyElement {
+        let can_allow = self
+            .plan
+            .blockers
+            .iter()
+            .all(|blocker| *blocker == RebaseBlocker::Dirty)
+            && !self.plan.has_merges();
         v_flex()
             .id("rewrite-blocked")
             .test_support()
@@ -806,12 +830,26 @@ impl RebasePlanView {
                     .iter()
                     .map(|blocker| warning(describe(blocker), cx)),
             )
+            .when(can_allow, |this| {
+                this.child(div().text_sm().child(t!("rework.allow_changes")))
+            })
             .child(
-                h_flex().justify_end().child(
-                    Button::new("draft-cancel")
-                        .label(t!("app.common.close"))
-                        .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                ),
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("draft-cancel")
+                            .label(t!("app.common.close"))
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    )
+                    .when(can_allow, |this| {
+                        this.child(
+                            Button::new("draft-allow")
+                                .primary()
+                                .label(t!("rework.allow"))
+                                .on_click(cx.listener(|this, _, window, cx| this.allow(window, cx))),
+                        )
+                    }),
             )
             .into_any_element()
     }

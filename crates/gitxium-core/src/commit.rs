@@ -5,6 +5,7 @@ use crate::{
     model::Oid,
     repo::Repository,
     runner::Git,
+    signing::Sign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -24,6 +25,41 @@ pub struct CommitOptions {
     pub allow_empty: bool,
     pub sign_off: bool,
     pub skip_hooks: bool,
+    /// Someone else wrote it; whoever commits stays the committer.
+    pub author: Option<Author>,
+    pub sign: Sign,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+impl Author {
+    /// Reads `Name <email>`.
+    pub fn parse(text: &str) -> Result<Self> {
+        let invalid = || {
+            GitError::invalid(format!("not an author: {text:?}"))
+                .with_hint("Write it as: Name <name@example.com>")
+        };
+        let (name, rest) = text.trim().split_once('<').ok_or_else(invalid)?;
+        let author = Self {
+            name: name.trim().to_owned(),
+            email: rest.strip_suffix('>').ok_or_else(invalid)?.trim().to_owned(),
+        };
+        author.check().map_err(|_| invalid())?;
+        Ok(author)
+    }
+
+    fn check(&self) -> Result<()> {
+        for value in [&self.name, &self.email] {
+            if value.trim().is_empty() || value.contains(['\n', '\0', '<', '>']) {
+                return Err(GitError::invalid(format!("invalid name or email: {value:?}")));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CommitOptions {
@@ -49,7 +85,12 @@ impl Repository {
     /// `git` decides which index is committed.
     pub(crate) fn run_commit(&self, git: Git, message: &str, options: &CommitOptions) -> Result<Oid> {
         // `:` is git's own no-op editor and works on every platform
-        let mut git = git.env("GIT_EDITOR", ":").arg("commit");
+        let (git, signing) = options.sign.apply(git.env("GIT_EDITOR", ":"));
+        let mut git = git.arg("commit").args(signing);
+        if let Some(author) = &options.author {
+            author.check()?;
+            git = git.arg(format!("--author={} <{}>", author.name, author.email));
+        }
         for (enabled, option) in [
             (options.amend, "--amend"),
             (options.allow_empty, "--allow-empty"),
@@ -231,6 +272,32 @@ mod tests {
             message.starts_with("标题") && message.contains("Signed-off-by: 测试者"),
             "{message}"
         );
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    #[test]
+    fn someone_else_can_be_the_author() {
+        let repo = TestRepo::new();
+        repo.write("a", "a");
+        repo.git(&["add", "a"]);
+        let mut options = CommitOptions {
+            author: Some(Author::parse(" 名 字  <a@b.c> ").unwrap()),
+            ..plain()
+        };
+        repo.repo.commit("one", &options).unwrap();
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%an|%ae|%cn"]),
+            "名 字|a@b.c|测试者"
+        );
+        for text in ["", "name", "<a@b>", "name <>", "a <b> <c>", "a\nb <c@d>"] {
+            assert!(Author::parse(text).is_err(), "{text:?}");
+        }
+        options.author = Some(Author {
+            name: "a\nb".into(),
+            email: "x".into(),
+        });
+        options.allow_empty = true;
+        assert!(repo.repo.commit("two", &options).is_err());
         assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
     }
 

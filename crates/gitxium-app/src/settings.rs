@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use gitxium_core::ai::AiSettings;
+use gitxium_core::{ai::AiSettings, safety::CheckOptions};
 use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,10 @@ pub struct Settings {
     pub simple: bool,
     pub split_diff: bool,
     pub wrap_diff: bool,
+    /// Shows both versions of a conflict above the result instead of beside it.
+    pub stacked_conflicts: bool,
+    /// What is looked for before a commit.
+    pub checks: CheckOptions,
     #[serde(default = "SpaceKey::before")]
     pub space: SpaceKey,
     /// Told once that Space can be changed.
@@ -121,6 +125,8 @@ impl Default for Settings {
             simple: true,
             split_diff: false,
             wrap_diff: false,
+            stacked_conflicts: false,
+            checks: CheckOptions::default(),
             space: SpaceKey::default(),
             space_explained: false,
             keymap: BTreeMap::new(),

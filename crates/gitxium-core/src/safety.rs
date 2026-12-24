@@ -6,7 +6,7 @@ use std::{
 };
 
 use regex::{Regex, RegexSet};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, index::LITERAL, journal, repo::Repository};
 
@@ -20,6 +20,31 @@ pub enum FindingKind {
     ConflictMarker,
     /// Binary files that were too much to look into. Nothing is known about them, which is not the same as "clean".
     Unchecked,
+    /// Blanks at the end of a line and the like, by Git's own rules.
+    Whitespace,
+    /// A new note about work that is left to do.
+    Todo,
+}
+
+/// Which checks run besides the ones for secrets and unwanted files, which always do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CheckOptions {
+    pub conflict_markers: bool,
+    pub large_files: bool,
+    pub whitespace: bool,
+    pub todos: bool,
+}
+
+impl Default for CheckOptions {
+    fn default() -> Self {
+        Self {
+            conflict_markers: true,
+            large_files: true,
+            whitespace: false,
+            todos: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,7 +59,9 @@ pub struct Finding {
 }
 
 /// GitHub warns at 50 MB and rejects at 100 MB; anything above this is already worth a second look.
-const LARGE_FILE: u64 = 10 << 20;
+const LARGE_FILE: u64 = 5 << 20;
+/// Characters of a line shown with a finding.
+const SHOWN: usize = 120;
 
 struct Rule {
     name: &'static str,
@@ -389,10 +416,10 @@ fn text_with_zeros(content: &[u8]) -> Option<String> {
 }
 
 /// Scans the lines that were not there before.
-fn scan_new_lines(file: &Staged, text: &str, old: Option<&str>) -> Vec<Finding> {
+fn scan_new_lines(file: &Staged, text: &str, old: Option<&str>, options: CheckOptions) -> Vec<Finding> {
     let known: HashSet<&str> = old.map(|old| old.lines().collect()).unwrap_or_default();
     let files = std::slice::from_ref(file);
-    let mut scanner = Scanner::new(files);
+    let mut scanner = Scanner::new(files, options);
     scanner.file = 1;
     for (number, line) in (1..).zip(text.lines()) {
         if known.contains(line) {
@@ -408,6 +435,7 @@ fn scan_new_lines(file: &Staged, text: &str, old: Option<&str>) -> Vec<Finding> 
 /// Reads the added lines of a patch.
 struct Scanner<'a> {
     files: &'a [Staged],
+    options: CheckOptions,
     findings: Vec<Finding>,
     /// Index of the current file plus one; 0 before the first header.
     file: usize,
@@ -420,9 +448,10 @@ struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(files: &'a [Staged]) -> Self {
+    fn new(files: &'a [Staged], options: CheckOptions) -> Self {
         Self {
             files,
+            options,
             findings: vec![],
             file: 0,
             line: 0,
@@ -506,11 +535,23 @@ impl<'a> Scanner<'a> {
                 self.key_header = Some(self.line);
             }
         }
-        for (rule, excerpt) in scan_line(text) {
+        let secrets = scan_line(text);
+        if self.options.todos
+            && let Some(word) = todo(text)
+        {
+            // The line must not give away what the other check hides
+            let excerpt = if secrets.is_empty() {
+                text.trim().chars().take(SHOWN).collect()
+            } else {
+                word.to_owned()
+            };
+            self.report(FindingKind::Todo, self.line, "todo", excerpt);
+        }
+        for (rule, excerpt) in secrets {
             self.report(FindingKind::Secret, self.line, rule, excerpt);
         }
         // `=======` alone also underlines headings, so only the outer markers count
-        if text.starts_with("<<<<<<< ") || text.starts_with(">>>>>>> ") {
+        if self.options.conflict_markers && (text.starts_with("<<<<<<< ") || text.starts_with(">>>>>>> ")) {
             self.report(
                 FindingKind::ConflictMarker,
                 self.line,
@@ -521,9 +562,72 @@ impl<'a> Scanner<'a> {
     }
 }
 
+/// The word that marks work left to do. Capitals only, because "todo" is also an ordinary name.
+fn todo(line: &str) -> Option<&'static str> {
+    let is_word = |character: Option<char>| character.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    ["TODO", "FIXME", "XXX", "HACK"].into_iter().find(|word| {
+        line.match_indices(word).any(|(at, _)| {
+            !is_word(line[..at].chars().next_back()) && !is_word(line[at + word.len()..].chars().next())
+        })
+    })
+}
+
 impl Repository {
     /// Checks only content added in the index.
     pub fn check_staged(&self) -> Result<Vec<Finding>> {
+        self.check_staged_with(CheckOptions::default())
+    }
+
+    /// Blanks where they do not belong, by the rules of `core.whitespace` and the attributes. One finding per file.
+    fn whitespace_errors(&self) -> Result<Vec<Finding>> {
+        let mut findings: Vec<Finding> = vec![];
+        let mut counts: Vec<usize> = vec![];
+        let output = self
+            .git()
+            .args(["diff", "--cached", "--check", "--no-ext-diff", "--no-textconv"])
+            .arg("--ignore-submodules=all")
+            .output()?;
+        // 2 stands for errors that were found
+        if !matches!(output.code, 0 | 2) {
+            return Err(crate::error::GitError::from_output(
+                "git diff --check",
+                &String::from_utf8_lossy(&output.stderr),
+            ));
+        }
+        // `path:line: what is wrong.`, followed by the line itself with a plus sign
+        for line in output.text().lines().filter(|line| !line.starts_with('+')) {
+            let Some((place, problem)) = line.rsplit_once(": ") else {
+                continue;
+            };
+            let Some((path, number)) = place.rsplit_once(':') else {
+                continue;
+            };
+            let (Ok(number), false) = (number.parse::<u32>(), problem.contains("conflict marker")) else {
+                continue;
+            };
+            match findings.iter().position(|finding| finding.path == path) {
+                Some(ix) => counts[ix] += 1,
+                None => {
+                    counts.push(1);
+                    findings.push(Finding {
+                        kind: FindingKind::Whitespace,
+                        path: path.to_owned(),
+                        line: Some(number),
+                        rule: "whitespace".into(),
+                        excerpt: problem.trim_end_matches('.').to_owned(),
+                    });
+                }
+            }
+        }
+        for (finding, count) in findings.iter_mut().zip(counts) {
+            if count > 1 {
+                finding.excerpt.push_str(&format!(" (×{count})"));
+            }
+        }
+        Ok(findings)
+    }
+
+    pub fn check_staged_with(&self, options: CheckOptions) -> Result<Vec<Finding>> {
         // Files with new content only; the patch below then lists the same files in the same order
         let diff = || {
             self.git().args(["diff", "--cached", "--no-renames"]).args([
@@ -553,9 +657,12 @@ impl Repository {
         if files.is_empty() {
             return Ok(vec![]);
         }
-        let mut findings = self.check_files(&files)?;
+        let mut findings = self.check_files(&files, options)?;
+        if options.whitespace {
+            findings.extend(self.whitespace_errors()?);
+        }
         let listed = sections(&files);
-        let mut scanner = Scanner::new(&listed);
+        let mut scanner = Scanner::new(&listed, options);
         diff()
             .args(["-p", "-U0", "--submodule=short"])
             .stream(b'\n', |line| {
@@ -570,7 +677,7 @@ impl Repository {
             // What is left of a file whose type changed is only its removal
             .filter(|file| !file.retyped)
             .collect();
-        found.extend(self.check_binary(binary)?);
+        found.extend(self.check_binary(binary, options)?);
         findings.splice(0..0, found);
         Ok(findings)
     }
@@ -578,7 +685,7 @@ impl Repository {
     /// Looks into files that Git does not show: text that attributes such as `-diff` declare to be binary, and text
     /// with zero bytes, such as UTF-16. A repository can bring such attributes along, so they must not decide what
     /// gets checked.
-    fn check_binary(&self, files: Vec<Staged>) -> Result<Vec<Finding>> {
+    fn check_binary(&self, files: Vec<Staged>, options: CheckOptions) -> Result<Vec<Finding>> {
         /// Read in one go; thousands of pictures must not take the memory or the time of a commit.
         const BUDGET: u64 = 256 << 20;
         const AT_ONCE: u64 = 32 << 20;
@@ -645,7 +752,7 @@ impl Repository {
             };
             for (file, text) in wide {
                 let old = before.get(&file.old).and_then(|old| text_with_zeros(&old.0));
-                findings.extend(scan_new_lines(&file, &text, old.as_deref()));
+                findings.extend(scan_new_lines(&file, &text, old.as_deref(), options));
             }
         }
         for (_, file) in large {
@@ -658,7 +765,7 @@ impl Repository {
             let mut files = files.to_vec();
             files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
             let listed = sections(&files);
-            let mut scanner = Scanner::new(&listed);
+            let mut scanner = Scanner::new(&listed, options);
             self.git()
                 .args([LITERAL, "diff", "--cached", "--no-renames", "--no-ext-diff"])
                 .args(["--no-textconv", "--diff-filter=AMT", "--ignore-submodules=all"])
@@ -702,7 +809,7 @@ impl Repository {
     }
 
     /// Checks names and sizes.
-    fn check_files(&self, files: &[Staged]) -> Result<Vec<Finding>> {
+    fn check_files(&self, files: &[Staged], options: CheckOptions) -> Result<Vec<Finding>> {
         let mut findings = vec![];
         let mut reported = HashSet::new();
         for file in files.iter().filter(|file| file.added) {
@@ -718,6 +825,9 @@ impl Repository {
                     excerpt: place,
                 });
             }
+        }
+        if !options.large_files {
+            return Ok(findings);
         }
         for (file, size) in files.iter().zip(self.sizes(files)?) {
             if size > LARGE_FILE {
@@ -921,6 +1031,61 @@ mod tests {
                 ("target/", "build_output", None),
                 ("web/node_modules/", "dependencies", None),
             ]
+        );
+    }
+
+    #[test]
+    fn optional_checks_run_when_asked_for() {
+        let repo = TestRepo::new();
+        repo.commit("old", "TODO: known\nx \n", "old");
+        let secret = format!("ghp_{}", noise(36, BASE62));
+        repo.write("old", "TODO: known\nx \nmore\n");
+        repo.write(
+            "目录/a b",
+            format!("// TODO: later\nlet todo = TODOS;  \nend\t\n# FIXME {secret}\n>>>>>>> x\n"),
+        );
+        repo.write("big", vec![0u8; (LARGE_FILE + 1) as usize]);
+        repo.git(&["add", "-A"]);
+        let run = |options| {
+            let mut found: Vec<_> = repo
+                .repo
+                .check_staged_with(options)
+                .unwrap()
+                .into_iter()
+                .map(|finding| (finding.rule, finding.line, finding.excerpt))
+                .collect();
+            found.sort();
+            found
+        };
+        let rules = |found: &[(String, Option<u32>, String)]| {
+            let rules: Vec<_> = found.iter().map(|(rule, ..)| rule.clone()).collect();
+            rules.join(" ")
+        };
+        assert_eq!(
+            rules(&run(CheckOptions::default())),
+            "conflict_marker github_token large_file"
+        );
+        let found = run(CheckOptions {
+            conflict_markers: false,
+            large_files: false,
+            whitespace: true,
+            todos: true,
+        });
+        assert_eq!(rules(&found), "github_token todo todo whitespace");
+        assert_eq!(found[1], ("todo".into(), Some(1), "// TODO: later".into()));
+        assert_eq!(found[2], ("todo".into(), Some(4), "FIXME".into()));
+        assert_eq!(
+            found[3],
+            ("whitespace".into(), Some(2), "trailing whitespace (×2)".into())
+        );
+        // The rules of the repository count
+        repo.write(".gitattributes", "* -whitespace\n");
+        assert!(
+            !rules(&run(CheckOptions {
+                whitespace: true,
+                ..CheckOptions::default()
+            }))
+            .contains("whitespace")
         );
     }
 

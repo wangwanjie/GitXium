@@ -163,9 +163,18 @@ pub fn commit_menu(
     let rewrite = target.clone();
     let menu = menu
         .submenu(t!("app.history.rewrite"), window, cx, move |menu, _, cx| {
-            menu.item(item(&registry::ORGANIZE, &rewrite, cx))
-                .item(item(&registry::SPLIT_COMMIT, &rewrite, cx))
-                .item(item(&registry::AMEND_INTO, &rewrite, cx))
+            [
+                &registry::REWORD,
+                &registry::SQUASH,
+                &registry::FIXUP,
+                &registry::SPLIT_COMMIT,
+                &registry::DROP_COMMIT,
+                &registry::AMEND_INTO,
+            ]
+            .into_iter()
+            .fold(menu, |menu, command| menu.item(item(command, &rewrite, cx)))
+            .separator()
+            .item(item(&registry::ORGANIZE, &rewrite, cx))
         })
         .separator();
     let reset = target.clone();

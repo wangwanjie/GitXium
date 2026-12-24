@@ -4,9 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
-    integration::short_ref,
+    integration::{RebaseOptions, short_ref},
     model::Oid,
     repo::Repository,
+    rework::Draft,
     runner::Git,
 };
 
@@ -91,7 +92,7 @@ pub(crate) type Recheck<'a> = &'a dyn Fn() -> Result<()>;
 pub(crate) enum OngoingKind {
     Merge,
     Rebase,
-    /// `git am`, only ever started outside GitXium.
+    /// `git am`.
     Mailbox,
     CherryPick,
     Revert,
@@ -129,15 +130,27 @@ impl Repository {
 
     /// Rebases the current branch onto `onto`.
     pub fn rebase(&self, onto: &str) -> Result<()> {
-        self.rebase_checked(onto, &|| Ok(()))
+        self.rebase_with(onto, RebaseOptions::default())
     }
 
-    pub(crate) fn rebase_checked(&self, onto: &str, recheck: Recheck) -> Result<()> {
+    pub fn rebase_with(&self, onto: &str, options: RebaseOptions) -> Result<()> {
+        self.rebase_checked(onto, options, &|| Ok(()))
+    }
+
+    pub(crate) fn rebase_checked(&self, onto: &str, options: RebaseOptions, recheck: Recheck) -> Result<()> {
         self.guard_ignored(&self.resolve(onto)?)?;
         self.mutate("rebase", short_ref(onto), |git| {
             self.refuse_ongoing()?;
             recheck()?;
-            quiet(git).args(["rebase", onto]).run()?;
+            let flags = [
+                (options.autostash, "--autostash"),
+                (options.keep_merges, "--rebase-merges"),
+            ];
+            quiet(git)
+                .arg("rebase")
+                .args(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag))
+                .arg(onto)
+                .run()?;
             Ok(())
         })
     }
@@ -146,13 +159,14 @@ impl Repository {
     ///
     /// Every commit after `base` must appear in `steps`, so nothing is dropped by accident.
     pub fn rebase_interactive(&self, base: &str, steps: &[RebaseStep]) -> Result<()> {
-        self.rebase_interactive_checked(base, steps, &|| Ok(()))
+        self.rebase_interactive_checked(base, steps, false, &|| Ok(()))
     }
 
     pub(crate) fn rebase_interactive_checked(
         &self,
         base: &str,
         steps: &[RebaseStep],
+        autostash: bool,
         recheck: Recheck,
     ) -> Result<()> {
         let base_id = self.resolve(base)?;
@@ -174,7 +188,9 @@ impl Repository {
                 .env("GIT_SEQUENCE_EDITOR", format!("git cat-file blob {blob} >"))
                 .args(["-c", "rebase.updateRefs=false"])
                 .args(["-c", "rebase.missingCommitsCheck=ignore"])
-                .args(["rebase", "-i", "--no-autosquash", "--no-rebase-merges", &base_id])
+                .args(["rebase", "-i", "--no-autosquash", "--no-rebase-merges"])
+                .args(autostash.then_some("--autostash"))
+                .arg(&base_id)
                 .run()?;
             Ok(())
         })
@@ -279,34 +295,9 @@ impl Repository {
     }
 
     /// Copies a commit with a new message, keeping author and dates.
-    fn with_message(&self, commit: &str, message: &str) -> Result<Oid> {
+    pub(crate) fn with_message(&self, commit: &str, message: &str) -> Result<Oid> {
         let data = self.git().args(["cat-file", "commit", commit]).run()?.stdout;
-        let end = data
-            .windows(2)
-            .position(|pair| pair == b"\n\n")
-            .unwrap_or(data.len());
-        let mut copy = vec![];
-        let mut skipping = false;
-        for line in data[..end].split(|byte| *byte == b'\n') {
-            // Continuation lines start with a space. A signature no longer matches, and the new message is UTF-8
-            if !line.starts_with(b" ") {
-                skipping = line.starts_with(b"gpgsig") || line.starts_with(b"encoding ");
-            }
-            if !skipping {
-                copy.extend_from_slice(line);
-                copy.push(b'\n');
-            }
-        }
-        copy.push(b'\n');
-        copy.extend_from_slice(message.trim_end().as_bytes());
-        copy.push(b'\n');
-        Ok(self
-            .git()
-            .writes()
-            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
-            .stdin(copy)
-            .run()?
-            .line())
+        self.write_commit(&Draft::of(&data).message(message))
     }
 
     /// Cherry-picks commits, oldest to newest.
@@ -529,7 +520,7 @@ impl Repository {
         self.refuse_ongoing().is_err()
     }
 
-    fn refuse_ongoing(&self) -> Result<()> {
+    pub(crate) fn refuse_ongoing(&self) -> Result<()> {
         match self.ongoing_kind() {
             // A bisect allows other operations in between
             None | Some(OngoingKind::Bisect) => Ok(()),

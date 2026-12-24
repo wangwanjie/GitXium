@@ -4,10 +4,12 @@
 //! it directly, and what is still open is read back from it. So choices and typing can be mixed in any order, and one
 //! undo history covers both.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use gitxium_core::{
-    conflict::{ConflictDetails, ConflictKind, OnDisk, leftover_markers},
+    conflict::{
+        ConflictDetails, ConflictKind, ConflictSides, OnDisk, changed_words, leftover_markers, merge_words,
+    },
     model::{ConflictFile, ConflictPart},
 };
 use gpui_kit::{
@@ -27,6 +29,8 @@ pub enum Choice {
     Both,
     /// Undoes what both sides did.
     Base,
+    /// Both sides changed different words of the same lines.
+    Words,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,10 @@ fn hunk_text(file: &ConflictFile, part: usize, choice: Option<Choice>) -> String
         Some(Choice::Ours) => ours.clone(),
         Some(Choice::Theirs) => theirs.clone(),
         Some(Choice::Base) => base.clone().unwrap_or_default(),
+        Some(Choice::Words) => base
+            .as_ref()
+            .and_then(|base| merge_words(base, ours, theirs))
+            .unwrap_or_default(),
         Some(Choice::Both) => {
             let mut text = String::new();
             push_lines(&mut text, ours);
@@ -237,6 +245,9 @@ pub struct Outside {
 
 pub struct ConflictDraft {
     pub details: Arc<ConflictDetails>,
+    pub sides: Arc<ShownSides>,
+    /// What comes out of combining the words of both sides, for the conflicts where that works.
+    words: Arc<BTreeMap<usize, String>>,
     /// Created when first shown, because it needs the window.
     editor: Option<Entity<EditorState>>,
     /// `None` when the conflicts can no longer be told apart in the text.
@@ -255,18 +266,34 @@ pub struct ConflictDraft {
     /// The line where the last attempt to save found a marker.
     pub leftover: Option<usize>,
     open_rows: Rc<RefCell<Vec<Range<usize>>>>,
+    /// The lines of each conflict in the result, in order; empty when they cannot be told apart.
+    pub rows: Vec<Range<usize>>,
+    /// Lines of the result.
+    pub row_count: usize,
     _edits: Option<Subscription>,
 }
 
 impl ConflictDraft {
     /// Prepares the text. Reads the whole file, so it belongs in the background.
-    pub fn prepare(details: ConflictDetails) -> Prepared {
+    pub fn prepare(details: ConflictDetails, sides: ConflictSides) -> Prepared {
         let (text, hunks) = if is_textual(&details) {
             compose(&details.file)
         } else {
             (String::new(), vec![])
         };
+        let words = conflicts(&details.file)
+            .filter_map(|part| match &details.file.parts[part] {
+                ConflictPart::Conflict {
+                    ours,
+                    base: Some(base),
+                    theirs,
+                } => Some((part, merge_words(base, ours, theirs)?)),
+                _ => None,
+            })
+            .collect();
         Prepared {
+            sides: Arc::new(ShownSides::new(&details.file, sides)),
+            words: Arc::new(words),
             details: Arc::new(details),
             text: text.into(),
             hunks,
@@ -274,11 +301,19 @@ impl ConflictDraft {
     }
 
     pub fn new(prepared: Prepared, earlier: Option<SharedString>) -> Self {
-        let Prepared { details, text, hunks } = prepared;
+        let Prepared {
+            details,
+            sides,
+            words,
+            text,
+            hunks,
+        } = prepared;
         let mut this = Self {
             version: details.version.clone(),
             outside: None,
             details,
+            sides,
+            words,
             editor: None,
             hunks: Some(hunks),
             text,
@@ -287,9 +322,12 @@ impl ConflictDraft {
             earlier,
             leftover: None,
             open_rows: Rc::default(),
+            rows: vec![],
+            row_count: 0,
             _edits: None,
         };
         this.look_outside(true);
+        this.mark_open_rows(Rope::from(this.text.as_ref()));
         this
     }
 
@@ -398,6 +436,10 @@ impl ConflictDraft {
         editor
     }
 
+    pub fn has_editor(&self, editor: &Entity<EditorState>) -> bool {
+        self.editor.as_ref() == Some(editor)
+    }
+
     /// Keeps the text and drops the editor, which belongs to a window. The next one makes its own.
     pub fn leave_window(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.take() {
@@ -424,21 +466,46 @@ impl ConflictDraft {
                 Effect::Hunk(ix) => {
                     let hunk = &mut hunks[ix];
                     let part = text.slice(hunk.range.clone()).to_string();
-                    hunk.state = hunk_state(&self.details.file, hunk.part, &part);
+                    hunk.state = match self.words.get(&hunk.part) {
+                        Some(words) if *words == part => HunkState::Chosen(Choice::Words),
+                        _ => hunk_state(&self.details.file, hunk.part, &part),
+                    };
                 }
                 Effect::Unclear => self.hunks = None,
             }
         }
         if self.hunks.is_none() {
             // Rare: a replaced or restored whole text, or a deletion across several conflicts
-            self.hunks = locate(&self.details.file, &latest.to_string());
+            let text = latest.to_string();
+            self.hunks = locate(&self.details.file, &text);
+            for hunk in self.hunks.iter_mut().flatten() {
+                if self
+                    .words
+                    .get(&hunk.part)
+                    .is_some_and(|words| *words == text[hunk.range.clone()])
+                {
+                    hunk.state = HunkState::Chosen(Choice::Words);
+                }
+            }
         }
         self.mark_open_rows(latest.clone());
         cx.notify();
     }
 
-    fn mark_open_rows(&self, text: Rope) {
+    fn mark_open_rows(&mut self, text: Rope) {
         let row = |at: usize| text.offset_to_point(at).row;
+        self.row_count = row(text.len()) + 1;
+        self.rows = self
+            .hunks
+            .iter()
+            .flatten()
+            .map(|hunk| {
+                let start = row(hunk.range.start);
+                // The last line of a file may do without a line break
+                let end = text.offset_to_point(hunk.range.end);
+                start..(end.row + usize::from(end.column > 0)).max(start)
+            })
+            .collect();
         *self.open_rows.borrow_mut() = self
             .hunks
             .iter()
@@ -500,6 +567,47 @@ impl ConflictDraft {
         });
     }
 
+    pub fn has_words(&self, part: usize) -> bool {
+        self.words.contains_key(&part)
+    }
+
+    /// How many open conflicts can be decided without a question of content.
+    pub fn simple_count(&self) -> usize {
+        self.hunks
+            .iter()
+            .flatten()
+            .filter(|hunk| hunk.state == HunkState::Undecided && self.has_words(hunk.part))
+            .count()
+    }
+
+    /// Combines the words of both sides wherever they do not touch. Everything else stays open.
+    pub fn combine_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parts: Vec<usize> = self
+            .hunks
+            .iter()
+            .flatten()
+            .filter(|hunk| hunk.state == HunkState::Undecided && self.has_words(hunk.part))
+            .map(|hunk| hunk.part)
+            .collect();
+        let editor = self.editor(window, cx);
+        // From the end, so that the places before stay where they are until the edits are followed
+        for part in parts.into_iter().rev() {
+            let range = self
+                .hunks
+                .iter()
+                .flatten()
+                .find(|hunk| hunk.part == part)
+                .map(|hunk| hunk.range.clone());
+            if let (Some(range), Some(text)) = (range, self.words.get(&part).cloned()) {
+                editor.update(cx, |editor, cx| {
+                    editor.set_selected_range(range.clone(), cx);
+                    editor.replace(text, window, cx);
+                    editor.set_selected_range(range.start..range.start, cx);
+                });
+            }
+        }
+    }
+
     /// Scrolls the result to a conflict.
     pub fn show_conflict(&mut self, part: usize, window: &mut Window, cx: &mut Context<Self>) {
         let start = self
@@ -527,9 +635,58 @@ impl ConflictDraft {
     }
 }
 
+/// Both versions with the words that differ from their common ancestor.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ShownSides {
+    pub sides: ConflictSides,
+    /// Byte ranges in our and their text.
+    pub ours_words: Vec<Range<usize>>,
+    pub theirs_words: Vec<Range<usize>>,
+    /// Rows an editor shows for our and their text. Counted once, as the files may be long.
+    pub row_counts: [usize; 2],
+}
+
+impl ShownSides {
+    fn new(file: &ConflictFile, sides: ConflictSides) -> Self {
+        let mark = |text: &str, places: &[Range<usize>], ours: bool| -> Vec<Range<usize>> {
+            let mut starts = vec![0];
+            starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+            let bases = conflicts(file).zip(places).filter_map(|(part, lines)| {
+                let ConflictPart::Conflict {
+                    ours: mine,
+                    base: Some(base),
+                    theirs,
+                } = &file.parts[part]
+                else {
+                    return None;
+                };
+                let start = *starts.get(lines.start)?;
+                Some((start, changed_words(base, if ours { mine } else { theirs })))
+            });
+            bases
+                .flat_map(|(start, words)| {
+                    words
+                        .into_iter()
+                        .map(move |word| start + word.start..start + word.end)
+                })
+                .filter(|word| word.end <= text.len())
+                .collect()
+        };
+        let rows = |text: &str| text.split('\n').count();
+        Self {
+            row_counts: [rows(&sides.ours.text), rows(&sides.theirs.text)],
+            ours_words: mark(&sides.ours.text, &sides.ours.conflicts, true),
+            theirs_words: mark(&sides.theirs.text, &sides.theirs.conflicts, false),
+            sides,
+        }
+    }
+}
+
 /// A result ready to be shown.
 pub struct Prepared {
     pub details: Arc<ConflictDetails>,
+    sides: Arc<ShownSides>,
+    words: Arc<BTreeMap<usize, String>>,
     text: SharedString,
     hunks: Vec<Hunk>,
 }
@@ -605,6 +762,31 @@ mod tests {
         assert_eq!(hunk_state(&file, 1, "mine\n"), HunkState::Edited);
         // Without a common ancestor there is no such choice, although nothing would be left
         assert_eq!(hunk_state(&file, 1, ""), HunkState::Edited);
+    }
+
+    #[test]
+    fn different_words_of_a_line_are_one_more_choice() {
+        let file = file(vec![conflict(
+            "let a = 1;\n",
+            Some("let b = 1;\n"),
+            "let b = 2;\n",
+        )]);
+        assert_eq!(hunk_text(&file, 0, Some(Choice::Words)), "let a = 2;\n");
+        let sides = ConflictSides {
+            ours: gitxium_core::conflict::ConflictSide {
+                text: "top\nlet a = 1;\n".into(),
+                conflicts: std::iter::once(1..2).collect(),
+                taken: vec![],
+            },
+            ..ConflictSides::default()
+        };
+        let shown = ShownSides::new(&file, sides);
+        let words: Vec<&str> = shown
+            .ours_words
+            .iter()
+            .map(|range| &shown.sides.ours.text[range.clone()])
+            .collect();
+        assert_eq!(words, ["a"]);
     }
 
     #[test]

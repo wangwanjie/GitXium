@@ -1,6 +1,7 @@
 //! Resolving one conflicted file: what is being combined, a decision for each conflict, and the resulting file.
 
 mod decision;
+mod panes;
 mod sides;
 
 use std::sync::Arc;
@@ -29,10 +30,11 @@ use gpui_kit::{
     px,
 };
 
+use self::panes::Panes;
 use super::common;
 use crate::{
     icons::IconName,
-    settings::settings,
+    settings::{settings, update_settings},
     state::{
         ConflictDraft, Load, Op, RepoState,
         repo::SLOW_AFTER,
@@ -42,6 +44,13 @@ use crate::{
 
 /// Longer sections are shortened on screen; the result always contains every line.
 const MAX_SHOWN_LINES: usize = 200;
+/// Above the result and the versions beside it, so that their first lines are level.
+const HEAD_HEIGHT: gpui_kit::Pixels = px(32.);
+/// Three texts side by side need at least this much of a window; smaller ones show them above each other.
+const COLUMNS_NEED: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
+    width: px(1000.),
+    height: px(640.),
+};
 /// Unchanged lines shown around each conflict.
 const CONTEXT_LINES: usize = 3;
 
@@ -54,6 +63,12 @@ pub struct ConflictView {
     /// The conflict "next" and "previous" start from, counted from 0.
     current: usize,
     show_base: bool,
+    /// The versions beside the result; only while they are shown that way.
+    panes: Option<Panes>,
+    /// The window is large enough for columns.
+    has_room: bool,
+    /// The merge program set up in Git.
+    tool: Option<String>,
     /// A decision is being checked or written.
     busy: bool,
     list: ListState,
@@ -69,6 +84,9 @@ impl ConflictView {
             draft: None,
             current: 0,
             show_base: false,
+            panes: None,
+            has_room: true,
+            tool: None,
             busy: false,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _draft: None,
@@ -85,6 +103,7 @@ impl ConflictView {
         if self.path != path {
             self.path = path;
             self.content.clear();
+            self.close_panes(cx);
             self.draft = None;
             self._draft = None;
             self.busy = false;
@@ -103,10 +122,20 @@ impl ConflictView {
             let result = cx
                 .background_spawn({
                     let path = path.clone();
-                    async move { repo.conflict_details(&path).map(ConflictDraft::prepare) }
+                    async move {
+                        // Only an offer, so settings that cannot be read are no reason to fail
+                        let tool = repo.merge_tool().unwrap_or_default();
+                        let prepared = repo.conflict_details(&path).and_then(|details| {
+                            let sides = repo.conflict_sides(&details.file)?;
+                            Ok(ConflictDraft::prepare(details, sides))
+                        });
+                        (prepared, tool)
+                    }
                 })
                 .await;
+            let (result, tool) = result;
             let _ = this.update(cx, |this, cx| {
+                this.tool = tool;
                 let (details, prepared) = match result {
                     Ok(prepared) => (Ok(prepared.details.clone()), Some(prepared)),
                     Err(error) => (Err(error), None),
@@ -167,7 +196,12 @@ impl ConflictView {
         }
         self.current = 0;
         self.list.reset(draft.read(cx).details.file.parts.len() + 1);
-        self._draft = Some(cx.observe(&draft, |_, _, cx| cx.notify()));
+        self._draft = Some(cx.observe(&draft, |this, _, cx| {
+            if let Some(panes) = &mut this.panes {
+                panes.level(cx);
+            }
+            cx.notify();
+        }));
         self.draft = Some(draft);
     }
 
@@ -296,6 +330,9 @@ impl ConflictView {
             offset_in_item: px(0.),
         });
         draft.update(cx, |draft, cx| draft.show_conflict(part, window, cx));
+        if let Some(panes) = &self.panes {
+            panes.show(conflict, cx);
+        }
         cx.notify();
     }
 
@@ -313,6 +350,37 @@ impl ConflictView {
             self.current = conflict.unwrap_or(0);
             draft.update(cx, |draft, cx| draft.choose(part, choice, window, cx));
         }
+    }
+
+    /// Hands the file to the merge program set up in Git and waits for its result. The repository stays free meanwhile.
+    fn open_tool(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        let (path, version) = {
+            let draft = draft.read(cx);
+            (draft.details.file.path.clone(), draft.version().to_owned())
+        };
+        let op = Op {
+            long: true,
+            ..Op::new("conflict.mergetool")
+        };
+        let work = self.repo.update(cx, |state, cx| {
+            state.run(op, cx, move |repo, cancel, _| {
+                repo.resolve_with_tool(&path, &version, cancel)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = work.await.is_some();
+            draft.update(cx, |draft, _| draft.touched &= !saved);
+            let _ = this.update(cx, |this, cx| {
+                this.busy &= this.draft.as_ref() != Some(&draft);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Undo and redo inside the result, never of the repository.
@@ -398,6 +466,35 @@ impl ConflictView {
             .gap_2()
             .child(whole("take-ours", ours, || Resolution::Ours))
             .child(whole("take-theirs", theirs, || Resolution::Theirs))
+            .when(!settings(cx).simple, |this| {
+                let hint = match &self.tool {
+                    Some(tool) => t!("merge.tool_hint", name = tool),
+                    None => t!("merge.tool_missing"),
+                };
+                this.child(
+                    Button::new("merge-tool")
+                        .small()
+                        .label(t!("merge.tool"))
+                        .tooltip(hint)
+                        .disabled(blocked || self.tool.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_tool(cx))),
+                )
+            })
+            .child(
+                Button::new("conflict-layout")
+                    .small()
+                    .icon(IconName::Columns2)
+                    .label(t!("merge.columns"))
+                    .selected(!settings(cx).stacked_conflicts && self.has_room)
+                    .disabled(!self.has_room)
+                    .when(!self.has_room, |this| this.tooltip(t!("merge.columns_need_room")))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        update_settings(cx, |settings| {
+                            settings.stacked_conflicts = !settings.stacked_conflicts;
+                        });
+                        cx.notify();
+                    })),
+            )
             .when(details.base.is_some(), |this| {
                 this.child(
                     Button::new("show-base")
@@ -525,17 +622,20 @@ impl ConflictView {
             .child(
                 h_flex()
                     .flex_none()
+                    .h(HEAD_HEIGHT)
                     .px_3()
-                    .py_1()
                     .gap_1()
                     .text_sm()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .truncate()
                             .font_semibold()
                             .child(t!("app.conflict.result")),
                     )
+                    // With columns it stands in the row above them, where there is room
+                    .children(self.render_combine(draft, cx).filter(|_| self.panes.is_none()))
                     .child(
                         common::icon_button("result-undo", IconName::Undo2, t!("app.conflict.undo"))
                             .disabled(!touched)
@@ -585,6 +685,7 @@ impl ConflictView {
         } else {
             t!("app.conflict.unlocated")
         };
+        let taken = draft.sides.sides.taken();
         let elsewhere = self.unsaved_elsewhere(cx);
         v_flex()
             .flex_none()
@@ -648,7 +749,10 @@ impl ConflictView {
                             .min_w_0()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(text),
+                            .child(text)
+                            .when(taken > 0, |this| {
+                                this.child(div().text_xs().child(t!("merge.taken", count = taken)))
+                            }),
                     ),
             )
             .into_any_element()
@@ -688,19 +792,13 @@ impl ConflictView {
             (draft.state_of(ix), draft.part_of(self.current) == Some(ix))
         };
         let chosen = |choice: Choice| state == Some(HunkState::Chosen(choice));
-        let uses = |choice: Choice| chosen(choice) || chosen(Choice::Both) && choice != Choice::Base;
+        let uses = |choice: Choice| {
+            chosen(choice) || (chosen(Choice::Both) || chosen(Choice::Words)) && choice != Choice::Base
+        };
         let dimmed = |choice: Choice| matches!(state, Some(HunkState::Chosen(_))) && !uses(choice);
         let theme = cx.theme();
         let (ours_color, theirs_color, base_color) = (theme.chart_1, theme.chart_2, theme.muted_foreground);
         let (ours_name, theirs_name) = sides::names(details.origin.cause);
-        let button = |id: &'static str, label: String, value: Choice| {
-            Button::new((id, ix))
-                .small()
-                .label(label)
-                .selected(chosen(value))
-                .disabled(state.is_none())
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, value, window, cx)))
-        };
         let side = |title: String, text: &str, color: Hsla, dimmed: bool, cx: &App| {
             v_flex()
                 .flex_1()
@@ -720,7 +818,6 @@ impl ConflictView {
         };
         let line = || div().w(px(1.)).flex_none().bg(cx.theme().border);
         let base = base.filter(|_| self.show_base);
-        let use_side = |side: &String| t!("app.conflict.use", side = side);
         div()
             .px_3()
             .py_2()
@@ -734,26 +831,7 @@ impl ConflictView {
                         _ => cx.theme().border,
                     })
                     .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .p_2()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(button("use-ours", use_side(&ours_name), Choice::Ours))
-                            .child(button("use-theirs", use_side(&theirs_name), Choice::Theirs))
-                            .child(button("use-both", t!("app.conflict.use_both"), Choice::Both))
-                            .when(base.is_some(), |this| {
-                                this.child(button("use-base", t!("app.conflict.use_base"), Choice::Base))
-                            })
-                            .when(state == Some(HunkState::Edited), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!("app.conflict.edited")),
-                                )
-                            }),
-                    )
+                    .child(self.render_choices(ix, draft, details, base.is_some(), cx))
                     .child(
                         h_flex()
                             .items_stretch()
@@ -777,6 +855,120 @@ impl ConflictView {
                             )),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// Decides everything at once that is no question of content.
+    fn render_combine(&self, draft: &Entity<ConflictDraft>, cx: &Context<Self>) -> Option<Button> {
+        let count = draft.read(cx).simple_count();
+        (count > 0).then(|| {
+            Button::new("combine-words")
+                .small()
+                .label(t!("merge.combine_all", count = count))
+                .tooltip(t!("merge.combine_hint"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(draft) = &this.draft {
+                        draft.update(cx, |draft, cx| draft.combine_words(window, cx));
+                    }
+                }))
+        })
+    }
+
+    /// The ways to decide one conflict.
+    fn render_choices(
+        &self,
+        ix: usize,
+        draft: &Entity<ConflictDraft>,
+        details: &ConflictDetails,
+        with_base: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (state, has_words) = {
+            let draft = draft.read(cx);
+            (draft.state_of(ix), draft.has_words(ix))
+        };
+        let (ours, theirs) = sides::names(details.origin.cause);
+        let button = |id: &'static str, label: String, value: Choice| {
+            Button::new((id, ix))
+                .small()
+                .label(label)
+                .selected(state == Some(HunkState::Chosen(value)))
+                .disabled(state.is_none())
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, value, window, cx)))
+        };
+        let use_side = |side: &String| t!("app.conflict.use", side = side);
+        h_flex()
+            .p_2()
+            .gap_2()
+            .flex_wrap()
+            .child(button("use-ours", use_side(&ours), Choice::Ours))
+            .child(button("use-theirs", use_side(&theirs), Choice::Theirs))
+            .child(button("use-both", t!("app.conflict.use_both"), Choice::Both))
+            .when(has_words, |this| {
+                this.child(
+                    button("use-words", t!("merge.use_words"), Choice::Words)
+                        .tooltip(t!("merge.combine_hint")),
+                )
+            })
+            .when(with_base, |this| {
+                this.child(button("use-base", t!("app.conflict.use_base"), Choice::Base))
+            })
+            .when(state == Some(HunkState::Edited), |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("app.conflict.edited")),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The current conflict above the columns: its number, its choices and, when asked for, the common ancestor.
+    fn render_current(&self, draft: &Entity<ConflictDraft>, cx: &Context<Self>) -> AnyElement {
+        let details = draft.read(cx).details.clone();
+        let count = draft.read(cx).count();
+        let part = draft.read(cx).part_of(self.current);
+        let base = match part.and_then(|part| details.file.parts.get(part)) {
+            Some(ConflictPart::Conflict { base: Some(base), .. }) if self.show_base => Some(base.clone()),
+            _ => None,
+        };
+        v_flex()
+            .id("current-conflict")
+            .test_support()
+            .flex_none()
+            .border_y_1()
+            .border_color(cx.theme().border)
+            .children(part.map(|part| {
+                h_flex()
+                    .pl_3()
+                    .child(div().flex_none().text_sm().child(t!(
+                        "merge.current",
+                        number = self.current + 1,
+                        count = count
+                    )))
+                    .child(self.render_choices(part, draft, &details, self.show_base, cx))
+                    .children(self.render_combine(draft, cx))
+            }))
+            .children(base.map(|base| {
+                v_flex()
+                    .id("current-base")
+                    .test_support()
+                    .max_h(px(140.))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .px_3()
+                            .text_xs()
+                            .font_semibold()
+                            .child(t!("app.conflict.base")),
+                    )
+                    .child(render_lines(
+                        &base,
+                        Some(cx.theme().muted_foreground.opacity(0.07)),
+                        cx,
+                    ))
+            }))
             .into_any_element()
     }
 
@@ -895,9 +1087,27 @@ impl Render for ConflictView {
         if !is_textual(&details) {
             return root.child(self.render_decision(&details, cx));
         }
-        let merge = self.render_merge(&draft, window, cx);
+        self.has_room = {
+            let window = window.viewport_size();
+            window.width >= COLUMNS_NEED.width && window.height >= COLUMNS_NEED.height
+        };
+        let stacked = settings(cx).stacked_conflicts || !self.has_room;
+        let merge = if stacked {
+            self.close_panes(cx);
+            self.render_merge(&draft, window, cx)
+        } else {
+            self.render_columns(&draft, window, cx)
+        };
+        // With columns the sources and the choices do not scroll, as there is room for them
+        let top = (!stacked).then(|| {
+            v_flex()
+                .flex_none()
+                .child(self.render_intro(&details, cx))
+                .child(self.render_current(&draft, cx))
+        });
         let shown = draft.read(cx);
         root.children(self.render_notices(shown, cx))
+            .children(top)
             .child(div().flex_1().min_h_0().child(merge))
             .child(self.render_footer(shown, cx))
     }

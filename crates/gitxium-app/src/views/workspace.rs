@@ -730,6 +730,19 @@ impl Workspace {
     /// Commits from the changes page. Elsewhere it only leads there: a draft from earlier is not on screen,
     /// so nobody could have agreed to it.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(CommitBox::commit, window, cx);
+    }
+
+    pub fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(CommitBox::commit_and_push, window, cx);
+    }
+
+    fn commit_with(
+        &mut self,
+        commit: fn(&mut CommitBox, &mut Window, &mut Context<CommitBox>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let elsewhere = self.page != Page::Changes || self.file.is_some() || self.preview.is_some();
         if elsewhere {
             self.show(Page::Changes, window, cx);
@@ -739,7 +752,7 @@ impl Workspace {
                 if elsewhere {
                     commit_box.focus(window, cx);
                 } else if !commit_box.is_composing(window, cx) {
-                    commit_box.commit(window, cx);
+                    commit(commit_box, window, cx);
                 }
             });
         }

@@ -397,6 +397,42 @@ fn merge_conflicts_are_listed_shown_and_resolved() {
 }
 
 #[test]
+fn previews_name_the_files_that_will_conflict() {
+    let t = diverged();
+    for command in ["merge", "rebase"] {
+        let preview = ok(t.path(), &["--dry-run", command, "other"]);
+        assert_eq!(
+            preview["preview"]["conflicts"],
+            serde_json::json!(["a.txt"]),
+            "{command}"
+        );
+    }
+    let preview = ok(t.path(), &["--dry-run", "merge", "--ff-only", "HEAD"]);
+    assert_eq!(preview["preview"]["conflicts"], serde_json::json!([]));
+}
+
+#[test]
+fn a_commit_can_have_another_author() {
+    let t = TestRepo::new();
+    t.write("a.txt", "1");
+    t.git(&["add", "-A"]);
+    fails(
+        t.path(),
+        &["commit", "-m", "x", "--author", "nobody"],
+        "invalid_argument",
+        2,
+    );
+    ok(
+        t.path(),
+        &["commit", "-m", "x", "--author", "Some One <one@example.com>"],
+    );
+    assert_eq!(
+        t.git(&["log", "-1", "--format=%an <%ae>"]),
+        "Some One <one@example.com>"
+    );
+}
+
+#[test]
 fn rebase_continue_skip_and_abort() {
     let t = diverged();
     fails(t.path(), &["rebase", "other"], "conflict", 7);

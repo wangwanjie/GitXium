@@ -23,15 +23,31 @@ pub fn push(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
     start(repo, None, true, cx);
 }
 
+/// Uploads a commit that was just made. Pressing the button was the consent for that commit, so there is no further
+/// question when nothing else would go along; everything else is asked as usual.
+pub fn push_saved(repo: &Entity<RepoState>, commit: String, cx: &mut App) {
+    begin(repo, None, true, Some(commit), cx);
+}
+
 /// `remote` is the choice for a branch that tracks nothing yet.
 pub(super) fn start(repo: &Entity<RepoState>, remote: Option<String>, upload_only: bool, cx: &mut App) {
+    begin(repo, remote, upload_only, None, cx);
+}
+
+fn begin(
+    repo: &Entity<RepoState>,
+    remote: Option<String>,
+    upload_only: bool,
+    agreed: Option<String>,
+    cx: &mut App,
+) {
     let state = repo.read(cx);
     if state.is_busy() || state.running.iter().any(|running| running.op.name == PLANNING) {
         return;
     }
     let repo = repo.clone();
     cx.spawn(async move |cx| {
-        follow(&repo, remote, upload_only, cx).await;
+        follow(&repo, remote, upload_only, agreed, cx).await;
     })
     .detach();
 }
@@ -83,6 +99,7 @@ async fn follow(
     repo: &Entity<RepoState>,
     remote: Option<String>,
     upload_only: bool,
+    agreed: Option<String>,
     cx: &mut AsyncApp,
 ) -> Option<()> {
     let chosen = remote.clone();
@@ -109,7 +126,18 @@ async fn follow(
         )
         .await?
     };
-    cx.update(|cx| decide(repo, plan, upload_only, cx));
+    let only_agreed = plan.state == SyncState::Ahead
+        && plan.outgoing.count == 1
+        && plan.outgoing.commits.first().map(|commit| &commit.id) == agreed.as_ref();
+    cx.update(|cx| {
+        if only_agreed {
+            run_network(repo, "push", cx, move |repo, cancel, progress| {
+                repo.sync_push(&plan, cancel, progress)
+            });
+        } else {
+            decide(repo, plan, upload_only, cx);
+        }
+    });
     Some(())
 }
 

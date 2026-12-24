@@ -318,12 +318,12 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `cherry-pick` / `revert <提交…> [--mainline N]` | 拣选、还原 |
 | `tag <名称> [提交] [-m 说明]` | 新建标签 |
 | `rewrite <起点> [--steps 文件]` | 不带 `--steps` 时列出提交；步骤文件是与 MCP `steps` 相同的 JSON，`-` 读标准输入 |
-| `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
+| `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--author '名字 <邮箱>'] [--no-sign] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `switch <名称> [--detach]` | 切换 |
 | `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
-| `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并 |
-| `rebase <目标> \| --continue \| --skip \| --abort` | 变基 |
+| `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件（需要 Git 2.38，变基需要 2.40） |
+| `rebase <目标> [--autostash] [--keep-merges] \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
 | `worktree [list \| add <目录> <分支> [-b] \| remove <目录> [--force]]` | 工作树 |
 | `submodules`、`lfs`、`merged-branches` | 只读：子模块状态、LFS 规则与缺失内容、可清理的分支及须保留的原因 |

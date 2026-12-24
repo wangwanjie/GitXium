@@ -71,6 +71,11 @@ impl Repository {
             .collect())
     }
 
+    /// The newest stash. A rebase that cannot bring back what it put aside leaves a new one.
+    pub fn latest_stash(&self) -> Result<Option<String>> {
+        self.stash_tip()
+    }
+
     fn stash_tip(&self) -> Result<Option<String>> {
         let output = self
             .git()

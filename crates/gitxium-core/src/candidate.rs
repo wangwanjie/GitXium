@@ -16,7 +16,7 @@ use crate::{
     model::{DiffSource, FileChange, Oid, Ongoing},
     repo::Repository,
     runner::{Cancel, Git},
-    safety::Finding,
+    safety::{CheckOptions, Finding},
 };
 
 /// What goes into the commit.
@@ -146,6 +146,10 @@ impl Candidate {
     /// something other than "nothing found".
     pub fn check(&self) -> Result<Vec<Finding>> {
         self.view.check_staged()
+    }
+
+    pub fn check_with(&self, options: CheckOptions) -> Result<Vec<Finding>> {
+        self.view.check_staged_with(options)
     }
 }
 
@@ -279,6 +283,11 @@ impl Repository {
             covered,
             left_out,
         })
+    }
+
+    /// A view with an index and an object store of its own, for trying things out.
+    pub(crate) fn scratch_view(&self) -> Result<Self> {
+        Ok(self.with_overlay(self.scratch_index(true)?))
     }
 
     /// A copy of the index, optionally with a store of its own for new objects.

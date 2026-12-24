@@ -6,6 +6,7 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::{
     error::{GitError, Result},
     integrate::{Combined, RebaseStep, combine},
+    integration::RebaseOptions,
     model::Oid,
     repo::Repository,
 };
@@ -78,6 +79,16 @@ impl RebasePlan {
     /// Merges keep both of their sides, which limits what can be rearranged. See `topology::misplaced`.
     pub fn has_merges(&self) -> bool {
         self.commits.iter().any(RebaseCommit::is_merge)
+    }
+
+    /// What still is in the way with these options. A range with merges is rebuilt instead of replayed, which cannot put
+    /// changes aside.
+    pub fn blockers_with(&self, options: RebaseOptions) -> Vec<&RebaseBlocker> {
+        let autostash = options.autostash && !self.has_merges();
+        self.blockers
+            .iter()
+            .filter(|blocker| !(autostash && matches!(blocker, RebaseBlocker::Dirty)))
+            .collect()
     }
 }
 
@@ -182,17 +193,27 @@ impl Repository {
     /// Carries out `steps` if the repository still looks exactly as in `plan`, and fails with `StalePlan` otherwise.
     /// On a conflict the rebase stops and can be continued or aborted.
     pub fn rebase_planned(&self, plan: &RebasePlan, steps: &[RebaseStep]) -> Result<Rewritten> {
+        self.rebase_planned_with(plan, steps, RebaseOptions::default())
+    }
+
+    /// Merges in the range always keep both sides, whatever `options` say.
+    pub fn rebase_planned_with(
+        &self,
+        plan: &RebasePlan,
+        steps: &[RebaseStep],
+        options: RebaseOptions,
+    ) -> Result<Rewritten> {
         let recheck = || self.recheck_rebase(plan);
         // Refused before anything is recorded
         recheck()?;
-        if !plan.blockers.is_empty() {
+        if !plan.blockers_with(options).is_empty() {
             return Err(GitError::invalid("these commits cannot be rewritten now")
                 .with_hint("Preview it again to see what is in the way."));
         }
         if plan.has_merges() {
             self.rebuild_planned(plan, steps)?;
         } else {
-            self.rebase_interactive_checked(&plan.base.id, steps, &recheck)?;
+            self.rebase_interactive_checked(&plan.base.id, steps, options.autostash, &recheck)?;
         }
         self.rewritten(&plan.base.id, &plan.head)
     }

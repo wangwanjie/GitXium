@@ -1,6 +1,9 @@
 //! Changes as patch files: writing them, checking whether one fits, and applying it as a whole or not at all.
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 
@@ -23,6 +26,19 @@ pub enum PatchSource {
     Unstaged { paths: Vec<String> },
     /// One commit with its message and author, for `git am`.
     Commit { id: String },
+    /// Several commits in one file, oldest first whatever their order here.
+    Commits { ids: Vec<String> },
+}
+
+/// How a patch is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApplyOptions {
+    /// Changes the index as well.
+    pub staged: bool,
+    /// Takes back what the patch did.
+    pub reverse: bool,
+    /// Merges what does not fit, which may leave conflicts. Changes the index as well.
+    pub three_way: bool,
 }
 
 /// One file of a patch, with the reason why it does not fit.
@@ -51,16 +67,7 @@ impl PatchCheck {
 impl Repository {
     /// Writes changes as a patch that also covers binary files.
     pub fn export_patch(&self, source: &PatchSource) -> Result<Vec<u8>> {
-        let options = [
-            "--binary",
-            "--full-index",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            // Settings may leave the prefixes out, and Git then takes away a folder when applying the patch
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-        ];
+        let options = FORMAT;
         let git = match source {
             PatchSource::Staged { paths } | PatchSource::Unstaged { paths } => {
                 clean_paths(paths)?;
@@ -77,6 +84,13 @@ impl Repository {
                     .args(options)
                     .args([&id, "--"])
             }
+            PatchSource::Commits { ids } => {
+                let mut patch = vec![];
+                for id in self.oldest_first(ids)? {
+                    patch.extend(self.export_patch(&PatchSource::Commit { id })?);
+                }
+                return Ok(patch);
+            }
         };
         let patch = git.run()?.stdout;
         if patch.is_empty() {
@@ -88,6 +102,72 @@ impl Repository {
         Ok(patch)
     }
 
+    /// The commits in the order they can be applied. Merges cannot be written as a patch.
+    fn oldest_first(&self, commits: &[String]) -> Result<Vec<String>> {
+        let mut wanted = HashSet::new();
+        for commit in commits {
+            let id = self.resolve(commit)?;
+            if self.parents(&id)?.len() > 1 {
+                return Err(GitError::invalid(format!("{} is a merge commit", &id[..10]))
+                    .with_hint("Leave merge commits out; the commits they bring in can be exported."));
+            }
+            wanted.insert(id);
+        }
+        if wanted.is_empty() {
+            return Err(GitError::invalid("no commits are selected"));
+        }
+        let mut order = vec![];
+        self.git()
+            .args(["rev-list", "--topo-order"])
+            .args(&wanted)
+            .stream(b'\n', |line| {
+                let id = String::from_utf8_lossy(line).into_owned();
+                if wanted.contains(&id) {
+                    order.push(id);
+                }
+                // The rest of a long history does not matter
+                order.len() < wanted.len()
+            })?;
+        order.reverse();
+        Ok(order)
+    }
+
+    /// Writes each commit to a file of its own, numbered in the order they apply. Existing files are never replaced.
+    pub fn save_patch_series(&self, commits: &[String], folder: &Path) -> Result<Vec<PathBuf>> {
+        self.export_folder(&folder.join("0001.patch"))?;
+        let draft = tempfile::Builder::new().prefix("gitxium-patches-").tempdir()?;
+        for (ix, id) in self.oldest_first(commits)?.iter().enumerate() {
+            self.git()
+                .args(["format-patch", "-1", "-o"])
+                .arg(draft.path())
+                .arg(format!("--start-number={}", ix + 1))
+                .args(FORMAT)
+                .args([id, "--"])
+                .run()?;
+        }
+        let mut names: Vec<_> = std::fs::read_dir(draft.path())?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|file| file.file_name())
+            .collect();
+        names.sort();
+        if let Some(name) = names.iter().find(|name| folder.join(name).exists()) {
+            return Err(GitError::new(
+                ErrorCode::AlreadyExists,
+                format!("{} already exists", folder.join(name).display()),
+            )
+            .with_hint("Choose an empty folder."));
+        }
+        let mut written = vec![];
+        for name in names {
+            let target = folder.join(&name);
+            // Renaming does not work between drives
+            std::fs::copy(draft.path().join(&name), &target)?;
+            written.push(target);
+        }
+        Ok(written)
+    }
+
     /// Writes a patch to a file outside the repository, where nothing of the user's work can be in the way.
     pub fn save_patch(&self, source: &PatchSource, target: &Path) -> Result<()> {
         self.export_folder(target)?;
@@ -97,7 +177,17 @@ impl Repository {
 
     /// Tells for every file whether its part fits. Changes nothing.
     pub fn check_patch(&self, patch: &[u8], staged: bool) -> Result<PatchCheck> {
-        let output = apply(self.git(), staged)
+        self.check_patch_with(
+            patch,
+            ApplyOptions {
+                staged,
+                ..ApplyOptions::default()
+            },
+        )
+    }
+
+    pub fn check_patch_with(&self, patch: &[u8], options: ApplyOptions) -> Result<PatchCheck> {
+        let output = apply(self.git(), options)
             .args(["--numstat", "-z"])
             .stdin(patch)
             .output()?;
@@ -109,7 +199,7 @@ impl Repository {
             .with_hint("Choose a file made by git diff or git format-patch."));
         }
         let (mut files, sources) = parse_numstat(&lossy(&output.stdout));
-        let output = apply(self.git(), staged).arg("--check").stdin(patch).output()?;
+        let output = apply(self.git(), options).arg("--check").stdin(patch).output()?;
         let mut problems = vec![];
         if output.code != 0 {
             let text = lossy(&output.stderr);
@@ -171,8 +261,25 @@ impl Repository {
 
     /// Applies a patch to the worktree, or to the worktree and the index. Nothing changes unless all of it fits.
     pub fn apply_patch(&self, patch: &[u8], staged: bool) -> Result<()> {
-        self.mutate("patch.apply", "", |git| {
-            let check = self.check_patch(patch, staged)?;
+        self.apply_patch_with(
+            patch,
+            ApplyOptions {
+                staged,
+                ..ApplyOptions::default()
+            },
+        )
+    }
+
+    /// Like `apply_patch`. Only a three-way merge may change files although not everything fits: it then fails with
+    /// `Conflict` and leaves the conflicts to be resolved.
+    pub fn apply_patch_with(&self, patch: &[u8], options: ApplyOptions) -> Result<()> {
+        let action = if options.reverse {
+            "patch.reverse"
+        } else {
+            "patch.apply"
+        };
+        self.mutate(action, "", |git| {
+            let check = self.check_patch_with(patch, options)?;
             if !check.fits() {
                 let failing = check.files.iter().filter_map(|file| file.problem.as_deref());
                 let reasons: Vec<&str> = failing.chain(check.problems.iter().map(String::as_str)).collect();
@@ -184,16 +291,64 @@ impl Repository {
                     "Nothing was changed. Go to the version the patch was made for, or adjust the patch.",
                 ));
             }
-            apply(git, staged).stdin(patch).run()?;
+            let result = apply(git, options).stdin(patch).run();
+            if let Err(mut error) = result {
+                if !self.git().args(["ls-files", "-u"]).run()?.stdout.is_empty() {
+                    error.code = ErrorCode::Conflict;
+                    error.hint = Some("Resolve the conflicts, or undo to go back.".into());
+                }
+                return Err(error);
+            }
             Ok(())
         })
     }
+
+    /// Refuses a patch that changes files undo could not bring back.
+    pub(crate) fn refuse_uncovered(&self, patch: &[u8]) -> Result<()> {
+        let output = self
+            .git()
+            .args(["apply", "--numstat", "-z"])
+            .stdin(patch)
+            .output()?;
+        let (files, sources) = parse_numstat(&lossy(&output.stdout));
+        let names = files.iter().map(|file| &file.path).chain(&sources);
+        let mut uncovered: Vec<String> = self
+            .outside_snapshots(names.map(String::as_str).collect())?
+            .into_iter()
+            // A file that does not exist yet has nothing to lose
+            .filter(|path| self.root().join(path).symlink_metadata().is_ok())
+            .collect();
+        uncovered.sort();
+        match uncovered.first() {
+            Some(path) => Err(
+                GitError::new(ErrorCode::DirtyWorktree, format!("{path}: {NOT_COVERED}"))
+                    .with_hint("Move this file away first."),
+            ),
+            None => Ok(()),
+        }
+    }
 }
 
-fn apply(git: Git, staged: bool) -> Git {
+const FORMAT: [&str; 7] = [
+    "--binary",
+    "--full-index",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    // Settings may leave the prefixes out, and Git then takes away a folder when applying the patch
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+fn apply(git: Git, options: ApplyOptions) -> Git {
     // Settings must not reject or rewrite what the patch says
     let git = git.args(["apply", "--whitespace=nowarn"]);
-    if staged { git.arg("--index") } else { git }
+    let flags = [
+        (options.staged && !options.three_way, "--index"),
+        (options.reverse, "--reverse"),
+        (options.three_way, "--3way"),
+    ];
+    git.args(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag))
 }
 
 /// `patch failed: <path>:<line>`, `<path>: <reason>`
@@ -363,5 +518,80 @@ mod tests {
         }
         assert_eq!(repo.read("n/f"), "1\n");
         assert!(!repo.path().join("new.log").exists());
+    }
+
+    #[test]
+    fn several_commits_are_exported_oldest_first() {
+        let repo = TestRepo::new();
+        let ids: Vec<String> = ["one", "two", "three"]
+            .iter()
+            .map(|name| repo.commit(name, name, name))
+            .collect();
+        let chosen = vec![ids[2].clone(), ids[0].clone()];
+        let folder = repo.sibling("patches");
+        std::fs::create_dir(&folder).unwrap();
+        let files = repo.repo.save_patch_series(&chosen, &folder).unwrap();
+        let names: Vec<_> = files
+            .iter()
+            .map(|file| file.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["0001-one.patch", "0002-three.patch"]);
+        std::fs::write(&files[1], "mine").unwrap();
+        std::fs::remove_file(&files[0]).unwrap();
+        let error = repo.repo.save_patch_series(&chosen, &folder).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), "mine");
+        assert!(!files[0].exists());
+        assert!(repo.repo.save_patch_series(&chosen, repo.path()).is_err());
+
+        let one = repo
+            .repo
+            .export_patch(&PatchSource::Commits { ids: chosen })
+            .unwrap();
+        let text = String::from_utf8(one).unwrap();
+        assert!(text.find("Subject: [PATCH] one").unwrap() < text.find("Subject: [PATCH] three").unwrap());
+        repo.git(&["switch", "-qc", "side", "HEAD~1"]);
+        repo.commit("s", "s", "s");
+        repo.git(&["merge", "-q", "--no-edit", "main"]);
+        let merge = PatchSource::Commits {
+            ids: vec!["HEAD".into()],
+        };
+        let error = repo.repo.export_patch(&merge).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn a_patch_is_taken_back_and_merged() {
+        let repo = TestRepo::new();
+        let text = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
+        repo.commit("f", &text("1", "8"), "one");
+        let id = repo.commit("f", &text("1 changed", "8"), "two");
+        let patch = repo.repo.export_patch(&PatchSource::Commit { id }).unwrap();
+        let reverse = ApplyOptions {
+            reverse: true,
+            ..ApplyOptions::default()
+        };
+        assert!(!repo.repo.check_patch(&patch, false).unwrap().fits());
+        assert!(repo.repo.check_patch_with(&patch, reverse).unwrap().fits());
+        repo.repo.apply_patch_with(&patch, reverse).unwrap();
+        assert_eq!(repo.read("f"), text("1", "8"));
+        assert_eq!(repo.repo.journal(1).unwrap()[0].action, "patch.reverse");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("f"), text("1 changed", "8"));
+
+        // Both changed the same line, so only a merge can combine them
+        repo.commit("f", &text("1 mine", "8 mine"), "three");
+        repo.write("untracked", "mine");
+        let merge = ApplyOptions {
+            three_way: true,
+            ..ApplyOptions::default()
+        };
+        assert!(repo.repo.check_patch_with(&patch, merge).unwrap().fits());
+        let error = repo.repo.apply_patch_with(&patch, merge).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(repo.repo.conflict("f").is_ok());
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "?? untracked");
+        assert_eq!(repo.read("f"), text("1 mine", "8 mine"));
     }
 }

@@ -214,6 +214,12 @@ pub enum Command {
         /// Skip repository hooks.
         #[arg(long)]
         no_verify: bool,
+        /// Record someone else as the author: "Name <name@example.com>".
+        #[arg(long, value_name = "AUTHOR")]
+        author: Option<String>,
+        /// Do not sign the commit, whatever the settings say.
+        #[arg(long)]
+        no_sign: bool,
         /// Commit even though the secret check reported findings.
         #[arg(long)]
         allow_secrets: bool,
@@ -298,6 +304,12 @@ pub enum Command {
     Rebase {
         #[arg(required_unless_present_any = ["continue_", "skip", "abort"])]
         onto: Option<String>,
+        /// Put uncommitted changes aside and bring them back at the end.
+        #[arg(long, requires = "onto")]
+        autostash: bool,
+        /// Make merges again instead of putting all commits in one line.
+        #[arg(long, requires = "onto")]
+        keep_merges: bool,
         #[arg(long = "continue", conflicts_with_all = ["onto", "skip", "abort"])]
         continue_: bool,
         #[arg(long, conflicts_with_all = ["onto", "abort"])]
@@ -355,7 +367,14 @@ pub enum Command {
     /// Redo the latest undo.
     Redo,
     /// Check staged content for secrets, large files and build output.
-    Check,
+    Check {
+        /// Also report blanks at the end of lines and the like, by the rules of core.whitespace.
+        #[arg(long)]
+        whitespace: bool,
+        /// Also report new TODO, FIXME, XXX and HACK notes.
+        #[arg(long)]
+        todos: bool,
+    },
     /// Serve the Model Context Protocol on standard input and output.
     Mcp(McpOptions),
     /// What this version offers to agents, and its limits.

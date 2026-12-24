@@ -6,13 +6,16 @@ use gitxium_core::{
     rewrite::Rewritten,
     sequence::{ReplayAction, SequenceProgress, Stop},
 };
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 use super::*;
 use crate::{
     actions::registry::is_selectable,
     settings::settings,
-    views::{integration, rebase_plan, replay},
+    views::{
+        integration, rebase_plan, replay,
+        rework::{self, Wish},
+    },
 };
 
 /// Reads in the background and hands the result to a dialog. Changes nothing, so it is not offered for undo.
@@ -49,6 +52,77 @@ pub fn organize_history(repo: &Entity<RepoState>, base: String, window: &mut Win
         move |repo| repo.rebase_plan(&base),
         rebase_plan::open,
     );
+}
+
+/// Looks at what changing these commits would mean, then opens the form for it.
+pub fn rework(repo: &Entity<RepoState>, wish: Wish, commits: Vec<String>, window: &mut Window, cx: &mut App) {
+    inspect(
+        repo,
+        window,
+        cx,
+        move |repo| repo.rework_plan(wish.kind(), &commits),
+        move |repo, plan, window, cx| rework::open(repo, wish, plan, window, cx),
+    );
+}
+
+/// Offers the files whose conflicts were resolved, to decide about one of them again.
+pub fn reopen_conflict(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    inspect(
+        repo,
+        window,
+        cx,
+        Repository::resolved_conflicts,
+        |repo, files, window, cx| {
+            if files.is_empty() {
+                window.push_notification(Notification::info(t!("merge.nothing_resolved")), cx);
+                return;
+            }
+            let repo = repo.clone();
+            choose(
+                t!("merge.reopen_title"),
+                t!("merge.reopen_note"),
+                files,
+                window,
+                cx,
+                move |file, _, cx| {
+                    let file = file.to_owned();
+                    run(&repo, Op::new("conflict.reopen"), cx, move |repo| {
+                        repo.reopen_conflict(&file)
+                    });
+                },
+            );
+        },
+    );
+}
+
+/// Like `run`, for operations that may put changes aside. When those cannot be brought back, Git keeps them as a stash
+/// and reports success all the same, so this says it.
+pub fn run_keeping_stash(
+    repo: &Entity<RepoState>,
+    op: Op,
+    cx: &mut App,
+    work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+) {
+    let work = repo.update(cx, |state, cx| {
+        state.run(op, cx, move |repo, _, _| {
+            let before = repo.latest_stash()?;
+            work(repo)?;
+            Ok(repo.latest_stash()? != before)
+        })
+    });
+    tell_about_stash(repo.clone(), work, cx);
+}
+
+fn tell_about_stash(repo: Entity<RepoState>, work: gpui_kit::Task<Option<bool>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if work.await == Some(true) {
+            cx.update(|cx| {
+                let notice = Notification::warning(t!("merge.stash_kept")).autohide(false);
+                windows::tell(&repo, notice, cx);
+            });
+        }
+    })
+    .detach();
 }
 
 /// Previews copying commits to the current branch, or creating commits that take them back.
@@ -164,13 +238,20 @@ fn finish(
     let work = repo.update(cx, |state, cx| {
         state.run(Op::new(name), cx, move |repo, _, _| {
             let before = repo.sequence_progress().ok().flatten();
+            let stash = repo.latest_stash()?;
             work(repo)?;
-            Ok(before.and_then(|before| outcome(repo, &before)))
+            let kept = repo.latest_stash()? != stash;
+            Ok((before.and_then(|before| outcome(repo, &before)), kept))
         })
     });
-    let result = async move { work.await.flatten().filter(|_| explain) };
-    present_when(repo.clone(), result, cx, |_, result, window, cx| {
-        if !window.has_active_dialog(cx) {
+    present_when(repo.clone(), work, cx, move |_, (result, kept), window, cx| {
+        if kept {
+            let notice = Notification::warning(t!("merge.stash_kept")).autohide(false);
+            window.push_notification(notice, cx);
+        }
+        if let Some(result) = result.filter(|_| explain)
+            && !window.has_active_dialog(cx)
+        {
             rebase_plan::show_result(&result, window, cx);
         }
     });

@@ -51,5 +51,7 @@
   "action.bisect.mark": "テスト結果を記録",
   "action.bisect.end": "原因コミットの調査を終了",
   "action.snapshots.clean": "古いスナップショットを整理",
-  "action.restore_file": "ファイルを1つ復元"
+  "action.restore_file": "ファイルを1つ復元",
+  "action.identity.clear": "プロジェクトの作成者を削除",
+  "action.ignore.add": "ファイルを無視"
 }

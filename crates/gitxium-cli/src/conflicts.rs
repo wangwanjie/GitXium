@@ -16,7 +16,9 @@ const PARTS_NOTE: &str = "Parts of this file are not shown. Resolve with `choice
 or read it with `full: true` to the last page before sending `content`.";
 
 /// What to keep of one conflicting hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Take {
     Ours,

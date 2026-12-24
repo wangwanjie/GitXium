@@ -300,6 +300,16 @@ fn unwanted(path: &str) -> Option<(&'static str, String)> {
     Some((rule, path.to_owned()))
 }
 
+/// What is worth a second look about a listed file, judged by name and size alone; the check before a commit also reads
+/// the content.
+pub fn file_note(root: &std::path::Path, path: &str) -> Option<FindingKind> {
+    if unwanted(path).is_some() {
+        return Some(FindingKind::Unwanted);
+    }
+    let file = std::fs::symlink_metadata(root.join(path)).ok()?;
+    (file.is_file() && file.len() > LARGE_FILE).then_some(FindingKind::LargeFile)
+}
+
 /// A file with staged changes.
 struct Staged {
     path: String,

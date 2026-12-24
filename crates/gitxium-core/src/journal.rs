@@ -72,6 +72,9 @@ enum Line {
         worktree: String,
         before: Oid,
         config: String,
+        /// Identifies the request of an agent, to find out later what became of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     Finish {
         id: String,
@@ -98,6 +101,17 @@ struct Record {
     /// Why undo is impossible.
     reason: Option<String>,
     configs: Vec<String>,
+    request: Option<String>,
+    /// The end of the operation was recorded.
+    finished: bool,
+}
+
+/// What became of an operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    pub entry: JournalEntry,
+    /// False when it was interrupted; what it did until then is not known.
+    pub finished: bool,
 }
 
 pub(super) fn now() -> Duration {
@@ -119,8 +133,15 @@ fn file(repo: &Repository) -> PathBuf {
     folder(repo).join("journal.jsonl")
 }
 
-/// Serializes writers across processes; the operating system releases the lock if one of them crashes.
+/// Waits for other writers, then makes sure the operation still acts on what was previewed.
 pub(crate) fn lock(repo: &Repository) -> Result<fs::File> {
+    let lock = wait_for_lock(repo)?;
+    repo.check_basis()?;
+    Ok(lock)
+}
+
+/// Serializes writers across processes; the operating system releases the lock if one of them crashes.
+fn wait_for_lock(repo: &Repository) -> Result<fs::File> {
     fs::create_dir_all(folder(repo))?;
     let file = fs::File::options()
         .create(true)
@@ -146,15 +167,20 @@ pub(crate) fn lock(repo: &Repository) -> Result<fs::File> {
     }
 }
 
+/// The key of a worktree that has one. A linked worktree without a key has no entries yet.
+fn known_key(repo: &Repository) -> Option<String> {
+    if repo.git_dir() == repo.common_dir() {
+        return Some("main".into());
+    }
+    fs::read_to_string(repo.git_dir().join("gitxium").join("key")).ok()
+}
+
 /// Identifies the worktree an entry belongs to. Linked worktrees get a unique key, because git reuses their names.
 fn worktree_key(repo: &Repository) -> Result<String> {
-    if repo.git_dir() == repo.common_dir() {
-        return Ok("main".into());
-    }
-    let path = repo.git_dir().join("gitxium").join("key");
-    if let Ok(key) = fs::read_to_string(&path) {
+    if let Some(key) = known_key(repo) {
         return Ok(key);
     }
+    let path = repo.git_dir().join("gitxium").join("key");
     let name = repo
         .git_dir()
         .file_name()
@@ -209,6 +235,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 worktree,
                 before,
                 config,
+                request,
             }) => records.push(Record {
                 entry: JournalEntry {
                     id,
@@ -226,6 +253,8 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 after: None,
                 reason: Some("the operation was interrupted".into()),
                 configs: vec![config],
+                request,
+                finished: false,
             }),
             Ok(Line::Finish {
                 id,
@@ -240,6 +269,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                     record.entry.success = success;
                     record.entry.undoable = undoable;
                     record.entry.changed = changed;
+                    record.finished = true;
                     record.reason = reason;
                     record.after = after;
                     record.configs.extend(config);
@@ -306,8 +336,15 @@ fn record(
             worktree: worktree_key(repo)?,
             before: before.commit.clone(),
             config: before.state.config.clone(),
+            request: repo
+                .execution()
+                .and_then(|execution| execution.request())
+                .map(str::to_owned),
         },
     )?;
+    if let Some(execution) = repo.execution() {
+        execution.started(&id);
+    }
     Ok(Pending {
         _lock: lock,
         id,
@@ -473,7 +510,10 @@ pub(crate) fn linked_worktrees(repo: &Repository) -> Vec<(String, PathBuf)> {
 impl Repository {
     /// Recent operations of this worktree, newest first.
     pub fn journal(&self, limit: usize) -> Result<Vec<JournalEntry>> {
-        let key = worktree_key(self)?;
+        // Reading must not write a key
+        let Some(key) = known_key(self) else {
+            return Ok(vec![]);
+        };
         Ok(read(self)?
             .into_iter()
             .rev()
@@ -481,6 +521,66 @@ impl Repository {
             .take(limit)
             .map(|record| record.entry)
             .collect())
+    }
+
+    /// Names this worktree for as long as it exists; another one created later in the same place gets another name.
+    pub fn worktree_id(&self) -> Result<String> {
+        worktree_key(self)
+    }
+
+    /// What became of the operation with this journal ID.
+    pub fn operation(&self, id: &str) -> Result<Outcome> {
+        self.find_operation(|record| record.entry.id == id)?
+            .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no journal entry {id}")))
+    }
+
+    /// The latest operation started for a request, if it got that far.
+    pub fn operation_of_request(&self, request: &str) -> Result<Option<Outcome>> {
+        self.find_operation(|record| record.request.as_deref() == Some(request))
+    }
+
+    fn find_operation(&self, matches: impl Fn(&Record) -> bool) -> Result<Option<Outcome>> {
+        Ok(read(self)?
+            .into_iter()
+            .rfind(|record| matches(record))
+            .map(|record| Outcome {
+                entry: record.entry,
+                finished: record.finished,
+            }))
+    }
+
+    /// Whether taking back entry `id`, or restoring the state it saved, would move one of these branches.
+    pub fn reverting_moves(&self, id: &str, restore: bool, branches: &[String]) -> Result<bool> {
+        let Some(record) = read(self)?.into_iter().find(|record| record.entry.id == id) else {
+            return Err(GitError::new(
+                ErrorCode::NotFound,
+                format!("no journal entry {id}"),
+            ));
+        };
+        let after = match (&record.after, restore) {
+            (_, true) => self
+                .git()
+                .args(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"])
+                .run()?
+                .text()
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(name, id)| (name.to_owned(), id.to_owned()))
+                .collect(),
+            (Some(after), false) => state::load(self, after)?.state.refs,
+            // Unknown, so assume the worst
+            (None, false) => return Ok(true),
+        };
+        let before = state::load(self, &record.before)?.state.refs;
+        // Ignores case, because file systems that do so let another spelling reach the same branch
+        let names: HashSet<String> = branches
+            .iter()
+            .map(|branch| format!("refs/heads/{branch}").to_lowercase())
+            .collect();
+        Ok(before
+            .keys()
+            .chain(after.keys())
+            .any(|name| names.contains(&name.to_lowercase()) && before.get(name) != after.get(name)))
     }
 
     /// Manual checkpoint: saves the full state, including uncommitted and untracked files, without touching the worktree or history.

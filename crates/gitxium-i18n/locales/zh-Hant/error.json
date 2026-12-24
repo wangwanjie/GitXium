@@ -87,6 +87,14 @@
     "outcome_unknown": {
       "title": "不確定是否已經上傳",
       "hint": "遠端還沒有答覆，連線就中斷了。請先檢查遠端，程式不會自動重新傳送。"
+    },
+    "not_permitted": {
+      "title": "操作未獲允許",
+      "hint": "目前的權限不允許這樣做，或者未獲批准。"
+    },
+    "git_too_old": {
+      "title": "Git 版本過舊",
+      "hint": "請將 Git 更新到 2.30 或更新版本，然後重新啟動 GitXium。"
     }
   }
 }

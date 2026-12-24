@@ -55,6 +55,8 @@ pub enum Need {
     OnDisk,
     /// Git has recorded the file before.
     Recorded,
+    /// The file belongs to the changes that are not committed yet.
+    Uncommitted,
     /// Git does not know the file yet.
     Untracked,
     FromUnstaged,
@@ -274,6 +276,11 @@ impl<'a> Scene<'a> {
                 };
                 require(recorded, t!("app.reason.not_recorded"))
             }
+            Need::Uncommitted => match files.source {
+                FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
+                FileSource::Commit(_) => Some(Err(t!("app.reason.already_committed"))),
+                _ => Some(Ok(())),
+            },
             Need::Untracked => {
                 let new = !files.files.is_empty()
                     && files.files.iter().all(|file| file.kind == ChangeKind::Untracked);

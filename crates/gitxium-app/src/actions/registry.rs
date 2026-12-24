@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gitxium_core::{
     commit::ResetMode,
     model::{FileChange, RefInfo, RefKind},
+    patch::PatchSource,
     remote::PullMode,
     sequence::ReplayAction,
 };
@@ -471,6 +472,15 @@ commands! {
     STASH = command("repository.stash", "app.command.stash", IconName::Archive, "stash shelve",
         Run::Repo(commands::stash))
         .on(|| Box::new(StashChanges)).needs(&[Need::NoConflicts, Need::Commits, Need::Changes]);
+    IMPORT_PATCH = command("repository.import_patch", "app.command.import_patch", IconName::FileDiff, "apply patch am",
+        Run::Repo(commands::import_patch))
+        .needs(&[Need::NoConflicts]);
+    EXPORT_STAGED = command("changes.export_staged", "app.command.export_staged", IconName::FileDiff, "export patch diff cached",
+        Run::Repo(|repo, window, cx| {
+            let source = PatchSource::Staged { paths: Vec::new() };
+            commands::export_patch(repo, source, "staged", window, cx);
+        }))
+        .needs(&[Need::Staged]).reads().advanced();
     STAGE_ALL = command("changes.stage_all", "app.changes.stage_all", IconName::Plus, "stage add index",
         Run::Repo(|repo, _, cx| commands::stage(repo, Vec::new(), cx)))
         .needs(&[Need::Unstaged]).advanced();
@@ -511,6 +521,12 @@ commands! {
         "copy short commit id hash sha",
         Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
         .reads();
+    EXPORT_COMMIT = command("commit.export", "app.command.export_commit", IconName::FileDiff, "format-patch export",
+        Run::Commit(|repo, id, window, cx| {
+            let name = crate::format::short_id(&id).to_owned();
+            commands::export_patch(repo, PatchSource::Commit { id }, &name, window, cx);
+        }))
+        .reads().advanced();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -649,6 +665,20 @@ commands! {
             }
         }))
         .wants(Kind::Stash).needs(&[Need::NoConflicts]);
+    TAKE_FROM_STASH = command("stash.take_file", "app.stash.take", IconName::File, "stash restore one file",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                commands::take_from_stash(repo, stash, window, cx);
+            }
+        }))
+        .wants(Kind::Stash);
+    BRANCH_FROM_STASH = command("stash.branch", "app.stash.branch", IconName::GitBranch, "stash branch",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                commands::branch_from_stash(repo, stash, window, cx);
+            }
+        }))
+        .wants(Kind::Stash).needs(&[Need::Settled]).advanced();
     DROP_STASH = command("stash.drop", "app.stash.drop", IconName::Trash, "stash drop delete",
         Run::Object(|repo, object, _, cx| {
             if let Object::Stash(stash) = object {
@@ -769,6 +799,22 @@ commands! {
             }
         })))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Untracked]);
+    STASH_FILES = command("changes.stash", "app.command.stash_files", IconName::Archive, "stash push path",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::stash_files(repo, files.paths(), window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::NoConflicts, Need::Commits, Need::Uncommitted]);
+    EXPORT_FILES = command("changes.export", "app.command.export_files", IconName::FileDiff, "export patch diff",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            let paths = files.paths();
+            let source = if files.source == FileSource::Staged {
+                PatchSource::Staged { paths }
+            } else {
+                PatchSource::Unstaged { paths }
+            };
+            commands::export_patch(repo, source, &object.name(), window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::Uncommitted, Need::Recorded]).reads().advanced();
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();

@@ -486,6 +486,8 @@ impl Sidebar {
                 &[
                     &registry::POP_STASH,
                     &registry::APPLY_STASH,
+                    &registry::TAKE_FROM_STASH,
+                    &registry::BRANCH_FROM_STASH,
                     &registry::COPY_STASH,
                 ],
                 cx,

@@ -384,8 +384,17 @@ impl ChangesView {
         let menu = menu.label(title);
         let target = Target::new(&self.repo, object);
         let index: &[&'static Command] = match self.current {
-            Some((Group::Staged, _)) => &[&registry::UNSTAGE_FILES],
-            Some((Group::Unstaged, _)) => &[&registry::STAGE_FILES, &registry::DISCARD_FILES],
+            Some((Group::Staged, _)) => &[
+                &registry::UNSTAGE_FILES,
+                &registry::STASH_FILES,
+                &registry::EXPORT_FILES,
+            ],
+            Some((Group::Unstaged, _)) => &[
+                &registry::STAGE_FILES,
+                &registry::STASH_FILES,
+                &registry::EXPORT_FILES,
+                &registry::DISCARD_FILES,
+            ],
             _ => &[],
         };
         let mut menu = items(menu, index, &target, cx);

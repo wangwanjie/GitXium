@@ -48,6 +48,7 @@ mod recovery;
 mod rescue;
 mod rewrite;
 mod sync;
+mod tidy;
 
 struct Ui {
     handle: AnyWindowHandle,

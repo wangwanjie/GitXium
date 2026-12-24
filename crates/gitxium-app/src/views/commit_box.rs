@@ -46,6 +46,10 @@ use crate::{
     state::{Op, RepoEvent, RepoState},
 };
 
+mod message_menu;
+
+use message_menu::MessageHelp;
+
 /// Names listed in a hint before the rest is only counted.
 const MAX_NAMES: usize = 3;
 
@@ -85,6 +89,10 @@ pub struct CommitBox {
     /// What the current or last draft was written from, shown until the next commit.
     draft_input: Option<DraftInput>,
     proposal: Option<Proposal>,
+    /// Adds a `Signed-off-by` line.
+    sign_off: bool,
+    help: MessageHelp,
+    reading_help: Option<Task<()>>,
     /// Who the commit will be made as; `None` until it is read.
     author: Option<IdentityInfo>,
     /// What the last commit from here achieved, shown until the next message is begun.
@@ -111,6 +119,7 @@ impl CommitBox {
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::Status => this.compare_with_index(cx),
+                RepoEvent::Refs => this.read_help(cx),
                 RepoEvent::Finished(done) => match done.op.name {
                     "identity.set" | "identity.clear" => this.read_author(cx),
                     "undo" | "redo" => {
@@ -133,11 +142,15 @@ impl CommitBox {
             drafting: None,
             draft_input: None,
             proposal: None,
+            sign_off: false,
+            help: MessageHelp::default(),
+            reading_help: None,
             author: None,
             saved: None,
             _subscriptions: subscriptions,
         };
         this.read_author(cx);
+        this.read_help(cx);
         this
     }
 
@@ -288,6 +301,7 @@ impl CommitBox {
         let message = self.message.read(cx).value().to_string();
         let options = CommitOptions {
             amend: self.amend,
+            sign_off: self.sign_off,
             ..CommitOptions::default()
         };
         let name = if self.amend { "commit.amend" } else { "commit" };
@@ -827,6 +841,7 @@ impl Render for CommitBox {
                             .disabled(count == 0 && !drafting)
                             .on_click(cx.listener(|this, _, window, cx| this.draft(window, cx))),
                     )
+                    .when(!simple, |this| this.child(self.render_message_menu(cx)))
                     .child(div().flex_1())
                     .child(
                         Button::new("commit")

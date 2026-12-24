@@ -18,6 +18,18 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 对象由 `refs/gitxium/snapshots/<id>` 保活，元数据写在 `<git-common-dir>/gitxium/journal.jsonl`。撤销本身也是一次 mutate，因此可以重做。
 推送等影响远端的操作只能恢复本地，界面与接口必须明说。
 
+**D3a 少启动进程**：在 Windows 上启动一个 git 约需 70 毫秒，所以同一件事尽量一次问完，已知的值往下传。`src/processes.rs` 的测试限制常用操作的进程数，超出即失败。
+
+- 快照提交、对象和引用由一次 `git fast-import` 写成。它还会启动一个 `unpack-objects` 子进程，不计入上面的数字。
+- `journal::known` 记下每个工作树最近一份快照依据的内容（`<git-dir>/gitxium/known.json`，只在日志锁内读写）。下一份快照只沿用**内容仍然相同**的部分：
+  引用与贮藏逐项比较，索引比较长度和末尾校验和，都不看时间；并且先确认那份快照的引用还在，它的对象才算存在。
+  拿不准（reftable、关闭了索引校验和、数量过多、格式不认识）就照常问 git。工作区每次都重新扫描，不沿用。
+- `journal::files` 直接读索引（第 2–4 版）、松散与打包引用和贮藏日志。分离索引、稀疏索引、reftable 一律交给 git。
+- 只在一把锁之内有效的值（如过滤器选项）不写入文件，也不带到下一次操作。
+
+**D3b 读取可以重来一次**：Git 在后台整理时，正在读取的对象可能刚好换了位置（`Could not read <id>`、`Failed to traverse parents`）。`runner` 对未标记 `writes()` 的命令重试一次，
+前提是还没有把任何输出交出去；历史列表自己判断，只收集、未交出的提交不算。写入从不重试。
+
 **D4 CLI、MCP、界面共用 core**：任何能力先进 core，再由三个入口暴露。
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。

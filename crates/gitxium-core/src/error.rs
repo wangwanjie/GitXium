@@ -178,7 +178,8 @@ impl GitError {
 }
 
 /// Whether git failed because an object it was about to read had just been moved to another pack, as happens when it
-/// repacks in the background. Asking again finds the new place. Real damage reads the same, and fails again.
+/// repacks in the background. Asking again finds the new place. An object that is really lost reads the same, and
+/// fails again.
 pub(crate) fn was_repacked(output: &str) -> bool {
     let text = output.to_ascii_lowercase();
     // A partial clone lacks objects on purpose
@@ -198,6 +199,8 @@ pub(crate) fn was_repacked(output: &str) -> bool {
             "unable to read ",
             "unable to read tree ",
             "failed to read object ",
+            "bad object ",
+            "missing object ",
         ]
         .into_iter()
         .any(names_object)

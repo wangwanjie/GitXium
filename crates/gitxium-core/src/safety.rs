@@ -599,20 +599,26 @@ mod tests {
     #[test]
     fn checks_only_added_lines_and_reports_positions() {
         let repo = TestRepo::new();
+        // Git quotes such names in patches; Windows does not allow quotes in them
+        let odd = if cfg!(windows) {
+            "中文 q.txt"
+        } else {
+            "中文 \"q\".txt"
+        };
         let old = format!("ghp_{}", noise(36, BASE62));
         repo.commit("a b.txt", &format!("1\n{old}\n3\n"), "already there");
         assert_eq!(repo.repo.check_staged().unwrap(), vec![]);
         let new = format!("AKIA{}", noise(16, UPPER));
         repo.write("a b.txt", format!("1\n{old}\n3\n4\nkey {new}\n"));
-        repo.write("中文 \"q\".txt", format!("{new}\n"));
+        repo.write(odd, format!("{new}\n"));
         repo.write("unstaged.txt", &new);
-        repo.git(&["add", "--", "a b.txt", "中文 \"q\".txt"]);
+        repo.git(&["add", "--", "a b.txt", odd]);
         let findings = repo.repo.check_staged().unwrap();
         let places: Vec<_> = findings
             .iter()
             .map(|finding| (finding.path.as_str(), finding.line))
             .collect();
-        assert_eq!(places, [("a b.txt", Some(5)), ("中文 \"q\".txt", Some(1))]);
+        assert_eq!(places, [("a b.txt", Some(5)), (odd, Some(1))]);
         let json = serde_json::to_string(&findings).unwrap();
         assert!(!json.contains(&new[..8]), "{json}");
     }

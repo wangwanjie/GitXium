@@ -200,8 +200,8 @@ impl Repository {
         let full = self.root().join(path);
         let read = || -> std::io::Result<Option<Vec<u8>>> {
             // A symbolic link among the parent folders could lead outside the repository
-            let parent = full.parent().unwrap_or(self.root()).canonicalize()?;
-            if !parent.starts_with(self.root().canonicalize()?) {
+            let parent = dunce::canonicalize(full.parent().unwrap_or(self.root()))?;
+            if !parent.starts_with(dunce::canonicalize(self.root())?) {
                 return Ok(None);
             }
             if full.symlink_metadata()?.is_symlink() {

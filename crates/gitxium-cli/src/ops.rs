@@ -691,6 +691,6 @@ pub fn refuse_secrets(findings: &[Finding]) -> Result<()> {
 
 /// Compares paths after resolving symlinks, so `/tmp` and `/private/tmp` match.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     canonical(a) == canonical(b)
 }

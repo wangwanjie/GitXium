@@ -11,6 +11,8 @@ name = "gitxium"
 path = "src/main.rs"
 
 [dependencies]
+# Canonical paths without the `\\?\` prefix on Windows, which git does not accept
+dunce = "1"
 clap = { version = "4", features = ["derive"] }
 gitxium-core.workspace = true
 gitxium-i18n.workspace = true

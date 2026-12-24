@@ -66,7 +66,7 @@ struct Scope {
 
 /// Resolves symlinks of the longest existing prefix, so paths that do not exist yet can be checked too.
 fn canonical(path: &Path) -> GitResult<PathBuf> {
-    if let Ok(found) = path.canonicalize() {
+    if let Ok(found) = dunce::canonicalize(path) {
         return Ok(found);
     }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
@@ -85,7 +85,7 @@ impl Scope {
             .and_then(|repo| canonical(repo.root()).ok());
         let mut allowed = Vec::new();
         for dir in allow {
-            let dir = dir.canonicalize().map_err(|_| {
+            let dir = dunce::canonicalize(dir).map_err(|_| {
                 GitError::new(
                     ErrorCode::NotFound,
                     format!("allowed folder not found: {}", dir.display()),

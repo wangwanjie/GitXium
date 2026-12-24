@@ -610,7 +610,7 @@ fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
         &["gitxium-app"]
     };
     let folder = std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
+        .and_then(dunce::canonicalize)
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_owned));
     let shipped = folder.and_then(|folder| {
@@ -632,7 +632,7 @@ fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
 fn open_app(cli: &Cli, path: Option<&Path>) -> Outcome {
     let base = directory(cli);
     let target = path.map_or_else(|| base.clone(), |path| base.join(path));
-    let target = target.canonicalize().map_err(|_| {
+    let target = dunce::canonicalize(&target).map_err(|_| {
         GitError::new(
             ErrorCode::NotFound,
             format!("folder not found: {}", target.display()),

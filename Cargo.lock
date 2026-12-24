@@ -2498,6 +2498,7 @@ name = "gitxium-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dunce",
  "gitxium-core",
  "gitxium-i18n",
  "rmcp",
@@ -2514,6 +2515,7 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "criterion",
+ "dunce",
  "keyring",
  "memchr",
  "notify",

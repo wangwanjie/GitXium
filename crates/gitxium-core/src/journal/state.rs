@@ -595,7 +595,7 @@ pub(super) fn linked_worktrees(repo: &Repository) -> BTreeMap<String, String> {
                 .trim_end_matches(['/', '\\']);
             let path = if Path::new(path).is_relative() {
                 let joined = entry.path().join(path);
-                fs::canonicalize(&joined)
+                dunce::canonicalize(&joined)
                     .unwrap_or(joined)
                     .to_string_lossy()
                     .into_owned()

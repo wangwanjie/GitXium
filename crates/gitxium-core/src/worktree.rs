@@ -124,10 +124,10 @@ impl Repository {
 
 /// Compares paths despite links such as `/tmp` on macOS; missing folders are compared by their parent.
 fn canonical(path: &Path) -> PathBuf {
-    if let Ok(real) = path.canonicalize() {
+    if let Ok(real) = dunce::canonicalize(path) {
         return real;
     }
-    match (path.parent().map(Path::canonicalize), path.file_name()) {
+    match (path.parent().map(dunce::canonicalize), path.file_name()) {
         (Some(Ok(parent)), Some(name)) => parent.join(name),
         _ => path.to_owned(),
     }

@@ -72,6 +72,26 @@ async fn the_highlighted_file_is_discarded_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_notice_after_a_redo_takes_back_the_step_that_returned(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "change:one.txt");
+    ui.click_in(cx, "change:one.txt", "discard-file");
+    ui.wait_gone(cx, "change:one.txt").await;
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "undo");
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "redo");
+    ui.wait_gone(cx, "change:one.txt").await;
+    assert_eq!(repo.repo.journal(1).unwrap()[0].action, "redo");
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "notice-undo");
+    ui.wait_for(cx, "change:one.txt").await;
+    assert_eq!(repo.read("one.txt"), "1\n2 changed\n3\n");
+}
+
+#[gpui_kit::test]
 async fn the_ticked_files_ask_first_and_leave_the_conflict(cx: &mut TestAppContext) {
     let repo = five_and_a_conflict();
     let conflict = repo.read("note.txt");

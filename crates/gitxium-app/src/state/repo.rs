@@ -516,7 +516,8 @@ impl RepoState {
                 // The watcher would notice too, but only after its debounce delay
                 let change = RepoChange {
                     files: true,
-                    refs: !op.quiet,
+                    // Asking a remote moves its branches here, even when it reports nothing
+                    refs: !op.quiet || op.long,
                     journal: true,
                 };
                 this.refresh(change, cx);

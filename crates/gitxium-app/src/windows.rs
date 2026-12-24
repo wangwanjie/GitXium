@@ -229,7 +229,7 @@ pub fn names(windows: &[OpenWindow]) -> Vec<(WindowId, String)> {
 }
 
 /// Runs something in a window and its shell once nothing is being updated any more.
-fn later(
+pub fn later(
     id: WindowId,
     cx: &mut App,
     run: impl FnOnce(&mut Shell, &mut Window, &mut gpui_kit::Context<Shell>) + 'static,

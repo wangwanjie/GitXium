@@ -3,6 +3,7 @@
 
 mod bisect;
 mod branches;
+mod custom;
 mod edit_commit;
 mod files;
 mod flow;
@@ -10,6 +11,7 @@ mod handover;
 mod identity;
 mod ignore;
 mod lfs;
+mod library;
 mod maintenance;
 mod navigate;
 mod pairs;
@@ -24,6 +26,7 @@ mod stash;
 mod storage;
 mod submodules;
 mod sync;
+mod tools;
 mod transfer;
 mod worktrees;
 
@@ -37,7 +40,7 @@ use gitxium_core::{
     runner::Cancel,
 };
 use gitxium_i18n::t;
-use gpui_kit::{App, Entity, PathPromptOptions, Window};
+use gpui_kit::{App, AppContext as _, Entity, PathPromptOptions, Window};
 
 use crate::{
     dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
@@ -47,6 +50,7 @@ use crate::{
 
 pub use bisect::*;
 pub use branches::*;
+pub use custom::*;
 pub use edit_commit::*;
 pub use files::*;
 pub use flow::*;
@@ -54,6 +58,7 @@ pub use handover::*;
 pub use identity::*;
 pub use ignore::*;
 pub use lfs::*;
+pub use library::*;
 pub use maintenance::*;
 pub use navigate::*;
 pub use pairs::*;
@@ -68,6 +73,7 @@ pub use stash::*;
 pub use storage::*;
 pub use submodules::*;
 pub use sync::*;
+pub use tools::*;
 pub use transfer::*;
 pub use worktrees::*;
 

@@ -1,10 +1,10 @@
-//! One running application per configuration folder. A second start hands the folders it was given to the first one
+//! One running application per configuration folder. A second start hands the folders and links it was given to the first one
 //! and ends.
 //!
 //! The first one holds a lock on a file in the configuration folder, which the system lets go of however the process
 //! ends. Requests are files in a folder next to it that only the user can enter: written by the second process, taken
 //! by the first one. Moving a file is one step, so a request is either taken or withdrawn, never both. There is
-//! nothing to connect to, and a request holds nothing but folders to open.
+//! nothing to connect to, and a request holds nothing but folders and `gitxium://` links to open.
 
 use std::{
     ffi::OsString,
@@ -40,18 +40,39 @@ pub enum Start {
     Alone,
 }
 
+/// What was asked for on the command line or by the system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Request {
+    pub folders: Vec<PathBuf>,
+    pub links: Vec<String>,
+}
+
+impl Request {
+    /// Sorts out addresses. File managers hand over folders as addresses, too; anything else is ignored.
+    pub fn add(&mut self, text: &str) {
+        if gitxium_core::link::is_link(text) {
+            self.links.push(text.to_owned());
+        } else if let Some(folder) = url::Url::parse(text).ok().and_then(|url| url.to_file_path().ok()) {
+            self.folders.push(folder);
+        }
+    }
+}
+
+/// A request as it is written down.
 #[derive(Serialize, Deserialize)]
-struct Request {
+struct Message {
     // Not every path is Unicode
     folders: Vec<OsString>,
+    #[serde(default)]
+    links: Vec<String>,
 }
 
 /// Decides what this process is. Called before anything of the application exists.
-pub fn start(config: &Path, folders: &[PathBuf]) -> Start {
-    start_within(config, folders, PATIENCE)
+pub fn start(config: &Path, request: &Request) -> Start {
+    start_within(config, request, PATIENCE)
 }
 
-fn start_within(config: &Path, folders: &[PathBuf], patience: Duration) -> Start {
+fn start_within(config: &Path, request: &Request, patience: Duration) -> Start {
     let Ok(lock) = open_lock(config) else {
         return Start::Alone;
     };
@@ -59,8 +80,8 @@ fn start_within(config: &Path, folders: &[PathBuf], patience: Duration) -> Start
         Ok(()) => Start::First(Instance::new(lock, config)),
         // No locks on this file system
         Err(TryLockError::Error(_)) => Start::Alone,
-        Err(TryLockError::WouldBlock) => match write_request(config, folders) {
-            Ok(request) => wait(lock, config, &request, patience),
+        Err(TryLockError::WouldBlock) => match write_request(config, request) {
+            Ok(file) => wait(lock, config, &file, patience),
             Err(_) => Start::Alone,
         },
     }
@@ -165,12 +186,17 @@ fn is_private(config: &Path, inbox: &Path, found: &fs::Metadata) -> io::Result<b
     Ok(fs::symlink_metadata(inbox)?.mode() & 0o077 == 0)
 }
 
-fn write_request(config: &Path, folders: &[PathBuf]) -> io::Result<PathBuf> {
+fn write_request(config: &Path, request: &Request) -> io::Result<PathBuf> {
     let inbox = open_inbox(config)?;
-    let request = Request {
-        folders: folders.iter().map(|folder| folder.clone().into()).collect(),
+    let message = Message {
+        folders: request
+            .folders
+            .iter()
+            .map(|folder| folder.clone().into())
+            .collect(),
+        links: request.links.clone(),
     };
-    let bytes = serde_json::to_vec(&request)?;
+    let bytes = serde_json::to_vec(&message)?;
     let path = inbox.join(unique(REQUEST));
     // Appears complete or not at all
     let draft = path.with_extension("draft");
@@ -277,10 +303,10 @@ impl Instance {
     }
 }
 
-/// Takes all requests, which is the answer the other processes wait for. `None` when there are none, and no folders
+/// Takes all requests, which is the answer the other processes wait for. `None` when there are none, and an empty one
 /// when somebody just started the application again.
-pub fn take(inbox: &Path) -> Option<Vec<PathBuf>> {
-    let mut folders = None;
+pub fn take(inbox: &Path) -> Option<Request> {
+    let mut all = None;
     for request in waiting(inbox) {
         let taken = request.with_extension("taken");
         // Withdrawn, or still in use by a virus scanner, in which case it is tried again
@@ -290,28 +316,32 @@ pub fn take(inbox: &Path) -> Option<Vec<PathBuf>> {
         let read = read_request(&taken);
         let _ = fs::remove_file(&taken);
         if let Ok(read) = read {
-            folders.get_or_insert_with(Vec::new).extend(read);
+            let all = all.get_or_insert_with(Request::default);
+            all.folders.extend(read.folders);
+            all.links.extend(read.links);
         }
     }
-    folders
+    all
 }
 
-fn read_request(path: &Path) -> io::Result<Vec<PathBuf>> {
+fn read_request(path: &Path) -> io::Result<Request> {
     let found = fs::symlink_metadata(path)?;
     if !found.is_file() || found.len() > MAX_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let request: Request = serde_json::from_slice(&fs::read(path)?)?;
-    // Relative ones would mean something else in this process
-    let folders = request.folders.into_iter().map(PathBuf::from);
-    Ok(folders.filter(|folder| folder.is_absolute()).collect())
-}
-
-/// Folders that Finder or the Dock asks to open.
-#[cfg(target_os = "macos")]
-pub fn folders_of(urls: &[String]) -> Vec<PathBuf> {
-    let local = |url: &String| url::Url::parse(url).ok()?.to_file_path().ok();
-    urls.iter().filter_map(local).collect()
+    let message: Message = serde_json::from_slice(&fs::read(path)?)?;
+    let mut request = Request {
+        // Relative ones would mean something else in this process
+        folders: message
+            .folders
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute())
+            .collect(),
+        links: message.links,
+    };
+    request.links.retain(|link| gitxium_core::link::is_link(link));
+    Ok(request)
 }
 
 #[cfg(test)]
@@ -330,7 +360,7 @@ mod tests {
             return;
         };
         let config = PathBuf::from(config);
-        let Start::First(mut instance) = start(&config, &[]) else {
+        let Start::First(mut instance) = start(&config, &Request::default()) else {
             panic!("somebody else holds the lock");
         };
         let (sender, arrived) = channel();
@@ -343,9 +373,15 @@ mod tests {
                 thread::sleep(Duration::from_secs(60));
             }
             arrived.recv().unwrap();
-            if let Some(folders) = take(instance.inbox().unwrap()) {
-                let folders: Vec<_> = folders.iter().map(|folder| folder.to_string_lossy()).collect();
-                fs::write(config.join("opened.tmp"), folders.join("\n")).unwrap();
+            if let Some(request) = take(instance.inbox().unwrap()) {
+                let folders: Vec<_> = request
+                    .folders
+                    .iter()
+                    .map(|folder| folder.to_string_lossy())
+                    .collect();
+                let links = request.links.iter().map(|link| link.as_str().into());
+                let opened: Vec<_> = folders.into_iter().chain(links).collect();
+                fs::write(config.join("opened.tmp"), opened.join("\n")).unwrap();
                 fs::rename(config.join("opened.tmp"), config.join("opened")).unwrap();
             }
         }
@@ -381,6 +417,13 @@ mod tests {
         }
     }
 
+    fn folders(folders: &[PathBuf]) -> Request {
+        Request {
+            folders: folders.to_vec(),
+            links: vec![],
+        }
+    }
+
     fn until(ready: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !ready() {
@@ -400,23 +443,29 @@ mod tests {
     fn a_second_process_hands_its_folders_over() {
         let config = tempfile::tempdir().unwrap();
         let _other = Other::start(config.path(), "answers");
-        let folders = [config.path().join("a b; $(rm)"), config.path().join("--help")];
+        let given = [config.path().join("a b; $(rm)"), config.path().join("--help")];
+        let mut request = folders(&given);
+        request.links.push("gitxium://open?path=/a".into());
         assert!(matches!(
-            start_within(config.path(), &folders, LONG),
+            start_within(config.path(), &request, LONG),
             Start::Handed
         ));
         let opened = config.path().join("opened");
         until(|| opened.exists());
-        let expected: Vec<_> = folders.iter().map(|folder| folder.to_string_lossy()).collect();
+        let mut expected: Vec<_> = given.iter().map(|folder| folder.to_string_lossy()).collect();
+        expected.push(request.links[0].as_str().into());
         assert_eq!(fs::read_to_string(&opened).unwrap(), expected.join("\n"));
         assert_eq!(requests(config.path()), 0);
         // Without folders it still has to hear that the application was started again
         fs::remove_file(&opened).unwrap();
-        assert!(matches!(start_within(config.path(), &[], LONG), Start::Handed));
+        assert!(matches!(
+            start_within(config.path(), &Request::default(), LONG),
+            Start::Handed
+        ));
         until(|| opened.exists());
         // Another configuration has nothing to do with it
         let elsewhere = tempfile::tempdir().unwrap();
-        assert!(matches!(start(elsewhere.path(), &folders), Start::First(_)));
+        assert!(matches!(start(elsewhere.path(), &request), Start::First(_)));
     }
 
     #[test]
@@ -425,15 +474,18 @@ mod tests {
         let mut other = Other::start(config.path(), "silent");
         other.kill();
         assert!(config.path().join(LOCK).exists());
-        assert!(matches!(start(config.path(), &[]), Start::First(_)));
+        assert!(matches!(
+            start(config.path(), &Request::default()),
+            Start::First(_)
+        ));
     }
 
     #[test]
     fn a_process_that_does_not_answer_is_left_alone() {
         let config = tempfile::tempdir().unwrap();
         let _other = Other::start(config.path(), "silent");
-        let folders = [config.path().join("repo")];
-        let started = start_within(config.path(), &folders, Duration::from_millis(200));
+        let request = folders(&[config.path().join("repo")]);
+        let started = start_within(config.path(), &request, Duration::from_millis(200));
         assert!(matches!(started, Start::Alone));
         // Withdrawn: nobody opens it a second time later
         assert_eq!(requests(config.path()), 0);
@@ -444,7 +496,8 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let mut other = Other::start(config.path(), "silent");
         let dir = config.path().to_owned();
-        let asking = thread::spawn(move || matches!(start_within(&dir, &[], LONG), Start::First(_)));
+        let asking =
+            thread::spawn(move || matches!(start_within(&dir, &Request::default(), LONG), Start::First(_)));
         until(|| requests(config.path()) == 1);
         other.kill();
         assert!(asking.join().unwrap());
@@ -457,23 +510,23 @@ mod tests {
         let inbox = open_inbox(config.path()).unwrap();
         assert_eq!(take(&inbox), None);
         let folder = config.path().join("repo");
-        write_request(config.path(), &["relative".into(), folder.clone()]).unwrap();
+        write_request(config.path(), &folders(&["relative".into(), folder.clone()])).unwrap();
         fs::write(inbox.join("0-broken.request"), "{").unwrap();
         fs::write(inbox.join("notes.txt"), "not a request").unwrap();
-        assert_eq!(take(&inbox), Some(vec![folder]));
+        assert_eq!(take(&inbox), Some(folders(&[folder])));
         assert_eq!(requests(config.path()), 1);
     }
 
     #[test]
     fn an_old_request_is_not_opened_at_the_next_start() {
         let config = tempfile::tempdir().unwrap();
-        let request = write_request(config.path(), &[config.path().join("repo")]).unwrap();
+        let request = write_request(config.path(), &folders(&[config.path().join("repo")])).unwrap();
         let old = SystemTime::now() - EXPIRED * 2;
         let file = OpenOptions::new().write(true).open(&request).unwrap();
         file.set_modified(old).unwrap();
         drop(file);
         assert_eq!(take(&config.path().join(INBOX)), None);
-        let Start::First(_instance) = start(config.path(), &[]) else {
+        let Start::First(_instance) = start(config.path(), &Request::default()) else {
             panic!("nobody else is there");
         };
         assert_eq!(requests(config.path()), 0);
@@ -491,10 +544,10 @@ mod tests {
         let folder = config
             .path()
             .join(PathBuf::from(OsString::from_vec(vec![b'a', 0xff])));
-        let request = write_request(config.path(), std::slice::from_ref(&folder)).unwrap();
+        let request = write_request(config.path(), &folders(std::slice::from_ref(&folder))).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&inbox), mode(&request)), (0o700, 0o600));
-        assert_eq!(take(&inbox), Some(vec![folder]));
+        assert_eq!(take(&inbox), Some(folders(&[folder])));
         // A link in its place leads somewhere else
         fs::remove_dir(&inbox).unwrap();
         let target = config.path().join("target");
@@ -503,16 +556,20 @@ mod tests {
         assert!(open_inbox(config.path()).is_err());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
-    fn finder_folders_become_paths() {
-        let urls = [
+    fn folders_and_links_are_told_apart() {
+        let mut request = Request::default();
+        for text in [
             "file:///tmp/a%20b/",
+            "gitxium://open?path=/a",
             "https://example.com/x",
             "file://server/share",
-            "x",
-        ];
-        let urls = urls.map(str::to_owned);
-        assert_eq!(folders_of(&urls), [PathBuf::from("/tmp/a b/")]);
+            "--flag",
+        ] {
+            request.add(text);
+        }
+        assert_eq!(request.folders, [PathBuf::from("/tmp/a b/")]);
+        assert_eq!(request.links, ["gitxium://open?path=/a"]);
     }
 }

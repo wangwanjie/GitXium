@@ -17,6 +17,7 @@ use crate::{
         registry::{self, Command},
         target::{Object, Target},
     },
+    commands::custom_items,
     format,
     state::{
         HistoryRow, RepoState,
@@ -274,20 +275,23 @@ pub fn commit_menu(
         })
         .separator();
     let (reset, export) = (target.clone(), target.clone());
-    menu.submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
-        menu.item(item(&registry::RESET_SOFT, &reset, cx))
-            .item(item(&registry::RESET_MIXED, &reset, cx))
-            .item(item(&registry::RESET_HARD, &reset, cx))
-    })
-    .item(item(&registry::RESTORE_VERSION, &target, cx))
-    .separator()
-    .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
-    .item(item(&registry::COPY_COMMIT, &target, cx))
-    .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
-        menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(
-            &registry::ARCHIVE_COMMIT,
-            &export,
-            cx,
-        ))
-    })
+    let menu = menu
+        .submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
+            menu.item(item(&registry::RESET_SOFT, &reset, cx))
+                .item(item(&registry::RESET_MIXED, &reset, cx))
+                .item(item(&registry::RESET_HARD, &reset, cx))
+        })
+        .item(item(&registry::RESTORE_VERSION, &target, cx))
+        .separator()
+        .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
+        .item(item(&registry::COPY_COMMIT, &target, cx))
+        .item(item(&registry::COPY_LINK, &target, cx))
+        .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
+            menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(
+                &registry::ARCHIVE_COMMIT,
+                &export,
+                cx,
+            ))
+        });
+    custom_items(menu, &target, cx)
 }

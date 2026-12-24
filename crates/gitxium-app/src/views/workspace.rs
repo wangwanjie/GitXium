@@ -1,6 +1,7 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
 mod places;
+mod terminals;
 
 use std::rc::Rc;
 
@@ -44,7 +45,9 @@ use super::{
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{Include, SimpleChanges, TimelineView},
-    sync_status, toolbar,
+    sync_status,
+    terminal::TerminalPanel,
+    toolbar,
 };
 use crate::{
     actions::{
@@ -137,6 +140,8 @@ pub struct Workspace {
     preview: Option<Overlay>,
     /// A diff that fills the window instead of the page it is on.
     full: Option<Entity<DiffPane>>,
+    /// Made when the terminals are first shown in this window.
+    terminal: Option<Entity<TerminalPanel>>,
     /// The mode on screen; the preview belongs to a list of that mode.
     simple_shown: bool,
     /// What this tab brought from another window and what the views of a mode have not taken yet.
@@ -216,6 +221,7 @@ impl Workspace {
             places: Places::default(),
             preview: None,
             full: None,
+            terminal: None,
             simple_shown: settings(cx).simple,
             luggage,
         };
@@ -224,6 +230,7 @@ impl Workspace {
         if !this.simple_shown {
             this.unpack_trail(trail, window, cx);
         }
+        this.follow_terminals(window, cx);
         this.rescue
             .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
         this
@@ -324,6 +331,7 @@ impl Workspace {
         if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
             all.push(Work::unsaved(t!("app.closing.plan")));
         }
+        all.extend(state.terminals.read(cx).at_stake());
         all
     }
 
@@ -1213,7 +1221,7 @@ impl Render for Workspace {
             .children(flow_banner::panel(&self.state, cx))
             .children(sync_status::banner(&self.state, cx))
             .children(compare_bar.flatten())
-            .child(div().flex_1().min_h_0().child(body))
+            .child(self.render_with_terminal(body, cx))
             .child(toolbar::status_bar(&self.state, cx))
             .children(self.preview.as_ref().map(|preview| preview.view.clone()))
             .into_any_element()

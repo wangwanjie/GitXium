@@ -16,6 +16,7 @@ use crate::{
     closing::Work,
     dialogs,
     session::{self, Closed, WindowSession},
+    settings::settings,
     state::RepoState,
     views::{
         luggage::{Luggage, TabView},
@@ -111,6 +112,9 @@ impl Shell {
 
     /// The name on a tab. The folder above tells repositories of the same name apart.
     pub(super) fn tab_name(&self, tab: &Tab, cx: &App) -> String {
+        if let Some(alias) = settings(cx).desktop.library.alias(&tab.path) {
+            return alias.to_owned();
+        }
         let parent = tab.path.parent().and_then(Path::file_name);
         match parent.filter(|_| windows::is_ambiguous(&tab.path, cx)) {
             Some(parent) => format!("{} — {}", tab.name(), parent.to_string_lossy()),

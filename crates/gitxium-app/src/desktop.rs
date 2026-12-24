@@ -1,0 +1,122 @@
+//! Preferences of the desktop client beyond Git: fonts, motion, the terminal, tools, the home page.
+
+use std::collections::BTreeMap;
+
+use gitxium_core::{
+    custom::Action,
+    tools::{Tool, ToolKind},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::library::Library;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    System,
+    Reduced,
+    Full,
+}
+
+/// Programs the user has chosen. Without a choice the first one found is used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tools {
+    pub terminal: Option<Tool>,
+    pub editor: Option<Tool>,
+    pub diff: Option<Tool>,
+}
+
+impl Tools {
+    pub fn chosen(&self, kind: ToolKind) -> Option<&Tool> {
+        match kind {
+            ToolKind::Terminal => self.terminal.as_ref(),
+            ToolKind::Editor => self.editor.as_ref(),
+            ToolKind::Diff => self.diff.as_ref(),
+        }
+    }
+
+    pub fn choose(&mut self, kind: ToolKind, tool: Option<Tool>) {
+        match kind {
+            ToolKind::Terminal => self.terminal = tool,
+            ToolKind::Editor => self.editor = tool,
+            ToolKind::Diff => self.diff = tool,
+        }
+    }
+}
+
+/// An action of the user's own with its key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnAction {
+    #[serde(flatten)]
+    pub action: Action,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Desktop {
+    /// Text size of the interface in pixels; everything else follows it. `None` is the theme's.
+    pub text_size: Option<f32>,
+    pub code_font: Option<String>,
+    pub code_size: Option<f32>,
+    /// Themes whose colors are used for code; `None` is the theme of the interface.
+    pub light_code: Option<String>,
+    pub dark_code: Option<String>,
+    pub motion: Motion,
+    /// Pressing Shift twice opens the command palette.
+    pub double_shift: bool,
+    pub terminal_height: f32,
+    pub tools: Tools,
+    pub actions: Vec<OwnAction>,
+    /// What the user agreed to run, by repository: the fingerprint of its shared actions.
+    pub trusted: BTreeMap<String, String>,
+    /// Name of the newest crash report the user has been told about.
+    pub seen_crash: Option<String>,
+    pub library: Library,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            text_size: None,
+            code_font: None,
+            code_size: None,
+            light_code: None,
+            dark_code: None,
+            motion: Motion::System,
+            double_shift: true,
+            terminal_height: 260.,
+            tools: Tools::default(),
+            actions: Vec::new(),
+            trusted: BTreeMap::new(),
+            seen_crash: None,
+            library: Library::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_survive_being_written_and_missing_ones_have_defaults() {
+        let mut desktop = Desktop::default();
+        desktop.actions.push(OwnAction {
+            action: Action {
+                id: "a".into(),
+                name: "A".into(),
+                program: "ls".into(),
+                ..Action::default()
+            },
+            key: Some("secondary-e".into()),
+        });
+        desktop.tools.choose(ToolKind::Editor, Some(Tool::default()));
+        let text = serde_json::to_string(&desktop).unwrap();
+        assert_eq!(serde_json::from_str::<Desktop>(&text).unwrap(), desktop);
+        assert_eq!(serde_json::from_str::<Desktop>("{}").unwrap(), Desktop::default());
+    }
+}

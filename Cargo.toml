@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Crates without UI are the default members, keeping everyday builds and tests fast
-default-members = ["crates/gitxium-core", "crates/gitxium-i18n", "crates/gitxium-cli"]
+default-members = ["crates/gitxium-core", "crates/gitxium-i18n", "crates/gitxium-terminal", "crates/gitxium-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ repository = "https://github.com/wangwanjie/GitXium"
 [workspace.dependencies]
 gitxium-core = { path = "crates/gitxium-core" }
 gitxium-i18n = { path = "crates/gitxium-i18n" }
+gitxium-terminal = { path = "crates/gitxium-terminal" }
 gpui-kit = "1"
 
 # Optimized dependencies compile once and are reused; our own code keeps fast incremental builds

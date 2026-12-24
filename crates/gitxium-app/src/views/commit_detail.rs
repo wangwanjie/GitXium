@@ -36,6 +36,7 @@ use crate::{
         Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
+    commands::custom_items,
     format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
@@ -552,13 +553,18 @@ fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
             &registry::EXPORT_FILE,
         ],
         &[&registry::FILE_HISTORY, &registry::LINE_HISTORY, &registry::BLAME],
-        &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
+        &[
+            &registry::OPEN_FILE,
+            &registry::EDIT_OUTSIDE,
+            &registry::EXTERNAL_DIFF,
+            &registry::REVEAL_FILE,
+        ],
     ];
     let menu = crate::commands::with_submodule_item(menu, target, cx);
     let menu = groups
         .iter()
         .fold(menu, |menu, group| items(menu, group, target, cx).separator());
-    items(menu, &[&registry::COPY_PATH], target, cx)
+    custom_items(items(menu, &[&registry::COPY_PATH], target, cx), target, cx)
 }
 
 impl Render for CommitDetailView {

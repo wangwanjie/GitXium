@@ -508,15 +508,20 @@ impl SimpleChanges {
         } else {
             &registry::LEAVE_OUT
         };
-        [
+        let menu = [
             &[&registry::PREVIEW_FILES][..],
             &[toggle, &registry::INCLUDE_ONLY],
-            &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
+            &[
+                &registry::OPEN_FILE,
+                &registry::EDIT_OUTSIDE,
+                &registry::REVEAL_FILE,
+            ],
             &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
         ]
         .into_iter()
         .fold(menu, |menu, group| items(menu, group, &target, cx).separator())
-        .item(item(&registry::DISCARD_CHANGES, &target, cx))
+        .item(item(&registry::DISCARD_CHANGES, &target, cx));
+        commands::custom_items(menu, &target, cx)
     }
 
     fn toggle_current(&mut self, cx: &mut Context<Self>) {

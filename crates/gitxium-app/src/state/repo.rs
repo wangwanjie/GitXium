@@ -12,6 +12,7 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc};
 use gitxium_core::{
     GitError, Repository, Result,
+    custom::Shared,
     flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
     history::HistoryQuery,
@@ -30,7 +31,10 @@ use super::{
     CommitList, ConflictDraft, FileDraft, HistoryScope, Load,
     history::{Ancestry, HistoryRow, layout},
 };
-use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
+use crate::{
+    settings::{RecentRepo, Settings, remember_repo, update_settings},
+    terminal::Terminals,
+};
 
 /// Loads shorter than this show no placeholder, so fast repositories never flicker.
 pub const SLOW_AFTER: Duration = Duration::from_millis(150);
@@ -196,6 +200,9 @@ pub struct RepoState {
     pub file_drafts: HashMap<String, Entity<FileDraft>>,
     pub running: Vec<Running>,
     pub widths: Widths,
+    pub terminals: Entity<Terminals>,
+    /// Custom actions that the repository brings along.
+    pub shared_actions: Load<Option<Arc<Shared>>>,
     /// Whether an open dialog holds a rearrangement of commits that is not carried out.
     pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -223,8 +230,11 @@ impl EventEmitter<RepoEvent> for RepoState {}
 
 impl RepoState {
     pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
+        let terminals = cx.new(|_| Terminals::new(repo.root().to_path_buf()));
         let mut this = Self {
             repo,
+            terminals,
+            shared_actions: Load::default(),
             status: Load::default(),
             refs: Load::default(),
             remotes: Load::default(),
@@ -386,6 +396,12 @@ impl RepoState {
                     };
                     Ok(Arc::new(FlowState { config, pending }))
                 },
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.shared_actions,
+                |repo| Ok(repo.shared_actions()?.map(Arc::new)),
                 |_, _| {},
                 cx,
             );

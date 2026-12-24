@@ -8,10 +8,13 @@ use gpui_kit::{
 };
 
 use super::{
-    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectNext, SelectPrevious,
+    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectNext, SelectPrevious,
     registry::{self, Command},
 };
-use crate::settings::{Settings, SpaceKey, settings};
+use crate::{
+    commands::CustomId,
+    settings::{Settings, SpaceKey, settings},
+};
 
 /// Keys of the component library and of leaving things. Whoever loses one of these gets stuck.
 const RESERVED: &[&str] = &[
@@ -83,6 +86,58 @@ pub fn written(key: &Keystroke) -> String {
     text
 }
 
+/// The parts of a key as people write them: `⌘⇧K`, `cmd+shift+k` and `Shift-Command-K` are the same.
+fn parts(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for character in text.to_lowercase().chars() {
+        let symbol = match character {
+            '⌘' => Some("cmd"),
+            '⌃' => Some("ctrl"),
+            '⌥' => Some("alt"),
+            '⇧' => Some("shift"),
+            '↑' => Some("up"),
+            '↓' => Some("down"),
+            '←' => Some("left"),
+            '→' => Some("right"),
+            _ => None,
+        };
+        // The keys "+" and "-" themselves come right after a separator
+        let separates = character.is_whitespace() || "+-".contains(character) && !word.is_empty();
+        if symbol.is_some() || separates {
+            words.extend((!word.is_empty()).then(|| std::mem::take(&mut word)));
+            words.extend(symbol.map(str::to_owned));
+        } else {
+            word.push(character);
+        }
+    }
+    words.extend((!word.is_empty()).then_some(word));
+    let secondary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    for word in &mut words {
+        let same = match word.as_str() {
+            "secondary" => secondary,
+            "command" | "super" | "win" => "cmd",
+            "control" | "strg" => "ctrl",
+            "option" | "opt" => "alt",
+            "esc" => "escape",
+            "return" => "enter",
+            _ => continue,
+        };
+        *word = same.into();
+    }
+    words
+}
+
+/// Whether a search means one of these keys. A part of a combination finds it as well.
+pub fn is_meant(query: &str, keys: &[String]) -> bool {
+    let wanted = parts(query);
+    !wanted.is_empty()
+        && keys.iter().any(|keys| {
+            let all = parts(keys);
+            wanted.iter().all(|part| all.contains(part))
+        })
+}
+
 /// Keys a command has without the user's changes.
 pub fn default_keys(command: &Command, scheme: SpaceKey) -> Vec<String> {
     let mut keys: Vec<String> = command.keys.iter().map(|keys| (*keys).to_owned()).collect();
@@ -108,13 +163,31 @@ pub enum Problem {
     NeedsModifier,
     /// Lists are inside the window, so the scopes of all commands overlap.
     Taken(&'static Command),
+    /// One of the user's own actions has it.
+    TakenByOwn,
 }
 
 /// Whether a command may get this key.
 pub fn check(command: &Command, key: &Keystroke, settings: &Settings) -> Result<(), Problem> {
+    check_for(Owner::Command(command), key, settings)
+}
+
+/// The same for an action of the user's own, by its ID.
+pub fn check_own(id: &str, key: &Keystroke, settings: &Settings) -> Result<(), Problem> {
+    check_for(Owner::Own(id), key, settings)
+}
+
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Command(&'a Command),
+    Own(&'a str),
+}
+
+fn check_for(owner: Owner, key: &Keystroke, settings: &Settings) -> Result<(), Problem> {
     let same = |keys: &str| {
         parse(keys).is_some_and(|other| other.modifiers == key.modifiers && other.key == key.key)
     };
+    let in_lists = matches!(owner, Owner::Command(command) if command.has_list_keys());
     if RESERVED.iter().any(|keys| same(keys)) {
         return Err(Problem::Reserved);
     }
@@ -123,16 +196,23 @@ pub fn check(command: &Command, key: &Keystroke, settings: &Settings) -> Result<
     // Alt alone, and Ctrl with Alt on Windows, type characters
     let types = !(modifiers.platform || modifiers.control)
         || (!cfg!(target_os = "macos") && modifiers.control && modifiers.alt);
-    if !command.has_list_keys() && !function && types {
+    if !in_lists && !function && types {
         return Err(Problem::NeedsModifier);
     }
     let taken = registry::ALL
         .iter()
-        .find(|other| ***other != *command && keys(other, settings).iter().any(|keys| same(keys)));
-    match taken {
-        Some(other) => Err(Problem::Taken(other)),
-        None => Ok(()),
+        .filter(|other| !matches!(owner, Owner::Command(command) if **other == command))
+        .find(|other| keys(other, settings).iter().any(|keys| same(keys)));
+    if let Some(other) = taken {
+        return Err(Problem::Taken(other));
     }
+    let own = settings
+        .desktop
+        .actions
+        .iter()
+        .filter(|own| !matches!(owner, Owner::Own(id) if id == own.action.id))
+        .any(|own| own.key.as_deref().is_some_and(same));
+    if own { Err(Problem::TakenByOwn) } else { Ok(()) }
 }
 
 /// Bindings of the component library, which clearing removes as well.
@@ -141,7 +221,14 @@ struct Base(Vec<KeyBinding>);
 impl Global for Base {}
 
 /// What the current bindings were made from.
-struct Applied(BTreeMap<String, Vec<String>>, SpaceKey);
+#[derive(PartialEq)]
+struct Applied {
+    keymap: BTreeMap<String, Vec<String>>,
+    space: SpaceKey,
+    double_shift: bool,
+    /// Keys of the user's own actions, by their IDs.
+    own: Vec<(String, String)>,
+}
 
 impl Global for Applied {}
 
@@ -154,10 +241,18 @@ pub fn init(cx: &mut App) {
 /// Binds the keys again after the user changed them. Returns whether anything changed.
 pub fn apply(cx: &mut App) -> bool {
     let current = settings(cx);
-    let wanted = Applied(current.keymap.clone(), current.space);
+    let own = current.desktop.actions.iter();
+    let wanted = Applied {
+        keymap: current.keymap.clone(),
+        space: current.space,
+        double_shift: current.desktop.double_shift,
+        own: own
+            .filter_map(|own| Some((own.action.id.clone(), own.key.clone()?)))
+            .collect(),
+    };
     if cx
         .try_global::<Applied>()
-        .is_some_and(|applied| applied.0 == wanted.0 && applied.1 == wanted.1)
+        .is_some_and(|applied| *applied == wanted)
     {
         return false;
     }
@@ -170,6 +265,13 @@ pub fn apply(cx: &mut App) -> bool {
     }
     bindings.extend(preview_bindings(settings(cx), cx));
     let app = Some(APP_CONTEXT);
+    for (id, keys) in &wanted.own {
+        let action = Box::new(RunCustom(CustomId::Own(id.clone())));
+        bindings.extend(bind(keys, action, app, cx));
+    }
+    if wanted.double_shift {
+        bindings.extend(bind("shift shift", registry::PALETTE.action(), app, cx));
+    }
     bindings.extend(bind("escape", Box::new(Dismiss), app, cx));
     bindings.extend(bind("menu", Box::new(ShowContextMenu), None, cx));
     if !cfg!(target_os = "macos") {
@@ -294,6 +396,47 @@ mod tests {
         assert_eq!(keys(&registry::PALETTE, &settings), ["secondary-p"]);
         settings.keymap.insert(registry::PALETTE.id.into(), Vec::new());
         assert!(keys(&registry::PALETTE, &settings).is_empty());
+    }
+
+    #[test]
+    fn keys_are_found_however_they_are_written() {
+        let keys = ["secondary-shift-k".to_owned(), "f10".to_owned()];
+        let main = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        for query in [
+            format!("{main}+shift+k"),
+            format!("K {main}"),
+            "⇧k".into(),
+            "F10".into(),
+            "shift".into(),
+        ] {
+            assert!(is_meant(&query, &keys), "{query}");
+        }
+        for query in ["alt+k", "f1", "", "shift+j"] {
+            assert!(!is_meant(query, &keys), "{query}");
+        }
+        assert!(is_meant("ctrl+-", &["ctrl--".into()]));
+    }
+
+    #[test]
+    fn own_actions_and_commands_do_not_share_a_key() {
+        let mut settings = Settings::default();
+        let key = parse("secondary-shift-e").unwrap();
+        assert_eq!(check_own("a", &key, &settings), Ok(()));
+        settings.desktop.actions.push(crate::desktop::OwnAction {
+            action: gitxium_core::custom::Action {
+                id: "a".into(),
+                ..Default::default()
+            },
+            key: Some("secondary-shift-e".into()),
+        });
+        assert_eq!(check_own("a", &key, &settings), Ok(()));
+        assert_eq!(check_own("b", &key, &settings), Err(Problem::TakenByOwn));
+        assert_eq!(check(&registry::SYNC, &key, &settings), Err(Problem::TakenByOwn));
+        let palette = parse("secondary-k").unwrap();
+        assert_eq!(
+            check_own("a", &palette, &settings),
+            Err(Problem::Taken(&registry::PALETTE))
+        );
     }
 
     /// Space means exactly one thing in either scheme, and staging keeps a key of its own in both.

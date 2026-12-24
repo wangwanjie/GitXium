@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use gitxium_core::{
     commit::ResetMode,
+    link::Link,
     model::{FileChange, RefInfo, RefKind},
     patch::PatchSource,
     remote::PullMode,
     sequence::ReplayAction,
+    tools::ToolKind,
 };
 use gitxium_i18n::{Language, t, translate, translate_in};
 use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::WindowExt as _};
@@ -26,6 +28,7 @@ use crate::{
     shell::Shell,
     state::RepoState,
     views::{
+        crash_reports, custom_actions,
         history::{columns::next_detail_place, scope::toggle_current},
         rescue::Section,
         rework::Wish,
@@ -546,6 +549,22 @@ commands! {
     REFLOG_OF = command("branch.reflog", "app.command.reflog_of", IconName::Clock, "reflog branch",
         Run::Ref(|repo, info, _, cx| commands::show_reflog(repo, info.full_name.clone(), cx)))
         .needs(&[Need::Branch]).reads().advanced();
+    TOGGLE_TERMINAL = command("view.terminal", "desktop.terminal.toggle", IconName::SquareTerminal,
+        "terminal shell console",
+        Run::Workspace(Workspace::toggle_terminal))
+        .on(|| Box::new(ToggleTerminal)).keys(&["ctrl-`"]).reads();
+    NEW_TERMINAL = command("terminal.new", "desktop.terminal.new", IconName::SquareTerminal,
+        "terminal new shell tab",
+        Run::Workspace(Workspace::new_terminal))
+        .on(|| Box::new(NewTerminal)).keys(&["ctrl-shift-`"]).reads();
+    OPEN_TERMINAL = command("repository.open_terminal", "desktop.tools.open_terminal", IconName::ExternalLink,
+        "external terminal shell",
+        Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Terminal, repo.read(cx).path(), window, cx)))
+        .reads();
+    OPEN_EDITOR = command("repository.open_editor", "desktop.tools.open_editor", IconName::ExternalLink,
+        "external editor ide code",
+        Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Editor, repo.read(cx).path(), window, cx)))
+        .reads();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
@@ -681,6 +700,12 @@ commands! {
     COPY_SHORT_COMMIT = command("commit.copy_short_id", "app.history.copy_short_id", IconName::Copy,
         "copy short commit id hash sha",
         Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
+        .reads();
+    COPY_LINK = command("commit.copy_link", "desktop.link.copy", IconName::Link, "copy link url gitxium",
+        Run::Commit(|repo, id, window, cx| {
+            let link = Link { path: repo.read(cx).path(), commit: Some(id) };
+            copy(link.to_url(), window, cx);
+        }))
         .reads();
     EXPORT_COMMIT = command("commit.export", "app.command.export_commit", IconName::FileDiff, "format-patch export",
         Run::Object(|repo, object, window, cx| {
@@ -1223,6 +1248,17 @@ commands! {
             files.files.iter().for_each(|file| cx.open_with_system(&root.join(&file.path)));
         })))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+    EDIT_OUTSIDE = command("file.edit", "desktop.tools.edit_file", IconName::ExternalLink, "external editor open ide",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::open_files_with(repo, files, window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+    EXTERNAL_DIFF = command("file.external_diff", "desktop.tools.external_diff", IconName::Columns2,
+        "external difftool compare",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::compare_with_tool(repo, files, window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile]).reads().advanced();
     REVEAL_FILE = command("file.reveal", "app.file.reveal", IconName::FolderOpen, "reveal finder explorer folder",
         Run::Object(|repo, object, _, cx| with_files(object, |files| {
             if let Some(file) = files.files.first() {
@@ -1317,12 +1353,61 @@ commands! {
     FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {
-                update_settings(cx, |settings| settings.recent.retain(|recent| recent.path != *path));
+                update_settings(cx, |settings| {
+                    settings.recent.retain(|recent| recent.path != *path);
+                    settings.desktop.library.forget(path);
+                });
+            }
+        }))
+        .reads().menu_only();
+
+    FAVORITE_PROJECT = command("project.favorite", "desktop.home.favorite", IconName::Star, "favorite star pin",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::toggle_favorite(path, cx);
+            }
+        }))
+        .reads();
+    DESCRIBE_PROJECT = command("project.describe", "desktop.home.describe", IconName::Pencil, "alias note rename",
+        Run::Tabs(|_, object, window, cx| {
+            if let Object::Project(path) = object {
+                commands::describe_project(path.clone(), window, cx);
+            }
+        }))
+        .reads();
+    GROUP_PROJECT = command("project.group", "desktop.home.move_to_group", IconName::FolderTree, "group folder",
+        Run::Tabs(|_, object, window, cx| {
+            if let Object::Project(path) = object {
+                commands::group_project(path.clone(), window, cx);
+            }
+        }))
+        .reads();
+    RAISE_PROJECT = command("project.move_up", "desktop.home.move_up", IconName::ArrowUp, "move up order",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::arrange(cx, |library| library.step(path, true));
+            }
+        }))
+        .reads().menu_only();
+    LOWER_PROJECT = command("project.move_down", "desktop.home.move_down", IconName::ArrowDown, "move down order",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::arrange(cx, |library| library.step(path, false));
             }
         }))
         .reads().menu_only();
 
     // ---- The application ----
+    SCAN_FOLDER = command("app.scan", "desktop.home.scan", IconName::FolderSearch, "scan find repositories folder",
+        Run::App(Shell::scan_folder))
+        .reads();
+    NEW_GROUP = command("app.new_group", "desktop.home.new_group", IconName::FolderPlus, "group new",
+        Run::App(|_, window, cx| commands::create_group(None, window, cx)))
+        .reads();
+    UPDATE_PROJECTS = command("app.update_projects", "desktop.home.update_all", IconName::ArrowDownToLine,
+        "pull all fast-forward ff-only",
+        Run::App(Shell::update_projects))
+        .reads();
     OPEN = command("app.open", "app.command.open", IconName::FolderOpen, "open repository",
         Run::App(Shell::choose_repository))
         .on(|| Box::new(OpenRepository)).keys(&["secondary-o", "secondary-t"]).reads();
@@ -1389,6 +1474,16 @@ commands! {
     MENU_BAR = command("app.menu_bar", "app.command.menu_bar", IconName::Menu, "menu bar",
         Run::App(Shell::open_menu_bar))
         .keys(&["f10"]).reads();
+    EDIT_ACTIONS = command("app.actions", "desktop.custom.edit", IconName::Command, "custom actions scripts own",
+        Run::App(|shell, window, cx| {
+            let repo = shell.workspace().map(|workspace| workspace.read(cx).state.clone());
+            custom_actions::open(repo, window, cx);
+        }))
+        .reads();
+    CRASH_REPORTS = command("app.crash_reports", "desktop.crash.title", IconName::TriangleAlert,
+        "crash report log panic",
+        Run::App(|_, window, cx| crash_reports::open(window, cx)))
+        .reads();
     ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
         Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
         .reads();
@@ -1444,6 +1539,9 @@ pub fn project_names(settings: &Settings) -> Vec<(PathBuf, String)> {
         .map(|(recent, name)| {
             let shared = names.iter().filter(|other| *other == name).count() > 1;
             let parent = recent.path.parent().filter(|_| shared);
+            if let Some(alias) = settings.desktop.library.alias(&recent.path) {
+                return (recent.path.clone(), alias.to_owned());
+            }
             let text = match parent {
                 Some(parent) => format!("{name} — {}", parent.display()),
                 None => name.clone(),

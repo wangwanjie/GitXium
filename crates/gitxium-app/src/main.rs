@@ -4,15 +4,22 @@ mod actions;
 mod ai;
 mod closing;
 mod commands;
+mod crash;
+mod desktop;
 mod dialogs;
 mod format;
 mod icons;
 mod impact;
 mod instance;
+mod library;
+mod links;
+mod motion;
+mod overview;
 mod session;
 mod settings;
 mod shell;
 mod state;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -28,7 +35,7 @@ use futures::{
 use gpui_kit::{App, AppContext as _};
 
 use crate::{
-    instance::{Instance, Start},
+    instance::{Instance, Request, Start},
     settings::AppSettings,
 };
 
@@ -47,6 +54,13 @@ fn init(config: PathBuf, cx: &mut App) {
     themes::init(cx);
     windows::init(cx);
     actions::init(cx);
+    terminal::init(cx);
+    motion::apply(cx);
+    cx.on_app_quit(|cx| {
+        commands::forget_copies(cx);
+        async {}
+    })
+    .detach();
     let mut applied = settings::settings(cx).clone();
     cx.observe_global::<AppSettings>(move |cx| {
         let now = settings::settings(cx).clone();
@@ -58,55 +72,68 @@ fn init(config: PathBuf, cx: &mut App) {
                 settings.appearance,
                 settings.light_theme.clone(),
                 settings.dark_theme.clone(),
+                themes::Code::of(settings),
             )
         };
         if look(&now) != look(&applied) {
             themes::apply(cx);
+        }
+        if now.desktop.motion != applied.desktop.motion {
+            motion::apply(cx);
         }
         applied = now;
     })
     .detach();
 }
 
-/// Paths given on the command line; everything that looks like an option is ignored,
+/// Folders and links given on the command line; everything that looks like an option is ignored,
 /// because desktop launchers add their own.
-fn requested_paths() -> Vec<PathBuf> {
-    std::env::args_os()
-        .skip(1)
-        .filter(|argument| !argument.to_string_lossy().starts_with('-'))
-        .map(|argument| std::path::absolute(&argument).unwrap_or_else(|_| argument.into()))
-        .collect()
+fn requested() -> Request {
+    let mut request = Request::default();
+    for argument in std::env::args_os().skip(1) {
+        let text = argument.to_string_lossy();
+        if text.contains("://") {
+            request.add(&text);
+        } else if !text.starts_with('-') {
+            let path = std::path::absolute(&argument).unwrap_or_else(|_| argument.into());
+            request.folders.push(path);
+        }
+    }
+    request
 }
 
 /// Something from outside while the application runs.
 enum Call {
     /// Other processes left requests.
     Requests,
-    /// The system wants these folders opened.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS sends them"))]
-    Open(Vec<PathBuf>),
+    /// The system wants this opened.
+    Open(Request),
 }
 
 /// Opens the windows, and after that whatever is asked for from outside.
 async fn serve(
-    paths: Vec<PathBuf>,
+    first: Request,
     instance: Option<Instance>,
     mut calls: UnboundedReceiver<Call>,
     cx: &mut gpui_kit::AsyncApp,
 ) {
     // Anything earlier would find no window and open one of its own
-    cx.update(|cx| windows::restore(paths, cx)).await;
+    cx.update(|cx| windows::restore(first.folders, cx)).await;
+    cx.update(|cx| {
+        links::follow_all(first.links, cx);
+        views::crash_reports::mention(cx);
+    });
     while let Some(call) = calls.next().await {
-        let folders = match call {
-            Call::Open(folders) => Some(folders),
+        let request = match call {
+            Call::Open(request) => Some(request),
             Call::Requests => {
                 // Answered from here, so that nobody relies on an application whose windows hang
                 let inbox = instance.as_ref().and_then(Instance::inbox).map(PathBuf::from);
                 cx.background_spawn(async move { instance::take(&inbox?) }).await
             }
         };
-        if let Some(folders) = folders {
-            cx.update(|cx| windows::open_requested(folders, cx)).await;
+        if let Some(request) = request {
+            cx.update(|cx| links::handle(request, cx)).await;
         }
     }
 }
@@ -126,13 +153,14 @@ fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
 
 fn main() {
     let comparison = requested_comparison();
-    let paths = requested_paths();
+    let request = requested();
     let config = settings::config_dir();
+    crash::install(&config);
     // A comparison is a window of its own, which the running application knows nothing about
     let mut instance = if comparison.is_some() {
         None
     } else {
-        match instance::start(&config, &paths) {
+        match instance::start(&config, &request) {
             Start::Handed => return,
             Start::First(instance) => Some(instance),
             Start::Alone => None,
@@ -147,24 +175,24 @@ fn main() {
             windows::restore(Vec::new(), cx).detach();
         }
     });
-    #[cfg(target_os = "macos")]
-    {
-        let caller = caller.clone();
-        application.on_open_urls(move |urls| {
-            let _ = caller.unbounded_send(Call::Open(instance::folders_of(&urls)));
-        });
-    }
+    // macOS reports folders and links this way, also those the application was started with
+    let opened = caller.clone();
+    application.on_open_urls(move |urls| {
+        let mut request = Request::default();
+        urls.iter().for_each(|url| request.add(url));
+        let _ = opened.unbounded_send(Call::Open(request));
+    });
     if let Some(instance) = &mut instance {
         instance.listen(move || caller.unbounded_send(Call::Requests).is_ok());
     }
     application.run(move |cx| {
         init(config, cx);
+        cx.activate(true);
         if let Some((old, new)) = comparison {
             views::pair_window::open_paths(old, new, cx);
         } else {
-            cx.spawn(async move |cx| serve(paths, instance, calls, cx).await)
+            cx.spawn(async move |cx| serve(request, instance, calls, cx).await)
                 .detach();
         }
-        cx.activate(true);
     });
 }

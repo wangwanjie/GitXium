@@ -38,6 +38,7 @@ use crate::{
         registry::{self, Command},
         target::{Object, Target},
     },
+    commands::custom_items,
     icons::IconName,
     state::{RepoEvent, RepoState},
 };
@@ -1032,10 +1033,12 @@ fn ref_menu(
     )
     .separator();
     let menu = add(menu, &target, &[&registry::DELETE_REF], cx);
-    if info.kind == RefKind::Tag {
-        return on_each_remote(menu, repo, info, &registry::DELETE_REMOTE_TAG, cx);
-    }
-    menu
+    let menu = if info.kind == RefKind::Tag {
+        on_each_remote(menu, repo, info, &registry::DELETE_REMOTE_TAG, cx)
+    } else {
+        menu
+    };
+    custom_items(menu, &target, cx)
 }
 
 fn is_flow_branch(repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> bool {

@@ -15,6 +15,7 @@ use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    desktop::Desktop,
     session::{TabSession, WindowSession},
     state::{filter::RepoFilters, history_layout::HistoryLayout},
 };
@@ -141,6 +142,8 @@ pub struct Settings {
     pub history: HistoryLayout,
     /// Saved and recent history filters of each repository.
     pub filters: Vec<RepoFilters>,
+    /// Fonts, tools, the arrangement of the home page and custom actions.
+    pub desktop: Desktop,
 }
 
 impl Default for Settings {
@@ -172,6 +175,7 @@ impl Default for Settings {
             active_tab: 0,
             history: HistoryLayout::default(),
             filters: Vec::new(),
+            desktop: Desktop::default(),
         }
     }
 }

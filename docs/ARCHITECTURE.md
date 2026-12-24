@@ -4,6 +4,7 @@
 gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
         └──────────┬──────────┘
              gitxium-core ── 系统 git
+             gitxium-terminal（伪终端与屏幕，仅界面使用）
              gitxium-i18n（界面文案）
 ```
 
@@ -40,6 +41,17 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 菜单栏、右键菜单、命令面板、按钮和快捷键都从这里取。对象用完整引用名、提交号或路径表示，不用行号；执行前重新检查对象还在、条件还满足。
 新命令加在这里即可出现在各入口；按键改绑在 `actions/keymap.rs`，用户的改动存在设置的 `keymap`。
 
+**D7 内置终端独立成 crate**：`gitxium-terminal` 封装 `alacritty_terminal`（Apache-2.0），不依赖界面，可单独测试和跨平台检查。
+终端由用户操作，不经过 `runner::Git`，也不写操作记录；改动由文件监视刷新。会话属于 `RepoState`，标签页换窗口时照常运行。
+结束会话时先向其中所有进程发 SIGHUP，0.8 秒后仍未退出的 shell 和前台程序强制结束；shell 一退出就立即回收，不留僵尸进程。
+用 `nohup` 特意留下的后台程序不强制结束。退出应用时 `shutdown_all` 会等待所有会话结束。
+
+**D8 外部输入只负责「看」**：`gitxium://` 由 `core::link` 严格解析，只含文件夹和提交号；没用过的仓库先询问，也不提供新建。
+第二次启动经 `instance` 把请求交给已有进程：锁文件判断唯一性，本机端口加只有本人可读的密钥传递内容。
+
+**D9 自定义操作不经过 shell**：`core::custom` 逐个传递参数；会改动仓库的操作放进 `mutate`，因此可以撤销，运行期间会占用操作日志锁。
+仓库共享的操作在 `.gitxium/actions.json`，信任记录的是定义与其引用的仓库内文件的指纹，执行前重新计算；脚本再调用的其他脚本不在指纹内。
+
 ## core 模块归属
 
 | 文件 | 内容 | 归属 |
@@ -63,6 +75,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | maintenance / worktree::manage | 仓库维护（不动快照和引用日志）；工作树移动、锁定、修复、清理和带上忽略内容 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | ai | 模型接入 | agent 会话 |
+| projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。
 
@@ -83,4 +96,6 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   后来的进程把绝对路径写进只有本人能进入的 `inbox/`，由界面线程触发接收，文件被取走就算收到。不开端口，请求里只有要打开的文件夹，
   与命令行走同一条 `Shell::open_all`。从外部打开文件夹都经过 `windows::open_requested`。
 - `views/pair_window`：任意对比的独立窗口，不在窗口表里，不进会话文件，也没有要在关闭前询问的内容。
+- `overview`：首页各仓库的状态，最多同时询问 3 个；`library`：分组、收藏、别名、备注和顺序，存在设置里。
+- `crash`：崩溃报告只写到配置目录的 `crashes/`，消息里引用的内容、登录信息和用户目录都会去掉；原生崩溃（段错误等）不在记录范围内。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

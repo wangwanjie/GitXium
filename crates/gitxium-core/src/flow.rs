@@ -432,7 +432,7 @@ impl Repository {
                 &path,
                 serde_json::to_vec(&started).map_err(|error| GitError::invalid(error.to_string()))?,
             )?;
-            let result = self.advance(&started);
+            let result = self.advance_flow(&started);
             if result.is_err() && !self.is_under_way(&started)? {
                 // Nothing came of it, so the user should be where they were
                 self.go_back_to_start(&started)?;
@@ -557,7 +557,7 @@ impl Repository {
                         .with_hint("Continue or abort it first."),
                 );
             }
-            self.advance(&started)
+            self.advance_flow(&started)
         })
     }
 
@@ -632,7 +632,7 @@ impl Repository {
     }
 
     /// Does whatever is left. Every step looks first whether it is done, so this can be called again at any point.
-    fn advance(&self, started: &Started) -> Result<()> {
+    fn advance_flow(&self, started: &Started) -> Result<()> {
         if started.kind.is_published() {
             self.merge_into(&started.main, &started.tip, &started.branch)?;
             if let Some(tag) = &started.tag

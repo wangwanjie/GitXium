@@ -17,6 +17,7 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 gitxium-core.workspace = true
 gitxium-i18n.workspace = true
+gitxium-terminal.workspace = true
 gpui-kit = { workspace = true, features = ["syntect"] }
 futures = "0.3"
 # The same formats GPUI brings along; decoding them ourselves puts a limit on memory
@@ -25,16 +26,20 @@ jiff = "1"
 notify = "9.0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# Where each screen is among the others, which GPUI does not tell on macOS
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDirectDisplay"] }
 url = "2"
 
 [dev-dependencies]
 gitxium-core = { workspace = true, features = ["testing"] }
 gpui-kit = { workspace = true, features = ["syntect", "test-support"] }
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Where each screen is among the others, which GPUI does not tell on macOS
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDirectDisplay"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
 
 # Icon and version resource of the Windows executable (see build.rs)
 [target.'cfg(windows)'.build-dependencies]

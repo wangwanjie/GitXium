@@ -1,5 +1,11 @@
 //! Reading and resolving conflicts.
 
+mod details;
+mod origin;
+#[cfg(test)]
+mod scenarios;
+mod text;
+
 use std::fs;
 
 use crate::{
@@ -10,6 +16,10 @@ use crate::{
     repo::Repository,
 };
 
+pub use details::*;
+pub use origin::{ConflictCause, ConflictOrigin, ConflictSource};
+pub use text::{keep_line_endings, leftover_markers};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     /// Take our side; deletes the file when our side deleted it.
@@ -18,8 +28,11 @@ pub enum Resolution {
     /// Write the fully edited content.
     Content(String),
     Delete,
+    /// Take the file as it is on disk, the commit checked out in a submodule, or the deletion when it is gone.
+    Worktree,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Stage {
     mode: String,
     oid: String,
@@ -32,7 +45,7 @@ impl Repository {
     /// Three-way content rebuilt from the three index stages, unaffected by markers the user already edited.
     pub fn conflict(&self, path: &str) -> Result<ConflictFile> {
         let stages = self.stages(path)?;
-        let (ours_label, theirs_label) = self.conflict_labels();
+        let (ours_label, theirs_label) = self.conflict_labels(path, stages[2].as_ref());
         let mut file = ConflictFile {
             path: path.to_owned(),
             binary: false,
@@ -67,7 +80,7 @@ impl Repository {
         }
         let [base, ours, theirs] = contents;
         file.parts = match (ours, theirs) {
-            (Some(ours), Some(theirs)) => self.merge_texts(base, &ours, &theirs)?,
+            (Some(ours), Some(theirs)) => self.merge_texts(base, &ours, &theirs, None)?,
             (ours, theirs) => vec![ConflictPart::Conflict {
                 ours: ours.unwrap_or_default(),
                 base,
@@ -152,7 +165,14 @@ impl Repository {
         }
     }
 
-    fn merge_texts(&self, base: Option<String>, ours: &str, theirs: &str) -> Result<Vec<ConflictPart>> {
+    /// `algorithm` compares the texts in another way than `git merge-file` does by default.
+    fn merge_texts(
+        &self,
+        base: Option<String>,
+        ours: &str,
+        theirs: &str,
+        algorithm: Option<&str>,
+    ) -> Result<Vec<ConflictPart>> {
         // Longer than any similar run in the files, so content can never be mistaken for a marker
         let longest = [base.as_deref().unwrap_or_default(), ours, theirs]
             .iter()
@@ -179,6 +199,7 @@ impl Repository {
                 .git()
                 .args(["merge-file", "-p", "-q", "--diff3"])
                 .arg(format!("--marker-size={size}"))
+                .args(algorithm.map(|name| format!("--diff-algorithm={name}")))
                 .args(["-L", "ours", "-L", "base", "-L", "theirs"])
                 .args([dir.join("ours"), dir.join("base"), dir.join("theirs")])
                 .output()?;
@@ -212,7 +233,7 @@ impl Repository {
     }
 
     /// Names both sides the way the user knows them. During a rebase "ours" is the new base.
-    fn conflict_labels(&self) -> (String, String) {
+    fn conflict_labels(&self, path: &str, other: Option<&Stage>) -> (String, String) {
         let describe = |revision: &str| -> Option<String> {
             let output = self
                 .git()
@@ -228,15 +249,6 @@ impl Repository {
                 .ok()?;
             (output.code == 0).then(|| output.line())
         };
-        let branch_at = |revision: &str| -> Option<String> {
-            let output = self
-                .git()
-                .args(["for-each-ref", "--count=1", "--format=%(refname:short)"])
-                .args([&format!("--points-at={revision}"), "refs/heads", "refs/remotes"])
-                .output()
-                .ok()?;
-            Some(output.line()).filter(|name| output.code == 0 && !name.is_empty())
-        };
         let current = self
             .current_branch()
             .ok()
@@ -246,19 +258,30 @@ impl Repository {
         let theirs = |revision: &str| describe(revision).unwrap_or_else(|| revision.to_owned());
         match self.ongoing_kind() {
             Some(OngoingKind::Merge) => {
-                let other = branch_at("MERGE_HEAD").unwrap_or_else(|| theirs("MERGE_HEAD"));
+                let other = self
+                    .branch_at("MERGE_HEAD")
+                    .unwrap_or_else(|| theirs("MERGE_HEAD"));
                 (current, other)
             }
             Some(OngoingKind::Rebase) => {
                 let onto = fs::read_to_string(self.git_dir().join("rebase-merge").join("onto"))
                     .ok()
-                    .and_then(|onto| branch_at(onto.trim()))
+                    .and_then(|onto| self.branch_at(onto.trim()))
                     .unwrap_or(current);
                 (onto, theirs("REBASE_HEAD"))
             }
             Some(OngoingKind::CherryPick) => (current, theirs("CHERRY_PICK_HEAD")),
             Some(OngoingKind::Revert) => (current, theirs("REVERT_HEAD^")),
-            _ => (current, "stash".into()),
+            _ => {
+                let object = other.map(|stage| stage.oid.as_str());
+                let from = match object.and_then(|object| self.stash_with(path, object)) {
+                    Some(_) => "stash".to_owned(),
+                    None => self
+                        .squashed()
+                        .map_or_else(|| "other side".to_owned(), |id| theirs(&id)),
+                };
+                (current, from)
+            }
         }
     }
 
@@ -287,17 +310,18 @@ impl Repository {
                 Resolution::Ours => ours,
                 Resolution::Theirs => theirs,
                 Resolution::Delete => None,
+                Resolution::Worktree => {
+                    git.args(["--literal-pathspecs", "add", "-A", "--", path]).run()?;
+                    return Ok(());
+                }
                 Resolution::Content(text) => {
-                    let mode = [ours, theirs, base]
-                        .into_iter()
-                        .flatten()
-                        .map(|stage| stage.mode)
-                        .find(|mode| mode.starts_with("100"))
-                        .unwrap_or_else(|| "100644".into());
+                    let mode = merged_mode(&base, &ours, &theirs);
                     // Naming the path applies the line ending rules, like `git add` would
                     let oid = self
                         .git()
                         .writes()
+                        // The file is written again from the object, so a conversion loses nothing to refuse over
+                        .args(["-c", "core.safecrlf=false"])
                         .args(["hash-object", "-w", "--stdin", &format!("--path={path}")])
                         .stdin(text.as_str())
                         .run()?
@@ -324,6 +348,22 @@ impl Repository {
             }
             Ok(())
         })
+    }
+}
+
+/// The file mode of merged text: whichever side changed it wins.
+fn merged_mode(base: &Option<Stage>, ours: &Option<Stage>, theirs: &Option<Stage>) -> String {
+    let mode = |stage: &Option<Stage>| {
+        stage
+            .as_ref()
+            .map(|stage| stage.mode.clone())
+            .filter(|mode| mode.starts_with("100"))
+    };
+    let (base, ours, theirs) = (mode(base), mode(ours), mode(theirs));
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) if base.as_ref() == Some(&ours) => theirs,
+        (Some(only), _) | (None, Some(only)) => only,
+        (None, None) => base.unwrap_or_else(|| "100644".into()),
     }
 }
 
@@ -370,6 +410,8 @@ fn parse_merged(text: &str, size: usize, has_base: bool) -> Vec<ConflictPart> {
             }
             In::Common => common.push_str(line),
             In::Ours if line.starts_with(&middle) => place = In::Base,
+            // The common marker style leaves out the base
+            In::Ours if line.trim_end() == split => place = In::Theirs,
             In::Ours => ours.push_str(line),
             In::Base if line.starts_with(&split) => place = In::Theirs,
             In::Base => base.push_str(line),

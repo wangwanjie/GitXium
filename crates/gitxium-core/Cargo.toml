@@ -13,6 +13,8 @@ testing = ["dep:tempfile"]
 [dependencies]
 # Canonical paths without the `\\?\` prefix on Windows, which git does not accept
 dunce = "1"
+# Reads files that are not UTF-8 (`content`)
+encoding_rs = "0.8.44"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"

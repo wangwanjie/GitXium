@@ -239,6 +239,41 @@ impl Git {
         Ok(())
     }
 
+    /// Reads at most `limit` bytes of output; the flag tells whether there was more.
+    pub fn read_prefix(self, limit: u64) -> Result<(Vec<u8>, bool)> {
+        let describe = self.describe();
+        let mut data = Vec::new();
+        let (code, stderr) = self.drive(|reader| {
+            reader.take(limit + 1).read_to_end(&mut data)?;
+            Ok(())
+        })?;
+        let truncated = data.len() as u64 > limit;
+        // Git fails to write the rest once enough was read
+        if code != 0 && !truncated {
+            return Err(GitError::from_output(
+                &describe,
+                &String::from_utf8_lossy(&stderr),
+            ));
+        }
+        if truncated {
+            data.pop();
+        }
+        Ok((data, truncated))
+    }
+
+    /// Copies the output without holding it in memory.
+    pub fn copy_to(self, target: &mut dyn Write) -> Result<()> {
+        let describe = self.describe();
+        let (code, stderr) = self.drive(|reader| std::io::copy(reader, target).map(drop))?;
+        if code != 0 {
+            return Err(GitError::from_output(
+                &describe,
+                &String::from_utf8_lossy(&stderr),
+            ));
+        }
+        Ok(())
+    }
+
     /// Reports stderr progress lines (split on `\r` or `\n`), for clone, fetch and push.
     pub fn run_with_progress(self, mut on_line: impl FnMut(&str) + Send) -> Result<Output> {
         let describe = self.describe();

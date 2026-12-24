@@ -27,6 +27,8 @@ struct Inner {
 pub struct Repository {
     inner: Arc<Inner>,
     actor: Actor,
+    /// Commands must not contact a remote, not even to complete a partial clone.
+    offline: bool,
 }
 
 impl Repository {
@@ -73,6 +75,7 @@ impl Repository {
                 write_lock: Mutex::new(()),
             }),
             actor: Actor::User,
+            offline: false,
         })
     }
 
@@ -89,6 +92,14 @@ impl Repository {
     pub fn with_actor(mut self, actor: Actor) -> Self {
         self.actor = actor;
         self
+    }
+
+    /// A handle for looking only: objects a partial clone left out are reported as missing instead of being downloaded.
+    pub fn offline(&self) -> Self {
+        Self {
+            offline: true,
+            ..self.clone()
+        }
     }
 
     pub fn actor(&self) -> Actor {
@@ -120,7 +131,13 @@ impl Repository {
 
     /// A read-only command.
     pub fn git(&self) -> Git {
-        Git::at(self.root())
+        let git = Git::at(self.root());
+        if !self.offline {
+            return git;
+        }
+        // Git before 2.44 does not know the first one, so it is also denied every transport
+        git.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "none")
     }
 
     /// Resolves to a commit ID. Rejects input starting with `-` so it cannot be taken as an option.

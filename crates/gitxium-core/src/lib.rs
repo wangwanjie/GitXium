@@ -4,6 +4,7 @@ pub mod ai;
 pub mod blame;
 pub mod commit;
 pub mod conflict;
+pub mod content;
 pub mod diff;
 pub mod error;
 pub mod graph;

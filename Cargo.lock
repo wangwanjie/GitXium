@@ -2516,6 +2516,7 @@ dependencies = [
  "anthropic",
  "criterion",
  "dunce",
+ "encoding_rs",
  "keyring",
  "memchr",
  "notify",

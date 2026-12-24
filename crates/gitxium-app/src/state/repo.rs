@@ -1,0 +1,538 @@
+//! A repository as shown in the UI: loaded data, running work and change notifications.
+
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures::{StreamExt as _, channel::mpsc};
+use gitxium_core::{
+    GitError, Repository, Result,
+    graph::GraphBuilder,
+    history::HistoryQuery,
+    model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
+    remote::Progress,
+    runner::Cancel,
+    watch::{RepoChange, Watcher},
+};
+use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
+
+use super::{
+    CommitList, Load,
+    history::{HistoryRow, layout},
+};
+use crate::settings::{RecentRepo, remember_repo};
+
+/// Loads shorter than this show no placeholder, so fast repositories never flicker.
+pub const SLOW_AFTER: Duration = Duration::from_millis(150);
+const JOURNAL_LIMIT: usize = 500;
+
+/// Branches, tags and remotes with a lookup by commit for the history badges.
+#[derive(Debug, Default)]
+pub struct RefIndex {
+    pub refs: Vec<RefInfo>,
+    by_commit: HashMap<Oid, Vec<usize>>,
+}
+
+impl RefIndex {
+    fn new(refs: Vec<RefInfo>) -> Self {
+        let mut by_commit: HashMap<Oid, Vec<usize>> = HashMap::new();
+        for (ix, info) in refs.iter().enumerate() {
+            by_commit.entry(info.target.clone()).or_default().push(ix);
+        }
+        Self { refs, by_commit }
+    }
+
+    pub fn at(&self, commit: &str) -> impl Iterator<Item = &RefInfo> {
+        self.by_commit
+            .get(commit)
+            .into_iter()
+            .flatten()
+            .map(|ix| &self.refs[*ix])
+    }
+
+    pub fn of_kind(&self, kind: RefKind) -> impl Iterator<Item = &RefInfo> {
+        self.refs.iter().filter(move |info| info.kind == kind)
+    }
+
+    pub fn head(&self) -> Option<&RefInfo> {
+        self.refs.iter().find(|info| info.is_head)
+    }
+}
+
+/// An operation started from the UI. `name` is a journal action, which is already translated.
+#[derive(Debug, Clone)]
+pub struct Op {
+    pub name: &'static str,
+    /// Staging and discarding: frequent, visible by themselves, and never move refs.
+    pub quiet: bool,
+    /// Offers "undo" after success.
+    pub undoable: bool,
+    /// Runs long enough to show progress and a cancel button.
+    pub long: bool,
+}
+
+impl Op {
+    pub fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            quiet: false,
+            undoable: true,
+            long: false,
+        }
+    }
+
+    pub fn quiet(name: &'static str) -> Self {
+        Self {
+            quiet: true,
+            ..Self::new(name)
+        }
+    }
+
+    /// Network work; local undo cannot take it back from the remote.
+    pub fn network(name: &'static str) -> Self {
+        Self {
+            undoable: false,
+            long: true,
+            ..Self::new(name)
+        }
+    }
+}
+
+/// How an operation ended.
+#[derive(Debug, Clone)]
+pub struct Completion {
+    pub op: Op,
+    pub error: Option<GitError>,
+}
+
+pub enum RepoEvent {
+    Status,
+    Refs,
+    History,
+    Journal,
+    Finished(Completion),
+    /// An agent or the command line changed the repository.
+    External(JournalEntry),
+}
+
+/// Work in progress, shown in the status bar.
+pub struct Running {
+    pub op: Op,
+    pub cancel: Cancel,
+    pub progress: Option<Progress>,
+    id: u64,
+}
+
+pub struct RepoState {
+    pub repo: Repository,
+    pub status: Load<Arc<Status>>,
+    pub refs: Load<Arc<RefIndex>>,
+    pub remotes: Load<Arc<Vec<Remote>>>,
+    pub stashes: Load<Arc<Vec<Stash>>>,
+    pub worktrees: Load<Arc<Vec<Worktree>>>,
+    pub journal: Load<Arc<Vec<JournalEntry>>>,
+    pub history: Load<CommitList>,
+    pub running: Vec<Running>,
+    /// Rows the history view needs before a refreshed list may replace the shown one.
+    pub history_needed: usize,
+    /// Changes with every completed status load, so open diffs know when to reload.
+    pub status_revision: u64,
+    history_cancel: Cancel,
+    /// Refs and HEAD the history was loaded for.
+    history_tips: Option<u64>,
+    next_op: u64,
+    _watcher: Option<Watcher>,
+    _watch_task: Task<()>,
+}
+
+impl EventEmitter<RepoEvent> for RepoState {}
+
+impl RepoState {
+    pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            repo,
+            status: Load::default(),
+            refs: Load::default(),
+            remotes: Load::default(),
+            stashes: Load::default(),
+            worktrees: Load::default(),
+            journal: Load::default(),
+            history: Load::default(),
+            running: Vec::new(),
+            history_needed: 0,
+            status_revision: 0,
+            history_cancel: Cancel::new(),
+            history_tips: None,
+            next_op: 0,
+            _watcher: None,
+            _watch_task: Task::ready(()),
+        };
+        // History starts right away instead of waiting for refs, so the first screen appears sooner
+        this.load_history(cx);
+        this.refresh_all(cx);
+        this.watch(cx);
+        this
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.repo.root().to_path_buf()
+    }
+
+    /// Whether the repository has uncommitted changes, once known.
+    pub fn change_count(&self) -> usize {
+        self.status.value.as_ref().map_or(0, |status| {
+            status.staged.len() + status.unstaged.len() + status.conflicts.len()
+        })
+    }
+
+    pub fn status(&self) -> Option<&Status> {
+        self.status.value.as_deref()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.running.iter().any(|running| running.op.long)
+    }
+
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let (sender, mut receiver) = mpsc::unbounded::<RepoChange>();
+        let repo = self.repo.clone();
+        // Setting up file system watches walks the worktree, so it stays off the UI thread
+        let start = cx.background_spawn(async move {
+            gitxium_core::watch::watch(&repo, move |change| {
+                let _ = sender.unbounded_send(change);
+            })
+        });
+        self._watch_task = cx.spawn(async move |this, cx| {
+            if let Ok(watcher) = start.await {
+                let _ = this.update(cx, |this, _| this._watcher = Some(watcher));
+            }
+            while let Some(change) = receiver.next().await {
+                if this.update(cx, |this, cx| this.refresh(change, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.refresh(
+            RepoChange {
+                files: true,
+                refs: true,
+                journal: true,
+            },
+            cx,
+        );
+    }
+
+    /// Reloads only what a change can affect.
+    pub fn refresh(&mut self, change: RepoChange, cx: &mut Context<Self>) {
+        if change.files || change.refs {
+            self.load_status(cx);
+        }
+        if change.refs {
+            self.load(
+                |this| &mut this.refs,
+                |repo| repo.refs().map(|refs| Arc::new(RefIndex::new(refs))),
+                |this, cx| {
+                    cx.emit(RepoEvent::Refs);
+                    this.reload_history_if_moved(cx);
+                },
+                cx,
+            );
+            self.load(
+                |this| &mut this.remotes,
+                |repo| repo.remotes().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.stashes,
+                |repo| repo.stashes().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.worktrees,
+                |repo| repo.worktrees().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+        }
+        if change.journal {
+            self.load_journal(cx);
+        }
+    }
+
+    /// Runs a read in the background and stores it in a slot, dropping stale results.
+    fn load<T: Send + 'static>(
+        &mut self,
+        slot: fn(&mut Self) -> &mut Load<T>,
+        read: fn(&Repository) -> Result<T>,
+        done: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(generation) = slot(self).begin_or_queue() else {
+            return;
+        };
+        let repo = self.repo.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { read(&repo) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if !slot(this).finish(generation, result) {
+                    return;
+                }
+                done(this, cx);
+                cx.notify();
+                if slot(this).take_again() {
+                    this.load(slot, read, done, cx);
+                }
+            });
+        })
+        .detach();
+        Self::mark_slow_later(slot, generation, cx);
+    }
+
+    fn mark_slow_later<T: 'static>(
+        slot: fn(&mut Self) -> &mut Load<T>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if slot(this).mark_slow(generation) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn load_status(&mut self, cx: &mut Context<Self>) {
+        self.load(
+            |this| &mut this.status,
+            |repo| repo.status().map(Arc::new),
+            |this, cx| {
+                this.status_revision += 1;
+                cx.emit(RepoEvent::Status);
+                this.reload_history_if_moved(cx);
+                this.remember(cx);
+            },
+            cx,
+        );
+    }
+
+    fn load_journal(&mut self, cx: &mut Context<Self>) {
+        // The previous newest entry tells which entries are new and made by someone else
+        let before = self
+            .journal
+            .value
+            .as_ref()
+            .map(|entries| entries.first().map(|entry| entry.id.clone()).unwrap_or_default());
+        let Some(generation) = self.journal.begin_or_queue() else {
+            return;
+        };
+        let repo = self.repo.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { repo.journal(JOURNAL_LIMIT).map(Arc::new) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.journal.finish(generation, result) {
+                    return;
+                }
+                if let (Some(before), Some(entries)) = (before, &this.journal.value) {
+                    let newest = entries
+                        .iter()
+                        .take_while(|entry| entry.id > before)
+                        .find(|entry| entry.actor != Actor::User);
+                    if let Some(entry) = newest {
+                        cx.emit(RepoEvent::External(entry.clone()));
+                    }
+                }
+                cx.emit(RepoEvent::Journal);
+                cx.notify();
+                if this.journal.take_again() {
+                    this.load_journal(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The command behind "refresh": also reloads history when no ref has moved.
+    pub fn refresh_everything(&mut self, cx: &mut Context<Self>) {
+        self.load_history(cx);
+        self.refresh_all(cx);
+    }
+
+    /// Loading history is the most expensive read, so it runs only when a ref or HEAD moved.
+    fn reload_history_if_moved(&mut self, cx: &mut Context<Self>) {
+        let (Some(refs), Some(status)) = (&self.refs.value, &self.status.value) else {
+            return;
+        };
+        let mut hasher = DefaultHasher::new();
+        status.head.hash(&mut hasher);
+        for info in &refs.refs {
+            (&info.full_name, &info.target).hash(&mut hasher);
+        }
+        let tips = Some(hasher.finish());
+        let before = std::mem::replace(&mut self.history_tips, tips);
+        if before.is_some() && before != tips {
+            self.load_history(cx);
+        }
+    }
+
+    /// Streams history. The first load shows rows as they arrive; a refresh replaces the shown list
+    /// only once it covers what is on screen, so scrolling and selection stay put.
+    fn load_history(&mut self, cx: &mut Context<Self>) {
+        // A newer load makes the running one pointless: refs have moved since it started
+        self.history_cancel.cancel();
+        self.history_cancel = Cancel::new();
+        let generation = self.history.begin();
+        let (sender, mut receiver) = mpsc::unbounded::<Arc<[HistoryRow]>>();
+        let (repo, cancel) = (self.repo.clone(), self.history_cancel.clone());
+        let read = cx.background_spawn(async move {
+            let mut builder = GraphBuilder::new();
+            repo.history(&HistoryQuery::default(), &cancel, &mut |commits| {
+                sender.unbounded_send(layout(&mut builder, commits)).is_ok()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let mut fresh = CommitList::default();
+            while let Some(rows) = receiver.next().await {
+                fresh.push(rows);
+                let current = this.update(cx, |this, cx| {
+                    if !this.history.is_current(generation) {
+                        return false;
+                    }
+                    if this.history.value.is_none() || fresh.len() > this.history_needed {
+                        this.history.value = Some(fresh.clone());
+                        cx.emit(RepoEvent::History);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(current, Ok(true)) {
+                    return;
+                }
+            }
+            let result = read.await.map(|()| fresh);
+            let _ = this.update(cx, |this, cx| {
+                if this.history.finish(generation, result) {
+                    cx.emit(RepoEvent::History);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        Self::mark_slow_later(|this| &mut this.history, generation, cx);
+    }
+
+    /// Keeps the recent list's branch and "unsaved changes" mark current.
+    fn remember(&self, cx: &mut App) {
+        let Some(status) = self.status() else {
+            return;
+        };
+        let entry = RecentRepo {
+            path: self.path(),
+            branch: status.branch.clone(),
+            dirty: !status.is_clean(),
+        };
+        let known = crate::settings::settings(cx)
+            .recent
+            .iter()
+            .any(|recent| *recent == entry);
+        if !known {
+            remember_repo(cx, entry);
+        }
+    }
+
+    /// Runs an operation in the background, then refreshes and reports the outcome.
+    /// Resolves to `None` when it failed; the error has already been reported.
+    pub fn run<T: Send + 'static>(
+        &mut self,
+        op: Op,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<T> + Send + 'static,
+    ) -> Task<Option<T>> {
+        let id = self.next_op;
+        self.next_op += 1;
+        let cancel = Cancel::new();
+        self.running.push(Running {
+            op: op.clone(),
+            cancel: cancel.clone(),
+            progress: None,
+            id,
+        });
+        cx.notify();
+        let progress: Arc<Mutex<Option<Progress>>> = Arc::default();
+        if op.long {
+            Self::follow_progress(id, progress.clone(), cx);
+        }
+        let repo = self.repo.clone();
+        let work = cx.background_spawn(async move {
+            work(&repo, &cancel, &mut |update| {
+                if let Ok(mut latest) = progress.lock() {
+                    *latest = Some(update);
+                }
+            })
+        });
+        // Detached from the caller through a channel: closing the view must not cancel a repository change
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let error = result.as_ref().err().cloned();
+            let _ = this.update(cx, |this, cx| {
+                this.running.retain(|running| running.id != id);
+                // The watcher would notice too, but only after its debounce delay
+                let change = RepoChange {
+                    files: true,
+                    refs: !op.quiet,
+                    journal: true,
+                };
+                this.refresh(change, cx);
+                cx.emit(RepoEvent::Finished(Completion { op, error }));
+                cx.notify();
+            });
+            let _ = sender.send(result.ok());
+        })
+        .detach();
+        cx.spawn(async move |_, _| receiver.await.ok().flatten())
+    }
+
+    /// Copies progress to the UI at a steady pace; git may report thousands of updates per second.
+    fn follow_progress(id: u64, progress: Arc<Mutex<Option<Progress>>>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let latest = progress.lock().ok().and_then(|mut latest| latest.take());
+                let running = this.update(cx, |this, cx| {
+                    let Some(running) = this.running.iter_mut().find(|running| running.id == id) else {
+                        return false;
+                    };
+                    if latest.is_some() && running.progress != latest {
+                        running.progress = latest;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(running, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_running(&self) {
+        for running in self.running.iter().filter(|running| running.op.long) {
+            running.cancel.cancel();
+        }
+    }
+}

@@ -1,0 +1,54 @@
+//! Icon sources: the component defaults plus the Git icons we use, so the binary stays small.
+
+use std::borrow::Cow;
+
+use gpui_kit::{AssetSource, Result, SharedString, assets::Assets};
+
+pub use gpui_kit::assets::IconName;
+
+gpui_kit::assets::icon_assets!(
+    GitIcons,
+    [
+        Archive,
+        ArchiveRestore,
+        ArrowDownUp,
+        ArrowDownToLine,
+        ArrowUpToLine,
+        Clock,
+        CloudDownload,
+        Columns2,
+        FileDiff,
+        FolderGit2,
+        FolderPlus,
+        FolderTree,
+        GitBranch,
+        GitCommitHorizontal,
+        GitMerge,
+        Languages,
+        Pencil,
+        Rows2,
+        Save,
+        ShieldAlert,
+        Sparkles,
+        Tag,
+        TextWrap,
+        Trash,
+    ]
+);
+
+pub struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match GitIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut all = GitIcons.list(path)?;
+        all.extend(Assets.list(path)?);
+        Ok(all)
+    }
+}

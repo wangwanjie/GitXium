@@ -1,0 +1,138 @@
+//! Display text for times, IDs and errors.
+
+use gitxium_core::{ErrorCode, GitError, model::ChangeKind};
+use gitxium_i18n::t;
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+
+fn local(seconds: i64) -> Option<ZonedDateTime> {
+    let time = Timestamp::from_second(seconds).ok()?;
+    Some(time.to_zoned_datetime(TimeZone::system()))
+}
+
+/// `2026-12-24 14:20`, in local time.
+pub fn date_time(seconds: i64) -> String {
+    local(seconds).map_or_else(String::new, |time| time.strftime("%Y-%m-%d %H:%M").to_string())
+}
+
+fn relative_from(now: i64, seconds: i64) -> String {
+    let elapsed = now.saturating_sub(seconds);
+    if elapsed < 60 {
+        t!("app.time.now")
+    } else if elapsed < 3600 {
+        t!("app.time.minutes", count = elapsed / 60)
+    } else if elapsed < 86_400 {
+        t!("app.time.hours", count = elapsed / 3600)
+    } else if elapsed < 7 * 86_400 {
+        t!("app.time.days", count = elapsed / 86_400)
+    } else {
+        local(seconds).map_or_else(String::new, |time| time.strftime("%Y-%m-%d").to_string())
+    }
+}
+
+/// `3 min ago` for recent times, a date otherwise.
+pub fn relative(seconds: i64) -> String {
+    relative_from(Timestamp::now().as_second(), seconds)
+}
+
+/// Heading for a day in the timeline.
+pub fn day(seconds: i64) -> String {
+    let (Some(time), Some(now)) = (local(seconds), local(Timestamp::now().as_second())) else {
+        return String::new();
+    };
+    if time.date() == now.date() {
+        return t!("app.time.today");
+    }
+    if now
+        .yesterday()
+        .is_ok_and(|yesterday| yesterday.date() == time.date())
+    {
+        return t!("app.time.yesterday");
+    }
+    time.strftime("%Y-%m-%d").to_string()
+}
+
+pub fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// The serialized form of an error code, which the texts are keyed by.
+pub fn error_code(code: ErrorCode) -> String {
+    match serde_json::to_value(code) {
+        Ok(serde_json::Value::String(text)) => text,
+        _ => String::new(),
+    }
+}
+
+pub fn error_title(error: &GitError) -> String {
+    gitxium_i18n::error_title(&error_code(error.code))
+}
+
+pub fn error_hint(error: &GitError) -> String {
+    gitxium_i18n::error_hint(&error_code(error.code))
+}
+
+/// Git's own output for the "details" area.
+pub fn error_details(error: &GitError) -> String {
+    match &error.command {
+        Some(command) => format!("git {command}\n\n{}", error.message),
+        None => error.message.clone(),
+    }
+}
+
+/// One-letter status, the same letters Git prints.
+pub fn change_letter(kind: ChangeKind) -> &'static str {
+    match kind {
+        ChangeKind::Added => "A",
+        ChangeKind::Modified => "M",
+        ChangeKind::Deleted => "D",
+        ChangeKind::Renamed => "R",
+        ChangeKind::Copied => "C",
+        ChangeKind::TypeChanged => "T",
+        ChangeKind::Untracked => "U",
+        ChangeKind::Conflicted => "!",
+    }
+}
+
+pub fn change_name(kind: ChangeKind) -> String {
+    match kind {
+        ChangeKind::Added => t!("app.change.added"),
+        ChangeKind::Modified => t!("app.change.modified"),
+        ChangeKind::Deleted => t!("app.change.deleted"),
+        ChangeKind::Renamed => t!("app.change.renamed"),
+        ChangeKind::Copied => t!("app.change.copied"),
+        ChangeKind::TypeChanged => t!("app.change.type_changed"),
+        ChangeKind::Untracked => t!("app.change.untracked"),
+        ChangeKind::Conflicted => t!("app.change.conflicted"),
+    }
+}
+
+/// Splits a path into `(folder with trailing slash, file name)`.
+pub fn split_path(path: &str) -> (&str, &str) {
+    match path.trim_end_matches('/').rfind('/') {
+        Some(at) => path.split_at(at + 1),
+        None => ("", path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_paths_including_folders() {
+        assert_eq!(split_path("a/b/c.rs"), ("a/b/", "c.rs"));
+        assert_eq!(split_path("c.rs"), ("", "c.rs"));
+        assert_eq!(split_path("a/sub/"), ("a/", "sub/"));
+    }
+
+    #[test]
+    fn old_times_become_dates() {
+        let text = relative_from(1_800_000_000, 1_700_000_000);
+        assert!(text.starts_with("2023-11-1"), "{text}");
+    }
+
+    #[test]
+    fn error_codes_match_translation_keys() {
+        assert_eq!(error_code(ErrorCode::NonFastForward), "non_fast_forward");
+    }
+}

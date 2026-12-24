@@ -1,0 +1,451 @@
+//! Timeline: saved versions grouped by day, with "view changes" and "back to this version".
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use gitxium_core::model::DiffSource;
+use gitxium_i18n::t;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window,
+    component::{
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        resizable::{h_resizable, resizable_panel},
+        scroll::Scrollbar,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, rems, uniform_list,
+};
+
+use crate::{
+    actions::Dismiss,
+    commands, format,
+    icons::IconName,
+    state::{CommitList, RepoEvent, RepoState},
+    views::{
+        commit_detail::{CommitDetailEvent, CommitDetailView},
+        common,
+        diff_pane::{DiffPane, DiffTarget},
+    },
+};
+
+/// Rows loaded past the viewport before a refreshed list may replace the shown one.
+const READ_AHEAD: usize = 200;
+const ROW_HEIGHT: f32 = 4.4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Row {
+    Day(String),
+    Version(usize),
+}
+
+pub struct TimelineView {
+    repo: Entity<RepoState>,
+    rows: Arc<Vec<Row>>,
+    versions: CommitList,
+    generation: u64,
+    /// HEAD the rows were built for.
+    head: Option<String>,
+    /// Files per version, read when a card first becomes visible.
+    file_counts: HashMap<String, usize>,
+    requested: HashSet<String>,
+    viewing: Option<String>,
+    detail: Entity<CommitDetailView>,
+    diff: Entity<DiffPane>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TimelineView {
+    pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
+        let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
+        let subscriptions = vec![
+            cx.observe(&repo, |_, _, cx| cx.notify()),
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
+                let head = this.repo.read(cx).status().and_then(|status| status.head.clone());
+                let moved = matches!(event, RepoEvent::Status) && head != this.head;
+                if moved || matches!(event, RepoEvent::History) {
+                    this.rebuild(cx);
+                }
+            }),
+            cx.subscribe(&detail, |this, _, event: &CommitDetailEvent, cx| match event {
+                CommitDetailEvent::OpenFile { commit, path } => {
+                    this.open_file(commit.clone(), path.clone(), cx);
+                }
+                CommitDetailEvent::SelectCommit(id) => this.view(id.clone(), cx),
+            }),
+            // The first file opens by itself, so "view changes" really shows changes
+            cx.observe(&detail, |this, detail, cx| {
+                if this.viewing.is_some()
+                    && this.diff.read(cx).target().is_none()
+                    && let Some((commit, path)) = detail.read(cx).first_file()
+                    && this.viewing.as_ref() == Some(&commit)
+                {
+                    this.open_file(commit, path, cx);
+                }
+            }),
+        ];
+        let mut this = Self {
+            repo,
+            rows: Arc::default(),
+            versions: CommitList::default(),
+            generation: 0,
+            head: None,
+            file_counts: HashMap::new(),
+            requested: HashSet::new(),
+            viewing: None,
+            detail,
+            diff,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        this.rebuild(cx);
+        this
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    /// Groups by day in the background; history can be very long.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let state = self.repo.read(cx);
+        let Some(list) = state.history.value.clone() else {
+            return;
+        };
+        let head = state.status().and_then(|status| status.head.clone());
+        self.head = head.clone();
+        self.generation += 1;
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let grouped = list.clone();
+            let rows = cx
+                .background_spawn(async move { group_by_day(&grouped, head.as_deref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.rows = Arc::new(rows);
+                    this.versions = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn view(&mut self, id: String, cx: &mut Context<Self>) {
+        self.diff.update(cx, |diff, cx| diff.show(None, cx));
+        self.viewing = Some(id.clone());
+        self.detail.update(cx, |detail, cx| {
+            // Showing the same version twice in a row must open its first file again
+            detail.show(None, cx);
+            detail.show(Some(id), cx);
+        });
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.viewing = None;
+        self.diff.update(cx, |diff, cx| diff.show(None, cx));
+        cx.notify();
+    }
+
+    fn open_file(&mut self, commit: String, path: String, cx: &mut Context<Self>) {
+        self.detail
+            .update(cx, |detail, cx| detail.set_open_file(Some(path.clone()), cx));
+        let source = DiffSource::Commit { id: commit };
+        self.diff
+            .update(cx, |diff, cx| diff.show(Some(DiffTarget { source, path }), cx));
+    }
+
+    /// Reads the file counts of cards that just became visible, in one background task.
+    fn request_counts(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| self.requested.insert(id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let repo = self.repo.read(cx).repo.clone();
+        cx.spawn(async move |this, cx| {
+            let counts = cx
+                .background_spawn(async move {
+                    ids.into_iter()
+                        .filter_map(|id| Some((id.clone(), repo.commit_detail(&id).ok()?.files.len())))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_counts.extend(counts);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_version(&self, ix: usize, is_current: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.versions.get(ix) else {
+            return div().into_any_element();
+        };
+        let commit = &row.commit;
+        let theme = cx.theme();
+        let (view_id, restore_id) = (commit.id.clone(), commit.id.clone());
+        let repo = self.repo.clone();
+        let files = self
+            .file_counts
+            .get(&commit.id)
+            .map(|count| t!("app.common.file_count", count = count));
+        let mut facts = vec![commit.author.to_string(), format::relative(commit.time)];
+        facts.extend(files);
+        div()
+            .h(rems(ROW_HEIGHT))
+            .w_full()
+            .px_4()
+            .pb_2()
+            .child(
+                h_flex()
+                    .id(("version", ix))
+                    .role(gpui_kit::Role::ListItem)
+                    .aria_label(commit.subject.clone())
+                    .size_full()
+                    .max_w(rems(60.))
+                    .mx_auto()
+                    .px_3()
+                    .gap_3()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(if is_current { theme.primary } else { theme.border })
+                    .bg(theme.background)
+                    .child(common::avatar(&commit.author, cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_sm().font_medium().child(
+                                if commit.subject.is_empty() {
+                                    t!("app.history.no_subject")
+                                } else {
+                                    commit.subject.clone()
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(facts.join(" · ")),
+                            ),
+                    )
+                    .when(is_current, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.primary)
+                                .child(t!("app.simple.current_version")),
+                        )
+                    })
+                    .child(
+                        Button::new("view-version")
+                            .small()
+                            .ghost()
+                            .label(t!("app.simple.view_changes"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.view(view_id.clone(), cx))),
+                    )
+                    .when(!is_current, |this| {
+                        this.child(
+                            Button::new("restore-version")
+                                .small()
+                                .label(t!("app.simple.restore_version"))
+                                .on_click(move |_, _, cx| {
+                                    commands::restore_version(&repo, restore_id.clone(), cx);
+                                }),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.repo.read(cx);
+        if state.history.value.is_none() {
+            if let Some(error) = state.history.error.clone() {
+                let repo = self.repo.clone();
+                return common::error(
+                    "timeline-error",
+                    &error,
+                    move |_, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx)),
+                    window,
+                    cx,
+                );
+            }
+            return if state.history.is_slow() {
+                common::loading_rows(cx)
+            } else {
+                div().into_any_element()
+            };
+        }
+        if state.history.value.as_ref().is_some_and(CommitList::is_empty) {
+            return common::empty(
+                IconName::Clock,
+                t!("app.simple.no_versions_title"),
+                t!("app.simple.no_versions_hint"),
+                cx,
+            );
+        }
+        let head = state.status().and_then(|status| status.head.clone());
+        let view = cx.entity();
+        uniform_list("timeline", self.rows.len(), move |range, _, cx| {
+            view.update(cx, |this, cx| {
+                let rows = this.rows.clone();
+                let visible: Vec<_> = range.filter_map(|ix| rows.get(ix)).collect();
+                let ids: Vec<String> = visible
+                    .iter()
+                    .filter_map(|row| match row {
+                        Row::Version(ix) => this.versions.get(*ix).map(|row| row.commit.id.clone()),
+                        Row::Day(_) => None,
+                    })
+                    .collect();
+                this.request_counts(ids, cx);
+                visible
+                    .into_iter()
+                    .map(|row| match row {
+                        Row::Day(day) => render_day(day, cx),
+                        Row::Version(ix) => {
+                            let current = this.versions.get(*ix).map(|row| &row.commit.id) == head.as_ref();
+                            this.render_version(*ix, current, cx)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .size_full()
+        .track_scroll(&self.scroll)
+        .into_any_element()
+    }
+
+    fn render_viewing(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .h_10()
+                    .flex_none()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("close-version")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .label(t!("app.simple.back_to_timeline"))
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("version-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(340.))
+                                .size_range(px(260.)..px(640.))
+                                .child(self.detail.clone()),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(300.)..px(10_000.))
+                                .child(self.diff.clone()),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+fn render_day(day: &str, cx: &App) -> AnyElement {
+    div()
+        .h(rems(ROW_HEIGHT))
+        .w_full()
+        .px_4()
+        .child(
+            v_flex()
+                .size_full()
+                .max_w(rems(60.))
+                .mx_auto()
+                .justify_end()
+                .pb_3()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(day.to_owned()),
+        )
+        .into_any_element()
+}
+
+/// Versions of the current branch only: other branches are separate progress and would confuse here.
+fn group_by_day(list: &CommitList, head: Option<&str>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut last_day = String::new();
+    // Parents always come after their children, so one pass finds everything reachable from HEAD
+    let mut wanted: HashSet<&str> = head.into_iter().collect();
+    for (ix, row) in list.iter().enumerate() {
+        if head.is_some() && !wanted.remove(row.commit.id.as_str()) {
+            continue;
+        }
+        wanted.extend(row.commit.parents.iter().map(String::as_str));
+        let day = format::day(row.commit.time);
+        if day != last_day {
+            rows.push(Row::Day(day.clone()));
+            last_day = day;
+        }
+        rows.push(Row::Version(ix));
+    }
+    rows
+}
+
+impl Render for TimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let offset = -self.scroll.0.borrow().base_handle.offset().y;
+        let top = (offset / rems(ROW_HEIGHT).to_pixels(window.rem_size())).max(0.) as usize;
+        let top_version = self.rows.iter().skip(top).find_map(|row| match row {
+            Row::Version(ix) => Some(*ix),
+            Row::Day(_) => None,
+        });
+        let needed = top_version.unwrap_or(0) + READ_AHEAD;
+        self.repo.update(cx, |repo, _| repo.history_needed = needed);
+        let body = if self.viewing.is_some() {
+            self.render_viewing(cx)
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .child(self.render_list(window, cx))
+                .child(Scrollbar::vertical(&self.scroll))
+                .into_any_element()
+        };
+        div()
+            .id("timeline")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.viewing.is_some() {
+                    this.close(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .child(body)
+    }
+}

@@ -2198,9 +2198,14 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 name = "gitxium-app"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gitxium-core",
  "gitxium-i18n",
  "gpui-kit",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

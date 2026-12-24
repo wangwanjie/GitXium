@@ -1,0 +1,249 @@
+//! Command palette: every command, plus branches to switch to and recent repositories to open.
+
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+
+use gitxium_core::model::RefKind;
+use gitxium_i18n::t;
+use gpui_kit::{
+    Action, App, AppContext as _, Entity, Focusable as _, ParentElement as _, Styled as _, Window,
+    component::{
+        ActiveTheme as _, WindowExt as _,
+        command::{Command, CommandGroup, CommandItem, CommandState},
+    },
+    rems,
+};
+
+use crate::{actions::*, commands, icons::IconName, settings::settings, state::RepoState};
+
+/// Enough to search in; rendering is virtualized but building items is not.
+const MAX_BRANCHES: usize = 2_000;
+
+struct Entry {
+    label: String,
+    icon: IconName,
+    /// English name, so commands are found whatever the interface language is.
+    keywords: &'static str,
+    action: Box<dyn Action>,
+}
+
+fn entry(label: String, icon: IconName, keywords: &'static str, action: impl Action) -> Entry {
+    Entry {
+        label,
+        icon,
+        keywords,
+        action: Box::new(action),
+    }
+}
+
+fn general() -> Vec<Entry> {
+    vec![
+        entry(
+            t!("app.command.open"),
+            IconName::FolderOpen,
+            "open",
+            OpenRepository,
+        ),
+        entry(
+            t!("app.command.clone"),
+            IconName::CloudDownload,
+            "clone",
+            CloneRepository,
+        ),
+        entry(
+            t!("app.command.create"),
+            IconName::FolderPlus,
+            "init new",
+            CreateRepository,
+        ),
+        entry(
+            t!("app.command.settings"),
+            IconName::Settings,
+            "settings preferences",
+            OpenSettings,
+        ),
+        entry(
+            t!("app.command.toggle_mode"),
+            IconName::LayoutDashboard,
+            "simple professional mode",
+            ToggleMode,
+        ),
+        entry(
+            t!("app.command.toggle_appearance"),
+            IconName::Palette,
+            "theme dark light",
+            ToggleAppearance,
+        ),
+    ]
+}
+
+fn repository() -> Vec<Entry> {
+    vec![
+        entry(t!("app.command.sync"), IconName::ArrowDownUp, "sync", Sync),
+        entry(t!("app.command.commit"), IconName::Check, "commit save", Commit),
+        entry(t!("app.common.undo"), IconName::Undo2, "undo", UndoOperation),
+        entry(t!("app.common.redo"), IconName::Redo2, "redo", RedoOperation),
+        entry(
+            t!("app.nav.changes"),
+            IconName::FileDiff,
+            "changes status",
+            ShowChanges,
+        ),
+        entry(
+            t!("app.nav.history"),
+            IconName::GitCommitHorizontal,
+            "history log",
+            ShowHistory,
+        ),
+        entry(
+            t!("app.nav.journal"),
+            IconName::Clock,
+            "journal operations",
+            ShowJournal,
+        ),
+        entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
+        entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
+        entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),
+        entry(t!("app.command.stash"), IconName::Archive, "stash", StashChanges),
+        entry(
+            t!("app.command.branch"),
+            IconName::GitBranch,
+            "branch create",
+            CreateBranch,
+        ),
+        entry(t!("app.command.tag"), IconName::Tag, "tag create", CreateTag),
+        entry(
+            t!("app.command.checkpoint"),
+            IconName::Save,
+            "checkpoint snapshot",
+            CreateCheckpoint,
+        ),
+        entry(
+            t!("app.command.add_remote"),
+            IconName::Globe,
+            "remote add",
+            AddRemote,
+        ),
+        entry(
+            t!("app.command.add_worktree"),
+            IconName::FolderTree,
+            "worktree add",
+            AddWorktree,
+        ),
+        entry(
+            t!("app.command.refresh"),
+            IconName::RefreshCw,
+            "refresh reload",
+            Refresh,
+        ),
+    ]
+}
+
+fn command_items(entries: Vec<Entry>) -> impl Iterator<Item = CommandItem> {
+    entries.into_iter().map(|entry| {
+        CommandItem::new()
+            .label(entry.label)
+            .icon(entry.icon)
+            .keywords(entry.keywords.split(' '))
+            .action(entry.action)
+    })
+}
+
+/// `open_path` opens a recent repository.
+pub fn open(
+    repo: Option<Entity<RepoState>>,
+    window: &mut Window,
+    cx: &mut App,
+    open_path: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
+) {
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let branches: Rc<[String]> = repo
+        .as_ref()
+        .and_then(|repo| repo.read(cx).refs.value.clone())
+        .map(|refs| {
+            let names = refs
+                .of_kind(RefKind::LocalBranch)
+                .chain(refs.of_kind(RefKind::RemoteBranch));
+            names
+                .filter(|info| !info.is_head && !info.name.ends_with("/HEAD"))
+                .take(MAX_BRANCHES)
+                .map(|info| info.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let recent: Rc<[_]> = settings(cx).recent.clone().into();
+    let open_path = Rc::new(open_path);
+    let focus_once = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let (state, repo, branches, recent) = (state.clone(), repo.clone(), branches.clone(), recent.clone());
+        let (open_path, focus_once) = (open_path.clone(), focus_once.clone());
+        dialog
+            .close_button(false)
+            .p_0()
+            .w(rems(38.).to_pixels(window.rem_size()))
+            .content(move |content, window, cx| {
+                if focus_once.replace(false) {
+                    let state = state.clone();
+                    window.defer(cx, move |window, cx| {
+                        state.read(cx).focus_handle(cx).focus(window, cx);
+                    });
+                }
+                let first_section = if repo.is_some() { 2 } else { 1 };
+                let (branch_section, recent_section) = if branches.is_empty() {
+                    (usize::MAX, first_section)
+                } else {
+                    (first_section, first_section + 1)
+                };
+                let mut command = Command::new(&state)
+                    .bordered(false)
+                    .rounded(cx.theme().radius_lg)
+                    .placeholder(t!("app.palette.placeholder"))
+                    .max_h(rems(24.));
+                if repo.is_some() {
+                    command = command.group(
+                        CommandGroup::new()
+                            .label(t!("app.palette.repository"))
+                            .items(command_items(repository())),
+                    );
+                }
+                command = command.group(
+                    CommandGroup::new()
+                        .label(t!("app.palette.general"))
+                        .items(command_items(general())),
+                );
+                if !branches.is_empty() {
+                    command = command.group(
+                        CommandGroup::new().label(t!("app.palette.branches")).items(
+                            branches
+                                .iter()
+                                .map(|name| CommandItem::new().label(name.clone()).icon(IconName::GitBranch)),
+                        ),
+                    );
+                }
+                if !recent.is_empty() {
+                    command =
+                        command.group(CommandGroup::new().label(t!("app.home.recent")).items(
+                            recent.iter().map(|recent| {
+                                CommandItem::new().label(recent.name()).icon(IconName::FolderGit2)
+                            }),
+                        ));
+                }
+                let (repo, branches, recent) = (repo.clone(), branches.clone(), recent.clone());
+                let open_path = open_path.clone();
+                content.child(command.on_confirm(move |index, window, cx| {
+                    // Commands have dispatched their own action by now, and some opened a dialog on
+                    // top, so only the entries below still need the palette closed first
+                    if index.section == branch_section {
+                        window.close_dialog(cx);
+                        if let (Some(repo), Some(name)) = (&repo, branches.get(index.row)) {
+                            commands::switch_to(repo, name.clone(), cx);
+                        }
+                    } else if index.section == recent_section {
+                        window.close_dialog(cx);
+                        if let Some(recent) = recent.get(index.row) {
+                            open_path(recent.path.clone(), window, cx);
+                        }
+                    }
+                }))
+            })
+    });
+}

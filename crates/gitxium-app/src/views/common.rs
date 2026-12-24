@@ -1,0 +1,295 @@
+//! Small pieces shared by the views: list states, badges and headings.
+
+use gitxium_core::{
+    GitError,
+    model::{ChangeKind, FileChange, RefInfo, RefKind},
+};
+use gitxium_i18n::t;
+use gpui_kit::{
+    AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        skeleton::Skeleton,
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    rems,
+};
+
+use crate::{dialogs::git_output, format, icons::IconName};
+
+/// Placeholder rows for a load that takes noticeably long.
+pub fn loading_rows(cx: &App) -> AnyElement {
+    let widths = [0.7, 0.5, 0.82, 0.6, 0.75, 0.45];
+    v_flex()
+        .size_full()
+        .p_4()
+        .gap_3()
+        .children(widths.map(|width| {
+            Skeleton::new()
+                .h(rems(0.9))
+                .w(gpui_kit::relative(width))
+                .rounded(cx.theme().radius)
+        }))
+        .into_any_element()
+}
+
+/// An empty list, saying why it is empty and what to do next.
+pub fn empty(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let hint: SharedString = hint.into();
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .p_6()
+        .text_center()
+        .child(Icon::new(icon).size_8().text_color(cx.theme().muted_foreground))
+        .child(div().font_medium().child(title.into()))
+        .when(!hint.is_empty(), |this| {
+            this.child(
+                div()
+                    .max_w(rems(26.))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint),
+            )
+        })
+        .into_any_element()
+}
+
+/// A failed load: localized explanation, advice, retry and Git's own words on demand.
+pub fn error(
+    id: &'static str,
+    error: &GitError,
+    retry: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let expanded = window.use_keyed_state(id, cx, |_, _| false);
+    let open = *expanded.read(cx);
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .p_6()
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .size_8()
+                .text_color(cx.theme().danger),
+        )
+        .child(div().font_medium().child(format::error_title(error)))
+        .child(
+            div()
+                .max_w(rems(28.))
+                .text_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format::error_hint(error)),
+        )
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_2()
+                .child(
+                    Button::new((id, 0usize))
+                        .small()
+                        .primary()
+                        .label(t!("app.common.retry"))
+                        .on_click(move |_, window, cx| retry(window, cx)),
+                )
+                .child(
+                    Button::new((id, 1usize))
+                        .small()
+                        .ghost()
+                        .label(if open {
+                            t!("app.common.hide_details")
+                        } else {
+                            t!("app.common.show_details")
+                        })
+                        .on_click(move |_, _, cx| {
+                            expanded.update(cx, |open, cx| {
+                                *open = !*open;
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
+        .when(open, |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .max_w(rems(40.))
+                    .child(git_output(format::error_details(error).into(), cx)),
+            )
+        })
+        .into_any_element()
+}
+
+/// Color of a change kind; the letter next to it carries the same meaning.
+pub fn change_color(kind: ChangeKind, cx: &App) -> Hsla {
+    let status = &cx.theme().highlight_theme.style.status;
+    match kind {
+        ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Copied => status.created(cx),
+        ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::TypeChanged => status.modified(cx),
+        ChangeKind::Deleted | ChangeKind::Conflicted => status.deleted(cx),
+    }
+}
+
+/// Fixed-width letter, so file names line up.
+pub fn change_badge(kind: ChangeKind, cx: &App) -> impl IntoElement {
+    div()
+        .w(rems(1.))
+        .flex_none()
+        .text_center()
+        .text_xs()
+        .font_semibold()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(change_color(kind, cx))
+        .child(format::change_letter(kind))
+}
+
+/// `+12 −3`, omitted for binary files.
+pub fn line_counts(change: &FileChange, cx: &App) -> impl IntoElement {
+    counts(change.additions.unwrap_or(0), change.deletions.unwrap_or(0), cx)
+}
+
+pub fn counts(additions: u32, deletions: u32, cx: &App) -> impl IntoElement {
+    let status = &cx.theme().highlight_theme.style.status;
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .text_xs()
+        .font_family(cx.theme().mono_font_family.clone())
+        .when(additions > 0, |this| {
+            this.child(
+                div()
+                    .text_color(status.created(cx))
+                    .child(format!("+{additions}")),
+            )
+        })
+        .when(deletions > 0, |this| {
+            this.child(
+                div()
+                    .text_color(status.deleted(cx))
+                    .child(format!("−{deletions}")),
+            )
+        })
+}
+
+/// File name first and the folder after it in a quiet color: the name survives when space is short.
+pub fn path_label(path: &str, cx: &App) -> impl IntoElement + use<> {
+    let (folder, name) = format::split_path(path);
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .when(!folder.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(folder.trim_end_matches('/').to_owned()),
+            )
+        })
+}
+
+pub fn ref_icon(kind: RefKind) -> IconName {
+    match kind {
+        RefKind::LocalBranch => IconName::GitBranch,
+        RefKind::RemoteBranch => IconName::Globe,
+        RefKind::Tag => IconName::Tag,
+    }
+}
+
+/// Branch or tag marker in the history. The checked-out branch is filled.
+pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let color = match info.kind {
+        RefKind::LocalBranch => theme.primary,
+        RefKind::RemoteBranch => theme.muted_foreground,
+        RefKind::Tag => theme.warning,
+    };
+    let name: SharedString = info.name.clone().into();
+    h_flex()
+        .id(SharedString::from(info.full_name.clone()))
+        .flex_none()
+        .max_w(rems(11.))
+        .h(rems(1.2))
+        .px_1()
+        .gap_1()
+        .rounded(theme.radius / 2.)
+        .border_1()
+        .border_color(color.opacity(0.55))
+        .text_xs()
+        .map(|this| {
+            if info.is_head {
+                this.bg(theme.primary).text_color(theme.primary_foreground)
+            } else {
+                this.text_color(color)
+            }
+        })
+        .child(Icon::new(ref_icon(info.kind)).size_3())
+        .child(div().min_w_0().truncate().child(name.clone()))
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+}
+
+/// Circle with the author's initial; the color is stable per author.
+pub fn avatar(name: &str, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let colors = [
+        theme.chart_1,
+        theme.chart_2,
+        theme.chart_3,
+        theme.chart_4,
+        theme.chart_5,
+    ];
+    let hash = name.bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+    });
+    let color = colors[hash % colors.len()];
+    let initial = name
+        .chars()
+        .next()
+        .map_or_else(|| "?".to_owned(), |first| first.to_uppercase().to_string());
+    h_flex()
+        .size_7()
+        .flex_none()
+        .justify_center()
+        .rounded_full()
+        .bg(color.opacity(0.16))
+        .text_color(color)
+        .text_sm()
+        .font_semibold()
+        .child(initial)
+}
+
+/// A quiet square button with an icon; the label is its tooltip and accessible name.
+pub fn icon_button(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}

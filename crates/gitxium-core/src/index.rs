@@ -1,6 +1,10 @@
 //! Staging, unstaging and discarding.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    path::Path,
+};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
@@ -51,65 +55,96 @@ impl Repository {
     pub fn discard(&self, paths: &[String]) -> Result<()> {
         let paths = clean_paths(paths)?;
         self.mutate("discard", &summary(&paths), |git| {
-            // Filtering here instead of passing the paths avoids the command line length limit
-            let list = |args: &[&str]| -> Result<Vec<Raw>> {
-                let output = self.git().args(["ls-files", "-z"]).args(args).run()?;
-                Ok(nul_split(&output.stdout)
-                    .filter(|file| covers(&paths, file))
-                    .collect())
-            };
-            let conflicts = list(&["-u"])?;
-            if !conflicts.is_empty() {
-                return Err(
-                    GitError::new(ErrorCode::Conflict, "conflicted files cannot be discarded")
-                        .with_hint("Resolve the conflicts or abort the operation first."),
-                );
-            }
-            let modified: HashSet<Raw> = list(&["-m", "-d"])?.into_iter().collect();
-            let untracked = list(&["-o", "--exclude-standard"])?;
-            if modified.is_empty() && untracked.is_empty() {
-                if paths.is_empty() || !list(&["-c"])?.is_empty() {
-                    return Ok(());
-                }
-                return Err(
-                    GitError::new(ErrorCode::NotFound, format!("no changes in {}", summary(&paths)))
-                        .with_hint("Refresh the status; the file may have been changed already."),
-                );
-            }
-            self.refuse_unsaveable(modified.iter().chain(&untracked))?;
-            // Files added with `add -N` have no staged version to return to, so they count as untracked
-            let intents: Vec<Raw> = {
-                let output = self
-                    .git()
-                    .args(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"])
-                    .run()?;
-                nul_split(&output.stdout)
-                    .filter(|path| modified.contains(path))
-                    .collect()
-            };
-            let tracked: Vec<&Raw> = modified.iter().filter(|path| !intents.contains(path)).collect();
-            if !tracked.is_empty() {
-                git.args([LITERAL, "restore", "--worktree"])
-                    .args(FROM_STDIN)
-                    .stdin(nul_joined(tracked))
-                    .run()?;
-            }
-            if !intents.is_empty() {
-                self.git()
-                    .writes()
-                    .args(["update-index", "--force-remove", "-z", "--stdin"])
-                    .stdin(nul_joined(&intents))
-                    .run()?;
-            }
-            // A trailing slash marks a nested repository, whose history no snapshot covers
-            for path in intents
-                .iter()
-                .chain(untracked.iter().filter(|path| !path.0.ends_with(b"/")))
-            {
-                remove_file(self.root(), &path.under(self.root()))?;
-            }
-            Ok(())
+            self.discard_unstaged(git, &paths)
         })
+    }
+
+    /// Discards exactly these files, optionally with what is staged for them, as one step that one undo takes back.
+    pub(crate) fn discard_files(&self, paths: &[Raw], staged: bool) -> Result<()> {
+        self.mutate("discard", &summary(paths), |git| {
+            if staged && !paths.is_empty() {
+                // Refused before the index changes, so a failure leaves nothing half done
+                self.refuse_unsaveable(paths)?;
+                git.clone()
+                    .args([LITERAL, "reset", "-q"])
+                    .args(FROM_STDIN)
+                    .stdin(nul_joined(paths))
+                    .run()?;
+            }
+            self.discard_unstaged(git, paths)
+        })
+    }
+
+    /// Files with unresolved conflicts.
+    pub(crate) fn conflicted(&self) -> Result<BTreeSet<Raw>> {
+        let output = self.git().args(["ls-files", "-u", "-z"]).run()?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            // `mode object stage<TAB>path`, once per side
+            .filter_map(|record| record.splitn(2, |byte| *byte == b'\t').nth(1))
+            .map(Raw::from)
+            .collect())
+    }
+
+    fn discard_unstaged(&self, git: Git, paths: &[Raw]) -> Result<()> {
+        // Filtering here instead of passing the paths avoids the command line length limit
+        let list = |args: &[&str]| -> Result<Vec<Raw>> {
+            let output = self.git().args(["ls-files", "-z"]).args(args).run()?;
+            Ok(nul_split(&output.stdout)
+                .filter(|file| covers(paths, file))
+                .collect())
+        };
+        if self.conflicted()?.iter().any(|path| covers(paths, path)) {
+            return Err(
+                GitError::new(ErrorCode::Conflict, "conflicted files cannot be discarded")
+                    .with_hint("Resolve the conflicts or abort the operation first."),
+            );
+        }
+        let modified: HashSet<Raw> = list(&["-m", "-d"])?.into_iter().collect();
+        let untracked = list(&["-o", "--exclude-standard"])?;
+        if modified.is_empty() && untracked.is_empty() {
+            if paths.is_empty() || !list(&["-c"])?.is_empty() {
+                return Ok(());
+            }
+            return Err(
+                GitError::new(ErrorCode::NotFound, format!("no changes in {}", summary(paths)))
+                    .with_hint("Refresh the status; the file may have been changed already."),
+            );
+        }
+        self.refuse_unsaveable(modified.iter().chain(&untracked))?;
+        // Files added with `add -N` have no staged version to return to, so they count as untracked
+        let intents: Vec<Raw> = {
+            let output = self
+                .git()
+                .args(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"])
+                .run()?;
+            nul_split(&output.stdout)
+                .filter(|path| modified.contains(path))
+                .collect()
+        };
+        let tracked: Vec<&Raw> = modified.iter().filter(|path| !intents.contains(path)).collect();
+        if !tracked.is_empty() {
+            git.args([LITERAL, "restore", "--worktree"])
+                .args(FROM_STDIN)
+                .stdin(nul_joined(tracked))
+                .run()?;
+        }
+        if !intents.is_empty() {
+            self.git()
+                .writes()
+                .args(["update-index", "--force-remove", "-z", "--stdin"])
+                .stdin(nul_joined(&intents))
+                .run()?;
+        }
+        // A trailing slash marks a nested repository, whose history no snapshot covers
+        for path in intents
+            .iter()
+            .chain(untracked.iter().filter(|path| !path.0.ends_with(b"/")))
+        {
+            remove_file(self.root(), &path.under(self.root()))?;
+        }
+        Ok(())
     }
 
     /// Stages hunks or lines; indices refer to `file_diff(Unstaged, path)` with default options.
@@ -397,7 +432,7 @@ pub(crate) fn covers(paths: &[Raw], file: &Raw) -> bool {
 }
 
 /// Names the affected files in the journal.
-fn summary(paths: &[Raw]) -> String {
+pub(crate) fn summary(paths: &[Raw]) -> String {
     match paths {
         [] => String::new(),
         [only] => only.text(),

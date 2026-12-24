@@ -50,5 +50,6 @@
   "action.bisect.start": "原因コミットの調査を開始",
   "action.bisect.mark": "テスト結果を記録",
   "action.bisect.end": "原因コミットの調査を終了",
-  "action.snapshots.clean": "古いスナップショットを整理"
+  "action.snapshots.clean": "古いスナップショットを整理",
+  "action.restore_file": "ファイルを1つ復元"
 }

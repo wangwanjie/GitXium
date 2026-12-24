@@ -23,6 +23,24 @@ struct Inner {
     write_lock: Mutex<()>,
 }
 
+type Check = dyn Fn(&Repository) -> Result<()> + Send + Sync;
+
+/// Something that must still be true when a mutation starts.
+#[derive(Clone)]
+struct Precondition {
+    /// Names the object in the journal, where the operation itself would only record an ID.
+    target: Option<String>,
+    check: Arc<Check>,
+}
+
+impl std::fmt::Debug for Precondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Precondition")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Cheap to clone and safe to share across threads.
 #[derive(Debug, Clone)]
 pub struct Repository {
@@ -30,6 +48,7 @@ pub struct Repository {
     actor: Actor,
     /// Set for the view of a commit that has not been made; such a view is read-only.
     overlay: Option<Arc<Overlay>>,
+    precondition: Option<Precondition>,
 }
 
 impl Repository {
@@ -77,6 +96,7 @@ impl Repository {
             }),
             actor: Actor::User,
             overlay: None,
+            precondition: None,
         })
     }
 
@@ -93,6 +113,33 @@ impl Repository {
     pub fn with_actor(mut self, actor: Actor) -> Self {
         self.actor = actor;
         self
+    }
+
+    /// A handle whose mutations run `check` first, when no other writer can interfere any more, and change nothing
+    /// when it fails. This is how an operation is tied to the preview the user agreed to.
+    pub(crate) fn only_if(
+        &self,
+        target: Option<String>,
+        check: impl Fn(&Repository) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            precondition: Some(Precondition {
+                target,
+                check: Arc::new(check),
+            }),
+            ..self.clone()
+        }
+    }
+
+    fn check_precondition(&self) -> Result<()> {
+        let Some(precondition) = &self.precondition else {
+            return Ok(());
+        };
+        let plain = Self {
+            precondition: None,
+            ..self.clone()
+        };
+        (precondition.check)(&plain)
     }
 
     pub fn actor(&self) -> Actor {
@@ -156,8 +203,12 @@ impl Repository {
             return Err(GitError::invalid("a preview cannot be changed"));
         }
         let _guard = self.exclusive();
-        let entry = crate::journal::begin(self, action, target)?;
-        let result = run(self.git().writes());
+        let named = self
+            .precondition
+            .as_ref()
+            .and_then(|known| known.target.as_deref());
+        let entry = crate::journal::begin(self, action, named.unwrap_or(target))?;
+        let result = self.check_precondition().and_then(|()| run(self.git().writes()));
         let recorded = crate::journal::finish(self, entry, result.is_ok());
         // The error of the operation itself matters more than a journal failure
         let value = result?;

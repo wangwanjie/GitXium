@@ -50,5 +50,6 @@
   "action.bisect.start": "開始定位問題",
   "action.bisect.mark": "標記測試結果",
   "action.bisect.end": "結束定位問題",
-  "action.snapshots.clean": "清理舊快照"
+  "action.snapshots.clean": "清理舊快照",
+  "action.restore_file": "還原單一檔案"
 }

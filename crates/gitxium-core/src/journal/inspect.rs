@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
-use super::{Record, read, state};
+use super::{Record, next_undo, read, state};
 use crate::{error::Result, model::Oid, repo::Repository};
 
 /// Operations examined for lost commits. Each one costs reading up to two snapshots.
@@ -119,7 +119,7 @@ pub(crate) fn traces(repo: &Repository) -> Result<Traces> {
 }
 
 /// The action undo would take back in this worktree.
-pub(crate) fn next_undo(repo: &Repository) -> Result<Option<String>> {
+pub(crate) fn next_undo_action(repo: &Repository) -> Result<Option<String>> {
     let key = if repo.git_dir() == repo.common_dir() {
         "main".to_owned()
     } else {
@@ -129,10 +129,9 @@ pub(crate) fn next_undo(repo: &Repository) -> Result<Option<String>> {
             Err(_) => return Ok(None),
         }
     };
-    Ok(read(repo)?
-        .into_iter()
-        .rfind(|record| record.can_be_undone(&key))
-        .map(|record| record.entry.action))
+    let records = read(repo)?;
+    let own = records.iter().rev().filter(|record| record.worktree == key);
+    Ok(next_undo(own.map(|record| &record.entry)).map(|entry| entry.action.clone()))
 }
 
 /// Follows the tips from snapshot to snapshot, remembering the latest event for each commit.

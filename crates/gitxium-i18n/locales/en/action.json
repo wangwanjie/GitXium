@@ -50,5 +50,6 @@
   "action.bisect.start": "Start finding a bad commit",
   "action.bisect.mark": "Mark tested version",
   "action.bisect.end": "End finding a bad commit",
-  "action.snapshots.clean": "Clean old snapshots"
+  "action.snapshots.clean": "Clean old snapshots",
+  "action.restore_file": "Restore one file"
 }

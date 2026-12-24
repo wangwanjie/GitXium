@@ -277,7 +277,7 @@ impl Repository {
     /// Takes back the latest verdict.
     pub fn undo_bisect_mark(&self, path: &Path) -> Result<()> {
         let (_, repo) = self.bisect_repo(path)?;
-        if journal::next_undo(&repo)?.as_deref() != Some("bisect.mark") {
+        if journal::next_undo_action(&repo)?.as_deref() != Some("bisect.mark") {
             return Err(GitError::new(
                 ErrorCode::NotFound,
                 "there is no verdict to take back",
@@ -456,7 +456,7 @@ impl Repository {
             Some(BisectOutcome::Undecided { commits, .. }) => *commits = left.iter().map(summary).collect(),
             None => {}
         }
-        session.can_undo = journal::next_undo(&repo)?.as_deref() == Some("bisect.mark");
+        session.can_undo = journal::next_undo_action(&repo)?.as_deref() == Some("bisect.mark");
         Ok(session)
     }
 

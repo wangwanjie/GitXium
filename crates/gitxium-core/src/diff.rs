@@ -211,6 +211,13 @@ impl Repository {
                     git.args([from, to])
                 }
             }
+            DiffSource::Restoring { id } => {
+                let target = self.resolve(id)?;
+                diff_base(self.git())
+                    .arg("diff")
+                    .args(FORMAT_ARGS)
+                    .args(["-R", &target])
+            }
         };
         Ok(git.args(args).arg("--").args(paths))
     }

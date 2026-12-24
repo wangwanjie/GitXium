@@ -40,6 +40,8 @@ macro_rules! primary {
 mod commits;
 // Below the macro, which it uses
 mod rescue;
+// After the macro, which the module uses
+mod recovery;
 
 struct Ui {
     handle: AnyWindowHandle,

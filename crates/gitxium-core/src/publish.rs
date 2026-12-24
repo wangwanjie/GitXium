@@ -534,6 +534,8 @@ mod tests {
         repo.git(&["config", "push.followTags", "true"]);
         repo.git(&["config", "remote.origin.push", "refs/*:refs/*"]);
         repo.git(&["config", "push.default", "matching"]);
+        // A setting that would make plain git start tracking
+        repo.git(&["config", "push.autoSetupRemote", "true"]);
         let options = one_tag("v1");
         let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
         assert_eq!(plan.updates.len(), 1);
@@ -543,9 +545,21 @@ mod tests {
         assert_eq!(plan.commit_count, 1);
         assert_eq!(plan.commits[0].id, draft);
         assert!(!plan.sets_upstream && !plan.force);
+        let local = || {
+            repo.git(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
+        };
+        let before = (repo.tracking_config(), local());
+        assert!(before.0.contains("branch.main.remote\norigin"), "{}", before.0);
         repo.repo
             .push_planned(&options, &plan, &Cancel::new(), &mut quiet)
             .unwrap();
+        assert_eq!((repo.tracking_config(), local()), before);
         let tag = repo.git(&["rev-parse", "refs/tags/v1"]);
         assert_eq!(
             refs(&origin),

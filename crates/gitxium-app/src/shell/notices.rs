@@ -65,7 +65,9 @@ pub fn notify_finished(
     }
     let entry = completion.entry.clone();
     let undo = completion.op.name != "undo";
-    let notice = if completion.op.undoable && completion.op.name != "checkpoint" {
+    // Without an entry nothing changed, and "undo" would take back an earlier step
+    let offers_undo = completion.op.undoable && completion.entry.is_some();
+    let notice = if offers_undo && completion.op.name != "checkpoint" {
         notice
             .action(move |_, _, cx| {
                 let (repo, entry) = (repo.clone(), entry.clone());

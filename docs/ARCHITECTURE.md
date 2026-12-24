@@ -30,6 +30,8 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | error / runner / model / repo / testing | 契约与基础 | 主会话 |
 | history / graph / status / diff / blame / watch | 读取 | read 会话 |
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
+| impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
+| publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | ai | 模型接入 | agent 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。

@@ -66,6 +66,35 @@ fn asking(name: &'static str) -> Op {
     }
 }
 
+/// Asks the remotes what became of uploads whose connection broke. Sends nothing.
+pub fn verify_pushes(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    if repo.read(cx).is_busy() {
+        return;
+    }
+    let repo = repo.clone();
+    window
+        .spawn(cx, async move |cx| {
+            verify(&repo, None, cx).await;
+        })
+        .detach();
+}
+
+async fn verify(repo: &Entity<RepoState>, remote: Option<String>, cx: &mut AsyncWindowContext) -> Option<()> {
+    let ask = move |repo: &Repository, cancel: &Cancel, progress: &mut (dyn FnMut(Progress) + Send)| {
+        repo.verify_pushes(remote.as_deref(), cancel, progress)
+    };
+    let outcome = step(repo, asking("app.sync.verifying"), cx, ask).await?;
+    cx.update(|window, cx| {
+        let notice = match outcome {
+            Some(PushOutcome::NotArrived) => Notification::warning(t!("app.sync.not_arrived")),
+            Some(PushOutcome::Arrived) => Notification::success(t!("app.sync.arrived")),
+            None => return,
+        };
+        window.push_notification(notice.autohide(false), cx);
+    })
+    .ok()
+}
+
 async fn follow(
     repo: &Entity<RepoState>,
     remote: Option<String>,
@@ -77,26 +106,9 @@ async fn follow(
         repo.sync_plan(chosen.as_deref())
     })
     .await?;
-    if !plan.pending.is_empty() {
-        // Nothing else may be sent before this is known
-        let outcome = step(
-            repo,
-            asking("app.sync.verifying"),
-            cx,
-            |repo, cancel, progress| repo.verify_pushes(cancel, progress),
-        )
-        .await?;
-        cx.update(|window, cx| {
-            // The branch may track its remote branch since then
-            repo.update(cx, |state, cx| state.refresh_all(cx));
-            let notice = match outcome {
-                Some(PushOutcome::NotArrived) => Notification::warning(t!("app.sync.not_arrived")),
-                Some(PushOutcome::Arrived) | None => Notification::success(t!("app.sync.arrived")),
-            };
-            window.push_notification(notice.autohide(false), cx);
-        })
-        .ok()?;
-        return None;
+    if plan.has_pending() {
+        // Nothing else may be sent there before this is known
+        return verify(repo, plan.remote, cx).await;
     }
     let open = matches!(
         plan.state,

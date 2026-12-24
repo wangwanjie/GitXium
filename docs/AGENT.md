@@ -101,11 +101,11 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 工具 | 何时用 | 主要参数 | 需要 `confirm` |
 | --- | --- | --- | --- |
 | `stage_files` | 整理下一次提交的内容 | `paths` 或 `all`、`unstage` | |
-| `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`amend` | |
+| `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`only_paths`、`amend` | |
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
 | `discard_changes` | 丢弃未暂存改动（可撤销） | `paths` 或 `all` | |
 | `manage_branches` | 新建、切换、分离检出、重命名、删除分支 | `action`、`name`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote` |
-| `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags` | `push` |
+| `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
 | `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
@@ -156,6 +156,11 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   请把预览给用户看，得到同意后再确认。`confirm` 只是一个参数，服务端无法判断是不是真的问过用户；需要硬性拦截时，请在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
+- **提交范围。** `commit_changes` 给出 `paths` 时提交这些路径在磁盘上的版本。如果还有其他已暂存文件（可能是用户的），必须明确选择：
+  `only_paths: true` 只提交这些路径、其余保持暂存；`only_paths: false` 一并提交。没有选择时返回 `confirmation_required`，不会静默扩大范围。
+  预演、密钥检查和提交针对同一份内容；检查之后内容有变化则返回 `stale_plan`，不会提交。整个提交是一条操作记录，一次撤销即可还原。
+- **推送范围。** 预览里的 `push` 列出目标远端、每个引用、是新建还是更新、以及新提交；`tag` 只推一个标签，`tags_only` 只推全部标签，都不带分支。
+  有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 
@@ -173,10 +178,10 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] <命令>
 | `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
 | `blame <路径> [--revision V] [-L 起,止]` | 逐行追溯 |
 | `stage` / `unstage` / `discard <路径…\| --all>` | 暂存、取消暂存、丢弃 |
-| `commit -m 说明 [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交 |
+| `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `switch <名称> [--detach]` | 切换 |
-| `fetch [远端]`、`pull [--merge \| --rebase]`、`push [远端] [分支] [--force] [--tags]` | 同步 |
+| `fetch [远端]`、`pull [--merge \| --rebase]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并 |
 | `rebase <目标> \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |

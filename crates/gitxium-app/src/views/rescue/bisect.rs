@@ -59,11 +59,12 @@ impl BisectView {
         );
     }
 
-    fn start_button(&self) -> Button {
+    fn start_button(&self, cx: &App) -> Button {
         let repo = self.repo.clone();
         Button::new("bisect-start")
             .small()
             .label(t!("app.bisect.start_prompt"))
+            .disabled(commands::is_bisecting(self.repo.read(cx)))
             .on_click(move |_, window, cx| commands::start_bisect(&repo, None, window, cx))
     }
 
@@ -316,7 +317,7 @@ impl Render for BisectView {
                     t!("app.bisect.empty_hint"),
                     cx,
                 )))
-                .child(self.start_button().primary())
+                .child(self.start_button(cx).primary())
                 .child(div().h(rems(6.)))
                 .into_any_element();
         }
@@ -332,7 +333,7 @@ impl Render for BisectView {
                     .p_4()
                     .gap_4()
                     .children(cards)
-                    .child(h_flex().child(self.start_button())),
+                    .child(h_flex().child(self.start_button(cx))),
             )
             .into_any_element()
     }

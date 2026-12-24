@@ -83,16 +83,12 @@ fn confirm_bisect(repo: &Entity<RepoState>, plan: BisectPlan, window: &mut Windo
                 long: true,
                 ..Op::new("bisect.start")
             };
-            let work = repo.update(cx, |state, cx| {
+            // Not once it is done: by then another repository may be in front, or the user may be typing
+            window.dispatch_action(Box::new(ShowBisect), cx);
+            repo.update(cx, |state, cx| {
                 state.run(op, cx, move |repo, cancel, _| repo.start_bisect(&plan, cancel))
-            });
-            window
-                .spawn(cx, async move |cx| {
-                    if work.await.is_some() {
-                        let _ = cx.update(|window, cx| window.dispatch_action(Box::new(ShowBisect), cx));
-                    }
-                })
-                .detach();
+            })
+            .detach();
         },
     );
 }

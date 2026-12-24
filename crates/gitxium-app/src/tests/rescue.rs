@@ -111,6 +111,7 @@ async fn the_commit_that_broke_something_is_found_step_by_step(cx: &mut TestAppC
     assert_eq!(repo.repo.worktrees().unwrap().len(), 1);
     ui.click(cx, "ok");
     ui.wait_for(cx, "bisect-good").await;
+    assert_eq!(ui.page(cx), Page::Rescue);
     for _ in 0..5 {
         let session = repo.repo.bisects().unwrap().remove(0);
         if session.outcome.is_some() {

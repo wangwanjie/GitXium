@@ -188,11 +188,17 @@ impl Repository {
     /// Starts the search in a new worktree. This worktree, its branch and its files are not involved.
     pub fn start_bisect(&self, plan: &BisectPlan, cancel: &Cancel) -> Result<()> {
         let path = plan.path.as_path();
-        if fs::symlink_metadata(path).is_ok() {
-            return Err(GitError::stale(path.display()));
-        }
+        let check = || {
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(GitError::stale(path.display()));
+            }
+            Ok(())
+        };
+        check()?;
         let target = format!("{}..{}", short(&plan.good.id), short(&plan.bad.id));
         self.mutate("bisect.start", &target, |git| {
+            // Another window may have used the path while this one waited; cleaning up below would remove its search
+            check()?;
             let started = self
                 .without_hooks(git.clone())
                 .cancel(cancel)

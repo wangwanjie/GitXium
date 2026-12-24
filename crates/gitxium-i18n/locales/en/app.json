@@ -1386,6 +1386,7 @@
   "app.undo.named": "Undo: {name}",
   "app.undo.named_local": "Undo on this computer: {name}. What was sent to the remote stays there.",
   "app.undo.unavailable": "Cannot be undone: {name}",
+  "app.watch.failed": "Changes by other programs are only noticed when you return to this window or refresh. The details say what the system refused.",
   "app.watch.name": "Automatic refresh",
   "app.window.all_tabs": "All tabs",
   "app.window.answer_first": "Close the open dialog first",

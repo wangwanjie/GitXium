@@ -1386,6 +1386,7 @@
   "app.undo.named": "撤销：{name}",
   "app.undo.named_local": "在本机撤销：{name}。已发送到远端的内容会留在远端。",
   "app.undo.unavailable": "无法撤销：{name}",
+  "app.watch.failed": "其他程序的改动不会立即显示，回到此窗口或手动刷新时才会更新。系统拒绝的原因见详情。",
   "app.watch.name": "自动刷新",
   "app.window.all_tabs": "全部标签页",
   "app.window.answer_first": "请先处理打开的对话框",

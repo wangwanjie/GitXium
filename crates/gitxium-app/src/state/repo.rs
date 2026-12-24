@@ -131,6 +131,9 @@ pub struct Completion {
     pub entry: Option<String>,
 }
 
+/// The name under which a failure to watch the repository is reported.
+pub const WATCHING: &str = "app.watch.name";
+
 pub enum RepoEvent {
     Status,
     Refs,
@@ -184,6 +187,8 @@ pub struct RepoState {
     history_tips: Option<u64>,
     next_op: u64,
     _watcher: Option<Watcher>,
+    /// Watching failed for good, so changes by others are only noticed on a refresh.
+    unwatched: bool,
     _watch_task: Task<()>,
 }
 
@@ -213,6 +218,7 @@ impl RepoState {
             history_tips: None,
             next_op: 0,
             _watcher: None,
+            unwatched: false,
             _watch_task: Task::ready(()),
         };
         // History starts right away instead of waiting for refs, so the first screen appears sooner
@@ -277,11 +283,14 @@ impl RepoState {
             let _ = this.update(cx, |this, cx| match started {
                 Ok(watcher) => this._watcher = Some(watcher),
                 // The window would otherwise go out of date without a word
-                Err(error) => cx.emit(RepoEvent::Finished(Completion {
-                    op: Op::quiet("app.watch.name"),
-                    error: Some(error),
-                    entry: None,
-                })),
+                Err(error) => {
+                    this.unwatched = true;
+                    cx.emit(RepoEvent::Finished(Completion {
+                        op: Op::quiet(WATCHING),
+                        error: Some(error),
+                        entry: None,
+                    }));
+                }
             });
             while let Some(change) = receiver.next().await {
                 if this.update(cx, |this, cx| this.refresh(change, cx)).is_err() {
@@ -289,6 +298,13 @@ impl RepoState {
                 }
             }
         });
+    }
+
+    /// Catches up when nothing reports changes, because the system refused to watch the repository.
+    pub fn refresh_unwatched(&mut self, cx: &mut Context<Self>) {
+        if self.unwatched {
+            self.refresh_all(cx);
+        }
     }
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {

@@ -111,9 +111,16 @@ pub fn watch(repo: &Repository, on_change: impl Fn(RepoChange) + Send + 'static)
 }
 
 fn watch_error(error: notify::Error) -> GitError {
-    let hint = match error.kind {
+    /// "Too many open files"; on Linux also the answer when a user has too many watching programs or repositories.
+    const TOO_MANY: i32 = 24;
+    let hint = match &error.kind {
         notify::ErrorKind::MaxFilesWatch => {
             "Raise the system limit fs.inotify.max_user_watches, then reopen the repository."
+        }
+        notify::ErrorKind::Io(cause)
+            if cfg!(target_os = "linux") && cause.raw_os_error() == Some(TOO_MANY) =>
+        {
+            "Close some repositories or raise the system limit fs.inotify.max_user_instances, then reopen this one."
         }
         _ => "Automatic refresh is unavailable; refresh manually.",
     };

@@ -1386,6 +1386,7 @@
   "app.undo.named": "元に戻す：{name}",
   "app.undo.named_local": "この PC で元に戻す：{name}。リモートに送信した内容はそのまま残ります。",
   "app.undo.unavailable": "元に戻せません：{name}",
+  "app.watch.failed": "ほかのプログラムによる変更は、このウィンドウに戻るか手動で更新したときに反映されます。システムが拒否した理由は詳細をご覧ください。",
   "app.watch.name": "自動更新",
   "app.window.all_tabs": "すべてのタブ",
   "app.window.answer_first": "先に開いているダイアログを閉じてください",

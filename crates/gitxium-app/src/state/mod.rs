@@ -10,5 +10,5 @@ pub mod resolution;
 
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;
-pub use repo::{Completion, Op, RepoEvent, RepoState};
+pub use repo::{Completion, Op, RepoEvent, RepoState, WATCHING};
 pub use resolution::ConflictDraft;

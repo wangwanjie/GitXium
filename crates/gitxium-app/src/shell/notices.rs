@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::Shell;
 use crate::{
     commands, dialogs, format,
-    state::{Completion, RepoState},
+    state::{Completion, RepoState, WATCHING},
     views::{journal::actor_name, toolbar, workspace::Workspace},
 };
 
@@ -52,7 +52,11 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
             return;
         }
         let title = source.title(t!("app.notice.failed", name = name));
-        let message = format!("{}\n{}", format::error_title(&error), format::error_hint(&error));
+        let message = if completion.op.name == WATCHING {
+            t!("app.watch.failed")
+        } else {
+            format!("{}\n{}", format::error_title(&error), format::error_hint(&error))
+        };
         window.push_notification(
             Notification::error(message)
                 .title(title)

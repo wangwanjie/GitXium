@@ -1386,6 +1386,7 @@
   "app.undo.named": "復原：{name}",
   "app.undo.named_local": "在本機復原：{name}。已傳送到遠端的內容會留在遠端。",
   "app.undo.unavailable": "無法復原：{name}",
+  "app.watch.failed": "其他程式的改動不會立即顯示，回到此視窗或手動重新整理時才會更新。系統拒絕的原因見詳細資訊。",
   "app.watch.name": "自動重新整理",
   "app.window.all_tabs": "全部標籤頁",
   "app.window.answer_first": "請先處理開啟的對話框",

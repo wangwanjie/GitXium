@@ -167,6 +167,12 @@ impl Shell {
             // Another window may have put its own menus there
             this.menus.clear();
             this.refresh_menus(window, cx);
+            if window.is_window_active()
+                && let Some(workspace) = this.workspace()
+            {
+                let state = workspace.read(cx).state.clone();
+                state.update(cx, |state, cx| state.refresh_unwatched(cx));
+            }
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| {

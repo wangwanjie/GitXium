@@ -105,6 +105,8 @@ pub enum Operation {
     Resolve {
         path: String,
         resolution: Resolution,
+        /// The conflict version the resolution was made from.
+        expected: Option<String>,
     },
     Checkpoint {
         name: String,
@@ -681,7 +683,11 @@ impl Operation {
             Self::StashDrop { index } => repo.stash_drop(*index)?,
             Self::WorktreeAdd { path, branch, create } => repo.add_worktree(path, branch, *create)?,
             Self::WorktreeRemove { path, force } => repo.remove_worktree(path, *force)?,
-            Self::Resolve { path, resolution } => repo.resolve_conflict(path, resolution)?,
+            Self::Resolve {
+                path,
+                resolution,
+                expected,
+            } => repo.resolve_conflict_if(path, resolution, expected.as_deref())?,
             Self::Checkpoint { name } => return Ok(entry_json(&repo.checkpoint(name)?)),
             Self::Restore { id } => {
                 let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);

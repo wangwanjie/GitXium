@@ -19,6 +19,8 @@ anthropic = { version = "0.5", default-features = false, features = ["rustls", "
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net"] }
 tempfile = { version = "3", optional = true }
+memchr = "2.8.4"
+notify = "9.0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
@@ -30,4 +32,5 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
 
 [dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 tempfile = "3"

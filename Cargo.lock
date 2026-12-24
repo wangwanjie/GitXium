@@ -2507,7 +2507,10 @@ name = "gitxium-core"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "criterion",
  "keyring",
+ "memchr",
+ "notify",
  "reqwest 0.13.5",
  "serde",
  "serde_json",

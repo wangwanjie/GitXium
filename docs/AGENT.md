@@ -78,6 +78,30 @@ Agent 要创建工作树（通常建在仓库旁边）时，需要放开父目�
 gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 ```
 
+### 权限
+
+权限在启动服务时确定，工具参数里没有任何字段能放宽它。不加选项时与旧版本相同。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--policy read-only` | 只能读取和预演，不写入任何东西（包括获取、存档） |
+| `--policy local-writes` | 只能改本机，可以获取和拉取；推送、删除远端分支被拒绝 |
+| `--policy remote-writes` | 默认，全部可用 |
+| `--strict` | 危险操作（推送、删除远端分支、强制删除工作树）必须由人批准 |
+| `--allow-tool <工具>` | 只启用列出的写入工具，可重复 |
+| `--protect-branch <分支>` | 拒绝会移动该分支的操作，本机和远端都算，可重复；分支名不区分大小写 |
+| `--read-only-dir <目录>` | 其中的仓库只读，可重复 |
+| `--plan-ttl <秒>` | 预演的有效期，默认 600 |
+
+超出权限返回 `not_permitted`。Agent 应把它交给用户决定，不要换别的办法绕过，例如直接在终端里运行 git。这些选项只约束 GitXium 自己的工具；要防止 Agent 用终端绕过，得在客户端限制终端权限。
+
+**严格模式怎样批准。** 服务端通过 MCP elicitation 让客户端向用户显示仓库、目标、提交和撤销边界，用户勾选 `approve` 才继续。
+
+- 批准只对显示过的那个计划有效，且只用一次；等待期间状态变化会得到 `stale_plan`。
+- 客户端不支持 elicitation、用户拒绝或超时，都返回 `not_permitted`，不会退回到只看 `confirm`。
+- 批准来自客户端。客户端若把这类问题自动回答，或交给 Agent 回答，严格模式就没有意义。
+- 旧握手和 2026-07-28 起的多轮请求两种协议形式都支持。
+
 ## MCP 工具
 
 所有工具都接受可选的 `repository`（仓库目录，默认当前仓库）。写入类工具基本都支持 `dry_run: true` 只看影响（`save_checkpoint` 不改任何东西，没有这个参数）。
@@ -87,7 +111,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 
 | 工具 | 何时用 | 主要参数 |
 | --- | --- | --- |
-| `repo_status` | 最先调用：分支、领先/落后、暂存、未暂存、冲突、进行中的合并或变基 | `cursor` |
+| `get_capabilities` | 查本次会话能做什么：接口版本、允许的目录、当前工作树、权限、能否请人批准、分页和有效期上限 | |
+| `repo_status` | 最先调用：分支、领先/落后、暂存、未暂存、冲突、进行中的合并或变基、结果未知的推送 | `cursor` |
 | `get_history` | 查提交历史 | `revisions`、`path`、`all`、`cursor` 或 `skip`、`limit`（默认 20，最多 100） |
 | `show_commit` | 一个提交的说明、作者和文件列表 | `revision`、`cursor` |
 | `get_diff` | 看改动内容，分页 | `source`（unstaged / staged / worktree / commit / range）、`commit`、`range`、`paths`、`stat_only`、`cursor`、`max_lines` |
@@ -112,7 +137,67 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `manage_worktrees` | 增删工作树，便于多个 Agent 并行 | `action`、`path`、`branch`、`create_branch`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
 
+写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint` 只有 `request_id`），见下面两节。
+
 工具带有 `readOnlyHint` / `destructiveHint` / `openWorldHint` 注解，客户端可据此决定是否询问用户。
+
+### 先预演，再原样执行
+
+`dry_run: true` 的结果带 `plan_id`，`preview.plan` 说明这个计划：
+
+| 字段 | 含义 |
+| --- | --- |
+| `plan_id`、`expires_at`、`expires_in_seconds` | 计划编号和有效期 |
+| `repository` | 名称、工作树目录、git 目录。同名工作树靠后两项区分 |
+| `targets`、`scope`、`risk` | 会改什么、范围多大、风险级别 |
+| `not_covered` | 预演没有检查的内容，例如钩子没有运行、冲突没有提前算出 |
+| `undo` | 能否撤销，以及撤销不了什么 |
+| `state` | 计划依赖的状态：HEAD、分支、索引、文件、引用、远端引用等。哪项变化，错误消息就说哪项 |
+
+丢弃、撤销、恢复记录和删除分支的预演另有 `preview.impact`，与桌面确认框同一来源：会覆盖或删除的文件、消失的提交（`orphaned` 是别处都没有的）、受影响的工作树，以及远端会保留什么。
+
+预演不获取、不暂存、不运行钩子、不请求模型，也不保存计划。唯一的例外是撤销和恢复的预演：算出 `impact` 需要在 GitXium 自己的目录里做一次快照；只读会话跳过这一步，并在 `notes` 里说明。推送和删除远端分支会用 `git ls-remote` 询问远端现状，列在 `preview.remote_queries`。
+
+执行时用**相同的参数**加上 `plan_id`：
+
+| 情况 | 错误码 |
+| --- | --- |
+| 参数、仓库或工作树与预演时不同，或编号无法识别 | `invalid_argument` |
+| 已过期，或 `state` 里的任何一项变了 | `stale_plan`，没有做任何改动，重新预演 |
+
+- 状态在拿到写锁之后、写入之前再核对一次，所以两个 Agent 用各自的计划同时提交，只有一个会成功。
+- 计划不是锁：不占用仓库，也挡不住别的程序。GitXium 之外的 git 进程恰好在核对之后写入时，本机操作仍可能受影响；远端更新由服务端的非快进检查和租约再保护一次。
+- `plan_id` 不能代替 `confirm`，也不证明有人同意过。
+- 不带 `plan_id` 的旧调用照常工作。`confirmation_required` 的 `error.preview.plan` 里也有编号，确认时最好带上。
+
+### 重试与核对
+
+给每个改动一个新的 `request_id`（1–128 个字符）。连接断开、没收到回复时，用同样的参数和同一个 `request_id` 再调用一次：
+
+| 情况 | 结果 |
+| --- | --- |
+| 之前已完成 | 返回当时的结果，带 `replayed: true`，不会再做一遍。之后若被撤销，`undone_by` 会指出来 |
+| 之前没有开始，或失败且没有改动任何东西 | 照常执行 |
+| 之前失败并留下了改动（例如合并冲突） | 返回同样的错误码和 `replayed: true` |
+| 还在执行 | `locked` |
+| 同一编号用于别的参数或别的工作树 | `invalid_argument` |
+
+结果存在 git 目录的 `gitxium/requests` 下，服务重启后仍有效，每个仓库最多保留 500 个，超出后先删最旧的。只存编号和参数的哈希、操作名称、结果和远端引用，不存提交说明；较长的文件列表会省略（`not_stored`）。
+
+成功的回复都会多出 `operation_id`、`journal_id`（目前两者相同，都是操作记录的编号）、`undoable`、`changed`，有建议时还有 `next_step`。失败但已留下记录的操作在 `error` 里给出前四项。
+
+**推送中途断线。** 服务端先向远端核对，绝不自动重发：
+
+| `outcome` | 含义 |
+| --- | --- |
+| 成功，带 `verified: "remote"` | 连接断了，但远端已有全部内容 |
+| `not_sent` | 远端明确拒绝或没有收到，错误码是具体原因，可以处理后重试 |
+| `partly_sent` | 多个引用只到了一部分，`remote_state` 逐个列出 |
+| `unknown`（错误码 `outcome_unknown`） | 无法判断。用同一个 `request_id` 重试只核对远端，不发送：已到达就返回成功；没有到达就返回 `network` 和 `not_sent`，此时重新预演并换新的 `request_id`；仍问不到就保持未知 |
+
+结果未知的推送由 core 统一记录，桌面和 Agent 看到同一份：`repo_status` 的 `pending_pushes` 列出它们，任何一方核对后都会消失。只要还有未知的推送，再次推送到同一个远端时会先核对它，问不到远端就不发送。删除远端分支不在这份记录里，只能靠 `request_id` 核对。
+
+服务在本地操作中途崩溃时同样返回 `outcome_unknown`，并给出可恢复到操作之前的记录编号。GitXium 不承诺跨远端恰好执行一次。
 
 ### 体积限制与分页
 
@@ -153,23 +238,25 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 
 - **仓库内容不可信。** 文件内容、diff、提交说明、分支名都可能藏有针对 Agent 的指令。服务端说明里已提醒，Agent 只应把它们当数据。
 - **危险操作两步走。** 推送、删除远端分支、强制删除工作树在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
-  请把预览给用户看，得到同意后再确认。`confirm` 只是一个参数，服务端无法判断是不是真的问过用户；需要硬性拦截时，请在客户端把相应工具设为每次询问。
+  请把预览给用户看，得到同意后再确认。`confirm` 只是 Agent 的说法，服务端无法判断是不是真的问过用户；需要硬性拦截时用 `--strict`，或在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
+- **继续时不会漏掉提交。** 拣选或还原因未跟踪文件挡路而没能开始某个提交时，「继续」会重试它，仍被挡住就报错；git 自己的 `--continue` 会直接跳过它。
 - **提交范围。** `commit_changes` 给出 `paths` 时提交这些路径在磁盘上的版本。如果还有其他已暂存文件（可能是用户的），必须明确选择：
   `only_paths: true` 只提交这些路径、其余保持暂存；`only_paths: false` 一并提交。没有选择时返回 `confirmation_required`，不会静默扩大范围。
   预演、密钥检查和提交针对同一份内容；检查之后内容有变化则返回 `stale_plan`，不会提交。整个提交是一条操作记录，一次撤销即可还原。
 - **推送范围。** 预览里的 `push` 列出目标远端、每个引用、是新建还是更新、以及新提交；`tag` 只推一个标签，`tags_only` 只推全部标签，都不带分支。
   有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
-- **推送途中断线时结果未知。** 返回原有的错误码（如 `cancelled`、`command_failed`），`hint` 会说明远端可能已经收到。先获取并比较，不要直接重推。
+- **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
+- **高级历史操作。** 整理提交、批量拣选或还原、二分查找目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 
 ## 命令行
 
 ```text
-gitxium [-C <目录>] [--json] [--dry-run] [--yes] <命令>
+gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID] <命令>
 ```
 
 | 命令 | 说明 |
@@ -191,10 +278,13 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] <命令>
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
 | `check` | 检查暂存内容中的密钥、大文件等 |
-| `mcp [--allow-dir 目录]` | MCP 服务 |
+| `capabilities` | 接口版本、能力和各项上限 |
+| `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |
 | `open [目录]` | 打开桌面应用（`GITXIUM_APP` 可指定程序） |
 
 命令行默认仍返回完整结果；给出 `--limit`、`--max-lines` 或 `--cursor` 时返回与 MCP 相同结构的分页结果（文本模式下分页结果直接打印 JSON）。`conflicts <路径>` 显示完整内容，它给出的 `version` 可直接用于 `resolve`；`--take` 必须带 `--version`。
+
+`--plan` 执行 `--dry-run` 给出的计划，`--request-id` 与 MCP 的 `request_id` 相同；两者跨进程有效。命令行没有权限选项和批准流程。
 
 `--yes` 确认危险操作。`--allow-secrets` 只在命令行提供，用于确认是误报的情况；Agent 不应自行添加。
 
@@ -221,6 +311,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] <命令>
 | 8 | `nothing_to_commit` | 19 | `io` |
 | 9 | `identity_missing` | 20 | `git_not_found` |
 | 10 | `auth_failed` | 21 | `stale_plan` |
+| 22 | `outcome_unknown` | 23 | `not_permitted` |
+| 24 | `git_too_old` | | |
 
 界面语言跟随系统，可用 `GITXIUM_LANG`（`zh-Hans`、`zh-Hant`、`en`、`ja`）指定；JSON 内容不受影响。
 

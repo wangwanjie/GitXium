@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Overrides the configuration folder, so tests and scripts never touch the user's own.
 pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
 const MAX_RECENT: usize = 20;
+const MAX_IDENTITIES: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +62,14 @@ impl RecentRepo {
     }
 }
 
+/// A name and email used before, offered again to switch between work and private projects.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KnownIdentity {
+    pub name: String,
+    pub email: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -83,6 +92,8 @@ pub struct Settings {
     pub detail_width: f32,
     pub files_width: f32,
     pub ai: AiSettings,
+    /// Latest first.
+    pub identities: Vec<KnownIdentity>,
     pub recent: Vec<RecentRepo>,
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
@@ -105,10 +116,19 @@ impl Default for Settings {
             detail_width: 380.,
             files_width: 320.,
             ai: AiSettings::default(),
+            identities: Vec::new(),
             recent: Vec::new(),
             open_tabs: Vec::new(),
             active_tab: 0,
         }
+    }
+}
+
+impl Settings {
+    pub fn remember_identity(&mut self, person: KnownIdentity) {
+        self.identities.retain(|known| *known != person);
+        self.identities.insert(0, person);
+        self.identities.truncate(MAX_IDENTITIES);
     }
 }
 

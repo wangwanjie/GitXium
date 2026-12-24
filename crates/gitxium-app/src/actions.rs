@@ -58,6 +58,8 @@ gpui_kit::actions!(
         SelectPrevious,
         ExtendNext,
         ExtendPrevious,
+        MoveItemUp,
+        MoveItemDown,
         ToggleStage,
         StageSelected,
         UnstageSelected,

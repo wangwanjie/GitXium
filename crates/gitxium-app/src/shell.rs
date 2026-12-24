@@ -155,7 +155,19 @@ impl Shell {
         }
         this.refresh_menus(window, cx);
         shortcuts::explain_space(window, cx);
+        this.check_git(window, cx);
         this
+    }
+
+    /// A missing or old Git otherwise shows up later as a confusing failure of something else.
+    fn check_git(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let checked = cx.background_spawn(async { gitxium_core::runner::check_git() });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = checked.await {
+                let _ = cx.update(|window, cx| dialogs::show_error(error, window, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn workspace(&self) -> Option<Entity<Workspace>> {

@@ -43,6 +43,8 @@ pub enum Need {
     CanAbort,
     /// The commit or ref is not what is checked out.
     NotHead,
+    /// The current branch has commits after this one.
+    HasLater,
     /// No other worktree has the branch checked out.
     FreeBranch,
     Branch,
@@ -53,6 +55,8 @@ pub enum Need {
     OnDisk,
     /// Git has recorded the file before.
     Recorded,
+    /// Git does not know the file yet.
+    Untracked,
     FromUnstaged,
     FromStaged,
     /// Simple mode's list of changes.
@@ -203,6 +207,11 @@ impl<'a> Scene<'a> {
                 let head = self.status().ok().and_then(|status| status.head.as_ref());
                 require(head != Some(id), t!("app.reason.is_head"))
             }
+            (Need::HasLater, Object::Commit(id)) => {
+                // Whether it belongs to this branch at all is told by the preview
+                let head = self.status().ok().and_then(|status| status.head.as_ref());
+                require(head != Some(id), t!("app.reason.nothing_later"))
+            }
             (Need::NotHead, Object::Ref { info, .. }) => {
                 require(!info.is_head, t!("app.reason.current_branch"))
             }
@@ -264,6 +273,11 @@ impl<'a> Scene<'a> {
                     _ => !any(ChangeKind::Untracked) && !any(ChangeKind::Added),
                 };
                 require(recorded, t!("app.reason.not_recorded"))
+            }
+            Need::Untracked => {
+                let new = !files.files.is_empty()
+                    && files.files.iter().all(|file| file.kind == ChangeKind::Untracked);
+                require(new, t!("app.reason.already_recorded"))
             }
             Need::FromUnstaged => match files.source {
                 FileSource::Unstaged => Some(Ok(())),

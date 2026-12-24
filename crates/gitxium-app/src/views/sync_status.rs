@@ -24,7 +24,7 @@ pub fn button_label(state: &RepoState, simple: bool) -> String {
     let Some(plan) = &state.sync.value else {
         return t!("app.command.sync");
     };
-    if !plan.pending.is_empty() {
+    if plan.has_pending() {
         return t!("app.sync.verify");
     }
     let target = plan.target.clone().unwrap_or_default();
@@ -98,7 +98,7 @@ pub fn banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
                     .primary()
                     .label(t!("app.sync.verify"))
                     .disabled(state.is_busy())
-                    .on_click(move |_, window, cx| commands::sync(&repo, window, cx)),
+                    .on_click(move |_, window, cx| commands::verify_pushes(&repo, window, cx)),
             )
             .into_any_element(),
     )

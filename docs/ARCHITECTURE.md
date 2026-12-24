@@ -22,6 +22,7 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。
 MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
+预览带 `plan_id`：core 的 `fingerprint` 记录它依赖的状态，执行时经 `Repository::with_execution` 在日志锁内、写入前复核，变化就返回 `stale_plan`。撤销和恢复另外由 `impact` 在同一把锁内比较。权限、批准和请求去重只在 CLI crate 的 `execute` 这一条路径上处理；结果未知的推送由 core 的 `sync` 记录和核对，桌面与 Agent 共用。
 
 **D6 界面命令只登记一次**：`gitxium-app/src/actions/registry.rs` 登记每个命令的编号、名称、作用范围、对象种类、可用条件和默认按键；
 菜单栏、右键菜单、命令面板、按钮和快捷键都从这里取。对象用完整引用名、提交号或路径表示，不用行号；执行前重新检查对象还在、条件还满足。
@@ -35,6 +36,8 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | history / graph / status / diff / blame / watch | 读取 | read 会话 |
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
+| impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
+| publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | ai | 模型接入 | agent 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。

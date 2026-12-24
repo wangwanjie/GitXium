@@ -16,13 +16,23 @@ impl Ui {
         self.wait(cx, |_, cx| state.read(cx).running.is_empty()).await;
     }
 
-    /// Notices slide in and can be clicked only once they are fully there.
+    /// Notices slide in, and a click while they still move misses. Their final place counts, not the first sight.
     pub(super) async fn wait_visible(&self, cx: &mut TestAppContext, name: &str) {
+        const STILL: usize = 30;
         let name = id(name.to_owned());
+        let (mut place, mut frames) = (None, 0);
         self.wait(cx, |window, _| {
-            window
+            let now = window
                 .try_find(name.clone())
-                .is_some_and(|element| element.visible())
+                .filter(|element| element.visible())
+                .map(|element| element.bounds());
+            frames = if now.is_some() && now == place {
+                frames + 1
+            } else {
+                0
+            };
+            place = now;
+            frames >= STILL
         })
         .await;
     }
@@ -65,6 +75,26 @@ async fn the_highlighted_file_is_discarded_alone(cx: &mut TestAppContext) {
     assert_eq!(repo.read("one.txt"), "1\n2\n3\n");
     assert_eq!(repo.read("two.txt"), "a\nb\nc\n");
     assert_eq!(repo.read("new.txt"), "new\n");
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "notice-undo");
+    ui.wait_for(cx, "change:one.txt").await;
+    assert_eq!(repo.read("one.txt"), "1\n2 changed\n3\n");
+}
+
+#[gpui_kit::test]
+async fn the_notice_after_a_redo_takes_back_the_step_that_returned(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "change:one.txt");
+    ui.click_in(cx, "change:one.txt", "discard-file");
+    ui.wait_gone(cx, "change:one.txt").await;
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "undo");
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "redo");
+    ui.wait_gone(cx, "change:one.txt").await;
+    assert_eq!(repo.repo.journal(1).unwrap()[0].action, "redo");
     ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "notice-undo");
     ui.wait_for(cx, "change:one.txt").await;

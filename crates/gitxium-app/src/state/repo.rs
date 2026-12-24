@@ -16,6 +16,7 @@ use gitxium_core::{
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
+    sequence::SequenceProgress,
     sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
@@ -138,6 +139,8 @@ pub struct RepoState {
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
+    /// How far a stopped rebase, cherry-pick or revert got.
+    pub sequence: Load<Option<Arc<SequenceProgress>>>,
     /// Where the branch stands towards its remote, as of the last check.
     pub sync: Load<Arc<SyncPlan>>,
     pub history: Load<CommitList>,
@@ -166,6 +169,7 @@ impl RepoState {
             stashes: Load::default(),
             worktrees: Load::default(),
             journal: Load::default(),
+            sequence: Load::default(),
             sync: Load::default(),
             history: Load::default(),
             running: Vec::new(),
@@ -333,8 +337,22 @@ impl RepoState {
                 this.status_revision += 1;
                 cx.emit(RepoEvent::Status);
                 this.reload_history_if_moved(cx);
+                this.load_sequence(cx);
                 this.remember(cx);
             },
+            cx,
+        );
+    }
+
+    fn load_sequence(&mut self, cx: &mut Context<Self>) {
+        if self.status().is_none_or(|status| status.ongoing.is_none()) {
+            self.sequence.clear();
+            return;
+        }
+        self.load(
+            |this| &mut this.sequence,
+            |repo| Ok(repo.sequence_progress()?.map(Arc::new)),
+            |_, _| {},
             cx,
         );
     }
@@ -516,7 +534,8 @@ impl RepoState {
                 // The watcher would notice too, but only after its debounce delay
                 let change = RepoChange {
                     files: true,
-                    refs: !op.quiet,
+                    // Asking a remote moves its branches here, even when it reports nothing
+                    refs: !op.quiet || op.long,
                     journal: true,
                 };
                 this.refresh(change, cx);

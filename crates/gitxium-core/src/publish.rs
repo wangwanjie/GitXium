@@ -1,7 +1,7 @@
 //! Publishing to a remote: works out exactly which refs would be sent, so that what is shown before a push and what
 //! the push does are the same list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -123,13 +123,9 @@ impl Repository {
         Ok(plan)
     }
 
-    /// Asks the place pushes go to for the refs it has now; contains at least the named ones that exist.
-    pub(crate) fn remote_refs(
-        &self,
-        remote: &str,
-        names: &[&str],
-        cancel: &Cancel,
-    ) -> Result<HashMap<String, Oid>> {
+    /// What these full ref names point to on the remote right now, asked with `ls-remote`. Missing ones are left out.
+    pub fn remote_refs(&self, remote: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
+        self.check_remote(remote)?;
         let push_url = self
             .git()
             .args(["remote", "get-url", "--push", "--", remote])
@@ -151,9 +147,11 @@ impl Repository {
             _ => git.args(["refs/heads/*", "refs/tags/*"]),
         };
         let output = git.run()?.text();
+        let names: HashSet<&str> = names.iter().copied().collect();
         Ok(output
             .lines()
             .filter_map(|line| line.split_once('\t'))
+            .filter(|(_, name)| names.contains(name))
             .map(|(id, name)| (name.to_owned(), id.to_owned()))
             .collect())
     }

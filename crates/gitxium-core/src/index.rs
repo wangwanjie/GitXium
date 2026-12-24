@@ -340,6 +340,7 @@ impl Repository {
             .args(["--diff-filter=D", revision, "--"])
             .run()?;
         let mut existing = vec![];
+        let mut ignored: Vec<Raw> = vec![];
         for path in nul_split(&output.stdout) {
             if written.as_ref().is_some_and(|written| !written.contains(&path)) {
                 continue;
@@ -349,8 +350,17 @@ impl Repository {
             loop {
                 let candidate = Raw::from(name);
                 if let Ok(metadata) = fs::symlink_metadata(candidate.under(self.root())) {
-                    if name.len() == path.0.len() || !metadata.is_dir() {
+                    if !metadata.is_dir() {
                         existing.push(candidate);
+                    } else if name.len() == path.0.len() {
+                        // Git removes a folder standing where a file is needed, with everything inside
+                        let inside = self
+                            .git()
+                            .args([LITERAL, "ls-files", "-z", "-o", "-i", "--exclude-standard"])
+                            .arg("--")
+                            .arg(candidate.text())
+                            .run()?;
+                        ignored.extend(nul_split(&inside.stdout));
                     }
                     break;
                 }
@@ -360,21 +370,18 @@ impl Repository {
                 }
             }
         }
-        if existing.is_empty() {
-            return Ok(());
+        if !existing.is_empty() {
+            let output = self
+                .git()
+                .args(["check-ignore", "-z", "--stdin"])
+                .stdin(nul_joined(&existing))
+                .output()?;
+            ignored.extend(nul_split(&output.stdout));
         }
-        let output = self
-            .git()
-            .args(["check-ignore", "-z", "--stdin"])
-            .stdin(nul_joined(&existing))
-            .output()?;
-        let ignored: Vec<String> = nul_split(&output.stdout)
-            .take(5)
-            .map(|path| path.text())
-            .collect();
         if ignored.is_empty() {
             return Ok(());
         }
+        let ignored: Vec<String> = ignored.iter().take(5).map(Raw::text).collect();
         Err(GitError::new(
             ErrorCode::DirtyWorktree,
             format!("ignored files would be overwritten: {}", ignored.join(", ")),

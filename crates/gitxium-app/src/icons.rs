@@ -25,6 +25,7 @@ gpui_kit::assets::icon_assets!(
         GitBranch,
         GitCommitHorizontal,
         GitMerge,
+        GripVertical,
         Languages,
         Pencil,
         Rows2,

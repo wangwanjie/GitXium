@@ -167,6 +167,10 @@ pub struct RemoteImpact {
     pub sent_since: bool,
     /// The remote branch that is deleted, as `remote/branch`.
     pub deletes: Option<String>,
+    /// Remotes that call a branch of the deleted name their default.
+    pub default_of: Vec<String>,
+    /// The deleted branch tracked one that is gone. That alone does not mean the work was merged.
+    pub upstream_gone: bool,
 }
 
 impl RemoteImpact {
@@ -452,7 +456,8 @@ impl Repository {
 
     /// All files going to `target`, as `reset --hard` and going back to a version do.
     fn survey_tree(&self, mut impact: Impact, target: Oid) -> Result<Survey> {
-        let changed = self.changed_against(Some(&target))?;
+        let mut changed = self.changed_against(Some(&target))?;
+        self.add_displaced(&mut changed)?;
         let uncommitted = self.uncommitted()?;
         let tracked: HashSet<Raw> = self.listed(&["-c"])?.into_iter().collect();
         let mut losing = vec![];
@@ -476,6 +481,52 @@ impl Repository {
         self.refuse_unsaveable(&losing)?;
         impact.set_files(files);
         self.finish_survey(impact, changed.into_keys().collect(), target)
+    }
+
+    /// A file and a folder of the same name cannot both exist: git removes whichever is in the way, untracked files
+    /// included. These belong to the effect as well.
+    fn add_displaced(&self, changed: &mut Changed) -> Result<()> {
+        let mut displaced = vec![];
+        let mut folders = vec![];
+        for (path, effect) in changed.iter() {
+            match effect {
+                FileEffect::Added => displaced.extend(self.file_in_the_way(path)),
+                FileEffect::Overwritten if path.under(self.root()).is_dir() => folders.push(path.clone()),
+                _ => {}
+            }
+        }
+        if !folders.is_empty() {
+            // Links to folders are files for git
+            folders.retain(|path| !path.under(self.root()).is_symlink());
+            for file in self.listed(&["-o", "--exclude-standard"])? {
+                if folders
+                    .iter()
+                    .any(|path| covers(std::slice::from_ref(path), &file))
+                {
+                    displaced.push(file);
+                }
+            }
+            for path in folders {
+                changed.insert(path, FileEffect::Added);
+            }
+        }
+        for path in displaced {
+            changed.entry(path).or_insert(FileEffect::Deleted);
+        }
+        Ok(())
+    }
+
+    /// A file, or a link, where the path needs a folder.
+    fn file_in_the_way(&self, path: &Raw) -> Option<Raw> {
+        let mut name = path.0.as_slice();
+        while let Some(slash) = name.iter().rposition(|byte| *byte == b'/') {
+            name = &name[..slash];
+            let parent = Raw::from(name);
+            if let Ok(metadata) = fs::symlink_metadata(parent.under(self.root())) {
+                return (!metadata.is_dir()).then_some(parent);
+            }
+        }
+        None
     }
 
     fn survey_file(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
@@ -503,6 +554,13 @@ impl Repository {
                 GitError::new(ErrorCode::AlreadyExists, format!("{path} is a folder now"))
                     .with_hint("Rename the folder first."),
             );
+        }
+        if let Some(parent) = self.file_in_the_way(&raw) {
+            return Err(GitError::new(
+                ErrorCode::AlreadyExists,
+                format!("{} is in the way: a folder is needed there", parent.text()),
+            )
+            .with_hint("Rename that file first."));
         }
         if present.is_some() && ignored && !tracked {
             return Err(GitError::new(
@@ -599,6 +657,13 @@ impl Repository {
                 });
             }
             impact.worktrees.extend(self.other_checkouts(branch)?);
+            impact.remote.default_of = self.remotes_defaulting_to(branch)?;
+            let track = self
+                .git()
+                .args(["for-each-ref", "--format=%(upstream:track)", name])
+                .run()?
+                .line();
+            impact.remote.upstream_gone = track == "[gone]";
         }
         impact
             .refs
@@ -804,6 +869,23 @@ impl Repository {
             .map(|commit| commit.subject)
             .filter(|subject| !subject.is_empty())
             .unwrap_or_else(|| commit.to_owned()))
+    }
+
+    fn remotes_defaulting_to(&self, branch: &str) -> Result<Vec<String>> {
+        let output = self
+            .git()
+            .args(["for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes"])
+            .run()?
+            .text();
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .filter_map(|(from, to)| {
+                let prefix = from.strip_suffix("/HEAD")?;
+                let default = to.strip_prefix(prefix)?.strip_prefix('/')?;
+                (default == branch).then(|| prefix.trim_start_matches("refs/remotes/").to_owned())
+            })
+            .collect())
     }
 
     fn other_checkouts(&self, branch: &str) -> Result<Vec<WorktreeImpact>> {
@@ -1203,6 +1285,56 @@ mod tests {
         assert_eq!(error.code, ErrorCode::DirtyWorktree);
     }
 
+    #[test]
+    fn files_and_folders_in_the_way_are_named_or_refused() {
+        let repo = TestRepo::new();
+        repo.write(".gitignore", "*.log\n");
+        repo.write("a", "file\n");
+        repo.commit("d/b", "b\n", "one");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "two"]);
+        let version = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["rm", "-q", "a", "d/b"]);
+        repo.git(&["commit", "-q", "-m", "three"]);
+        repo.write("a/draft", "draft\n");
+        repo.write("d", "plain\n");
+        let change = Change::RestoreVersion {
+            revision: version.clone(),
+        };
+        let file = Change::RestoreFile {
+            revision: version,
+            path: "d/b".into(),
+        };
+        assert_eq!(
+            repo.repo.inspect(&file).unwrap_err().code,
+            ErrorCode::AlreadyExists
+        );
+        repo.write("a/x.log", "log");
+        // Ignored files are in no snapshot, so losing one is refused
+        assert_eq!(
+            repo.repo.inspect(&change).unwrap_err().code,
+            ErrorCode::DirtyWorktree
+        );
+        assert!(repo.repo.restore_version("HEAD~").is_err());
+        assert_eq!(repo.read("a/x.log"), "log");
+        fs::remove_file(repo.path().join("a/x.log")).unwrap();
+        let impact = run(&repo, &change);
+        assert_eq!(
+            effects(&impact),
+            [
+                ("a/draft", FileEffect::Deleted, true, true),
+                ("d", FileEffect::Deleted, true, true),
+                ("a", FileEffect::Added, false, false),
+                ("d/b", FileEffect::Added, false, false),
+            ]
+        );
+        repo.repo.undo().unwrap();
+        assert_eq!(
+            (repo.read("a/draft"), repo.read("d")),
+            ("draft\n".into(), "plain\n".into())
+        );
+    }
+
     /// T07: an old file is found and brought back on its own.
     #[test]
     fn one_file_of_an_old_version_comes_back_alone() {
@@ -1483,6 +1615,24 @@ mod tests {
     }
 
     #[test]
+    fn deleting_tells_about_the_default_branch_and_a_lost_upstream() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        repo.add_origin();
+        repo.git(&["remote", "set-head", "origin", "main"]);
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.git(&["push", "-qu", "origin", "topic"]);
+        let remote = |name: &str| {
+            let change = Change::DeleteBranch { name: name.into() };
+            repo.repo.inspect(&change).unwrap().remote
+        };
+        assert_eq!(remote("main").default_of, ["origin"]);
+        assert_eq!(remote("topic"), RemoteImpact::default());
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/topic"]);
+        assert!(remote("topic").upstream_gone && remote("topic").default_of.is_empty());
+    }
+
+    #[test]
     fn a_remote_branch_that_moved_is_not_deleted() {
         let repo = TestRepo::new();
         repo.commit("a", "1\n", "one");
@@ -1498,7 +1648,7 @@ mod tests {
         repo.git(&["push", "-q", &url, "main:side"]);
         assert_eq!(
             code(repo.repo.carry_out(&remote, &impact.state)),
-            ErrorCode::NonFastForward
+            ErrorCode::StalePlan
         );
         assert_eq!(
             crate::runner::Git::at(&origin)

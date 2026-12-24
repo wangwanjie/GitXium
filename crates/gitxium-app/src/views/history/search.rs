@@ -88,6 +88,7 @@ impl HistoryView {
                     matches.searching = false;
                     if hits.is_empty() {
                         matches.rows = Arc::default();
+                        this.marks.clear();
                     }
                     cx.notify();
                 }
@@ -106,6 +107,7 @@ impl HistoryView {
         if self.search_generation != generation {
             return false;
         }
+        self.marks.retain(|ix| rows.binary_search(&ix).is_ok());
         self.matches = Some(Matches {
             rows: Arc::new(rows),
             searching,

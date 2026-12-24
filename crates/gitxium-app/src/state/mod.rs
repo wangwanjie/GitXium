@@ -3,6 +3,7 @@
 pub mod history;
 pub mod load;
 pub mod patch;
+pub mod rebase_draft;
 pub mod repo;
 
 pub use history::{CommitList, HistoryRow};

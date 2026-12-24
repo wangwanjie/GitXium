@@ -593,13 +593,7 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
         cx,
     )
     .separator();
-    let menu = add(
-        menu,
-        &target,
-        &[&registry::MERGE, &registry::MERGE_SQUASH, &registry::REBASE],
-        cx,
-    )
-    .separator();
+    let menu = add(menu, &target, &[&registry::INTEGRATE], cx).separator();
     let menu = match info.kind {
         RefKind::LocalBranch => add(
             menu,

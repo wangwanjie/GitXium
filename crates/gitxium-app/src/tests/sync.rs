@@ -15,9 +15,13 @@ fn ahead() -> (TestRepo, PathBuf, String) {
 
 /// Publishes one version from another folder, without this repository noticing.
 fn others_publish(repo: &TestRepo, origin: &std::path::Path) -> String {
+    others_change(repo, origin, "theirs.txt")
+}
+
+fn others_change(repo: &TestRepo, origin: &std::path::Path, path: &str) -> String {
     let clone = repo.sibling("colleague");
     repo.git(&["clone", "-q", &origin.to_string_lossy(), &clone.to_string_lossy()]);
-    std::fs::write(clone.join("theirs.txt"), "theirs\n").unwrap();
+    std::fs::write(clone.join(path), "theirs\n").unwrap();
     let run = |args: &[&str]| Git::at(&clone).writes().args(args).run().unwrap().line();
     run(&["add", "-A"]);
     run(&[
@@ -202,4 +206,88 @@ async fn an_upload_without_an_answer_is_checked_and_not_repeated(cx: &mut TestAp
     ui.wait_gone(cx, "push-unknown").await;
     ui.wait_label(cx, "sync", "Up to date").await;
     assert_eq!(std::fs::read_to_string(origin.join("received")).unwrap(), "x\n");
+}
+
+async fn continue_resolved(ui: &Ui, cx: &mut TestAppContext) {
+    ui.press(cx, primary!("r"));
+    ui.wait(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        let status = state.read(cx).status().cloned();
+        status.is_some_and(|status| status.conflicts.is_empty())
+    })
+    .await;
+    ui.click(cx, "ongoing-continue");
+}
+
+/// Synchronizing stops in a conflict, which is resolved and continued; the upload stays a decision of its own.
+async fn stop_and_continue(ui: &Ui, cx: &mut TestAppContext, repo: &TestRepo, button: &str) {
+    ui.wait_label(cx, "sync", "Upload").await;
+    ui.click(cx, "sync");
+    ui.wait_for(cx, button).await;
+    ui.click(cx, button);
+    ui.wait_for(cx, "ongoing").await;
+    ui.wait_gone(cx, "cancel").await;
+    ui.settle(cx).await;
+    // It stopped, so nothing is offered for upload
+    assert!(ui.act(cx, |window, _| window.try_find("ok").is_none()));
+    repo.repo
+        .resolve_conflict("one.txt", &gitxium_core::conflict::Resolution::Ours)
+        .unwrap();
+    continue_resolved(ui, cx).await;
+    ui.wait_gone(cx, "ongoing").await;
+}
+
+#[gpui_kit::test]
+async fn a_merge_stopped_by_a_conflict_is_continued_and_undone(cx: &mut TestAppContext) {
+    let (repo, origin, latest) = ahead();
+    let theirs = others_change(&repo, &origin, "one.txt");
+    let ui = Ui::repo(cx, &repo, true).await;
+    stop_and_continue(&ui, cx, &repo, "ok").await;
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%P"]),
+        format!("{latest} {theirs}")
+    );
+    ui.wait_label(cx, "sync", "Upload 2 to origin/main").await;
+    assert_eq!(published(&origin), theirs);
+    // Undo takes back only the last step: the merge is unfinished again and can be given up
+    ui.perform(cx, &crate::actions::registry::UNDO);
+    ui.wait_for(cx, "ongoing").await;
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), latest);
+    ui.click(cx, "ongoing-abort");
+    ui.wait_gone(cx, "ongoing").await;
+    assert_eq!(repo.read("one.txt"), "2\n");
+}
+
+#[gpui_kit::test]
+async fn a_rebase_stopped_by_a_conflict_shows_its_progress_and_is_continued(cx: &mut TestAppContext) {
+    let (repo, origin, _) = ahead();
+    repo.commit("two.txt", "2\n", "Third");
+    let theirs = others_change(&repo, &origin, "one.txt");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let progress = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+            state.read(cx).sequence.value.clone().flatten()
+        })
+    };
+    ui.wait_label(cx, "sync", "Upload").await;
+    assert!(progress(cx).is_none());
+    ui.click(cx, "sync");
+    ui.wait_for(cx, "other").await;
+    ui.click(cx, "other");
+    ui.wait_for(cx, "sequence").await;
+    let now = progress(cx).unwrap();
+    assert_eq!(now.current.as_ref().unwrap().0.subject, "Second");
+    assert_eq!(now.remaining.len(), 1);
+    assert_eq!(now.onto.as_deref(), Some(&*theirs));
+    // Resolved by hand, as in a terminal
+    repo.write("one.txt", "both\n");
+    repo.git(&["add", "one.txt"]);
+    continue_resolved(&ui, cx).await;
+    ui.wait_for(cx, "rewrite-result").await;
+    ui.click(cx, "close-result");
+    ui.wait_gone(cx, "sequence").await;
+    assert_eq!(repo.git(&["log", "--format=%s"]), "Third\nSecond\nTheirs\nFirst");
+    ui.wait_label(cx, "sync", "Upload 2 to origin/main").await;
+    assert_eq!(published(&origin), theirs);
 }

@@ -320,6 +320,10 @@ impl CompareView {
         }))
     }
 
+    pub fn ends(&self) -> (CompareEnd, CompareEnd) {
+        (self.from.clone(), self.to.clone())
+    }
+
     fn swap(&mut self, cx: &mut Context<Self>) {
         std::mem::swap(&mut self.from, &mut self.to);
         self.restart(cx);

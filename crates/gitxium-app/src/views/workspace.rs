@@ -8,8 +8,8 @@ use gitxium_core::model::DiffSource;
 use gitxium_i18n::t;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use places::Places;
+pub use places::Trail;
 
 use super::{
     blame::{BlameEvent, BlameView},
@@ -73,9 +74,29 @@ struct Simple {
 /// A page about one file, shown over the current page until it is closed.
 #[derive(Clone)]
 struct OpenFile {
-    path: String,
+    spec: Rc<FileSpec>,
     view: FilePage,
     _subscriptions: Rc<Vec<Subscription>>,
+}
+
+/// What a page about a file is made from, in any window.
+struct FileSpec {
+    path: String,
+    subject: Subject,
+}
+
+enum Subject {
+    /// Without a commit, the file on disk is shown.
+    Blame {
+        commit: Option<String>,
+        line: Option<u32>,
+    },
+    History,
+    Compare(CompareEnd, CompareEnd),
+    Browser {
+        commit: String,
+        name: String,
+    },
 }
 
 #[derive(Clone)]
@@ -84,17 +105,6 @@ enum FilePage {
     History(Entity<HistoryView>),
     Compare(Entity<CompareView>),
     Browser(Entity<BrowserView>),
-}
-
-impl FilePage {
-    fn id(&self) -> EntityId {
-        match self {
-            Self::Blame(view) => view.entity_id(),
-            Self::History(view) => view.entity_id(),
-            Self::Compare(view) => view.entity_id(),
-            Self::Browser(view) => view.entity_id(),
-        }
-    }
 }
 
 /// The quick preview over the current page.
@@ -189,6 +199,10 @@ impl Workspace {
             luggage,
         };
         this.ensure_mode(window, cx);
+        let trail = std::mem::take(&mut this.luggage.trail);
+        if !this.simple_shown {
+            this.unpack_trail(trail, window, cx);
+        }
         this.rescue
             .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
         this
@@ -221,6 +235,7 @@ impl Workspace {
         let professional = self.professional.as_ref();
         Luggage {
             view: self.view(cx),
+            trail: self.pack_trail(cx),
             simple: simple
                 .map(|views| views.changes.read(cx).pack(cx))
                 .or_else(|| self.luggage.simple.take()),
@@ -452,65 +467,77 @@ impl Workspace {
         }
     }
 
-    fn open_file(
-        &mut self,
-        path: String,
-        view: FilePage,
-        subscriptions: Vec<Subscription>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_file(&mut self, path: String, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.build_file(Rc::new(FileSpec { path, subject }), window, cx);
         self.leave(cx);
         self.preview = None;
-        self.file = Some(OpenFile {
-            path,
-            view,
-            _subscriptions: Rc::new(subscriptions),
-        });
+        self.file = Some(file);
         self.focus(window, cx);
         cx.notify();
     }
 
-    pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = files.single() {
-            self.show_blame_at(file.path.clone(), None, files.line, window, cx);
+    fn build_file(&self, spec: Rc<FileSpec>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
+        let (repo, path) = (self.state.clone(), spec.path.clone());
+        let (view, subscriptions) = match &spec.subject {
+            Subject::Blame { commit, line } => {
+                let blame = cx.new(|cx| BlameView::new(repo, path, commit.clone(), *line, cx));
+                let subscription = cx.subscribe_in(
+                    &blame,
+                    window,
+                    |this, _, event: &BlameEvent, window, cx| match event {
+                        BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
+                        BlameEvent::Before { commit, path, line } => {
+                            let (commit, line) = (Some(commit.clone()), Some(*line));
+                            this.open_file(path.clone(), Subject::Blame { commit, line }, window, cx);
+                        }
+                    },
+                );
+                (FilePage::Blame(blame), vec![subscription])
+            }
+            Subject::History => {
+                let history = cx.new(|cx| HistoryView::new(repo, Some(path), window, cx));
+                let subscriptions = vec![
+                    self.follow_steps(&history, cx),
+                    cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
+                ];
+                (FilePage::History(history), subscriptions)
+            }
+            Subject::Compare(from, to) => {
+                let view = cx.new(|cx| CompareView::new(repo, from.clone(), to.clone(), window, cx));
+                let subscription = cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, event: &CompareEvent, window, cx| match event {
+                        CompareEvent::Close => this.dismiss(window, cx),
+                    },
+                );
+                (FilePage::Compare(view), vec![subscription])
+            }
+            Subject::Browser { commit, name } => {
+                let view = cx.new(|cx| BrowserView::new(repo, commit.clone(), name.clone(), window, cx));
+                let subscription = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
+                (FilePage::Browser(view), vec![subscription])
+            }
+        };
+        OpenFile {
+            spec,
+            view,
+            _subscriptions: Rc::new(subscriptions),
         }
     }
 
-    /// Without a commit, the file on disk is shown.
-    fn show_blame_at(
-        &mut self,
-        path: String,
-        commit: Option<String>,
-        line: Option<u32>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), commit, line, cx));
-        let subscription =
-            cx.subscribe_in(
-                &blame,
-                window,
-                |this, _, event: &BlameEvent, window, cx| match event {
-                    BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
-                    BlameEvent::Before { commit, path, line } => {
-                        this.show_blame_at(path.clone(), Some(commit.clone()), Some(*line), window, cx);
-                    }
-                },
-            );
-        self.open_file(path, FilePage::Blame(blame), vec![subscription], window, cx);
+    pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(file) = files.single() {
+            let (commit, line) = (None, files.line);
+            self.open_file(file.path.clone(), Subject::Blame { commit, line }, window, cx);
+        }
     }
 
     pub fn show_file_history(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = files.single().map(|file| file.path.clone()) else {
             return;
         };
-        let history = cx.new(|cx| HistoryView::new(self.state.clone(), Some(path.clone()), window, cx));
-        let subscriptions = vec![
-            self.follow_steps(&history, cx),
-            cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
-        ];
-        self.open_file(path, FilePage::History(history), subscriptions, window, cx);
+        self.open_file(path, Subject::History, window, cx);
     }
 
     /// Opens all files of a commit, branch or tag.
@@ -520,47 +547,16 @@ impl Workspace {
             Object::Ref { info, .. } => (info.target.clone(), info.name.clone()),
             _ => return,
         };
-        let view = cx.new(|cx| BrowserView::new(self.state.clone(), commit, name, window, cx));
-        let subscription = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
-        self.open_file(
-            String::new(),
-            FilePage::Browser(view),
-            vec![subscription],
-            window,
-            cx,
-        );
+        self.open_file(String::new(), Subject::Browser { commit, name }, window, cx);
     }
 
     fn navigate(&mut self, target: Navigate, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Navigate::Preview(list) => self.open_preview(list, window, cx),
-            Navigate::Compare(from, to) => self.show_comparison(from, to, window, cx),
+            Navigate::Compare(from, to) => {
+                self.open_file(String::new(), Subject::Compare(from, to), window, cx);
+            }
         }
-    }
-
-    fn show_comparison(
-        &mut self,
-        from: CompareEnd,
-        to: CompareEnd,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let view = cx.new(|cx| CompareView::new(self.state.clone(), from, to, window, cx));
-        let subscription =
-            cx.subscribe_in(
-                &view,
-                window,
-                |this, _, event: &CompareEvent, window, cx| match event {
-                    CompareEvent::Close => this.dismiss(window, cx),
-                },
-            );
-        self.open_file(
-            String::new(),
-            FilePage::Compare(view),
-            vec![subscription],
-            window,
-            cx,
-        );
     }
 
     /// Opens the preview of what is selected, or closes it.
@@ -884,7 +880,7 @@ impl Workspace {
 
     fn render_professional(&self, views: &Professional, cx: &mut Context<Self>) -> AnyElement {
         let main = match (&self.file, self.page) {
-            (Some(file), _) => self.render_file_page(&file.path, &file.view, cx),
+            (Some(file), _) => self.render_file_page(&file.spec.path, &file.view, cx),
             (None, Page::Changes) => views.changes.clone().into_any_element(),
             (None, Page::History) => views.history.clone().into_any_element(),
             (None, Page::Journal) => self.journal.clone().into_any_element(),

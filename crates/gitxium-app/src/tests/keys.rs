@@ -224,7 +224,7 @@ async fn the_conflict_editor_is_text(cx: &mut TestAppContext) {
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait(cx, |window, _| window.try_find(("use-both", 0usize)).is_some())
         .await;
-    ui.click(cx, "edit-result");
+    ui.click(cx, "conflict-result");
     ui.press(cx, primary!("a"));
     ui.act(cx, |window, cx| window.input("s j", cx));
     // More often than there is text to take back

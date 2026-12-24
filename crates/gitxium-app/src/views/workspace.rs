@@ -1,11 +1,9 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
-use std::path::PathBuf;
-
-use gitxium_core::{Repository, remote::PullMode};
+use gitxium_core::Repository;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _,
@@ -20,7 +18,7 @@ use gpui_kit::{
 
 use super::{
     blame::{BlameEvent, BlameView},
-    changes::{ChangesEvent, ChangesView},
+    changes::ChangesView,
     history::HistoryView,
     journal::JournalView,
     sidebar::{Page, Sidebar, SidebarEvent},
@@ -28,16 +26,15 @@ use super::{
     toolbar,
 };
 use crate::{
-    actions::*,
-    commands, format,
+    actions::{
+        Dismiss,
+        target::{Files, Kind, Object},
+    },
+    format,
     icons::IconName,
     settings::{AppSettings, settings, update_settings},
     state::RepoState,
 };
-
-pub enum WorkspaceEvent {
-    OpenPath(PathBuf),
-}
 
 struct Professional {
     sidebar: Entity<Sidebar>,
@@ -67,8 +64,6 @@ pub struct Workspace {
     file_page: Option<(String, FilePage)>,
     _file_subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
     pub fn new(repo: Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -106,26 +101,14 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_page(self.page, cx));
             let changes = cx.new(|cx| ChangesView::new(self.state.clone(), window, cx));
             let history = cx.new(|cx| HistoryView::new(self.state.clone(), None, window, cx));
-            let subscriptions = vec![
-                cx.subscribe_in(
-                    &sidebar,
-                    window,
-                    |this, _, event: &SidebarEvent, window, cx| match event {
-                        SidebarEvent::Open(page) => this.show(*page, window, cx),
-                        SidebarEvent::Reveal(id) => this.reveal(id, window, cx),
-                        SidebarEvent::OpenPath(path) => cx.emit(WorkspaceEvent::OpenPath(path.clone())),
-                    },
-                ),
-                cx.subscribe_in(
-                    &changes,
-                    window,
-                    |this, _, event: &ChangesEvent, window, cx| match event {
-                        ChangesEvent::Blame(path) => this.show_blame(path.clone(), window, cx),
-                        ChangesEvent::FileHistory(path) => this.show_file_history(path.clone(), window, cx),
-                    },
-                ),
-                self.follow_diff(&history, window, cx),
-            ];
+            let subscriptions = vec![cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _, event: &SidebarEvent, window, cx| match event {
+                    SidebarEvent::Open(page) => this.show(*page, window, cx),
+                    SidebarEvent::Reveal(id) => this.reveal(id, window, cx),
+                },
+            )];
             self.professional = Some(Professional {
                 sidebar,
                 changes,
@@ -133,24 +116,6 @@ impl Workspace {
                 _subscriptions: subscriptions,
             });
         }
-    }
-
-    fn follow_diff(
-        &self,
-        history: &Entity<HistoryView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
-        use super::diff_pane::DiffPaneEvent;
-        let diff = history.read(cx).diff().clone();
-        cx.subscribe_in(
-            &diff,
-            window,
-            |this, _, event: &DiffPaneEvent, window, cx| match event {
-                DiffPaneEvent::Blame(path) => this.show_blame(path.clone(), window, cx),
-                DiffPaneEvent::FileHistory(path) => this.show_file_history(path.clone(), window, cx),
-            },
-        )
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,7 +158,10 @@ impl Workspace {
         }
     }
 
-    fn show_blame(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = files.single().map(|file| file.path.clone()) else {
+            return;
+        };
         let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), cx));
         self._file_subscriptions = vec![cx.subscribe_in(
             &blame,
@@ -207,9 +175,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn show_file_history(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_file_history(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = files.single().map(|file| file.path.clone()) else {
+            return;
+        };
         let history = cx.new(|cx| HistoryView::new(self.state.clone(), Some(path.clone()), window, cx));
-        self._file_subscriptions = vec![self.follow_diff(&history, window, cx)];
+        self._file_subscriptions.clear();
         history.update(cx, |history, cx| history.focus(window, cx));
         self.file_page = Some((path, FilePage::History(history)));
         cx.notify();
@@ -278,80 +249,28 @@ impl Workspace {
         }
     }
 
-    /// Repository commands. Attached by the shell, so they work wherever the focus is.
+    /// The object a command acts on when it is not started from a menu. `None` when nothing is selected.
+    pub fn selection(&self, kind: Kind, _: &Window, cx: &App) -> Option<Object> {
+        let object = match self.page {
+            Page::Changes if self.file_page.is_none() => {
+                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
+                views.changes.read(cx).selection()
+            }
+            Page::History => {
+                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
+                views.history.read(cx).selection()
+            }
+            _ => None,
+        };
+        object.filter(|object| object.kind() == kind)
+    }
+
+    /// "Back" is the only command of the workspace that depends on the focus. All others are in the registry.
     pub fn attach<E: gpui_kit::InteractiveElement>(this: &Entity<Self>, element: E) -> E {
-        let state = |this: &Entity<Self>, cx: &App| this.read(cx).state.clone();
-        macro_rules! on {
-            ($element:expr, $action:ty, |$state:ident, $window:ident, $cx:ident| $body:expr) => {{
-                let workspace = this.clone();
-                $element.on_action(move |_: &$action, $window, $cx| {
-                    let $state = &state(&workspace, $cx);
-                    $body;
-                })
-            }};
-        }
-        let element = on!(element, Sync, |repo, window, cx| commands::sync(repo, window, cx));
-        let element = on!(element, Fetch, |repo, window, cx| commands::fetch(
-            repo, None, window, cx
-        ));
-        let element = on!(element, Pull, |repo, _window, cx| commands::pull(
-            repo,
-            PullMode::Merge,
-            cx
-        ));
-        let element = on!(element, Push, |repo, window, cx| commands::push(repo, window, cx));
-        let element = on!(element, StashChanges, |repo, window, cx| commands::stash(
-            repo, window, cx
-        ));
-        let element = on!(element, CreateBranch, |repo, window, cx| commands::create_branch(
-            repo, None, window, cx
-        ));
-        let element = on!(element, CreateTag, |repo, window, cx| commands::create_tag(
-            repo, None, window, cx
-        ));
-        let element = on!(element, CreateCheckpoint, |repo, window, cx| {
-            commands::create_checkpoint(repo, window, cx)
-        });
-        let element = on!(element, AddRemote, |repo, window, cx| commands::add_remote(
-            repo, false, window, cx
-        ));
-        let element = on!(element, AddWorktree, |repo, window, cx| commands::add_worktree(
-            repo, window, cx
-        ));
-        let element = on!(element, UndoOperation, |repo, _window, cx| commands::undo(
-            repo, cx
-        ));
-        let element = on!(element, RedoOperation, |repo, _window, cx| commands::redo(
-            repo, cx
-        ));
-        let element = on!(element, Refresh, |repo, _window, cx| repo
-            .update(cx, |repo, cx| repo.refresh_everything(cx)));
-        macro_rules! view {
-            ($element:expr, $action:ty, |$view:ident, $window:ident, $cx:ident| $body:expr) => {{
-                let workspace = this.clone();
-                $element.on_action(move |_: &$action, $window, cx| {
-                    workspace.update(cx, |$view, $cx| $body);
-                })
-            }};
-        }
-        let element = view!(element, ShowChanges, |this, window, cx| this.show(
-            Page::Changes,
-            window,
-            cx
-        ));
-        let element = view!(element, ShowHistory, |this, window, cx| this.show(
-            Page::History,
-            window,
-            cx
-        ));
-        let element = view!(element, ShowJournal, |this, window, cx| this.show(
-            Page::Journal,
-            window,
-            cx
-        ));
-        let element = view!(element, Search, |this, window, cx| this.search(window, cx));
-        let element = view!(element, Commit, |this, window, cx| this.commit(window, cx));
-        view!(element, Dismiss, |this, window, cx| this.dismiss(window, cx))
+        let workspace = this.clone();
+        element.on_action(move |_: &Dismiss, window, cx| {
+            workspace.update(cx, |this, cx| this.dismiss(window, cx));
+        })
     }
 
     fn render_file_page(&self, path: &str, page: &FilePage, cx: &mut Context<Self>) -> AnyElement {

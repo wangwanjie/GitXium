@@ -1,9 +1,39 @@
 //! Branch and tag commands.
 
+use gitxium_core::GitError;
+
 use super::*;
 
-pub fn switch_to(repo: &Entity<RepoState>, name: String, cx: &mut App) {
-    run(repo, Op::new("switch"), cx, move |repo| repo.switch(&name));
+/// Runs work on a branch or tag only while it still points where it did when the command was offered.
+/// The interface may lag behind the repository, so this looks again right before the change.
+fn run_on_ref(
+    repo: &Entity<RepoState>,
+    op: Op,
+    info: &RefInfo,
+    cx: &mut App,
+    work: impl FnOnce(&Repository, &str) -> Result<()> + Send + 'static,
+) {
+    let info = info.clone();
+    run(repo, op, cx, move |repo| {
+        if repo.resolve(&info.full_name).ok().as_ref() != Some(&info.target) {
+            return Err(GitError::stale(&info.name));
+        }
+        work(repo, &info.name)
+    });
+}
+
+pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
+    run_on_ref(repo, Op::new("switch"), info, cx, |repo, name| repo.switch(name));
+}
+
+pub fn merge_ref(repo: &Entity<RepoState>, info: &RefInfo, mode: MergeMode, cx: &mut App) {
+    run_on_ref(repo, Op::new("merge"), info, cx, move |repo, name| {
+        repo.merge(name, mode)
+    });
+}
+
+pub fn rebase_ref(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
+    run_on_ref(repo, Op::new("rebase"), info, cx, |repo, name| repo.rebase(name));
 }
 
 pub fn checkout_commit(repo: &Entity<RepoState>, id: String, cx: &mut App) {
@@ -86,8 +116,8 @@ pub fn delete_ref(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Window,
     let name = info.name.clone();
     match info.kind {
         // The snapshot keeps the commits, so deleting an unmerged branch is safe to undo
-        RefKind::LocalBranch => run(repo, Op::new("branch.delete"), cx, move |repo| {
-            repo.delete_branch(&name, true)
+        RefKind::LocalBranch => run_on_ref(repo, Op::new("branch.delete"), info, cx, |repo, name| {
+            repo.delete_branch(name, true)
         }),
         RefKind::Tag => run(repo, Op::new("tag.delete"), cx, move |repo| {
             repo.delete_tag(&name)

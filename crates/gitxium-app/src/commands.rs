@@ -229,6 +229,30 @@ pub fn reset(repo: &Entity<RepoState>, id: String, mode: ResetMode, cx: &mut App
     run(repo, Op::new("reset"), cx, move |repo| repo.reset(&id, mode));
 }
 
+/// Undoable, but it throws away work in progress, so it says first how much.
+pub fn confirm_hard_reset(repo: &Entity<RepoState>, id: String, window: &mut Window, cx: &mut App) {
+    let state = repo.read(cx);
+    let changes = state.change_count();
+    let branch = state
+        .status()
+        .and_then(|status| status.branch.clone())
+        .unwrap_or_else(|| "HEAD".into());
+    let short = crate::format::short_id(&id).to_owned();
+    let repo = repo.clone();
+    confirm(
+        Confirmation {
+            title: t!("app.reset.title", name = short),
+            effect: t!("app.reset.effect", branch = branch, name = short),
+            scope: t!("app.reset.scope", count = changes),
+            undo: t!("app.reset.undo"),
+            confirm: t!("app.reset.confirm"),
+        },
+        window,
+        cx,
+        move |_, cx| reset(&repo, id.clone(), ResetMode::Hard, cx),
+    );
+}
+
 pub fn restore_version(repo: &Entity<RepoState>, id: String, cx: &mut App) {
     run(repo, Op::new("restore_version"), cx, move |repo| {
         repo.restore_version(&id)

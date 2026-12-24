@@ -22,7 +22,15 @@ use gpui_kit::{
 };
 
 use super::common;
-use crate::{actions::CreateCheckpoint, commands, format, icons::IconName, state::RepoState};
+use crate::{
+    actions::{
+        perform, registry,
+        target::{Object, Target},
+    },
+    format,
+    icons::IconName,
+    state::RepoState,
+};
 
 pub struct JournalView {
     repo: Entity<RepoState>,
@@ -94,6 +102,21 @@ pub fn next_undo(entries: &[JournalEntry]) -> Option<&JournalEntry> {
     })
 }
 
+/// Whether the last thing that happened was an undo that has not been taken back yet.
+pub fn can_redo(entries: &[JournalEntry]) -> bool {
+    entries
+        .iter()
+        .filter(|entry| entry.success && entry.undone_by.is_none())
+        // Operations without a snapshot of their own do not interrupt the chain
+        .find(|entry| {
+            !matches!(
+                entry.action.as_str(),
+                "redo" | "checkpoint" | "fetch" | "push" | "remote.branch.delete"
+            )
+        })
+        .is_some_and(|entry| entry.action == "undo")
+}
+
 pub fn actor_name(actor: Actor) -> String {
     match actor {
         Actor::User => t!("app.actor.user"),
@@ -121,7 +144,7 @@ fn render_entry(
     let theme = cx.theme();
     let checkpoint = entry.action == "checkpoint";
     let undone = entry.undone_by.is_some();
-    let (undo_repo, restore_repo, id) = (repo.clone(), repo.clone(), entry.id.clone());
+    let restored = Target::new(repo, Object::Entry(entry.id.clone()));
     let exact_time: SharedString = format::date_time(entry.time).into();
     let note = if undone {
         Some(t!("app.journal.undone"))
@@ -216,7 +239,7 @@ fn render_entry(
                     .small()
                     .icon(IconName::Undo2)
                     .label(t!("app.common.undo"))
-                    .on_click(move |_, _, cx| commands::undo(&undo_repo, cx)),
+                    .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
             )
         })
         .when(entry.undoable || checkpoint, |this| {
@@ -229,7 +252,9 @@ fn render_entry(
                     } else {
                         t!("app.journal.restore_before")
                     })
-                    .on_click(move |_, _, cx| commands::restore_snapshot(&restore_repo, id.clone(), cx)),
+                    .on_click(move |_, window, cx| {
+                        perform(&registry::RESTORE_ENTRY, Some(restored.clone()), window, cx);
+                    }),
             )
         })
         .into_any_element()
@@ -275,7 +300,7 @@ impl Render for JournalView {
                             .icon(IconName::Save)
                             .label(t!("app.command.checkpoint"))
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CreateCheckpoint), cx);
+                                perform(&registry::CHECKPOINT, None, window, cx);
                             }),
                     ),
             )

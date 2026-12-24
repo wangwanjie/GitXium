@@ -5,11 +5,11 @@ use std::rc::Rc;
 use gitxium_i18n::translate;
 use gpui_kit::{
     Anchor, App, Global, SharedString,
-    component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet},
+    component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet},
     px,
 };
 
-use crate::settings::{AppSettings, Appearance, settings};
+use crate::settings::{AppSettings, Appearance, settings, update_settings};
 
 pub const DEFAULT_LIGHT: &str = "GitXium Daylight";
 pub const DEFAULT_DARK: &str = "GitXium Midnight";
@@ -66,6 +66,13 @@ pub fn init(cx: &mut App) {
     let _ = ThemeRegistry::watch_dir(dir, cx, apply);
     cx.observe_global::<ThemeRegistry>(apply).detach();
     apply(cx);
+}
+
+pub fn toggle_appearance(cx: &mut App) {
+    let dark = cx.theme().mode.is_dark();
+    update_settings(cx, |settings| {
+        settings.appearance = if dark { Appearance::Light } else { Appearance::Dark };
+    });
 }
 
 fn find(name: &str, mode: ThemeMode, cx: &App) -> Option<Rc<ThemeConfig>> {

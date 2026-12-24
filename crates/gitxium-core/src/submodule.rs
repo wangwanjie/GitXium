@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::{
     error::{ErrorCode, GitError, Result, redact},
     index::{LITERAL, clean_paths, summary},
-    model::Oid,
+    model::{DiffSource, Oid},
     publish::PushCommit,
     remote::{Progress, run_network},
     repo::Repository,
@@ -282,6 +282,36 @@ impl Repository {
         })
     }
 
+    /// The commits a submodule is pinned to on both sides of a diff; `None` where it does not exist.
+    pub fn submodule_pointers(&self, source: &DiffSource, path: &str) -> Result<[Option<Oid>; 2]> {
+        clean_paths(&[path.to_owned()])?;
+        let at = |revision: &str| -> Result<Option<Oid>> {
+            let entry = self.entry_in(revision, path)?;
+            Ok(entry
+                .filter(|entry| entry.mode == "160000")
+                .map(|entry| entry.oid))
+        };
+        let head = || match self.head_commit()? {
+            Some(head) => at(&head),
+            None => Ok(None),
+        };
+        let module = || -> Result<Option<Submodule>> {
+            Ok(self.submodules()?.into_iter().find(|module| module.path == path))
+        };
+        Ok(match source {
+            DiffSource::Unstaged => {
+                module()?.map_or([None, None], |module| [module.recorded, module.checked_out])
+            }
+            DiffSource::Staged => [head()?, module()?.and_then(|module| module.recorded)],
+            DiffSource::Commit { id } => {
+                let id = self.resolve(id)?;
+                let parent = self.resolve(&format!("{id}^1")).ok();
+                [parent.map(|parent| at(&parent)).transpose()?.flatten(), at(&id)?]
+            }
+            _ => [head()?, module()?.and_then(|module| module.checked_out)],
+        })
+    }
+
     /// Commits between two versions of a submodule, such as both sides of a diff.
     pub fn submodule_commits(
         &self,
@@ -387,6 +417,16 @@ mod tests {
                 .submodule_commits("库/lib", Some(&unknown), Some(&first))
                 .unwrap()
                 .missing
+        );
+
+        let pointers = |source| repo.repo.submodule_pointers(&source, "库/lib").unwrap();
+        let (one, two) = (Some(first.clone()), Some(second.clone()));
+        assert_eq!(pointers(DiffSource::Unstaged), [one.clone(), two]);
+        assert_eq!(pointers(DiffSource::Staged), [one.clone(), one.clone()]);
+        assert_eq!(pointers(DiffSource::Commit { id: "HEAD".into() }), [None, one]);
+        assert_eq!(
+            repo.repo.submodule_pointers(&DiffSource::Staged, "a").unwrap(),
+            [None, None]
         );
 
         repo.repo

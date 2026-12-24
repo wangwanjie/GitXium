@@ -480,7 +480,7 @@ impl Repository {
         })
     }
 
-    fn entry_in(&self, tree: &str, path: &str) -> Result<Option<Entry>> {
+    pub(crate) fn entry_in(&self, tree: &str, path: &str) -> Result<Option<Entry>> {
         let output = self
             .git()
             .args([LITERAL, "ls-tree", "-z", tree, "--", path])
@@ -574,9 +574,9 @@ impl Repository {
 
 /// A file in a tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entry {
-    mode: String,
-    oid: Oid,
+pub(crate) struct Entry {
+    pub mode: String,
+    pub oid: Oid,
 }
 
 impl Entry {

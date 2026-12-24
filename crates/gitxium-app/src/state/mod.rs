@@ -10,5 +10,7 @@ pub mod resolution;
 
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;
+#[cfg(test)]
+pub use repo::TEST_WATCHERS;
 pub use repo::{Completion, Op, RepoEvent, RepoState, WATCHING};
 pub use resolution::ConflictDraft;

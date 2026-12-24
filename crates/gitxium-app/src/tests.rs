@@ -66,6 +66,15 @@ struct Ui {
     _serial: MutexGuard<'static, ()>,
 }
 
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let mut watchers = crate::state::TEST_WATCHERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        watchers.clear();
+    }
+}
+
 fn id(text: impl Into<SharedString>) -> SharedString {
     text.into()
 }

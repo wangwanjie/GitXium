@@ -198,3 +198,17 @@ async fn a_rearrangement_in_an_open_dialog_counts_as_unsaved(cx: &mut TestAppCon
     ui.wait_for(cx, "draft:0").await;
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Third");
 }
+
+#[gpui_kit::test]
+async fn a_closed_tab_lets_go_of_its_repository(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "change:one.txt");
+    ui.settle(cx).await;
+    let state = ui.state(cx).downgrade();
+    ui.press(cx, primary!("w"));
+    ui.wait_for(cx, "home-open").await;
+    // Watching it would otherwise go on, and the system only allows so many
+    ui.wait(cx, |_, _| state.upgrade().is_none()).await;
+}

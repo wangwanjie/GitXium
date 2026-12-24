@@ -131,6 +131,10 @@ pub struct Completion {
     pub entry: Option<String>,
 }
 
+/// The windows of a finished test are never closed, and Linux allows 128 watchers per user. Each test drops its own.
+#[cfg(test)]
+pub static TEST_WATCHERS: std::sync::Mutex<Vec<Watcher>> = std::sync::Mutex::new(Vec::new());
+
 /// The name under which a failure to watch the repository is reported.
 pub const WATCHING: &str = "app.watch.name";
 
@@ -186,6 +190,7 @@ pub struct RepoState {
     /// Refs and HEAD the history was loaded for.
     history_tips: Option<u64>,
     next_op: u64,
+    #[cfg(not(test))]
     _watcher: Option<Watcher>,
     /// Watching failed for good, so changes by others are only noticed on a refresh.
     unwatched: bool,
@@ -217,6 +222,7 @@ impl RepoState {
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,
+            #[cfg(not(test))]
             _watcher: None,
             unwatched: false,
             _watch_task: Task::ready(()),
@@ -281,7 +287,13 @@ impl RepoState {
         self._watch_task = cx.spawn(async move |this, cx| {
             let started = start.await;
             let _ = this.update(cx, |this, cx| match started {
+                #[cfg(not(test))]
                 Ok(watcher) => this._watcher = Some(watcher),
+                #[cfg(test)]
+                Ok(watcher) => TEST_WATCHERS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(watcher),
                 // The window would otherwise go out of date without a word
                 Err(error) => {
                     this.unwatched = true;

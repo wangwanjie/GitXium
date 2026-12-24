@@ -101,6 +101,15 @@ pub struct SyncPlan {
     pub pending: Vec<PendingPush>,
 }
 
+impl SyncPlan {
+    /// Whether it is unknown how an earlier push to this remote ended. Other remotes do not matter here.
+    pub fn has_pending(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| Some(&pending.remote) == self.remote.as_ref())
+    }
+}
+
 impl Repository {
     /// Works out where the branch stands from what is known locally; contacts nobody. `remote` is the choice for a
     /// branch that tracks nothing.
@@ -269,7 +278,8 @@ impl Repository {
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<()> {
-        if !self.pending_pushes().is_empty() {
+        let open = |pending: &PendingPush| Some(&pending.remote) == plan.remote.as_ref();
+        if self.pending_pushes().iter().any(open) {
             return Err(outcome_unknown("an earlier push has an unknown result"));
         }
         self.still(plan)?;
@@ -293,27 +303,38 @@ impl Repository {
         }
         self.push_planned(&options, push, cancel, on_progress)
             .map_err(|error| {
-                if self.pending_pushes().is_empty() {
-                    return error;
+                let pending = self.pending_pushes();
+                if pending.iter().any(|pending| pending.remote == *remote) {
+                    outcome_unknown(error.message)
+                } else {
+                    error
                 }
-                outcome_unknown(error.message)
             })
     }
 
-    /// Asks the remotes what became of pushes with an unknown result, and settles them. Sends nothing.
-    /// `None` when there was nothing to ask.
+    /// Asks one remote, or all of them, what became of pushes with an unknown result, and settles those. Sends
+    /// nothing. `None` when there was nothing to ask. A remote that cannot be asked does not keep the others open.
     pub fn verify_pushes(
         &self,
+        remote: Option<&str>,
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<Option<PushOutcome>> {
         let mut worst = None;
-        for pending in self.pending_pushes() {
+        let mut failed = None;
+        let wanted = |pending: &PendingPush| remote.is_none_or(|remote| pending.remote == remote);
+        for pending in self.pending_pushes().into_iter().filter(wanted) {
             let outcome = if self.check_remote(&pending.remote).is_err() {
                 // The remote was removed here, so nobody is left to ask
                 PushOutcome::NotArrived
             } else {
-                self.verify(&pending, cancel, on_progress)?
+                match self.verify(&pending, cancel, on_progress) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        continue;
+                    }
+                }
             };
             {
                 let _guard = self.exclusive();
@@ -324,7 +345,10 @@ impl Repository {
                 worst = Some(outcome);
             }
         }
-        Ok(worst)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(worst),
+        }
     }
 
     fn verify(
@@ -579,7 +603,7 @@ mod tests {
     }
 
     fn verify(repo: &TestRepo) -> Result<Option<PushOutcome>> {
-        repo.repo.verify_pushes(&Cancel::new(), &mut quiet)
+        repo.repo.verify_pushes(None, &Cancel::new(), &mut quiet)
     }
 
     fn at(path: &Path, args: &[&str]) -> String {
@@ -818,6 +842,14 @@ mod tests {
             push(&repo, &plan(&repo)).unwrap_err().code,
             ErrorCode::OutcomeUnknown
         );
+        // It concerns this remote only
+        let second = repo.sibling("second.git");
+        repo.git(&["init", "-q", "--bare", &second.to_string_lossy()]);
+        repo.git(&["remote", "add", "second", &second.to_string_lossy()]);
+        repo.git(&["branch", "side"]);
+        repo.git(&["checkout", "-q", "side"]);
+        push(&repo, &repo.repo.sync_plan(Some("second")).unwrap()).unwrap();
+        repo.git(&["checkout", "-q", "main"]);
         // Nobody to ask: the question stays open
         let hidden = repo.sibling("hidden.git");
         fs::rename(&origin, &hidden).unwrap();

@@ -108,6 +108,7 @@ fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>, cx: &App) -> PopupMenu {
 /// `center` holds simple mode's three pages.
 pub fn toolbar(
     repo: &Entity<RepoState>,
+    leading: Option<AnyElement>,
     center: Option<AnyElement>,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -136,6 +137,7 @@ pub fn toolbar(
         .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)
+        .children(leading)
         .child(
             Button::new("branch")
                 .small()
@@ -238,7 +240,17 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
                         Button::new("ongoing-abort")
                             .small()
                             .label(t!("app.ongoing.abort"))
+                            .tooltip(t!("app.ongoing.abort_hint"))
                             .on_click(|_, window, cx| perform(&registry::ABORT, None, window, cx)),
+                    )
+                    // Not another way to abort: it leads to any earlier point, whatever happened since
+                    .child(
+                        Button::new("ongoing-snapshots")
+                            .small()
+                            .ghost()
+                            .label(t!("app.ongoing.snapshots"))
+                            .tooltip(t!("app.ongoing.snapshots_hint"))
+                            .on_click(|_, window, cx| perform(&registry::SHOW_JOURNAL, None, window, cx)),
                     ),
             )
             .into_any_element(),

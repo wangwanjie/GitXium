@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    content::is_missing_object,
     error::{ErrorCode, GitError, Result},
     model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileChange, FileDiff, Hunk, LineKind},
     repo::{Repository, check_revision},
@@ -131,10 +132,16 @@ impl Repository {
 
     /// Changes git itself tracks, without untracked files.
     pub(crate) fn tracked_changes(&self, source: &DiffSource, paths: &[&str]) -> Result<Vec<FileChange>> {
-        let output = self
+        let counted = self
             .diff_command(source, &["--raw", "--numstat", "-z"], paths)?
-            .run()?;
-        Ok(parse_changes(&output.stdout))
+            .run();
+        match counted {
+            Err(error) if self.is_offline() && is_missing_object(&error) => {
+                let output = self.diff_command(source, &UNCOUNTED, paths)?.run()?;
+                Ok(parse_entries(&output.stdout))
+            }
+            output => Ok(parse_changes(&output?.stdout)),
+        }
     }
 
     fn tracked_diffs(
@@ -211,6 +218,25 @@ impl Repository {
                     git.args([from, to])
                 }
             }
+            DiffSource::Local {
+                commit,
+                staged,
+                reverse,
+            } => {
+                let mut git = diff_base(self.git()).arg("diff").args(FORMAT_ARGS);
+                if *reverse {
+                    // Git swaps the prefixes along with the sides
+                    git = git.args(["-R", "--src-prefix=b/", "--dst-prefix=a/"]);
+                }
+                if *staged {
+                    git = git.arg("--cached");
+                }
+                if let Some(commit) = commit {
+                    check_revision(commit)?;
+                    git = git.arg(commit);
+                }
+                git
+            }
             DiffSource::Restoring { id } => {
                 let target = self.resolve(id)?;
                 diff_base(self.git())
@@ -276,7 +302,7 @@ impl Repository {
     }
 
     /// Untracked files below the given paths, or all of them. Embedded repositories end with `/`.
-    fn untracked(&self, paths: &[&str]) -> Result<Vec<String>> {
+    pub(crate) fn untracked(&self, paths: &[&str]) -> Result<Vec<String>> {
         let output = self
             .git()
             .args([
@@ -501,7 +527,7 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-fn is_binary(data: &[u8]) -> bool {
+pub(crate) fn is_binary(data: &[u8]) -> bool {
     memchr::memchr(0, &data[..data.len().min(BINARY_PROBE)]).is_some()
 }
 
@@ -739,7 +765,7 @@ pub(crate) fn change_kind(status: u8) -> ChangeKind {
 }
 
 /// Parses `--raw --numstat -z` output, skipping anything before the first record.
-pub(crate) fn parse_changes(data: &[u8]) -> Vec<FileChange> {
+fn raw_entries(data: &[u8]) -> (Vec<RawEntry>, usize) {
     // After a commit header, git inserts separators before the first record
     let mut pos = data
         .iter()
@@ -752,6 +778,19 @@ pub(crate) fn parse_changes(data: &[u8]) -> Vec<FileChange> {
             entries.push(entry);
         }
     }
+    (entries, pos)
+}
+
+/// Arguments that list files without reading them, for partial clones that must not download anything.
+pub(crate) const UNCOUNTED: [&str; 3] = ["--raw", "--no-renames", "-z"];
+
+/// The files of `UNCOUNTED` output.
+pub(crate) fn parse_entries(data: &[u8]) -> Vec<FileChange> {
+    raw_entries(data).0.iter().map(RawEntry::change).collect()
+}
+
+pub(crate) fn parse_changes(data: &[u8]) -> Vec<FileChange> {
+    let (entries, pos) = raw_entries(data);
     let mut counts: HashMap<&[u8], (Option<u32>, Option<u32>)> = HashMap::new();
     let mut fields = data[pos..].split(|byte| *byte == 0);
     while let Some(field) = fields.next() {

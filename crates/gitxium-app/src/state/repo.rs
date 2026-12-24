@@ -20,10 +20,10 @@ use gitxium_core::{
     sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
-use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 
 use super::{
-    CommitList, Load,
+    CommitList, ConflictDraft, Load,
     history::{HistoryRow, layout},
 };
 use crate::settings::{RecentRepo, remember_repo};
@@ -121,6 +121,8 @@ pub enum RepoEvent {
     Finished(Completion),
     /// An agent or the command line changed the repository.
     External(JournalEntry),
+    /// A menu asks the workspace to show something.
+    Navigate(crate::commands::Navigate),
 }
 
 /// Work in progress, shown in the status bar.
@@ -144,11 +146,15 @@ pub struct RepoState {
     /// Where the branch stands towards its remote, as of the last check.
     pub sync: Load<Arc<SyncPlan>>,
     pub history: Load<CommitList>,
+    /// Results in progress by path. Kept here so that neither another file nor the other mode loses them.
+    pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     pub running: Vec<Running>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
     pub history_needed: usize,
     /// Changes with every completed status load, so open diffs know when to reload.
     pub status_revision: u64,
+    /// The first side of a comparison, chosen from a menu.
+    pub compare_base: Option<crate::commands::CompareEnd>,
     history_cancel: Cancel,
     /// Refs and HEAD the history was loaded for.
     history_tips: Option<u64>,
@@ -172,9 +178,11 @@ impl RepoState {
             sequence: Load::default(),
             sync: Load::default(),
             history: Load::default(),
+            conflict_drafts: HashMap::new(),
             running: Vec::new(),
             history_needed: 0,
             status_revision: 0,
+            compare_base: None,
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,

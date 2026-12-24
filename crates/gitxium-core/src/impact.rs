@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,11 @@ pub enum Change {
     },
     /// Brings back one file from a version, in the folder only.
     RestoreFile {
+        revision: String,
+        path: String,
+    },
+    /// Stages one file as it was in a version; the folder stays.
+    StageFile {
         revision: String,
         path: String,
     },
@@ -337,6 +342,7 @@ impl Repository {
             Change::Discard { staged, .. } => known.discard_files(&survey.affected, *staged),
             Change::RestoreVersion { .. } => known.restore_version(&survey.object),
             Change::RestoreFile { path, .. } => known.restore_file(&survey.object, path),
+            Change::StageFile { path, .. } => known.stage_file(&survey.object, path),
             Change::Reset { mode, .. } => known.reset(&survey.object, *mode),
             Change::Undo { .. } | Change::RestoreSnapshot { .. } => Ok(()),
             // The impact named the commits that exist only there
@@ -361,6 +367,7 @@ impl Repository {
                 self.survey_tree(impact, target)
             }
             Change::RestoreFile { revision, path } => self.survey_file(change, revision, path),
+            Change::StageFile { revision, path } => self.survey_staging(change, revision, path),
             Change::Reset { revision, mode } => self.survey_reset(change, revision, *mode),
             Change::Undo { id } => self.survey_return(change, id, true),
             Change::RestoreSnapshot { id } => self.survey_return(change, id, false),
@@ -529,22 +536,75 @@ impl Repository {
         None
     }
 
-    fn survey_file(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
+    /// The version, and mode and object of one file in it.
+    fn recorded(&self, revision: &str, path: &str) -> Result<(Oid, Raw, String, Oid)> {
         let target = self.resolve(revision)?;
         let raw = clean_paths(&[path.to_owned()])?.remove(0);
         let entry = self
-            .git()
-            .args([LITERAL, "ls-tree", "-z", &target, "--", path])
-            .run()?
-            .text();
-        // `mode type object<TAB>path`
-        let mut fields = entry.split([' ', '\t', '\0']);
-        let (Some(mode), Some("blob"), Some(object)) = (fields.next(), fields.next(), fields.next()) else {
+            .tree_entry(&target, path)?
+            .filter(|entry| !entry.is_submodule());
+        let entry = entry.ok_or_else(|| {
+            GitError::new(ErrorCode::NotFound, format!("that version has no file {path}"))
+                .with_hint("The file may have had another name then.")
+        })?;
+        Ok((target, raw, entry.mode, entry.oid))
+    }
+
+    fn survey_staging(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
+        let (target, raw, mode, object) = self.recorded(revision, path)?;
+        let staged = self.index_stages(path)?;
+        if staged.iter().any(|(stage, _)| *stage != 0) {
             return Err(
-                GitError::new(ErrorCode::NotFound, format!("that version has no file {path}"))
-                    .with_hint("The file may have had another name then."),
+                GitError::new(ErrorCode::Conflict, format!("{path} has conflicts"))
+                    .with_hint("Resolve them first."),
             );
-        };
+        }
+        // Entries below the path, or one that has the name of a parent folder, would be dropped from the index
+        let listed = self.git().args([LITERAL, "ls-files", "-z", "--", path]).run()?;
+        let mut blocked = nul_split(&listed.stdout).any(|entry| entry != raw);
+        for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str) {
+            blocked |= !folder.is_empty() && !self.index_stages(folder)?.is_empty();
+        }
+        if blocked {
+            return Err(GitError::new(
+                ErrorCode::AlreadyExists,
+                format!("a file and a folder would both be staged as {path}"),
+            )
+            .with_hint("Unstage or rename the other one first."));
+        }
+        let mut impact = Impact::new(change);
+        impact.target = path.to_owned();
+        let now = staged.into_iter().next().map(|(_, entry)| entry);
+        if now
+            .as_ref()
+            .is_none_or(|entry| entry.oid != object || entry.mode != mode)
+        {
+            impact.counts.staged = 1;
+            // Work that was staged and never committed would be gone
+            if let Some(entry) = &now {
+                let committed = match self.head_commit()? {
+                    Some(head) => self.tree_entry(&head, path)?,
+                    None => None,
+                };
+                impact.counts.uncommitted = usize::from(committed.as_ref() != Some(entry));
+            }
+        }
+        self.finish_survey(impact, vec![raw], target)
+    }
+
+    /// Stages one file of a version; the folder and everything else that is staged stay.
+    pub(crate) fn stage_file(&self, revision: &str, path: &str) -> Result<()> {
+        self.mutate("restore_file.index", path, |git| {
+            git.args([LITERAL, "restore", "--staged"])
+                .arg(format!("--source={revision}"))
+                .args(["--", path])
+                .run()?;
+            Ok(())
+        })
+    }
+
+    fn survey_file(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
+        let (target, raw, mode, object) = self.recorded(revision, path)?;
         let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
         let tracked = self.listed(&["-c"])?.contains(&raw);
         let full = raw.under(self.root());
@@ -768,8 +828,11 @@ impl Repository {
             impact.counts, impact.skipped, impact.worktrees, impact.ends_operation, impact.remote
         ));
         if !affected.is_empty() {
-            for path in &affected {
-                basis.push_str(&format!("{path:?} {}\n", stamp(&path.under(self.root()))));
+            // Staging leaves the folder alone
+            if !matches!(impact.change, Change::StageFile { .. }) {
+                for path in &affected {
+                    basis.push_str(&format!("{path:?} {}\n", stamp(&path.under(self.root()))));
+                }
             }
             let wanted: HashSet<&[u8]> = affected.iter().map(|path| path.0.as_slice()).collect();
             let staged = self.git().args(["ls-files", "-s", "-z"]).run()?;
@@ -1020,6 +1083,7 @@ fn stale(change: &Change) -> GitError {
     GitError::stale(match change {
         Change::Discard { .. } => "the files to discard",
         Change::RestoreVersion { .. } | Change::RestoreFile { .. } => "the files to restore",
+        Change::StageFile { .. } => "the staged file",
         Change::Reset { .. } => "the branch or the files",
         Change::Undo { .. } | Change::RestoreSnapshot { .. } => "what this step would restore",
         Change::DeleteBranch { .. } | Change::DeleteTag { .. } | Change::DeleteRemoteBranch { .. } => {
@@ -1374,6 +1438,103 @@ mod tests {
         );
         repo.repo.undo().unwrap();
         assert_eq!(repo.read("笔记.md"), "mine\n");
+    }
+
+    #[test]
+    fn restoring_never_replaces_a_folder_a_link_or_a_file_in_the_way() {
+        let repo = TestRepo::new();
+        let old = repo.commit("docs/a.md", "old\n", "one");
+        repo.git(&["rm", "-rq", "docs"]);
+        repo.commit("other", "x\n", "two");
+        let restore = Change::RestoreFile {
+            revision: old.clone(),
+            path: "docs/a.md".into(),
+        };
+        let stage = Change::StageFile {
+            revision: old,
+            path: "docs/a.md".into(),
+        };
+        let code = |change| repo.repo.inspect(change).unwrap_err().code;
+        repo.write("docs", "a file now\n");
+        assert_eq!(code(&restore), ErrorCode::AlreadyExists);
+        // The index does not know the file yet
+        assert_eq!(repo.repo.inspect(&stage).unwrap().counts.staged, 1);
+        repo.git(&["add", "docs"]);
+        assert_eq!(code(&stage), ErrorCode::AlreadyExists);
+        assert_eq!(repo.read("docs"), "a file now\n");
+        #[cfg(unix)]
+        {
+            repo.git(&["rm", "-qf", "docs"]);
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), repo.path().join("docs")).unwrap();
+            assert_eq!(code(&restore), ErrorCode::AlreadyExists);
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
+    }
+
+    /// On file systems that ignore case, the old name leads to a file that has another name now.
+    #[test]
+    fn a_name_that_differs_only_in_case_is_announced_and_undone() {
+        let repo = TestRepo::new();
+        let old = repo.commit("Readme", "old\n", "one");
+        repo.git(&["mv", "Readme", "moving"]);
+        repo.git(&["mv", "moving", "README"]);
+        repo.commit("README", "new\n", "two");
+        if !repo.path().join("Readme").exists() {
+            return;
+        }
+        let impact = run(
+            &repo,
+            &Change::RestoreFile {
+                revision: old,
+                path: "Readme".into(),
+            },
+        );
+        assert_eq!(
+            effects(&impact),
+            [("Readme", FileEffect::Overwritten, true, true)]
+        );
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("README"), "new\n");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn staging_an_old_file_touches_only_its_index_entry() {
+        let repo = TestRepo::new();
+        repo.commit("[a]", "old\n", "zero");
+        let old = repo.commit("a", "old\n", "one");
+        repo.commit("a", "new\n", "two");
+        repo.write("other", "staged\n");
+        repo.git(&["add", "other"]);
+        repo.write("a", "draft\n");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let stage = |path: &str| Change::StageFile {
+            revision: old.clone(),
+            path: path.into(),
+        };
+        let impact = run(&repo, &stage("a"));
+        assert_eq!((impact.counts.staged, impact.counts.uncommitted), (1, 0));
+        assert_eq!(repo.git(&["show", ":a"]), "old");
+        assert_eq!(repo.git(&["show", ":other"]), "staged");
+        assert_eq!(repo.read("a"), "draft\n");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert!(repo.repo.inspect(&stage("a")).unwrap().is_empty());
+        // Names are taken literally
+        assert!(repo.repo.inspect(&stage("[a]")).unwrap().is_empty());
+
+        // Staged work that is in no commit is announced, and a preview it was not part of refused
+        repo.write("a", "mine\n");
+        let impact = repo.repo.inspect(&stage("a")).unwrap();
+        repo.git(&["add", "a"]);
+        assert_eq!(
+            repo.repo.carry_out(&stage("a"), &impact.state).unwrap_err().code,
+            ErrorCode::StalePlan
+        );
+        assert_eq!(run(&repo, &stage("a")).counts.uncommitted, 1);
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["show", ":a"]), "mine");
+        assert_eq!(repo.git(&["show", ":other"]), "staged");
     }
 
     #[test]

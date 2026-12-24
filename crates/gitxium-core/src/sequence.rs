@@ -243,14 +243,6 @@ impl Repository {
         self.replay(kind, commits, mainline, &recheck)
     }
 
-    fn parents(&self, commit: &str) -> Result<Vec<Oid>> {
-        let output = self
-            .git()
-            .args(["rev-list", "--parents", "--no-walk", commit])
-            .run()?;
-        Ok(output.line().split(' ').skip(1).map(str::to_owned).collect())
-    }
-
     /// Paths that differ between a commit and its parent.
     fn touched(&self, commit: &str, parent: Option<&str>) -> Result<Vec<String>> {
         let git = self.git().args([

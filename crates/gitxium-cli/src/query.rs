@@ -107,6 +107,7 @@ pub fn log(repo: &Repository, request: &LogRequest, cancel: &Cancel) -> Result<L
         path: request.path.clone(),
         first_parent: request.first_parent,
         limit: Some(wanted.max(STABLE_HISTORY)),
+        ..HistoryQuery::default()
     };
     let mut commits = Vec::new();
     repo.history(&query, cancel, &mut |batch| {

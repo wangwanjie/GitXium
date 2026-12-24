@@ -5,12 +5,12 @@ use std::{collections::HashSet, rc::Rc};
 use gitxium_core::model::{RefInfo, RefKind, Remote, Stash, Worktree};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    UniformListScrollHandle, Window,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
-        menu::{ContextMenuExt as _, PopupMenu},
+        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
@@ -20,10 +20,14 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::common;
+use super::{
+    common,
+    history_row::compare_menu,
+    list::{self, RowAnchor},
+};
 use crate::{
     actions::{
-        item, perform,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, item, perform,
         registry::{self, Command},
         target::{Object, Target},
     },
@@ -83,6 +87,25 @@ enum Row {
     Worktree(Worktree),
 }
 
+impl Row {
+    /// Names the row across rebuilds; also its element id.
+    fn key(&self) -> SharedString {
+        match self {
+            Self::Page(page) => format!("page:{page:?}").into(),
+            Self::Section(section, _) => format!("section:{section:?}").into(),
+            Self::Ref(info) => info.full_name.clone().into(),
+            Self::Remote(remote) => format!("remote:{}", remote.name).into(),
+            Self::Stash(stash) => format!("stash:{}", stash.id).into(),
+            Self::Worktree(worktree) => format!("worktree:{}", worktree.path.display()).into(),
+        }
+    }
+
+    /// Whether a right click on it opens a menu.
+    fn has_menu(&self) -> bool {
+        !matches!(self, Self::Page(_) | Self::Section(..))
+    }
+}
+
 pub enum SidebarEvent {
     Open(Page),
     /// Show a commit in the history.
@@ -94,6 +117,10 @@ pub struct Sidebar {
     page: Page,
     collapsed: HashSet<Section>,
     rows: Rc<Vec<Row>>,
+    /// The row the keyboard is on.
+    current: Option<SharedString>,
+    anchor: RowAnchor,
+    focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
 
@@ -113,6 +140,9 @@ impl Sidebar {
             page: Page::Changes,
             collapsed: HashSet::from([Section::Tags]),
             rows: Rc::default(),
+            current: None,
+            anchor: RowAnchor::default(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
         };
         this.rebuild(cx);
@@ -176,6 +206,86 @@ impl Sidebar {
             self.collapsed.insert(section);
         }
         self.rebuild(cx);
+    }
+
+    /// Without a row of its own yet, the keyboard starts at the open page.
+    fn current_ix(&self) -> usize {
+        let rows = self.rows.iter();
+        let current = self.current.as_ref();
+        current
+            .and_then(|key| rows.clone().position(|row| row.key() == *key))
+            .or_else(|| {
+                rows.clone()
+                    .position(|row| matches!(row, Row::Page(page) if *page == self.page))
+            })
+            .unwrap_or(0)
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let ix = self.current_ix();
+        let ix = if forward { ix + 1 } else { ix.saturating_sub(1) };
+        if let Some(row) = self.rows.get(ix) {
+            self.current = Some(row.key());
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.current_ix();
+        if self.rows.get(ix).is_some_and(Row::has_menu) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.anchor.open_menu(window, cx);
+        }
+    }
+
+    /// Does what a click does; rows without a click of their own offer their menu.
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows.clone();
+        match rows.get(self.current_ix()) {
+            Some(Row::Page(page)) => cx.emit(SidebarEvent::Open(*page)),
+            Some(Row::Section(section, _)) => {
+                self.current = Some(Row::Section(*section, 0).key());
+                self.toggle(*section, cx);
+            }
+            Some(Row::Ref(info)) => cx.emit(SidebarEvent::Reveal(info.target.clone())),
+            Some(_) => self.open_menu(window, cx),
+            None => {}
+        }
+    }
+
+    /// The row the keyboard is on, with a visible ring, and the place where its menu opens.
+    fn render_current(&self, element: AnyElement, cx: &App) -> AnyElement {
+        div()
+            .relative()
+            .w_full()
+            .child(element)
+            .child(self.anchor.mark())
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().ring),
+            )
+            .into_any_element()
+    }
+
+    /// A press moves the keyboard to the row, so that it is still there after a menu has closed.
+    fn render_other(&self, row: &Row, element: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let key = row.key();
+        div()
+            .w_full()
+            .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.current = Some(key.clone());
+                cx.notify();
+            }))
+            .child(element)
+            .into_any_element()
     }
 
     fn render_page(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
@@ -308,7 +418,7 @@ impl Sidebar {
                     cx.emit(SidebarEvent::Reveal(commit.clone()));
                 }
             }))
-            .context_menu(move |menu, _, cx| ref_menu(menu, &repo, &menu_info, cx))
+            .context_menu(move |menu, window, cx| ref_menu(menu, &repo, &menu_info, window, cx))
             .into_any_element()
     }
 
@@ -331,7 +441,7 @@ impl Sidebar {
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
             let menu = add(
-                menu,
+                menu.label(target.object.name()),
                 &target,
                 &[
                     &registry::FETCH_REMOTE,
@@ -370,7 +480,20 @@ impl Sidebar {
         )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
-            let menu = add(menu, &target, &[&registry::POP_STASH, &registry::APPLY_STASH], cx);
+            let menu = menu.label(stash_title(&target.object.name()));
+            let menu = add(menu, &target, &[&registry::PREVIEW_STASH], cx).separator();
+            let menu = add(
+                menu,
+                &target,
+                &[
+                    &registry::POP_STASH,
+                    &registry::APPLY_STASH,
+                    &registry::TAKE_FROM_STASH,
+                    &registry::BRANCH_FROM_STASH,
+                    &registry::COPY_STASH,
+                ],
+                cx,
+            );
             add(menu.separator(), &target, &[&registry::DROP_STASH], cx)
         })
         .into_any_element()
@@ -409,9 +532,13 @@ impl Sidebar {
             })
             .context_menu(move |menu, _, cx| {
                 let menu = add(
-                    menu,
+                    menu.label(target.object.name()),
                     &target,
-                    &[&registry::OPEN_WORKTREE, &registry::REVEAL_WORKTREE],
+                    &[
+                        &registry::OPEN_WORKTREE,
+                        &registry::REVEAL_WORKTREE,
+                        &registry::COPY_WORKTREE_PATH,
+                    ],
                     cx,
                 );
                 add(menu.separator(), &target, &[&registry::REMOVE_WORKTREE], cx)
@@ -455,13 +582,32 @@ fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App
         .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
-fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
+fn ref_menu(
+    menu: PopupMenu,
+    repo: &Entity<RepoState>,
+    info: &RefInfo,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let target = Target::new(repo, Object::of_ref(info));
     let checkout = if info.kind == RefKind::Tag {
         &registry::CHECKOUT_TAG
     } else {
         &registry::SWITCH
     };
+    let look = &[
+        &registry::PREVIEW_REF,
+        &registry::LOCATE_REF,
+        &registry::BROWSE_REF,
+    ];
+    let compare = [
+        &registry::COMPARE_BASE_REF,
+        &registry::COMPARE_REF,
+        &registry::COMPARE_REF_FOLDER,
+    ];
+    let menu = menu.label(info.name.clone());
+    let menu = add(menu, &target, look, cx);
+    let menu = compare_menu(menu, compare, &target, window, cx).separator();
     let menu = add(menu, &target, &[checkout, &registry::REF_BRANCH], cx).separator();
     let menu = add(menu, &target, &[&registry::INTEGRATE], cx).separator();
     let menu = match info.kind {
@@ -474,7 +620,13 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
         RefKind::Tag => push_tag_items(menu, repo, info, cx),
         RefKind::RemoteBranch => menu,
     };
-    let menu = add(menu, &target, &[&registry::COPY_REF], cx).separator();
+    let menu = add(
+        menu,
+        &target,
+        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
+        cx,
+    )
+    .separator();
     add(menu, &target, &[&registry::DELETE_REF], cx)
 }
 
@@ -495,13 +647,49 @@ fn push_tag_items(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx:
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        self.anchor.clear();
+        let current = self
+            .focus
+            .contains_focused(window, cx)
+            .then(|| self.rows.get(self.current_ix()).map(Row::key))
+            .flatten();
         v_flex()
             .id("sidebar")
             .test_support()
             .size_full()
             .relative()
+            .key_context(LIST_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                if list::owns_key(&this.focus, window, cx) {
+                    this.activate(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                let (command, object) = match this.rows.get(this.current_ix()) {
+                    Some(Row::Ref(info)) => (&registry::PREVIEW_REF, Object::of_ref(info)),
+                    Some(Row::Stash(stash)) => (&registry::PREVIEW_STASH, Object::Stash(stash.clone())),
+                    _ => return,
+                };
+                let target = Target::new(&this.repo, object);
+                list::preview(command, Some(target), &this.focus, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                this.focus.focus(window, cx);
+                this.open_menu(window, cx);
+            }))
             .bg(cx.theme().sidebar)
             .child(
                 uniform_list("sidebar-rows", self.rows.len(), move |range, _, cx| {
@@ -509,13 +697,20 @@ impl Render for Sidebar {
                         let rows = this.rows.clone();
                         range
                             .filter_map(|ix| rows.get(ix))
-                            .map(|row| match row {
-                                Row::Page(page) => this.render_page(*page, cx),
-                                Row::Section(section, count) => this.render_section(*section, *count, cx),
-                                Row::Ref(info) => this.render_ref(info, cx),
-                                Row::Remote(remote) => this.render_remote(remote, cx),
-                                Row::Stash(stash) => this.render_stash(stash, cx),
-                                Row::Worktree(worktree) => this.render_worktree(worktree, cx),
+                            .map(|row| {
+                                let element = match row {
+                                    Row::Page(page) => this.render_page(*page, cx),
+                                    Row::Section(section, count) => this.render_section(*section, *count, cx),
+                                    Row::Ref(info) => this.render_ref(info, cx),
+                                    Row::Remote(remote) => this.render_remote(remote, cx),
+                                    Row::Stash(stash) => this.render_stash(stash, cx),
+                                    Row::Worktree(worktree) => this.render_worktree(worktree, cx),
+                                };
+                                if current.as_ref() == Some(&row.key()) {
+                                    this.render_current(element, cx)
+                                } else {
+                                    this.render_other(row, element, cx)
+                                }
                             })
                             .collect::<Vec<_>>()
                     })

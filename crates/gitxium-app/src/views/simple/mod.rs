@@ -4,5 +4,5 @@ pub mod changes;
 mod compare;
 pub mod timeline;
 
-pub use changes::SimpleChanges;
+pub use changes::{Include, SimpleChanges};
 pub use timeline::TimelineView;

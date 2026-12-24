@@ -2,9 +2,11 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod files;
 mod handover;
 mod identity;
 mod ignore;
+mod navigate;
 mod patch;
 mod publish;
 mod recover;
@@ -34,9 +36,11 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use files::*;
 pub use handover::*;
 pub use identity::*;
 pub use ignore::*;
+pub use navigate::*;
 pub use patch::*;
 pub use publish::*;
 pub use recover::*;

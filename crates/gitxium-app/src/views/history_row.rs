@@ -13,7 +13,8 @@ use gpui_kit::{
 use super::common;
 use crate::{
     actions::{
-        item, registry,
+        item,
+        registry::{self, Command},
         target::{Object, Target},
     },
     format,
@@ -107,6 +108,22 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
         )
 }
 
+/// Comparing needs several entries, which would push the everyday ones off the screen.
+pub fn compare_menu(
+    menu: PopupMenu,
+    commands: [&'static Command; 3],
+    target: &Target,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let target = target.clone();
+    menu.submenu(t!("app.compare.page_title"), window, cx, move |menu, _, cx| {
+        commands
+            .iter()
+            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    })
+}
+
 /// Commands for one commit.
 pub fn commit_menu(
     menu: PopupMenu,
@@ -116,6 +133,17 @@ pub fn commit_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let target = Target::new(repo, Object::Commit(id.to_owned()));
+    let menu = [&registry::PREVIEW_COMMIT, &registry::BROWSE_COMMIT]
+        .into_iter()
+        .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {
+            menu.item(item(command, &target, cx))
+        });
+    let compare = [
+        &registry::COMPARE_BASE_COMMIT,
+        &registry::COMPARE_COMMIT,
+        &registry::COMPARE_COMMIT_FOLDER,
+    ];
+    let menu = compare_menu(menu, compare, &target, window, cx).separator();
     let menu = [
         &registry::CHECKOUT_COMMIT,
         &registry::COMMIT_BRANCH,
@@ -123,9 +151,7 @@ pub fn commit_menu(
         &registry::BISECT_FROM,
     ]
     .into_iter()
-    .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {
-        menu.item(item(command, &target, cx))
-    })
+    .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
     .separator();
     let menu = [
         &registry::CHERRY_PICK,
@@ -144,5 +170,7 @@ pub fn commit_menu(
     })
     .item(item(&registry::RESTORE_VERSION, &target, cx))
     .separator()
+    .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
     .item(item(&registry::COPY_COMMIT, &target, cx))
+    .item(item(&registry::EXPORT_COMMIT, &target, cx))
 }

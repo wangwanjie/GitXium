@@ -59,5 +59,6 @@
   "action.patch.apply": "套用修補檔",
   "action.handover": "交接工作",
   "action.handover.reply": "回覆任務",
-  "action.handover.accept": "從任務接收改動"
+  "action.handover.accept": "從任務接收改動",
+  "action.restore_file.index": "還原單一檔案的暫存內容"
 }

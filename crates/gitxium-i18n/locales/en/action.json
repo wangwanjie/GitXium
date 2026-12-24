@@ -59,5 +59,6 @@
   "action.patch.apply": "Apply patch",
   "action.handover": "Hand over work",
   "action.handover.reply": "Reply to task",
-  "action.handover.accept": "Take changes from task"
+  "action.handover.accept": "Take changes from task",
+  "action.restore_file.index": "Restore one staged file"
 }

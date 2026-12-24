@@ -47,6 +47,8 @@ impl std::fmt::Debug for Precondition {
 pub struct Repository {
     inner: Arc<Inner>,
     actor: Actor,
+    /// Commands must not contact a remote, not even to complete a partial clone.
+    offline: bool,
     /// Set for the view of a commit that has not been made; such a view is read-only.
     overlay: Option<Arc<Overlay>>,
     precondition: Option<Precondition>,
@@ -97,6 +99,7 @@ impl Repository {
                 write_lock: Mutex::new(()),
             }),
             actor: Actor::User,
+            offline: false,
             overlay: None,
             precondition: None,
             execution: None,
@@ -116,6 +119,14 @@ impl Repository {
     pub fn with_actor(mut self, actor: Actor) -> Self {
         self.actor = actor;
         self
+    }
+
+    /// A handle for looking only: objects a partial clone left out are reported as missing instead of being downloaded.
+    pub fn offline(&self) -> Self {
+        Self {
+            offline: true,
+            ..self.clone()
+        }
     }
 
     /// A handle for one operation that is checked against its preview and reports its journal entry.
@@ -142,6 +153,10 @@ impl Repository {
             }),
             ..self.clone()
         }
+    }
+
+    pub(crate) fn is_offline(&self) -> bool {
+        self.offline
     }
 
     /// Runs with the write lock held and before anything is recorded, so a stale preview leaves no trace.
@@ -190,10 +205,16 @@ impl Repository {
     /// A read-only command.
     pub fn git(&self) -> Git {
         let git = Git::at(self.root());
-        match &self.overlay {
+        let git = match &self.overlay {
             Some(overlay) => overlay.apply(git),
             None => git,
+        };
+        if !self.offline {
+            return git;
         }
+        // Git before 2.44 does not know the first one, so it is also denied every transport
+        git.env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "none")
     }
 
     pub(crate) fn with_overlay(&self, overlay: Overlay) -> Self {

@@ -14,6 +14,7 @@ struct Origin {
     author: String,
     time: i64,
     summary: String,
+    previous: Option<(String, String)>,
 }
 
 impl Repository {
@@ -41,7 +42,7 @@ fn parse_blame(data: &[u8]) -> Vec<BlameLine> {
     // Commit details are only printed the first time a commit appears
     let mut origins: HashMap<String, Origin> = HashMap::new();
     let mut commit = String::new();
-    let mut number = 0;
+    let (mut number, mut original) = (0, 0);
     let mut expect_header = true;
     for record in data
         .strip_suffix(b"\n")
@@ -57,6 +58,8 @@ fn parse_blame(data: &[u8]) -> Vec<BlameLine> {
                 time: origin.time,
                 summary: origin.summary.clone(),
                 text: lossy(text),
+                previous: origin.previous.clone(),
+                original_line: original,
             });
             expect_header = true;
             continue;
@@ -66,7 +69,8 @@ fn parse_blame(data: &[u8]) -> Vec<BlameLine> {
             // <commit> <original line> <final line> [<lines in group>]
             let mut parts = record.split(' ');
             commit = parts.next().unwrap_or_default().to_owned();
-            number = parts.nth(1).and_then(|part| part.parse().ok()).unwrap_or(0);
+            let mut line = || parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+            (original, number) = (line(), line());
             expect_header = false;
             continue;
         }
@@ -78,10 +82,52 @@ fn parse_blame(data: &[u8]) -> Vec<BlameLine> {
             "author" => value.clone_into(&mut origin.author),
             "author-time" => origin.time = value.parse().unwrap_or(0),
             "summary" => value.clone_into(&mut origin.summary),
+            // Repeated for every group when a commit contains several names of the file
+            "previous" => {
+                origin.previous = value
+                    .split_once(' ')
+                    .map(|(commit, path)| (commit.to_owned(), unquote(path)));
+            }
             _ => {}
         }
     }
     lines
+}
+
+/// Undoes Git's quoting of names with quotes, backslashes or control characters.
+fn unquote(name: &str) -> String {
+    let Some(quoted) = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) else {
+        return name.to_owned();
+    };
+    let mut bytes = Vec::with_capacity(quoted.len());
+    let mut rest = quoted.bytes();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match rest.next() {
+            Some(b'a') => bytes.push(7),
+            Some(b'b') => bytes.push(8),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b'v') => bytes.push(11),
+            Some(b'f') => bytes.push(12),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(first @ b'0'..=b'7') => {
+                let digits = rest
+                    .by_ref()
+                    .take(2)
+                    .fold(u32::from(first - b'0'), |value, digit| {
+                        value * 8 + u32::from(digit.wrapping_sub(b'0') & 7)
+                    });
+                bytes.push(digits as u8);
+            }
+            Some(other) => bytes.push(other),
+            None => {}
+        }
+    }
+    lossy(&bytes)
 }
 
 #[cfg(test)]
@@ -106,6 +152,27 @@ mod tests {
         assert_eq!(current[1].text, "B");
         assert!(current[1].commit.bytes().all(|byte| byte == b'0'));
         assert_eq!(current[0].commit, one);
+    }
+
+    #[test]
+    fn earlier_versions_are_known_across_renames() {
+        let repo = TestRepo::new();
+        let tail = "a line that both versions share\n".repeat(8);
+        let old = if cfg!(windows) { "old 名" } else { "old \"名\"\t" };
+        let one = repo.commit(old, &format!("a\nb\nc\n{tail}"), "One");
+        repo.git(&["mv", old, "new"]);
+        let two = repo.commit("new", &format!("intro\na\nB\nc\n{tail}"), "Two");
+        repo.write("new", format!("intro\na\nB\nC\n{tail}"));
+        let lines = repo.repo.blame("new", None).unwrap();
+        let commits: Vec<_> = lines.iter().map(|line| line.commit.as_str()).collect();
+        assert_eq!(commits[..3], [&two, &one, &two]);
+        assert_eq!(lines[1].previous, None);
+        assert_eq!(lines[2].previous, Some((one.clone(), old.to_owned())));
+        assert_eq!((lines[1].line, lines[1].original_line), (2, 1));
+        // Uncommitted lines continue at HEAD
+        assert_eq!(lines[3].previous, Some((two, "new".to_owned())));
+        let before = repo.repo.blame(old, Some(&one)).unwrap();
+        assert_eq!(before[1].text, "b");
     }
 
     #[test]

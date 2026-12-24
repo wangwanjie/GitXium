@@ -112,6 +112,12 @@ async fn files_that_appear_later_wait_to_be_included(cx: &mut TestAppContext) {
         "new.txt\none.txt"
     );
     assert_eq!(repo.git(&["log", "--format=%s"]), "What I chose\nSecond\nFirst");
+    // The next version starts afresh: what waited is ticked, what was left out stays out
+    ui.wait_gone(cx, "include-arrived").await;
+    ui.type_message(cx, "The rest");
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "The rest").await;
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M two.txt");
 }
 
 #[gpui_kit::test]

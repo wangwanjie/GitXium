@@ -59,5 +59,6 @@
   "action.patch.apply": "パッチを適用",
   "action.handover": "作業を引き渡し",
   "action.handover.reply": "タスクに返信",
-  "action.handover.accept": "タスクの変更を取り込み"
+  "action.handover.accept": "タスクの変更を取り込み",
+  "action.restore_file.index": "ファイル1つのステージ内容を復元"
 }

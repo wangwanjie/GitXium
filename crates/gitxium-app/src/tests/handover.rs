@@ -274,4 +274,97 @@ async fn operations_are_filtered_by_who_did_them(cx: &mut TestAppContext) {
     ui.act(cx, |window, _| {
         assert!(window.try_find("journal-undo").is_none());
     });
+    // Find counts the rows that are listed: "mine" is a step of the person
+    ui.press(cx, primary!("f"));
+    ui.wait_for(cx, "find-count").await;
+    for (text, found) in [("agent", "1"), ("mine", "No")] {
+        ui.press(cx, primary!("a"));
+        ui.act(cx, |window, cx| window.input(text, cx));
+        ui.wait(cx, |window, _| {
+            let count = window.find("find-count");
+            count.label().is_some_and(|label| label.contains(found))
+        })
+        .await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_task_is_compared_with_its_base_and_returned_to(cx: &mut TestAppContext) {
+    let scene = scene();
+    // What the user did meanwhile is no part of the task
+    scene.repo.commit("later.txt", "1\n", "Later");
+    let ui = Ui::repo(cx, &scene.repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, "history-view").await;
+    show_tasks(&ui, cx).await;
+    // Not the task that is selected at first
+    ui.wait_for(cx, "task:two").await;
+    ui.click(cx, "task:two");
+    let row = format!("task-commit:{}", scene.repo.git(&["rev-parse", "two"]));
+    ui.wait_for(cx, &row).await;
+    ui.click(cx, "task-compare");
+    ui.wait_for(cx, "compare-swap").await;
+    ui.wait(cx, |_, cx| {
+        let workspace = ui.shell.read(cx).workspace().unwrap();
+        workspace.read(cx).compared_lines(cx) == ["a", "B"]
+    })
+    .await;
+    let (back, forward) = match cfg!(target_os = "macos") {
+        true => ("cmd-[", "cmd-]"),
+        false => ("alt-left", "alt-right"),
+    };
+    ui.press(cx, "escape");
+    ui.wait_for(cx, &row).await;
+    ui.press(cx, back);
+    ui.wait_for(cx, "history-view").await;
+    ui.press(cx, forward);
+    ui.wait_for(cx, &row).await;
+}
+
+#[gpui_kit::test]
+async fn the_tabs_are_places_to_go_back_to(cx: &mut TestAppContext) {
+    let scene = scene();
+    let ui = Ui::repo(cx, &scene.repo, false).await;
+    ui.press(cx, primary!("3"));
+    ui.wait_for(cx, "journal-list").await;
+    show_tasks(&ui, cx).await;
+    ui.press(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-["
+        } else {
+            "alt-left"
+        },
+    );
+    ui.wait_for(cx, "journal-list").await;
+    ui.wait_gone(cx, "handover-view").await;
+}
+
+#[gpui_kit::test]
+async fn find_searches_an_open_diff_and_otherwise_says_so(cx: &mut TestAppContext) {
+    let scene = scene();
+    let ui = Ui::repo(cx, &scene.repo, false).await;
+    show_tasks(&ui, cx).await;
+    ui.wait_for(cx, "task-file:c:shared.txt").await;
+    ui.press(cx, primary!("f"));
+    ui.wait(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        !window.notifications(cx).is_empty()
+    })
+    .await;
+    ui.act(cx, |window, _| assert!(window.try_find("find-bar").is_none()));
+    ui.click(cx, "task-file:c:shared.txt");
+    ui.wait(cx, |window, _| {
+        window.try_find(("hunk-actions", 1usize)).is_some()
+    })
+    .await;
+    ui.press(cx, primary!("f"));
+    ui.wait_for(cx, "find-count").await;
+    ui.act(cx, |window, cx| window.input("z", cx));
+    // Once in the removed line and once in the added one
+    ui.wait(cx, |window, _| {
+        let count = window.find("find-count");
+        count.label().is_some_and(|label| label.contains('2'))
+    })
+    .await;
 }

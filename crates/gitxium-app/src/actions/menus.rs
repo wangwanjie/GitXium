@@ -6,7 +6,7 @@ use gitxium_i18n::{t, translate};
 use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, component::input};
 
 use super::{
-    OpenProject,
+    Invoke, OpenProject,
     registry::{self as all, Command},
     scene::Scene,
     target::{Kind, Object},
@@ -101,6 +101,8 @@ const FILE: &[Node] = &[
     C(&all::COPY_PROJECT_PATH),
     Separator,
     C(&all::CLOSE_TAB),
+    C(&all::REOPEN_TAB),
+    C(&all::CLOSE_WINDOW),
 ];
 
 const EDIT: &[Node] = &[
@@ -113,6 +115,7 @@ const EDIT: &[Node] = &[
     Text(TextEdit::SelectAll),
     Separator,
     C(&all::SEARCH),
+    C(&all::FILTER),
 ];
 
 const VIEW: &[Node] = &[
@@ -124,6 +127,27 @@ const VIEW: &[Node] = &[
     C(&all::SHOW_HEAD),
     C(&all::SHOW_REF),
     C(&all::SHOW_COMMIT),
+    C(&all::GO_BACK),
+    C(&all::GO_FORWARD),
+    Separator,
+    C(&all::PREVIEW),
+    Node::Group(
+        Title::Plain("app.compare.page_title"),
+        &[
+            C(&all::COMPARE_BASE_COMMIT),
+            C(&all::COMPARE_BASE_REF),
+            Separator,
+            C(&all::COMPARE_COMMIT),
+            C(&all::COMPARE_REF),
+            Separator,
+            C(&all::COMPARE_COMMIT_FOLDER),
+            C(&all::COMPARE_REF_FOLDER),
+            Separator,
+            C(&all::COMPARE_CLEAR),
+        ],
+    ),
+    C(&all::BROWSE_COMMIT),
+    C(&all::BROWSE_REF),
     Separator,
     C(&all::SPLIT_DIFF),
     C(&all::WRAP_DIFF),
@@ -220,9 +244,21 @@ const CHANGES: &[Node] = &[
     C(&all::IGNORE_FILE),
     C(&all::IGNORED),
     Separator,
+    Node::Group(
+        Title::Plain("app.menu.old_file"),
+        &[
+            C(&all::RESTORE_FILE),
+            C(&all::RESTORE_FILE_BEFORE),
+            C(&all::RESTORE_FILE_INDEX),
+            C(&all::EXPORT_FILE),
+        ],
+    ),
+    Separator,
     C(&all::STAGE_ALL),
     C(&all::UNSTAGE_ALL),
     Separator,
+    C(&all::REVIEW_STAGED),
+    C(&all::REVIEW_REST),
     C(&all::COMMIT),
     C(&all::EXPORT_STAGED),
     C(&all::IMPORT_PATCH),
@@ -241,7 +277,7 @@ const WINDOW: &[Node] = &[
     C(&all::CLOSE_OTHERS),
 ];
 
-const HELP: &[Node] = &[C(&all::MENU_BAR), C(&all::ABOUT)];
+const HELP: &[Node] = &[C(&all::SHORTCUTS), C(&all::MENU_BAR), Separator, C(&all::ABOUT)];
 
 /// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
 const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
@@ -297,6 +333,7 @@ fn entries<'a>(
     let mut out = Vec::new();
     for node in nodes {
         match node {
+            Node::Command(command) if command.is_hidden(scene.settings) => {}
             Node::Command(command) => out.push(command_entry(command, scene, selection)),
             Node::Text(edit) => out.push(Entry::Text(*edit)),
             Node::Separator => out.push(Entry::Separator),
@@ -365,7 +402,12 @@ fn native(entry: Entry) -> MenuItem {
             checked,
         } => MenuItem::Action {
             name: label.into(),
-            action: command.action(),
+            // Shown as a menu shortcut, this key would reach the command even while text is typed
+            action: if command.not_in_text {
+                Box::new(Invoke(command))
+            } else {
+                command.action()
+            },
             os_action: None,
             checked,
             disabled: !enabled,

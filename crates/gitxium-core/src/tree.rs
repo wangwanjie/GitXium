@@ -1,0 +1,248 @@
+//! Everything a commit contains, and saving a single file of it somewhere else.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+use crate::{
+    content::{POINTER_SIZE, lfs_pointer, not_found},
+    diff::{check_path, lossy},
+    error::{ErrorCode, GitError, Result},
+    model::Oid,
+    repo::Repository,
+    runner::Cancel,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeKind {
+    File,
+    Symlink,
+    Submodule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TreeFile {
+    pub path: String,
+    pub kind: TreeKind,
+    pub oid: Oid,
+}
+
+/// The complete list of files of one commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tree {
+    pub commit: Oid,
+    /// In the order of Git, which keeps the content of a folder together.
+    pub files: Vec<TreeFile>,
+}
+
+impl Repository {
+    /// Lists every file, link and submodule of a commit, not only the changed ones. Downloads nothing.
+    pub fn list_tree(&self, revision: &str, cancel: &Cancel) -> Result<Tree> {
+        let repo = self.offline();
+        let commit = repo.resolve(revision)?;
+        let mut files = vec![];
+        repo.git()
+            .args(["ls-tree", "-r", "-z", "--full-tree", &commit, "--"])
+            .cancel(cancel)
+            .stream(0, |record| {
+                // <mode> <type> <object>\t<path>
+                if let Some(tab) = memchr::memchr(b'\t', record) {
+                    let info = lossy(&record[..tab]);
+                    let mut fields = info.split(' ');
+                    if let (Some(mode), Some(_), Some(oid)) = (fields.next(), fields.next(), fields.next()) {
+                        files.push(TreeFile {
+                            path: lossy(&record[tab + 1..]),
+                            kind: match mode {
+                                "120000" => TreeKind::Symlink,
+                                "160000" => TreeKind::Submodule,
+                                _ => TreeKind::File,
+                            },
+                            oid: oid.to_owned(),
+                        });
+                    }
+                }
+                true
+            })?;
+        Ok(Tree { commit, files })
+    }
+
+    /// Saves one file of a commit outside the repository, exactly as it was recorded. A file already at `target` is
+    /// only replaced once the new one is complete.
+    pub fn export_file(&self, revision: &str, path: &str, target: &Path, cancel: &Cancel) -> Result<()> {
+        check_path(path)?;
+        let repo = self.offline();
+        let commit = repo.resolve(revision)?;
+        let entry = repo.tree_entry(&commit, path)?.ok_or_else(|| not_found(path))?;
+        if entry.is_submodule() || entry.is_symlink() {
+            return Err(GitError::invalid(format!("not a regular file: {path:?}"))
+                .with_hint("Links and submodules have no content of their own to save."));
+        }
+        let size = repo.object_size(&entry.oid)?.ok_or_else(|| {
+            GitError::new(
+                ErrorCode::NotFound,
+                format!("the content of {path} was left out of this partial clone"),
+            )
+            .with_hint("Fetch the file with git first.")
+        })?;
+        let folder = self.export_folder(target)?;
+        let blob = || repo.git().args(["cat-file", "blob", &entry.oid]).cancel(cancel);
+        let mut stored = None;
+        if size <= POINTER_SIZE
+            && let (data, false) = blob().read_prefix(size)?
+            && let Some((id, _)) = lfs_pointer(&data)
+        {
+            // The pointer itself would look like a damaged file
+            stored = Some(repo.lfs_object(&id).ok_or_else(|| {
+                GitError::new(
+                    ErrorCode::NotFound,
+                    format!("Git LFS has not downloaded the content of {path}"),
+                )
+                .with_hint("Run git lfs fetch for this version first.")
+            })?);
+        }
+        let (part, mut file) = part_file(&folder)?;
+        let written = (|| {
+            match &stored {
+                Some(stored) => {
+                    std::io::copy(&mut File::open(stored)?, &mut file)?;
+                }
+                None => blob().copy_to(&mut file)?,
+            }
+            #[cfg(unix)]
+            if entry.mode == "100755" {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mut permissions = file.metadata()?.permissions();
+                permissions.set_mode(permissions.mode() | (0o111 & (permissions.mode() >> 2)));
+                file.set_permissions(permissions)?;
+            }
+            file.sync_all()?;
+            drop(file);
+            Ok(fs::rename(&part, target)?)
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        written
+    }
+
+    /// The folder to export into. Writing into the repository would go around snapshots and undo.
+    fn export_folder(&self, target: &Path) -> Result<PathBuf> {
+        let folder = target
+            .parent()
+            .filter(|_| target.is_absolute() && target.file_name().is_some())
+            .ok_or_else(|| GitError::invalid(format!("invalid file to save to: {}", target.display())))?;
+        let folder = dunce::canonicalize(folder)?;
+        for own in [self.root(), self.git_dir(), self.common_dir()] {
+            if folder.starts_with(dunce::canonicalize(own)?) {
+                return Err(GitError::invalid(format!(
+                    "the file to save to is inside the repository: {}",
+                    target.display()
+                ))
+                .with_hint("Restore the file instead, which can be undone, or choose another folder."));
+            }
+        }
+        if target.is_dir() {
+            return Err(GitError::new(
+                ErrorCode::AlreadyExists,
+                format!("{} is a folder", target.display()),
+            )
+            .with_hint("Choose another name."));
+        }
+        Ok(folder)
+    }
+}
+
+/// An unfinished file next to its destination, so that finishing it is a mere rename.
+fn part_file(folder: &Path) -> Result<(PathBuf, File)> {
+    let id = std::process::id();
+    let mut number = 0;
+    loop {
+        let path = folder.join(format!(".gitxium-export-{id}-{number}.part"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && number < 100 => number += 1,
+            file => return Ok((path, file?)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    #[test]
+    fn a_tree_lists_everything_and_ignores_the_folder() {
+        let repo = TestRepo::new();
+        repo.write("docs/说明 [1].md", "one\n");
+        repo.write("z", "z\n");
+        repo.git(&["add", "-A"]);
+        let first = repo.commit("docs/deep/a", "a\n", "one");
+        repo.git(&["rm", "-rq", "docs"]);
+        repo.commit("z", "zz\n", "two");
+        let paths = |revision: &str| {
+            let tree = repo.repo.list_tree(revision, &Cancel::new()).unwrap();
+            tree.files.into_iter().map(|file| file.path).collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&first), ["docs/deep/a", "docs/说明 [1].md", "z"]);
+        assert_eq!(paths("HEAD"), ["z"]);
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert_eq!(
+            repo.repo.list_tree("HEAD", &cancel).unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert!(repo.repo.list_tree("--all", &Cancel::new()).is_err());
+    }
+
+    #[test]
+    fn exporting_writes_the_recorded_bytes_outside_only() {
+        let repo = TestRepo::new();
+        let old = repo.commit("data", "old\r\n", "one");
+        repo.commit("data", "new\n", "two");
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("copy.txt");
+        let export = |path: &str, target: &Path| repo.repo.export_file(&old, path, target, &Cancel::new());
+        fs::write(&target, "previous").unwrap();
+        export("data", &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"old\r\n");
+
+        // Neither into the repository nor over a folder, and a failure leaves what was there
+        let inside = repo.path().join("copy.txt");
+        assert_eq!(
+            export("data", &inside).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        assert!(!inside.exists());
+        assert!(export("data", &repo.path().join(".git/hooks/post-commit")).is_err());
+        assert!(export("data", outside.path()).is_err());
+        assert_eq!(export("gone", &target).unwrap_err().code, ErrorCode::NotFound);
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(repo.repo.export_file(&old, "data", &target, &cancel).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old\r\n");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exporting_takes_the_real_content_of_lfs_files() {
+        let repo = TestRepo::new();
+        let id = "b".repeat(64);
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{id}\nsize 4\n");
+        let commit = repo.commit("model.bin", &pointer, "one");
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("model.bin");
+        let export = || {
+            repo.repo
+                .export_file(&commit, "model.bin", &target, &Cancel::new())
+        };
+        assert_eq!(export().unwrap_err().code, ErrorCode::NotFound);
+        assert!(!target.exists());
+        repo.write(&format!(".git/lfs/objects/bb/bb/{id}"), "real");
+        export().unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"real");
+    }
+}

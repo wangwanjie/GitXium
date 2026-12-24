@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -13,14 +14,15 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window,
+    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -31,7 +33,13 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
+    actions::{
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, StageSelected, ToggleStage, item,
+        items,
+        keymap::is_repeat,
+        registry,
+        target::{FileSource, Files, Object, Target},
+    },
     commands, format,
     icons::IconName,
     settings::{settings, update_settings},
@@ -41,8 +49,20 @@ use crate::{
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
+        find::{self, FindBar, FindEvent, Finder},
+        list::{self, RowAnchor},
+        preview::{Items, PreviewFile, PreviewList},
     },
 };
+
+/// Whether a file goes into the next version.
+#[derive(Debug, Clone, Copy)]
+pub enum Include {
+    Yes,
+    No,
+    /// This one and nothing else.
+    Only,
+}
 
 /// From this many files on, the list is grouped by folder and can be filtered.
 const LONG_LIST: usize = 10;
@@ -76,6 +96,8 @@ pub struct SimpleChanges {
     diff: Entity<DiffPane>,
     conflict: Entity<ConflictView>,
     pub commit_box: Entity<CommitBox>,
+    anchor: RowAnchor,
+    find: Finder,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -91,9 +113,8 @@ impl SimpleChanges {
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::Status => this.on_status(cx),
-                RepoEvent::Finished(done) if done.error.is_none() && done.op.name == "commit" => {
-                    this.settled = false;
-                    this.arrived.clear();
+                RepoEvent::Finished(done) if done.error.is_none() && done.op.name.starts_with("commit") => {
+                    this.start_over(cx);
                 }
                 _ => {}
             }),
@@ -119,6 +140,8 @@ impl SimpleChanges {
             diff,
             conflict,
             commit_box,
+            anchor: RowAnchor::default(),
+            find: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -157,7 +180,45 @@ impl SimpleChanges {
         }
         self.show_current(true, cx);
         self.update_scope(cx);
+        if let Some((bar, _)) = &self.find {
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
         cx.notify();
+    }
+
+    /// Finds in the diff while that has the keyboard, otherwise among the files. A long list has a filter for that.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).has_focus(window, cx) {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else if self.files.len() >= LONG_LIST {
+            self.filter.update(cx, |filter, cx| filter.focus(window, cx));
+        } else {
+            find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+        }
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let (files, query) = (self.files.clone(), query.clone());
+                let from = self.current_ix().unwrap_or(0);
+                let work = move || {
+                    let hits = files.iter().enumerate();
+                    hits.filter(|(_, file)| find::contains(&file.path, &query))
+                        .map(|(ix, _)| ix)
+                        .collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(from, work, cx));
+            }
+            FindEvent::Go(ix) => self.select(*ix, cx),
+            FindEvent::Close => self.focus.focus(window, cx),
+        }
     }
 
     /// Looks at names and sizes of new files in the background.
@@ -228,6 +289,16 @@ impl SimpleChanges {
             self.collapsed.insert(folder.to_owned());
         }
         self.arrange(cx);
+        cx.notify();
+    }
+
+    /// After a version is saved, the next selection begins: files that waited are ordinary new files now.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        self.settled = false;
+        for path in self.arrived.drain() {
+            self.excluded.remove(&path);
+        }
+        self.update_scope(cx);
         cx.notify();
     }
 
@@ -317,8 +388,56 @@ impl SimpleChanges {
         }
     }
 
+    /// Starts at the current file and walks through all of them.
+    pub fn preview(&self) -> Option<PreviewList> {
+        self.current_ix().map(|ix| preview_from(&self.files, ix))
+    }
+
     fn set_included(&mut self, path: &str, included: bool, cx: &mut Context<Self>) {
         self.include_all(vec![path.to_owned()], included, cx);
+    }
+
+    pub fn include(&mut self, files: &Files, include: Include, cx: &mut Context<Self>) {
+        let Some(file) = files.single() else {
+            return;
+        };
+        match include {
+            Include::Yes => self.set_included(&file.path, true, cx),
+            Include::No => self.set_included(&file.path, false, cx),
+            Include::Only => {
+                self.toggle_all(false, cx);
+                self.set_included(&file.path, true, cx);
+            }
+        }
+    }
+
+    /// The highlighted file, whatever is ticked.
+    pub fn selection(&self) -> Option<Object> {
+        let file = self.files.get(self.current_ix()?)?.clone();
+        Some(Object::Files(Files::new(FileSource::Worktree, vec![file])))
+    }
+
+    fn file_menu(&self, menu: PopupMenu, path: &str, cx: &App) -> PopupMenu {
+        let Some(file) = self.files.iter().find(|file| file.path == path) else {
+            return menu;
+        };
+        let files = Files::new(FileSource::Worktree, vec![file.clone()]);
+        let menu = menu.label(files.title());
+        let target = Target::new(&self.repo, Object::Files(files));
+        let toggle = if self.excluded.contains(path) {
+            &registry::INCLUDE
+        } else {
+            &registry::LEAVE_OUT
+        };
+        [
+            &[&registry::PREVIEW_FILES][..],
+            &[toggle, &registry::INCLUDE_ONLY],
+            &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
+            &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
+        ]
+        .into_iter()
+        .fold(menu, |menu, group| items(menu, group, &target, cx).separator())
+        .item(item(&registry::DISCARD_CHANGES, &target, cx))
     }
 
     fn toggle_current(&mut self, cx: &mut Context<Self>) {
@@ -450,7 +569,13 @@ impl SimpleChanges {
 
     fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(row) {
-            Some(Row::File(ix)) => self.render_file(*ix, cx),
+            Some(Row::File(ix)) => {
+                // Files at the top and conflicts come before the first folder
+                let inside = self.rows[..row]
+                    .iter()
+                    .any(|row| matches!(row, Row::Folder { .. }));
+                self.render_file(*ix, inside, cx)
+            }
             Some(Row::Folder {
                 path,
                 files,
@@ -516,7 +641,8 @@ impl SimpleChanges {
             .into_any_element()
     }
 
-    fn render_file(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `inside` a folder of the list, whose name is not repeated.
+    fn render_file(&self, ix: usize, inside: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(file) = self.files.get(ix) else {
             return div().into_any_element();
         };
@@ -525,6 +651,7 @@ impl SimpleChanges {
         let (hover, active) = (theme.list_hover, common::selection(cx));
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
+        let (owner, menu_path) = (cx.entity().downgrade(), path.clone());
         h_flex()
             .id(SharedString::from(format!("change:{path}")))
             .test_support()
@@ -534,6 +661,7 @@ impl SimpleChanges {
             .h(rems(2.4))
             .w_full()
             .px_3()
+            .when(inside, |this| this.pl(rems(2.4)))
             .gap_2()
             .text_sm()
             .when(selected, |this| this.bg(active))
@@ -547,15 +675,20 @@ impl SimpleChanges {
                         this.set_included(&path, *checked, cx);
                     })),
             )
-            .child(common::path_label(&file.path, cx))
+            .child(if inside {
+                let name = format::split_path(&file.path).1.to_owned();
+                div().flex_1().min_w_0().truncate().child(name).into_any_element()
+            } else {
+                common::path_label(&file.path, cx).into_any_element()
+            })
             .children(self.notes.get(&file.path).map(|note| {
                 div()
                     .flex_none()
                     .text_xs()
                     .text_color(cx.theme().warning)
                     .child(match note {
-                        FindingKind::LargeFile => t!("app.safety.large_file"),
-                        _ => t!("app.safety.unwanted"),
+                        FindingKind::LargeFile => t!("app.simple.large"),
+                        _ => t!("app.simple.unusual"),
                     })
             }))
             .child(
@@ -600,10 +733,23 @@ impl SimpleChanges {
                     }),
                 )
             })
+            .when(selected, |this| this.child(self.anchor.mark()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(ix, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    // Only the highlight moves; the ticks stay as they are
+                    this.focus.focus(window, cx);
+                    this.select(ix, cx);
+                }),
+            )
+            .context_menu(move |menu, _, cx| match owner.upgrade() {
+                Some(owner) => owner.read(cx).file_menu(menu, &menu_path, cx),
+                None => menu,
+            })
             .into_any_element()
     }
 
@@ -646,6 +792,15 @@ impl SimpleChanges {
     }
 }
 
+fn preview_from(files: &Arc<Vec<FileChange>>, ix: usize) -> PreviewList {
+    let files = files.clone();
+    PreviewList::Files(Items {
+        count: files.len(),
+        ix,
+        get: Rc::new(move |ix| Some(PreviewFile::new(DiffSource::Worktree, files.get(ix)?))),
+    })
+}
+
 /// One entry per path: simple mode does not tell staged from unstaged changes.
 fn merge_changes(status: &Status) -> Vec<FileChange> {
     let mut files = status.conflicts.clone();
@@ -667,6 +822,7 @@ fn merge_changes(status: &Status) -> Vec<FileChange> {
 
 impl Render for SimpleChanges {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         let is_conflict = self
             .current_ix()
             .is_some_and(|ix| self.files[ix].kind == ChangeKind::Conflicted);
@@ -689,6 +845,7 @@ impl Render for SimpleChanges {
                         v_flex()
                             .size_full()
                             .when(!self.files.is_empty(), |this| this.child(self.render_header(cx)))
+                            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
                             .child(
                                 div()
                                     .id("simple-list")
@@ -700,13 +857,41 @@ impl Render for SimpleChanges {
                                     .key_context(LIST_CONTEXT)
                                     .role(gpui_kit::Role::List)
                                     .aria_label(t!("app.simple.changes"))
-                                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
-                                    .on_action(
-                                        cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)),
-                                    )
-                                    .on_action(
-                                        cx.listener(|this, _: &ToggleStage, _, cx| this.toggle_current(cx)),
-                                    )
+                                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(true, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &ToggleStage, window, cx| {
+                                        if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
+                                            this.toggle_current(cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                                        list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &StageSelected, _, cx| {
+                                        if !is_repeat(&registry::LIST_STAGE, cx) {
+                                            this.toggle_current(cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                                        if list::owns_key(&this.focus, window, cx) {
+                                            this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                                        if let Some(ix) = this.current_ix() {
+                                            // Scrolls there; nothing opens for a file hidden by the filter
+                                            this.select(ix, cx);
+                                            this.anchor.open_menu(window, cx);
+                                        }
+                                    }))
                                     .child(self.render_files(window, cx))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             )

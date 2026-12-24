@@ -1,0 +1,663 @@
+//! Keys belong to what has the focus: text, a control, a list or a dialog, and never to two of them.
+
+use gpui_kit::{InputEvent as _, KeyDownEvent, KeyUpEvent, component::WindowExt as _};
+
+use super::*;
+use crate::{
+    actions::{keymap, registry},
+    settings::SpaceKey,
+};
+
+pub(super) fn staged(repo: &TestRepo) -> String {
+    repo.git(&["diff", "--cached", "--name-only"])
+}
+
+impl Ui {
+    /// The key again while it is still down, as the system repeats it.
+    fn hold(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| {
+            let event = KeyDownEvent {
+                keystroke: keymap::parse(key).unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            };
+            for _ in 0..3 {
+                window.dispatch_event(event.clone().to_platform_input(), cx);
+            }
+        });
+    }
+
+    fn message(&self, cx: &mut TestAppContext) -> String {
+        self.act(cx, |_, cx| {
+            self.shell
+                .read(cx)
+                .workspace()
+                .unwrap()
+                .read(cx)
+                .commit_message(cx)
+        })
+    }
+
+    fn press_down(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| {
+            let event = KeyDownEvent {
+                keystroke: keymap::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    fn release(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| {
+            let keystroke = keymap::parse(key).unwrap();
+            window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        });
+    }
+
+    fn shows(&self, cx: &mut TestAppContext, name: &str) -> bool {
+        let name = id(name.to_owned());
+        self.act(cx, |window, _| window.try_find(name).is_some())
+    }
+
+    pub(super) fn selected(&self, cx: &mut TestAppContext, rows: &[&str]) -> Vec<String> {
+        let mut selected = Vec::new();
+        for row in rows {
+            let name = id((*row).to_owned());
+            if self.act(cx, |window, _| {
+                window.try_find(name).and_then(|row| row.selected()) == Some(true)
+            }) {
+                selected.push((*row).to_owned());
+            }
+        }
+        selected
+    }
+
+    fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
+        self.act(cx, |window, cx| window.has_active_dialog(cx))
+    }
+}
+
+/// T05: candidates of an input method, Space, Escape, back to the list, then a menu on several rows.
+#[gpui_kit::test]
+async fn typing_lists_and_menus_do_not_mix(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    ui.type_message(cx, "");
+    ui.act(cx, |window, cx| {
+        let commit_box = ui
+            .shell
+            .read(cx)
+            .workspace()
+            .unwrap()
+            .read(cx)
+            .commit_box(cx)
+            .unwrap();
+        commit_box.update(cx, |commit_box, cx| commit_box.compose("ni", window, cx));
+    });
+    // The candidate is not chosen yet, so there is nothing to commit
+    ui.press(cx, primary!("enter"));
+    assert!(!ui.has_dialog(cx));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+
+    // Neither does Space, which picks a candidate
+    ui.press(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
+    ui.act(cx, |window, cx| window.input(" s j", cx));
+    assert!(ui.message(cx).ends_with(" s j"), "{:?}", ui.message(cx));
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert_eq!(staged(&repo), "");
+
+    // Leaves the text alone and goes back to the list by the keyboard
+    ui.press(cx, "escape");
+    assert!(ui.message(cx).ends_with(" s j"));
+    ui.click(cx, "unstaged:one.txt");
+    assert!(ui.is_focused(cx, "changes-list"));
+    // Space looks and stages nothing, however long it is held; Escape leads back to the row
+    ui.press_down(cx, "space");
+    ui.hold(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.release(cx, "space");
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert!(ui.is_focused(cx, "changes-list"));
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press_down(cx, "space");
+    ui.hold(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
+    ui.release(cx, "space");
+    assert_eq!(ui.selected(cx, &["unstaged:one.txt"]), ["unstaged:one.txt"]);
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
+    let rows = ["unstaged:one.txt", "unstaged:two.txt", "unstaged:new.txt"];
+    ui.act(cx, |window, cx| {
+        let shift = gpui_kit::Modifiers::shift();
+        window.click_with_modifiers(id("unstaged:two.txt"), shift, cx);
+    });
+    assert_eq!(ui.selected(cx, &rows), rows[..2]);
+
+    // The menu of several rows keeps them, and closing it leaves the keyboard in the list
+    ui.press(cx, "shift-f10");
+    assert!(!ui.menu(cx).is_empty());
+    assert_eq!(ui.selected(cx, &rows), rows[..2]);
+    ui.press(cx, "escape");
+    assert!(ui.is_focused(cx, "changes-list"));
+    assert_eq!(staged(&repo), "");
+    ui.press(cx, "s");
+    ui.wait_for(cx, "staged:one.txt").await;
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "one.txt\ntwo.txt");
+    ui.wait_for(cx, "unstaged:new.txt").await;
+}
+
+#[gpui_kit::test]
+async fn s_stages_and_shift_s_unstages(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.press(cx, "shift-s");
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
+    ui.press(cx, "s");
+    ui.wait_for(cx, "staged:one.txt").await;
+    ui.click(cx, "staged:one.txt");
+    ui.press(cx, "s");
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "one.txt");
+    ui.press(cx, "shift-s");
+    ui.wait_gone(cx, "staged:one.txt").await;
+    assert_eq!(staged(&repo), "");
+}
+
+#[gpui_kit::test]
+async fn undo_in_text_never_undoes_git(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.press(cx, "s");
+    ui.wait_for(cx, "staged:one.txt").await;
+    ui.settle(cx).await;
+
+    // Nothing was typed, so the text has nothing to undo
+    ui.press(cx, primary!("enter"));
+    for _ in 0..2 {
+        ui.press(cx, primary!("z"));
+        ui.press(cx, primary!("shift-z"));
+    }
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "one.txt");
+
+    ui.click(cx, "staged:one.txt");
+    ui.press(cx, primary!("z"));
+    ui.wait_gone(cx, "staged:one.txt").await;
+    assert_eq!(staged(&repo), "");
+}
+
+#[gpui_kit::test]
+async fn a_held_key_ticks_once_and_a_check_box_keeps_its_space(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.space = SpaceKey::Classic;
+    })
+    .await;
+    ui.wait_for(cx, "change:one.txt").await;
+    let ticked = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            window.within(id("change:one.txt")).find("include").checked()
+        })
+    };
+    ui.click(cx, "change:one.txt");
+    assert_eq!(ticked(cx), Some(true));
+    for key in ["space", "s"] {
+        ui.act(cx, |window, cx| {
+            let event = KeyDownEvent {
+                keystroke: keymap::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+        ui.hold(cx, key);
+        assert_eq!(ticked(cx), Some(false), "{key}");
+        // Released and pressed again
+        ui.press(cx, key);
+        ui.press(cx, key);
+        assert_eq!(ticked(cx), Some(true), "{key}");
+    }
+    ui.press(cx, "shift-s");
+    assert_eq!(ticked(cx), Some(true));
+
+    // The box itself: one press is one change, not one by the box and one by the list
+    ui.click_in(cx, "change:one.txt", "include");
+    assert_eq!(ticked(cx), Some(false));
+    ui.press(cx, "space");
+    assert_eq!(ticked(cx), Some(true));
+}
+
+#[gpui_kit::test]
+async fn a_dialog_keeps_keys_from_what_is_behind_it(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.perform(cx, &registry::SHORTCUTS);
+    ui.wait_for(cx, "shortcut-filter").await;
+    ui.press(cx, "space");
+    ui.press(cx, "s");
+    ui.press(cx, primary!("z"));
+    ui.press(cx, primary!("enter"));
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
+    assert!(ui.has_dialog(cx));
+    ui.press(cx, "escape");
+    assert!(!ui.has_dialog(cx));
+    ui.wait_gone(cx, "dialog").await;
+    assert!(ui.is_focused(cx, "changes-list"));
+    assert_eq!(ui.page(cx), Page::Changes);
+}
+
+#[gpui_kit::test]
+async fn the_conflict_editor_is_text(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait(cx, |window, _| window.try_find(("use-both", 0usize)).is_some())
+        .await;
+    ui.click(cx, "conflict-result");
+    ui.press(cx, primary!("a"));
+    ui.act(cx, |window, cx| window.input("s j", cx));
+    // More often than there is text to take back
+    for _ in 0..8 {
+        ui.press(cx, primary!("z"));
+    }
+    ui.settle(cx).await;
+    // The merge under way was not undone either
+    assert_eq!(repo.repo.status().unwrap().conflicts.len(), 1);
+    ui.press(cx, primary!("a"));
+    ui.act(cx, |window, cx| window.input("s j", cx));
+    ui.click(cx, "save-resolution");
+    ui.wait_gone(cx, "conflict-view").await;
+    assert_eq!(repo.read("note.txt").trim_end(), "s j");
+}
+
+#[gpui_kit::test]
+async fn committing_from_another_page_only_leads_to_the_draft(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.type_message(cx, "Draft");
+    ui.press(cx, primary!("2"));
+    assert_eq!(ui.page(cx), Page::History);
+    ui.press(cx, primary!("enter"));
+    assert_eq!(ui.page(cx), Page::Changes);
+    assert_eq!(ui.message(cx), "Draft");
+    ui.settle(cx).await;
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Second");
+    // Now it is on screen and the keyboard is in it
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "Draft").await;
+}
+
+#[gpui_kit::test]
+async fn letters_in_the_history_search_do_not_move_the_list(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &latest).await;
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("jk s", cx));
+    ui.wait_gone(cx, &latest).await;
+    ui.press(cx, "escape");
+    ui.wait_for(cx, &latest).await;
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
+}
+
+#[gpui_kit::test]
+async fn find_stays_on_the_page_and_goes_from_match_to_match(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    let rows = ["change:new.txt", "change:one.txt", "change:two.txt"];
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("O", cx));
+    ui.wait(cx, |window, _| {
+        window
+            .try_find("find-count")
+            .and_then(|count| count.label().map(str::to_owned))
+            .is_some_and(|label| label == "1 of 2")
+    })
+    .await;
+    assert_eq!(ui.selected(cx, &rows), ["change:one.txt"]);
+    ui.press(cx, "enter");
+    assert_eq!(ui.selected(cx, &rows), ["change:two.txt"]);
+    ui.press(cx, "shift-enter");
+    assert_eq!(ui.selected(cx, &rows), ["change:one.txt"]);
+    assert_eq!(ui.page(cx), Page::Changes);
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "find-bar").await;
+    assert!(ui.is_focused(cx, "simple-list"));
+
+    // The open diff has the keyboard, so that is what is searched
+    ui.press(cx, "enter");
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("changed", cx));
+    ui.wait(cx, |window, _| {
+        window
+            .try_find("find-count")
+            .and_then(|count| count.label().map(str::to_owned))
+            .is_some_and(|label| label == "1 of 1")
+    })
+    .await;
+    assert_eq!(ui.selected(cx, &rows), ["change:one.txt"]);
+}
+
+#[gpui_kit::test]
+async fn the_timeline_and_the_journal_work_without_a_mouse(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.press(cx, primary!("2"));
+    let selected = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            (0..2usize)
+                .find(|ix| window.try_find(("version", *ix)).and_then(|row| row.selected()) == Some(true))
+        })
+    };
+    ui.wait(cx, |window, _| window.try_find(("version", 1usize)).is_some())
+        .await;
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("first", cx));
+    ui.wait(cx, |window, _| {
+        window
+            .try_find(("version", 1usize))
+            .and_then(|row| row.selected())
+            == Some(true)
+    })
+    .await;
+    ui.press(cx, "escape");
+    ui.press(cx, "k");
+    assert_eq!(selected(cx), Some(0));
+    ui.press(cx, "enter");
+    ui.wait(cx, |window, _| window.try_find(("version", 0usize)).is_none())
+        .await;
+    ui.press(cx, "escape");
+    ui.wait(cx, |window, _| window.try_find(("version", 0usize)).is_some())
+        .await;
+    assert_eq!(selected(cx), Some(0));
+
+    repo.repo.checkpoint("Before lunch").unwrap();
+    ui.press(cx, primary!("3"));
+    ui.wait_for(cx, "journal-view").await;
+    let entry = repo.repo.journal(1).unwrap().remove(0);
+    let row = format!("journal:{}", entry.id);
+    ui.wait_for(cx, &row).await;
+    ui.press(cx, "down");
+    assert_eq!(ui.selected(cx, &[&row]), std::slice::from_ref(&row));
+}
+
+#[gpui_kit::test]
+async fn the_sidebar_opens_menus_from_the_keyboard(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["branch", "topic"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "refs/heads/topic").await;
+    // Whichever way the regions are walked, the sidebar is one of them and leaves again
+    ui.click(cx, "unstaged:one.txt");
+    let mut steps = 0;
+    while !ui.is_focused(cx, "sidebar") {
+        ui.press(cx, "shift-tab");
+        steps += 1;
+        assert!(steps < 40);
+    }
+    for _ in 0..5 {
+        ui.press(cx, "down");
+    }
+    ui.press(cx, "shift-f10");
+    ui.wait_for(cx, "popup-menu").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "popup-menu").await;
+    assert!(ui.is_focused(cx, "sidebar"));
+    ui.press(cx, "menu");
+    ui.wait_for(cx, "popup-menu").await;
+    ui.choose(cx, "Switch to");
+    ui.wait(cx, |_, _| repo.git(&["branch", "--show-current"]) == "topic")
+        .await;
+    ui.settle(cx).await;
+    ui.press(cx, "enter");
+    ui.wait(cx, |_, cx| {
+        ui.shell.read(cx).workspace().unwrap().read(cx).page == Page::History
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn keys_are_changed_checked_and_reset(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.perform(cx, &registry::SHORTCUTS);
+    ui.wait_for(cx, "shortcut-filter").await;
+    let row = format!("key:{}", registry::LIST_STAGE.id);
+    ui.act(cx, |window, cx| window.input("stage", cx));
+    ui.wait_visible(cx, &row).await;
+    // Taken, then reserved, and still waiting for a better one
+    ui.click_in(cx, &row, "change-key");
+    ui.press(cx, "j");
+    ui.wait_for(cx, "key-problem").await;
+    ui.press(cx, "tab");
+    ui.wait_for(cx, "key-problem").await;
+    ui.press(cx, "g");
+    ui.wait_gone(cx, "key-problem").await;
+    ui.act(cx, |_, cx| {
+        assert_eq!(keymap::keys(&registry::LIST_STAGE, settings(cx)), ["g"]);
+    });
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+
+    ui.click(cx, "unstaged:one.txt");
+    ui.press(cx, "s");
+    ui.settle(cx).await;
+    assert_eq!(staged(&repo), "");
+    ui.press(cx, "g");
+    ui.wait_for(cx, "staged:one.txt").await;
+
+    let saved = std::fs::read_to_string(ui.config.path().join("settings.json")).unwrap();
+    assert!(saved.contains(registry::LIST_STAGE.id), "{saved}");
+    ui.perform(cx, &registry::SHORTCUTS);
+    ui.wait_visible(cx, "reset-keys").await;
+    ui.click(cx, "reset-keys");
+    ui.act(cx, |_, cx| assert!(settings(cx).keymap.is_empty()));
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+    ui.click(cx, "unstaged:two.txt");
+    ui.press(cx, "s");
+    ui.wait_for(cx, "staged:two.txt").await;
+}
+
+/// Escape leaves layers and is not a command, so no setting can take it away.
+#[gpui_kit::test]
+async fn an_emptied_keymap_still_lets_the_user_out(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.keymap = registry::ALL
+            .iter()
+            .map(|command| (command.id.to_owned(), Vec::new()))
+            .collect();
+    })
+    .await;
+    ui.wait_for(cx, "workspace").await;
+    ui.press(cx, primary!("k"));
+    assert!(!ui.has_dialog(cx));
+    ui.perform(cx, &registry::SHORTCUTS);
+    ui.wait_for(cx, "shortcut-filter").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+}
+
+#[gpui_kit::test]
+async fn closed_tabs_come_back_and_the_last_one_leads_home(cx: &mut TestAppContext) {
+    let (one, two) = (changed_repo(), changed_repo());
+    let paths = vec![one.path().to_owned(), two.path().to_owned()];
+    let ui = Ui::open(cx, paths, |_| {}).await;
+    ui.wait_for(cx, "workspace").await;
+    let open = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let workspace = ui.shell.read(cx).workspace()?.read(cx);
+            Some(workspace.state.read(cx).path().to_owned())
+        })
+    };
+    let shown = open(cx).unwrap();
+    ui.press(cx, "ctrl-tab");
+    assert_ne!(open(cx).unwrap(), shown);
+    ui.press(cx, "ctrl-shift-tab");
+    assert_eq!(open(cx).unwrap(), shown);
+    ui.press(cx, primary!("w"));
+    assert_ne!(open(cx).unwrap(), shown);
+    ui.press(cx, primary!("w"));
+    ui.wait_for(cx, "home-open").await;
+    assert_eq!(open(cx), None);
+    ui.press(cx, primary!("shift-t"));
+    ui.wait_for(cx, "workspace").await;
+    assert_ne!(open(cx).unwrap(), shown);
+    ui.press(cx, primary!("shift-t"));
+    ui.wait(cx, |_, cx| {
+        let workspace = ui.shell.read(cx).workspace().unwrap().read(cx);
+        workspace.state.read(cx).path() == shown
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn simple_mode_leaves_out_professional_tools(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    for (command, word) in [
+        (&registry::BISECT, "bisect"),
+        (&registry::WORKTREES, "worktree"),
+        (&registry::STORAGE, "storage"),
+    ] {
+        ui.act(cx, |_, cx| {
+            assert!(command.is_hidden(settings(cx)));
+            update_settings(cx, |settings| settings.simple = false);
+            assert!(!command.is_hidden(settings(cx)), "{word}");
+            update_settings(cx, |settings| settings.simple = true);
+        });
+    }
+    ui.act(cx, |_, cx| assert!(!registry::RESCUE.is_hidden(settings(cx))));
+}
+
+#[gpui_kit::test]
+async fn space_follows_the_chosen_scheme(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = false;
+        settings.space = SpaceKey::Classic;
+    })
+    .await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.press(cx, "space");
+    ui.wait_for(cx, "staged:one.txt").await;
+    assert!(!ui.shows(cx, "quick-preview"));
+    // Looking has the key that Space does not have there
+    ui.settle(cx).await;
+    ui.click(cx, "unstaged:two.txt");
+    ui.press(cx, "p");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "p");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert_eq!(staged(&repo), "one.txt");
+
+    // The choice takes effect at once
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.space = SpaceKey::Preview);
+    });
+    ui.press(cx, "p");
+    assert!(!ui.shows(cx, "quick-preview"));
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    assert_eq!(staged(&repo), "one.txt");
+}
+
+/// A focused check box keeps Space in the preview scheme too, and simple mode's lists open the preview.
+#[gpui_kit::test]
+async fn space_looks_in_every_list_but_not_from_a_control(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["branch", "topic"]);
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.click(cx, "change:one.txt");
+    let box_state = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            let include = window.within(id("change:one.txt")).find("include");
+            (include.focused() == Some(true), include.checked())
+        })
+    };
+    let mut steps = 0;
+    while !box_state(cx).0 {
+        ui.press(cx, "tab");
+        steps += 1;
+        assert!(steps < 40);
+    }
+    ui.press(cx, "space");
+    assert!(!ui.shows(cx, "quick-preview"));
+    assert_eq!(box_state(cx), (true, Some(false)));
+    ui.click(cx, "change:one.txt");
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    ui.press(cx, primary!("2"));
+    ui.wait(cx, |window, _| window.try_find(("version", 1usize)).is_some())
+        .await;
+    ui.press(cx, "down");
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "space");
+
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.simple = false)
+    });
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    ui.wait_for(cx, &head).await;
+    ui.click(cx, &head);
+    ui.wait(cx, |window, _| {
+        window.try_find(("commit-file-row", 0usize)).is_some()
+    })
+    .await;
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    // One file of the commit
+    ui.act(cx, |window, cx| {
+        window.right_click(("commit-file-row", 0usize), cx)
+    });
+    ui.press(cx, "escape");
+    ui.press(cx, "space");
+    ui.wait(cx, |window, _| {
+        let title = window.try_find("preview-title");
+        title.is_some_and(|title| title.label().is_some_and(|label| label.starts_with("two.txt")))
+    })
+    .await;
+
+    // Finding works inside, and leaves one layer at a time
+    ui.press(cx, primary!("f"));
+    ui.act(cx, |window, cx| window.input("b", cx));
+    ui.wait(cx, |window, _| {
+        window
+            .try_find("find-count")
+            .is_some_and(|count| count.label() == Some("1 of 1"))
+    })
+    .await;
+    ui.press(cx, "space");
+    assert!(ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "find-bar") && ui.shows(cx, "quick-preview"));
+    ui.press(cx, "escape");
+    assert!(!ui.shows(cx, "quick-preview"));
+}

@@ -37,7 +37,8 @@ use crate::{
         perform, registry,
         target::{Object, Target},
     },
-    commands, format,
+    commands::{self, CompareEnd},
+    format,
     icons::IconName,
     settings::settings,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
@@ -140,7 +141,19 @@ impl HandoverView {
         }
     }
 
-    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+    pub fn selected(&self) -> Option<String> {
+        self.selected.clone()
+    }
+
+    /// Finds in the open diff. Returns whether there is one.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open.is_some() {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        }
+        self.open.is_some()
+    }
+
+    pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.selected == id && self.task.value.is_some() {
             return;
         }
@@ -474,6 +487,14 @@ impl HandoverView {
                 .map(|info| Target::new(&self.repo, Object::of_ref(info)))
         });
         let receive = !task.summary.here;
+        // Simple mode has no comparison of any two versions
+        let compared = task.base.as_ref().filter(|_| !simple).map(|base| {
+            let end = match whole.as_ref().map(|target| &target.object) {
+                Some(Object::Ref { info, .. }) => CompareEnd::reference(info),
+                _ => CompareEnd::commit(&task.summary.head),
+            };
+            (CompareEnd::commit(&base.id), end)
+        });
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -500,6 +521,16 @@ impl HandoverView {
                         .on_click(move |_, window, cx| {
                             perform(&registry::CHERRY_PICK, Some(target.clone()), window, cx);
                         }),
+                )
+            })
+            .when_some(compared, |this, (from, to)| {
+                let repo = self.repo.clone();
+                this.child(
+                    Button::new("task-compare")
+                        .small()
+                        .icon(IconName::Columns2)
+                        .label(t!("app.handover.compare"))
+                        .on_click(move |_, _, cx| commands::compare(&repo, from.clone(), to.clone(), cx)),
                 )
             })
             .child(reply(

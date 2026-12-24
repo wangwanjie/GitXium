@@ -1,6 +1,7 @@
 //! Commands, key bindings and the system menu. Buttons, menus, the palette and keys all go through the registry,
 //! which decides whether a command can run and how.
 
+pub mod keymap;
 pub mod menus;
 pub mod registry;
 pub mod scene;
@@ -10,17 +11,20 @@ use std::{collections::HashMap, path::PathBuf};
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, Entity, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate, WeakEntity,
-    Window, WindowId,
-    component::{WindowExt as _, menu::PopupMenuItem, notification::Notification},
+    Action, App, Entity, Global, InteractiveElement, WeakEntity, Window, WindowId,
+    component::{
+        WindowExt as _,
+        menu::{PopupMenu, PopupMenuItem},
+        notification::Notification,
+    },
 };
 
 use self::{
-    registry::{Call, Command, Risk, Scope},
+    registry::{Call, Command, Risk},
     scene::Scene,
     target::{Object, Target},
 };
-use crate::{shell::Shell, state::RepoState};
+use crate::{settings::AppSettings, shell::Shell, state::RepoState};
 
 gpui_kit::actions!(
     gitxium,
@@ -29,10 +33,13 @@ gpui_kit::actions!(
         CloneRepository,
         CreateRepository,
         CloseTab,
+        ReopenTab,
+        CloseWindow,
         NextTab,
         PreviousTab,
         OpenSettings,
         CommandPalette,
+        ShowShortcuts,
         ShowChanges,
         ShowHistory,
         ShowJournal,
@@ -54,6 +61,8 @@ gpui_kit::actions!(
         MoveItemUp,
         MoveItemDown,
         ToggleStage,
+        StageSelected,
+        UnstageSelected,
         Activate,
         Dismiss,
         Sync,
@@ -66,12 +75,18 @@ gpui_kit::actions!(
         CreateCheckpoint,
         AddRemote,
         AddWorktree,
+        QuickPreview,
+        ClosePreview,
+        NavigateBack,
+        NavigateForward,
         Quit,
     ]
 );
 
 /// Key context of lists that move with J/K and the arrow keys.
 pub const LIST_CONTEXT: &str = "GitXiumList";
+/// Key context of the quick preview, whose keys are bound in `keymap`.
+pub const PREVIEW_CONTEXT: &str = "GitXiumPreview";
 pub const APP_CONTEXT: &str = "GitXium";
 
 /// Runs a command that has no action of its own, on the current selection where it needs an object.
@@ -216,6 +231,26 @@ fn entry(command: &'static Command, label: String, check: &Result<(), String>) -
     }
 }
 
+/// A menu entry for what only the view with the menu can do, such as commands for selected lines.
+pub fn own_item(
+    label: String,
+    check: &Result<(), String>,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::new(with_reason(label, check))
+        .disabled(check.is_err())
+        .on_click(move |_, window, cx| run(window, cx))
+}
+
+/// Several entries for one object. What only professional mode has would be noise in a menu of simple mode.
+pub fn items(menu: PopupMenu, commands: &[&'static Command], target: &Target, cx: &App) -> PopupMenu {
+    let simple = crate::settings::settings(cx).simple;
+    commands
+        .iter()
+        .filter(|command| !(simple && command.advanced))
+        .fold(menu, |menu, command| menu.item(item(command, target, cx)))
+}
+
 fn with_reason(label: String, check: &Result<(), String>) -> String {
     match check {
         Ok(()) => label,
@@ -230,7 +265,8 @@ fn unavailable(label: &str, reason: &str) -> String {
 /// Listens for the actions of all registered commands. Attached by the shell, so they work wherever the focus is.
 pub fn attach<E: InteractiveElement>(mut element: E) -> E {
     for command in registry::ALL.iter().copied() {
-        if command.has_own_action() && !command.is_handled_by_lists() {
+        // Lists handle their keys themselves, because a focused check box or button inside comes first
+        if command.has_own_action() && !command.has_list_keys() {
             element
                 .interactivity()
                 .on_boxed_action(&*command.action(), move |_, window, cx| {
@@ -247,32 +283,11 @@ pub fn attach<E: InteractiveElement>(mut element: E) -> E {
 }
 
 pub fn init(cx: &mut App) {
-    let mut bindings = Vec::new();
-    for command in registry::ALL {
-        let context = match command.scope {
-            // Dialogs are outside the shell, and quitting has to work there as well
-            _ if command.id == registry::QUIT.id => None,
-            Scope::List => Some(LIST_CONTEXT),
-            Scope::App | Scope::Repository => Some(APP_CONTEXT),
-        };
-        bindings.extend(
-            command
-                .keys
-                .iter()
-                .filter_map(|keys| bind(keys, command.action(), context, cx)),
-        );
-    }
-    bindings.extend(bind("escape", Box::new(Dismiss), Some(APP_CONTEXT), cx));
-    if !cfg!(target_os = "macos") {
-        // Pressed and released on its own, as in every other window there
-        bindings.extend(bind("alt", registry::MENU_BAR.action(), Some(APP_CONTEXT), cx));
-    }
-    cx.bind_keys(bindings);
+    keymap::init(cx);
+    cx.observe_global::<AppSettings>(|cx| {
+        keymap::apply(cx);
+    })
+    .detach();
     cx.on_action(|_: &Quit, cx| cx.quit());
     menus::install_empty(cx);
-}
-
-fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
-    let context = context.map(KeyBindingContextPredicate::parse).transpose().ok()?;
-    KeyBinding::load(keys, action, context.map(Into::into), false, None, cx).ok()
 }

@@ -32,7 +32,7 @@ use crate::{
     },
     commands, dialogs,
     icons::IconName,
-    settings::{AppSettings, Appearance, settings, update_settings},
+    settings::{AppSettings, Appearance, SpaceKey, settings, update_settings},
     state::{RepoEvent, RepoState},
     themes,
     views::{
@@ -40,6 +40,7 @@ use crate::{
         home::{Home, HomeEvent, choose_folder, open_failure},
         menu_bar::MenuBar,
         palette::{self, Palette},
+        shortcuts,
         workspace::{SelectionChanged, Workspace},
     },
 };
@@ -79,6 +80,8 @@ pub struct Shell {
     tabs: Vec<Tab>,
     /// `None` shows the home page.
     active: Option<usize>,
+    /// Closed tabs, the latest last.
+    closed: Vec<PathBuf>,
     home: Entity<Home>,
     /// Drawn in the window only where the system has no global menu bar.
     menu_bar: Option<Entity<MenuBar>>,
@@ -87,7 +90,12 @@ pub struct Shell {
     focus: FocusHandle,
     /// Texts were last set for this language and mode.
     labels: (gitxium_i18n::Language, bool),
+    /// The keys the system menu shows.
+    keymap: (std::collections::BTreeMap<String, Vec<String>>, SpaceKey),
 }
+
+/// Closed tabs that can be opened again.
+const MAX_CLOSED: usize = 20;
 
 impl Shell {
     /// `paths` were given on the command line and take precedence over the tabs of the last session.
@@ -128,11 +136,13 @@ impl Shell {
         let mut this = Self {
             tabs,
             active: None,
+            closed: Vec::new(),
             home,
             menu_bar: (!cfg!(target_os = "macos")).then(|| Self::own_menu_bar(cx)),
             menus: Vec::new(),
             focus: cx.focus_handle(),
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
+            keymap: (settings(cx).keymap.clone(), settings(cx).space),
         };
         this.focus.focus(window, cx);
         if paths.is_empty()
@@ -144,6 +154,7 @@ impl Shell {
             this.open(path, window, cx);
         }
         this.refresh_menus(window, cx);
+        shortcuts::explain_space(window, cx);
         this.check_git(window, cx);
         this
     }
@@ -228,6 +239,7 @@ impl Shell {
             repo: self.active_state(cx),
             settings: settings(cx),
             tabs: self.tabs.len(),
+            closed_tabs: self.closed.len(),
         }
     }
 
@@ -260,6 +272,12 @@ impl Shell {
             window.refresh();
             // The views of the other mode are gone from the screen, and the focus with them
             self.focus_content(window, cx);
+        }
+        let keymap = (settings(cx).keymap.clone(), settings(cx).space);
+        if self.keymap != keymap {
+            self.keymap = keymap;
+            // Shortcuts are copied into the native items
+            self.menus.clear();
         }
         self.refresh_menus(window, cx);
         cx.notify();
@@ -382,7 +400,11 @@ impl Shell {
 
     pub fn close_others(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|tab| tab.path == path) {
-            self.tabs.retain(|tab| tab.path == path);
+            let (kept, closed) = std::mem::take(&mut self.tabs)
+                .into_iter()
+                .partition(|tab| tab.path == path);
+            self.tabs = kept;
+            closed.into_iter().for_each(|tab| self.remember_closed(tab.path));
             self.activate(0, window, cx);
         }
     }
@@ -399,7 +421,8 @@ impl Shell {
         if ix >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(ix);
+        let tab = self.tabs.remove(ix);
+        self.remember_closed(tab.path);
         let next = self.active.and_then(|active| {
             let active = if active > ix { active - 1 } else { active };
             Some(active.min(self.tabs.len().checked_sub(1)?))
@@ -407,6 +430,19 @@ impl Shell {
         match next {
             Some(next) => self.activate(next, window, cx),
             None => self.show_home(window, cx),
+        }
+    }
+
+    fn remember_closed(&mut self, path: PathBuf) {
+        self.closed.retain(|closed| *closed != path);
+        self.closed.push(path);
+        let extra = self.closed.len().saturating_sub(MAX_CLOSED);
+        self.closed.drain(..extra);
+    }
+
+    pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.closed.pop() {
+            self.open(path, window, cx);
         }
     }
 
@@ -711,6 +747,7 @@ impl Render for Shell {
             .size_full()
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)
+            .capture_key_up(|_, _, cx| actions::keymap::released(cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
         let root = actions::attach(root);

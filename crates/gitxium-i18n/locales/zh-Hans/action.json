@@ -59,5 +59,6 @@
   "action.patch.apply": "应用补丁",
   "action.handover": "交接工作",
   "action.handover.reply": "回复任务",
-  "action.handover.accept": "从任务接收改动"
+  "action.handover.accept": "从任务接收改动",
+  "action.restore_file.index": "恢复单个文件的暂存内容"
 }

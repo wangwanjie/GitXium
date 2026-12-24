@@ -9,6 +9,7 @@ use gpui_kit::App;
 
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
+    commands::CompareEnd,
     impact::entry_name_in,
     settings::{Settings, settings},
     state::RepoState,
@@ -18,6 +19,8 @@ pub struct Scene<'a> {
     pub repo: Option<&'a RepoState>,
     pub settings: &'a Settings,
     pub tabs: usize,
+    /// Tabs that can be opened again.
+    pub closed_tabs: usize,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -59,12 +62,24 @@ pub enum Need {
     Untracked,
     FromUnstaged,
     FromStaged,
+    /// Picked in a commit, which has the file.
+    InVersion,
+    /// Picked as a change of a commit that replaced or deleted an earlier version.
+    BeforeVersion,
+    /// Simple mode's list of changes.
+    FromWorktree,
+    /// None of the files is in conflict.
+    Unconflicted,
+    KnownLine,
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
     /// The entry is the step that undo takes back next.
     NextEntry,
     OtherTabs,
+    /// The first side of a comparison has been chosen, and it is not this object.
+    CompareBase,
+    ClosedTab,
     /// The recent list is not empty.
     Recent,
 }
@@ -76,6 +91,7 @@ impl<'a> Scene<'a> {
             repo,
             settings: settings(cx),
             tabs: 0,
+            closed_tabs: 0,
         }
     }
 
@@ -149,11 +165,17 @@ impl<'a> Scene<'a> {
                 );
                 require(skips, || t!("app.reason.nothing_to_skip"))
             }
+            Need::CompareBase => require(self.compare_base().is_some(), || t!("app.reason.no_compare_base")),
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
+            Need::ClosedTab => require(self.closed_tabs > 0, || t!("app.reason.no_closed_tab")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }
+    }
+
+    pub fn compare_base(&self) -> Option<&'a CompareEnd> {
+        self.repo?.compare_base.as_ref()
     }
 
     /// The operation "undo" would take back.
@@ -205,6 +227,13 @@ impl<'a> Scene<'a> {
             (Need::NotHead, Object::Ref { info, .. }) => {
                 require(!info.is_head, t!("app.reason.current_branch"))
             }
+            (Need::CompareBase, object) if self.compare_base().is_some() => {
+                let end = CompareEnd::of(object).map(|end| end.side);
+                require(
+                    self.compare_base().map(|base| &base.side) != end.as_ref(),
+                    t!("app.reason.is_compare_base"),
+                )
+            }
             (Need::FreeBranch, Object::Ref { info, .. }) => match &info.worktree {
                 Some(path) => Some(Err(t!("app.reason.other_worktree", path = path.display()))),
                 None => Some(Ok(())),
@@ -254,12 +283,13 @@ impl<'a> Scene<'a> {
             Need::OneFile => require(files.files.len() == 1, t!("app.reason.one_file")),
             Need::OnDisk => {
                 let gone = any(ChangeKind::Deleted)
-                    || matches!(files.source, FileSource::Commit(_)) && !self.all_still_exist(files);
+                    || matches!(files.source, FileSource::Commit(_) | FileSource::Tree(_))
+                        && !self.all_still_exist(files);
                 require(!gone, t!("app.reason.deleted"))
             }
             Need::Recorded => {
                 let recorded = match files.source {
-                    FileSource::Commit(_) => true,
+                    FileSource::Commit(_) | FileSource::Tree(_) => true,
                     _ => !any(ChangeKind::Untracked) && !any(ChangeKind::Added),
                 };
                 require(recorded, t!("app.reason.not_recorded"))
@@ -284,6 +314,30 @@ impl<'a> Scene<'a> {
                 FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
                 _ => Some(Err(t!("app.reason.not_staged"))),
             },
+            Need::InVersion => match files.source {
+                FileSource::Commit(_) | FileSource::Tree(_) => {
+                    if files.files.iter().any(|file| file.is_submodule) {
+                        return Some(Err(t!("app.reason.submodule")));
+                    }
+                    require(!any(ChangeKind::Deleted), t!("app.reason.deleted_there"))
+                }
+                _ => Some(Err(t!("app.reason.pick_version_file"))),
+            },
+            Need::BeforeVersion => match files.source {
+                FileSource::Commit(_) => {
+                    if files.files.iter().any(|file| file.is_submodule) {
+                        return Some(Err(t!("app.reason.submodule")));
+                    }
+                    require(
+                        !any(ChangeKind::Added) && !any(ChangeKind::Copied),
+                        t!("app.reason.nothing_before"),
+                    )
+                }
+                _ => Some(Err(t!("app.reason.pick_changed_file"))),
+            },
+            Need::FromWorktree => require(files.source == FileSource::Worktree, t!("app.reason.simple_only")),
+            Need::Unconflicted => require(!any(ChangeKind::Conflicted), t!("app.reason.conflicted_files")),
+            Need::KnownLine => require(files.line.is_some(), t!("app.reason.line_unknown")),
             _ => None,
         }
     }

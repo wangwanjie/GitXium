@@ -39,11 +39,12 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{OpenSettings, perform, registry},
+    actions::{OpenSettings, perform, registry, scene::Scene},
     ai, commands, dialogs, format,
     icons::IconName,
     settings::{KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
+    views::common,
 };
 
 mod message_menu;
@@ -204,6 +205,22 @@ impl CommitBox {
         let text = placeholder(cx);
         self.message
             .update(cx, |message, cx| message.set_placeholder(text, window, cx));
+    }
+
+    /// An input method still offers candidates, so the text is not what the user will have written.
+    pub fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::EntityInputHandler as _;
+        self.message
+            .update(cx, |message, cx| message.marked_text_range(window, cx).is_some())
+    }
+
+    /// Text an input method still offers candidates for.
+    #[cfg(test)]
+    pub fn compose(&self, text: &str, window: &mut Window, cx: &mut App) {
+        use gpui_kit::EntityInputHandler as _;
+        self.message.update(cx, |message, cx| {
+            message.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -750,6 +767,19 @@ fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
         })))
 }
 
+impl CommitBox {
+    /// A last look at exactly what will be committed.
+    fn render_review(&self, cx: &App) -> Button {
+        let scene = Scene::of(Some(self.repo.read(cx)), cx);
+        let command = &registry::REVIEW_STAGED;
+        let reason = command.check(&scene, None).err();
+        let hint = reason.clone().unwrap_or_else(|| command.label());
+        common::icon_button("review-staged", command.icon, hint)
+            .disabled(reason.is_some())
+            .on_click(move |_, window, cx| perform(command, None, window, cx))
+    }
+}
+
 impl Render for CommitBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let simple = settings(cx).simple;
@@ -827,6 +857,7 @@ impl Render for CommitBox {
                     )
                     .when(!simple, |this| this.child(self.render_message_menu(cx)))
                     .child(div().flex_1())
+                    .when(!simple, |this| this.child(self.render_review(cx)))
                     .child(
                         Button::new("commit")
                             .primary()

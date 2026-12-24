@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use crate::{
     error::{GitError, Result},
     integrate::RebaseStep,
+    integration::RebaseOptions,
     model::Oid,
     repo::Repository,
 };
@@ -26,6 +27,8 @@ pub struct RebaseCommit {
     pub message: String,
     /// Some remote-tracking branch contained it at the last fetch.
     pub published: bool,
+    /// It joins two lines of history.
+    pub merge: bool,
 }
 
 impl RebaseCommit {
@@ -66,6 +69,18 @@ pub struct RebasePlan {
 impl RebasePlan {
     pub fn published(&self) -> usize {
         self.commits.iter().filter(|commit| commit.published).count()
+    }
+
+    /// What still is in the way with these options.
+    pub fn blockers_with(&self, options: RebaseOptions) -> Vec<&RebaseBlocker> {
+        self.blockers
+            .iter()
+            .filter(|blocker| match blocker {
+                RebaseBlocker::Merges(_) => !options.keep_merges,
+                RebaseBlocker::Dirty => !options.autostash,
+                _ => true,
+            })
+            .collect()
     }
 }
 
@@ -120,8 +135,9 @@ impl Repository {
                     id: id.to_owned(),
                     message: message.trim_end().to_owned(),
                     published: !unpublished.contains(id),
+                    merge: parents.contains(' '),
                 };
-                if parents.contains(' ') {
+                if commit.merge {
                     merges.push(CommitTitle {
                         id: id.to_owned(),
                         subject: commit.subject().to_owned(),
@@ -153,6 +169,15 @@ impl Repository {
     /// Carries out `steps` if the repository still looks exactly as in `plan`, and fails with `StalePlan` otherwise.
     /// On a conflict the rebase stops and can be continued or aborted.
     pub fn rebase_planned(&self, plan: &RebasePlan, steps: &[RebaseStep]) -> Result<Rewritten> {
+        self.rebase_planned_with(plan, steps, RebaseOptions::default())
+    }
+
+    pub fn rebase_planned_with(
+        &self,
+        plan: &RebasePlan,
+        steps: &[RebaseStep],
+        options: RebaseOptions,
+    ) -> Result<Rewritten> {
         let recheck = || {
             if self.rebase_plan(&plan.base.id)? == *plan {
                 return Ok(());
@@ -161,11 +186,11 @@ impl Repository {
         };
         // Refused before anything is recorded
         recheck()?;
-        if !plan.blockers.is_empty() {
+        if !plan.blockers_with(options).is_empty() {
             return Err(GitError::invalid("these commits cannot be rewritten now")
                 .with_hint("Preview it again to see what is in the way."));
         }
-        self.rebase_interactive_checked(&plan.base.id, steps, &recheck)?;
+        self.rebase_interactive_checked(&plan.base.id, steps, options, &recheck)?;
         self.rewritten(&plan.base.id, &plan.head)
     }
 

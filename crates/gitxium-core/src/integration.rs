@@ -35,6 +35,15 @@ impl Strategy {
     ];
 }
 
+/// How a rebase deals with what it would otherwise refuse or flatten.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RebaseOptions {
+    /// Puts uncommitted changes aside and brings them back at the end. What was staged is not staged any more then.
+    pub autostash: bool,
+    /// Makes merges again instead of putting all commits in one line.
+    pub keep_merges: bool,
+}
+
 /// Why a strategy is not available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StrategyBlocker {
@@ -82,7 +91,16 @@ impl IntegrationPlan {
         short_ref(&self.source)
     }
 
+    /// Whether the rewritten branch can only be uploaded by replacing the one on the remote.
+    pub fn needs_force(&self, strategy: Strategy) -> bool {
+        strategy == Strategy::Rebase && self.own_published > 0
+    }
+
     pub fn blocker(&self, strategy: Strategy) -> Option<StrategyBlocker> {
+        self.blocker_with(strategy, RebaseOptions::default())
+    }
+
+    pub fn blocker_with(&self, strategy: Strategy, options: RebaseOptions) -> Option<StrategyBlocker> {
         if self.ongoing {
             return Some(StrategyBlocker::Ongoing);
         }
@@ -94,7 +112,7 @@ impl IntegrationPlan {
         }
         match strategy {
             Strategy::FastForward if self.own_count > 0 => Some(StrategyBlocker::Diverged),
-            Strategy::Rebase if self.dirty => Some(StrategyBlocker::Dirty),
+            Strategy::Rebase if self.dirty && !options.autostash => Some(StrategyBlocker::Dirty),
             // Moving forward keeps staged changes; everything else needs the index
             Strategy::Merge if self.own_count == 0 => None,
             Strategy::Merge | Strategy::MergeCommit | Strategy::Squash if self.staged => {
@@ -156,6 +174,16 @@ impl Repository {
 
     /// Integrates as planned; fails with `StalePlan` when either branch moved or another one is checked out.
     pub fn integrate(&self, plan: &IntegrationPlan, strategy: Strategy) -> Result<()> {
+        self.integrate_with(plan, strategy, RebaseOptions::default())
+    }
+
+    /// `options` only matter for a rebase.
+    pub fn integrate_with(
+        &self,
+        plan: &IntegrationPlan,
+        strategy: Strategy,
+        options: RebaseOptions,
+    ) -> Result<()> {
         // Git writes the name it is given into the merge message, so the short one is better unless it means a tag
         let means_source = |name: &str| self.resolve(name).is_ok_and(|id| id == plan.source_head);
         let source = Some(plan.source_name())
@@ -171,11 +199,11 @@ impl Repository {
             {
                 return Err(GitError::stale("one of the two branches"));
             }
-            match now.blocker(strategy) {
-                Some(blocker) if plan.blocker(strategy) == Some(blocker) => Err(GitError::invalid(
-                    "this way of combining the branches is not possible now",
-                )
-                .with_hint("Preview it again to see what is in the way.")),
+            match now.blocker_with(strategy, options) {
+                Some(blocker) if plan.blocker_with(strategy, options) == Some(blocker) => Err(
+                    GitError::invalid("this way of combining the branches is not possible now")
+                        .with_hint("Preview it again to see what is in the way."),
+                ),
                 Some(_) => Err(GitError::stale("the worktree")),
                 None => Ok(()),
             }
@@ -187,7 +215,7 @@ impl Repository {
             Strategy::Merge => MergeMode::Auto,
             Strategy::MergeCommit => MergeMode::NoFastForward,
             Strategy::Squash => MergeMode::Squash,
-            Strategy::Rebase => return self.rebase_checked(source, &recheck),
+            Strategy::Rebase => return self.rebase_checked(source, options, &recheck),
         };
         self.merge_checked(source, mode, &recheck)
     }
@@ -251,6 +279,81 @@ mod tests {
         let plan = repo.repo.integration_plan("topic").unwrap();
         for strategy in Strategy::ALL {
             assert_eq!(plan.blocker(strategy), Some(StrategyBlocker::UpToDate));
+        }
+    }
+
+    #[test]
+    fn a_rebase_puts_changes_aside_and_brings_them_back() {
+        let options = RebaseOptions {
+            autostash: true,
+            keep_merges: false,
+        };
+        let repo = diverged();
+        repo.write("a", "edited");
+        repo.write("untracked", "mine");
+        let plan = repo.repo.integration_plan("topic").unwrap();
+        assert_eq!(plan.blocker(Strategy::Rebase), Some(StrategyBlocker::Dirty));
+        let head = plan.head.clone();
+        repo.repo
+            .integrate_with(&plan, Strategy::Rebase, options)
+            .unwrap();
+        assert_eq!(repo.git(&["log", "--format=%s"]), "main\ntopic\none");
+        assert_eq!(repo.read("a"), "edited");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), " M a\n?? untracked");
+        assert_eq!(repo.repo.latest_stash().unwrap(), None);
+    }
+
+    #[test]
+    fn changes_put_aside_survive_a_conflict_and_an_abort() {
+        let repo = diverged();
+        repo.git(&["switch", "-q", "topic"]);
+        repo.commit("m", "theirs", "topic too");
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("a", "edited");
+        let options = RebaseOptions {
+            autostash: true,
+            keep_merges: false,
+        };
+        let plan = repo.repo.integration_plan("topic").unwrap();
+        let error = repo
+            .repo
+            .integrate_with(&plan, Strategy::Rebase, options)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(repo.read("a"), "a");
+        repo.repo.abort_ongoing().unwrap();
+        assert_eq!(repo.read("a"), "edited");
+        // Back in the middle, and from there all the way to the start
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("a"), "a");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("a"), "edited");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), plan.head);
+    }
+
+    #[test]
+    fn a_rebase_can_keep_merges() {
+        let repo = diverged();
+        repo.git(&["switch", "-qc", "side", "HEAD~"]);
+        repo.commit("s", "s", "side");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--no-edit", "side"]);
+        let plan = repo.repo.integration_plan("topic").unwrap();
+        assert_eq!(plan.own_merges, 1);
+        for (keep_merges, merges) in [(true, "1"), (false, "0")] {
+            let options = RebaseOptions {
+                autostash: false,
+                keep_merges,
+            };
+            let plan = repo.repo.integration_plan("topic").unwrap();
+            repo.repo
+                .integrate_with(&plan, Strategy::Rebase, options)
+                .unwrap();
+            assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), merges);
+            assert_eq!(repo.git(&["ls-files"]), "a\nm\ns\nt");
+            repo.repo.undo().unwrap();
         }
     }
 

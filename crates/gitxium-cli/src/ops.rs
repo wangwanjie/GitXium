@@ -13,8 +13,10 @@ use gitxium_core::{
     history::HistoryQuery,
     impact::{Change, Impact},
     integrate::MergeMode,
+    integration::{RebaseOptions, Strategy},
     journal::{next_redo, next_undo},
     model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
+    prediction::{Prediction, Unpredictable},
     publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
@@ -84,6 +86,7 @@ pub enum Operation {
     },
     Rebase {
         onto: String,
+        options: RebaseOptions,
     },
     Continue,
     Skip,
@@ -147,6 +150,9 @@ pub struct Preview {
     pub commits: Vec<PreviewCommit>,
     pub findings: Vec<Finding>,
     pub notes: Vec<String>,
+    /// For a merge or rebase: files that will conflict. Missing when that cannot be told; `notes` say why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicts: Option<Vec<String>>,
     /// For a push: every ref that would be sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push: Option<PushPlan>,
@@ -362,7 +368,7 @@ impl Operation {
             Self::Switch { name } => vec![Watch::Revision(name.clone()), index(&[]), Watch::Ongoing],
             Self::Detach { revision } => vec![Watch::Revision(revision.clone()), index(&[]), Watch::Ongoing],
             Self::Pull { .. } => vec![Watch::Remotes, Watch::Upstream, index(&[]), Watch::Ongoing],
-            Self::Merge { revision, .. } | Self::Rebase { onto: revision } => {
+            Self::Merge { revision, .. } | Self::Rebase { onto: revision, .. } => {
                 vec![Watch::Revision(revision.clone()), index(&[]), Watch::Ongoing]
             }
             Self::Continue | Self::Skip | Self::Abort => vec![Watch::Ongoing, index(&[]), files(&[])],
@@ -421,7 +427,7 @@ impl Operation {
                 options.remote.as_deref().unwrap_or("default remote"),
                 options.branch.as_deref().unwrap_or("current branch")
             ),
-            Self::Rebase { onto } => onto.clone(),
+            Self::Rebase { onto, .. } => onto.clone(),
             Self::StashPush { message, .. } => message.clone().unwrap_or_default(),
             Self::StashApply { index, .. } | Self::StashDrop { index } => format!("stash@{{{index}}}"),
             Self::WorktreeAdd { path, .. } | Self::WorktreeRemove { path, .. } => path.display().to_string(),
@@ -470,7 +476,7 @@ impl Operation {
                 check_name(branch)
             }
             Self::Detach { revision } | Self::Merge { revision, .. } => check_name(revision),
-            Self::Rebase { onto } => check_name(onto),
+            Self::Rebase { onto, .. } => check_name(onto),
             Self::Fetch { remote } => remote.as_deref().map_or(Ok(()), check_name),
             Self::Push { options } => {
                 options.remote.as_deref().map_or(Ok(()), check_name)?;
@@ -564,6 +570,7 @@ impl Operation {
             files: Vec::new(),
             commits: Vec::new(),
             findings: Vec::new(),
+            conflicts: None,
             notes: Vec::new(),
             push: None,
             candidate: None,
@@ -665,7 +672,7 @@ impl Operation {
                 );
                 preview.notes.push("The count reflects the last fetch.".into());
             }
-            Self::Merge { revision, .. } => {
+            Self::Merge { revision, mode } => {
                 let source = DiffSource::Range {
                     from: repo.resolve("HEAD")?,
                     to: repo.resolve(revision)?,
@@ -674,8 +681,13 @@ impl Operation {
                 preview.files = repo.changed_files(&source)?;
                 preview.summary = format!("merge {revision}, touching {} file(s)", preview.files.len());
                 preview.commits = recent_commits(repo, revision, 1)?;
+                let strategy = match mode {
+                    MergeMode::FastForwardOnly => Strategy::FastForward,
+                    _ => Strategy::Merge,
+                };
+                predict(repo, revision, strategy, false, cancel, &mut preview)?;
             }
-            Self::Rebase { onto } => {
+            Self::Rebase { onto, options } => {
                 let source = DiffSource::Range {
                     from: repo.resolve(onto)?,
                     to: repo.resolve("HEAD")?,
@@ -683,6 +695,14 @@ impl Operation {
                 };
                 preview.files = repo.changed_files(&source)?;
                 preview.summary = format!("rebase the current branch onto {onto}; its commits are rewritten");
+                predict(
+                    repo,
+                    onto,
+                    Strategy::Rebase,
+                    options.keep_merges,
+                    cancel,
+                    &mut preview,
+                )?;
             }
             Self::Continue | Self::Skip | Self::Abort => {
                 let status = repo.status()?;
@@ -805,7 +825,7 @@ impl Operation {
                 None => repo.push(options, cancel, on_progress)?,
             },
             Self::Merge { revision, mode } => repo.merge(revision, *mode)?,
-            Self::Rebase { onto } => repo.rebase(onto)?,
+            Self::Rebase { onto, options } => repo.rebase_with(onto, *options)?,
             Self::Continue => repo.continue_ongoing()?,
             Self::Skip => repo.skip_ongoing()?,
             Self::Abort => repo.abort_ongoing()?,
@@ -1021,6 +1041,48 @@ fn preview_push(
 }
 
 /// Fails when the staged content holds anything that looks like a secret.
+fn predict(
+    repo: &Repository,
+    source: &str,
+    strategy: Strategy,
+    keep_merges: bool,
+    cancel: &Cancel,
+    preview: &mut Preview,
+) -> Result<()> {
+    let plan = repo.integration_plan(source)?;
+    if plan.unrelated {
+        return Ok(());
+    }
+    if plan.needs_force(strategy) {
+        preview.notes.push(format!(
+            "{} rewritten commit(s) are on a remote; the next push has to replace them there.",
+            plan.own_published
+        ));
+    }
+    match repo.predict(&plan, strategy, keep_merges, cancel)? {
+        Prediction::Clean => preview.conflicts = Some(vec![]),
+        Prediction::Conflicts { files, at } => {
+            if let Some(at) = at {
+                preview.notes.push(format!(
+                    "It will stop at {} ({}); later commits may conflict as well.",
+                    &at.id[..10],
+                    at.subject
+                ));
+            }
+            preview.conflicts = Some(files);
+        }
+        Prediction::Unknown(reason) => preview.notes.push(match reason {
+            Unpredictable::OldGit(major, minor) => {
+                format!("Conflicts cannot be predicted: that needs Git {major}.{minor} or newer.")
+            }
+            Unpredictable::TooManyCommits => "Too many commits to predict conflicts.".into(),
+            Unpredictable::Merges => "Conflicts cannot be predicted while merges are kept.".into(),
+            Unpredictable::NoBase => "Conflicts cannot be predicted for a first commit.".into(),
+        }),
+    }
+    Ok(())
+}
+
 pub fn refuse_secrets(findings: &[Finding]) -> Result<()> {
     let secrets: Vec<String> = findings
         .iter()

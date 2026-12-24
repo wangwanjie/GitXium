@@ -501,6 +501,15 @@ pub fn check_git() -> Result<String> {
     }
 }
 
+/// Major and minor version of the installed Git, asked once; `None` for a format nobody knows.
+pub fn git_version() -> Option<(u32, u32)> {
+    static VERSION: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let text = Git::bare().args(["--version"]).run().ok()?.line();
+        parse_version(text.strip_prefix("git version ").unwrap_or(&text).trim())
+    })
+}
+
 fn parse_version(text: &str) -> Option<(u32, u32)> {
     let mut parts = text.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))

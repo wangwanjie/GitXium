@@ -11,11 +11,14 @@ use std::{
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     candidate::CommitScope,
-    commit::CommitOptions,
+    commit::{Author, CommitOptions},
     integrate::MergeMode,
+    integration::RebaseOptions,
     model::{Actor, DiffOptions, DiffSource, RefKind},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
+    safety::CheckOptions,
+    signing::Sign,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -372,6 +375,8 @@ pub fn run(cli: &Cli) -> Outcome {
             allow_empty,
             signoff,
             no_verify,
+            author,
+            no_sign,
             allow_secrets,
             paths,
             include,
@@ -390,6 +395,8 @@ pub fn run(cli: &Cli) -> Outcome {
                     allow_empty: *allow_empty,
                     sign_off: *signoff,
                     skip_hooks: *no_verify,
+                    author: author.as_deref().map(Author::parse).transpose()?,
+                    sign: if *no_sign { Sign::Never } else { Sign::AsConfigured },
                 },
                 allow_secrets: *allow_secrets,
             },
@@ -472,6 +479,8 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Rebase {
             onto,
+            autostash,
+            keep_merges,
             continue_,
             skip,
             abort,
@@ -480,7 +489,13 @@ pub fn run(cli: &Cli) -> Outcome {
                 _ if *continue_ => Operation::Continue,
                 _ if *skip => Operation::Skip,
                 _ if *abort => Operation::Abort,
-                Some(onto) => Operation::Rebase { onto: onto.clone() },
+                Some(onto) => Operation::Rebase {
+                    onto: onto.clone(),
+                    options: RebaseOptions {
+                        autostash: *autostash,
+                        keep_merges: *keep_merges,
+                    },
+                },
                 None => return Err(GitError::invalid("name the branch to rebase onto").into()),
             };
             mutate(cli, &repo, operation)
@@ -580,8 +595,12 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Undo => mutate(cli, &repo, Operation::Undo),
         Command::Redo => mutate(cli, &repo, Operation::Redo),
-        Command::Check => {
-            let findings = repo.check_staged()?;
+        Command::Check { whitespace, todos } => {
+            let findings = repo.check_staged_with(CheckOptions {
+                whitespace: *whitespace,
+                todos: *todos,
+                ..CheckOptions::default()
+            })?;
             let blocked = ops::refuse_secrets(&findings).is_err();
             let mut text = String::new();
             for finding in &findings {

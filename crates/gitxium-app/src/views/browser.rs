@@ -503,7 +503,7 @@ impl BrowserView {
             let target = target.clone();
             Button::new(id)
                 .small()
-                .icon(command.icon.clone())
+                .icon(command.icon)
                 .label(command.label())
                 .on_click(move |_, window, cx| perform(command, Some(target.clone()), window, cx))
         };

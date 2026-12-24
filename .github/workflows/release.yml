@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Only the last job may write, and no job reads signing secrets: macOS packages are signed and
+# notarized on a maintainer's machine (scripts/build_dmg.sh, scripts/publish_release.sh)
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Release builds deliberately use no cache, so nothing from an earlier run ends up in a package
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/bump_version.sh --check "${GITHUB_REF_NAME}"
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add "${TARGET}"
+        env:
+          TARGET: ${{ matrix.target }}
+      - run: scripts/build_dmg.sh --arch "${ARCH}" --no-notarize
+        env:
+          ARCH: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos-${{ matrix.arch }}
+          path: build/dmg/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    needs: version
+    runs-on: windows-2025
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Install Inno Setup when the image lacks it
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - run: scripts/package_windows.sh
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows-x64
+          path: build/windows/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64
+    needs: version
+    # The oldest supported runner keeps the required glibc version low
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          grep -v '^#' packaging/linux/build-deps.txt | xargs sudo apt-get install -y --no-install-recommends
+      - run: rustup toolchain install
+      - run: scripts/package_linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-x64
+          path: build/linux/*
+          if-no-files-found: error
+
+  publish:
+    name: Draft release
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - name: Collect checksums and release notes
+        run: |
+          (cd packages && sha256sum -c ./*.sha256 && cat ./*.sha256 >SHA256SUMS.txt && rm ./*.sha256)
+          version="${GITHUB_REF_NAME#v}"
+          {
+              awk -v heading="## [${version}]" '
+                  index($0, "## [") == 1 { inside = index($0, heading) == 1; next }
+                  inside
+              ' CHANGELOG.md
+              cat <<'EOF'
+
+          ## Unsigned packages
+
+          The packages built by CI are **not code signed**. macOS files ending in `-unsigned.dmg`
+          are ad-hoc signed test builds until a maintainer replaces them with notarized ones, and
+          Windows SmartScreen warns about the installer. Verify downloads against `SHA256SUMS.txt`.
+          EOF
+          } >notes.md
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --json isDraft >/dev/null 2>&1; then
+              if [[ "$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)" != "true" ]]; then
+                  echo "${GITHUB_REF_NAME} is already published, refusing to overwrite it" >&2
+                  exit 1
+              fi
+              gh release upload "${GITHUB_REF_NAME}" packages/* --clobber
+          else
+              gh release create "${GITHUB_REF_NAME}" packages/* --draft --verify-tag \
+                  --title "GitXium ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          fi

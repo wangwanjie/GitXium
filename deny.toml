@@ -1,0 +1,39 @@
+# Dependency policy checked by `cargo deny check licenses bans sources`.
+
+[graph]
+# Only the platforms we ship, so licenses of crates that are never linked do not matter
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[licenses]
+# Permissive licenses plus MPL-2.0, whose copyleft stops at its own files. Anything else, GPL and
+# AGPL in particular, needs a discussion first.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "NCSA",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[bans]
+# GPUI pulls in several versions of common crates that we cannot unify
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

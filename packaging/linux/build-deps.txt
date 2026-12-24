@@ -1,0 +1,12 @@
+# Debian/Ubuntu packages needed to build and test gpui 0.3 on Linux
+gcc
+g++
+pkg-config
+libfontconfig-dev
+libfreetype-dev
+libwayland-dev
+libx11-xcb-dev
+libxcb1-dev
+libxkbcommon-dev
+libxkbcommon-x11-dev
+libvulkan1

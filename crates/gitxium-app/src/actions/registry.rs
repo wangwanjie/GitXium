@@ -26,7 +26,12 @@ use crate::{
     shell::Shell,
     state::RepoState,
     views::{
-        rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
+        history::{columns::next_detail_place, scope::toggle_current},
+        rescue::Section,
+        settings_dialog, shortcuts,
+        sidebar::Page,
+        simple::Include,
+        workspace::Workspace,
     },
     windows,
 };
@@ -501,6 +506,22 @@ commands! {
     FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
         Run::Workspace(Workspace::filter))
         .reads().advanced();
+    COPY_SEARCH = command("view.copy_search", "app.command.copy_search", IconName::Copy, "copy git log command search",
+        Run::Workspace(Workspace::copy_search))
+        .reads().advanced();
+    CURRENT_BRANCH = command("view.current_branch", "app.command.current_branch", IconName::GitBranch,
+        "all branches current branch only log",
+        Run::Repo(|repo, _, cx| toggle_current(repo, cx)))
+        .reads().advanced();
+    DETAIL_PLACE = command("view.detail_place", "app.command.detail_place", IconName::Rows2, "details panel below right hide",
+        Run::App(|_, _, cx| next_detail_place(cx)))
+        .reads().advanced();
+    REFLOG = command("view.reflog", "app.command.reflog", IconName::Clock, "reflog head history",
+        Run::Workspace(|view, window, cx| view.show_reflog("HEAD".into(), window, cx)))
+        .reads().advanced();
+    REFLOG_OF = command("branch.reflog", "app.command.reflog_of", IconName::Clock, "reflog branch",
+        Run::Ref(|repo, info, _, cx| commands::show_reflog(repo, info.full_name.clone(), cx)))
+        .needs(&[Need::Branch]).reads().advanced();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
@@ -621,6 +642,13 @@ commands! {
             commands::export_patch(repo, PatchSource::Commit { id }, &name, window, cx);
         }))
         .reads().advanced();
+    ARCHIVE_COMMIT = command("commit.archive", "app.archive.commit", IconName::Archive, "archive zip tar export version",
+        Run::Object(commands::archive))
+        .wants(Kind::Commit).reads().advanced();
+    ARCHIVE_REF = command("branch.archive", "app.archive.reference", IconName::Archive,
+        "archive zip tar export branch tag release",
+        Run::Object(commands::archive))
+        .wants(Kind::Ref).named("app.archive.named").reads().advanced();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -911,6 +939,11 @@ commands! {
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();
     FILE_HISTORY = command("file.history", "app.file.history", IconName::Clock, "file history log follow",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_file_history(files, window, cx))))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads().advanced();
+    LINE_HISTORY = command("file.line_history", "app.lines.command", IconName::Clock, "line history function log -L",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::ask_lines_of(repo, files, window, cx));
+        }))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads().advanced();
     RESTORE_FILE = command("file.restore", "app.file.restore", IconName::ArchiveRestore,
         "restore checkout file from commit",

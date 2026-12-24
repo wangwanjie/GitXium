@@ -69,6 +69,59 @@ pub enum Command {
         #[arg(long, conflicts_with = "skip")]
         cursor: Option<String>,
     },
+    /// Find commits: words, "phrases", author: after: before: path: branch: content: regex: is:merge no:merge.
+    /// `author:me` is you; dates are 2026-12-24, today or 7d, 2w, 3m, 1y ago.
+    Search {
+        /// One argument, such as 'crash author:"Ada Lovelace" after:2w'.
+        query: String,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        /// Print the `git log` command for this search instead of running it.
+        #[arg(long)]
+        print_command: bool,
+    },
+    /// Commits that changed some lines or one function of a file.
+    Lines {
+        path: String,
+        /// `start,end`, one-based and inclusive.
+        #[arg(
+            short = 'L',
+            long,
+            value_name = "START,END",
+            required_unless_present = "function"
+        )]
+        lines: Option<String>,
+        /// The first function whose heading contains this text.
+        #[arg(long, conflicts_with = "lines")]
+        function: Option<String>,
+        /// Version the line numbers belong to; the file on disk by default.
+        #[arg(long)]
+        revision: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Branches and tags that contain a commit.
+    Contains {
+        #[arg(default_value = "HEAD")]
+        revision: String,
+    },
+    /// Where HEAD or a branch has been, newest first.
+    Reflog {
+        /// `HEAD`, or a full name such as refs/heads/main.
+        #[arg(default_value = "HEAD")]
+        name: String,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Save the files of a version as .zip, .tar.gz or .tar, outside the repository.
+    Archive {
+        revision: String,
+        /// The file to write; one that exists is replaced.
+        output: PathBuf,
+        /// Put everything into this folder within the archive.
+        #[arg(long)]
+        folder: Option<String>,
+    },
     /// One commit and its files.
     Show {
         #[arg(default_value = "HEAD")]

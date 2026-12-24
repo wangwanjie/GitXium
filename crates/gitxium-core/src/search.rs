@@ -11,25 +11,72 @@ use crate::{
 /// All conditions have to hold; empty ones are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryFilter {
-    /// Words that all occur in the name or the email of the author, in any case.
-    pub author: String,
+    /// Any of these authors, each given as words that all occur in the name or the email, in any case.
+    /// `me` stands for the user; see [`Repository::with_identity`].
+    pub authors: Vec<String>,
     /// Author time in seconds, both ends included.
     pub since: Option<i64>,
     pub until: Option<i64>,
-    /// File or folder, also one that no longer exists.
-    pub path: String,
-    /// Commits reachable from this branch, tag or commit; empty means all branches and tags.
-    pub branch: String,
+    /// Any of these files or folders, also ones that no longer exist.
+    pub paths: Vec<String>,
+    /// Commits reachable from any of these branches, tags or commits; empty means all branches and tags.
+    pub branches: Vec<String>,
     /// Only merges, or no merges.
     pub merges: Option<bool>,
     pub first_parent: bool,
     /// Text whose number of occurrences the commit changed, in exactly this case.
     pub content: String,
+    /// `content` is an extended regular expression that an added or removed line matches.
+    pub regex: bool,
+}
+
+/// Whether an author stands for the user.
+pub fn is_me(author: &str) -> bool {
+    matches!(author.trim().to_ascii_lowercase().as_str(), "me" | "@me")
+}
+
+/// Authors prepared for comparing them with many commits.
+#[derive(Debug, Clone, Default)]
+pub struct AuthorMatcher(Vec<Vec<String>>);
+
+impl AuthorMatcher {
+    pub fn new(authors: &[String]) -> Self {
+        let words = |author: &String| author.split_whitespace().map(str::to_lowercase).collect();
+        Self(
+            authors
+                .iter()
+                .map(words)
+                .filter(|words: &Vec<_>| !words.is_empty())
+                .collect(),
+        )
+    }
+
+    /// `person` is the name and the email. Without any author, everybody matches.
+    pub fn matches(&self, person: &str) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let person = person.to_lowercase();
+        self.0
+            .iter()
+            .any(|words| words.iter().all(|word| person.contains(word.as_str())))
+    }
 }
 
 impl HistoryFilter {
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        // Without content it does not matter how content would be compared
+        let regex = self.regex && self.content.is_empty();
+        *self
+            == Self {
+                regex,
+                ..Self::default()
+            }
+    }
+
+    /// Attached to the option, so text starting with `-` stays text.
+    pub(crate) fn content_argument(&self) -> String {
+        format!("-{}{}", if self.regex { 'G' } else { 'S' }, self.content)
     }
 }
 
@@ -41,8 +88,12 @@ impl Repository {
         cancel: &Cancel,
         on_hit: &mut dyn FnMut(String) -> bool,
     ) -> Result<()> {
-        if [&filter.author, &filter.path, &filter.branch, &filter.content]
-            .iter()
+        let filter = &self.with_identity(filter)?;
+        let lists = [&filter.authors, &filter.paths, &filter.branches];
+        if lists
+            .into_iter()
+            .flatten()
+            .chain([&filter.content])
             .any(|text| text.contains('\0'))
         {
             return Err(GitError::invalid("search text must not contain NUL"));
@@ -62,27 +113,27 @@ impl Repository {
             git = git.arg("--first-parent");
         }
         if !filter.content.is_empty() {
-            // Attached to the option, so text starting with `-` stays text
-            git = git.arg(format!("-S{}", filter.content));
+            git = git.arg(filter.content_argument());
             if filter.merges == Some(true) {
                 // Without it, Git never looks into merges and would find nothing
                 git = git.args(["-m", "-s"]);
             }
         }
-        git = if filter.branch.is_empty() {
-            git.args(ALL_REFS)
-        } else {
-            git.arg(self.resolve(&filter.branch)?)
-        };
+        if filter.branches.is_empty() {
+            git = git.args(ALL_REFS);
+        }
+        for branch in &filter.branches {
+            git = git.arg(self.resolve(branch)?);
+        }
         git = git.arg("--");
-        let path = filter.path.trim_end_matches('/');
-        if !path.is_empty() {
+        for path in &filter.paths {
+            let path = path.trim_end_matches('/');
             check_path(path)?;
             git = git.arg(path);
         }
-        let words: Vec<String> = filter.author.split_whitespace().map(str::to_lowercase).collect();
+        let authors = AuthorMatcher::new(&filter.authors);
         let mut last = String::new();
-        git.cancel(cancel).stream(0, |record| {
+        let result = git.cancel(cancel).stream(0, |record| {
             let record = String::from_utf8_lossy(record);
             // With `-m`, a merge is printed once for every parent, preceded by line breaks
             let mut fields = record.trim_start().splitn(3, ' ');
@@ -96,12 +147,18 @@ impl Repository {
             {
                 return true;
             }
-            let author = fields.next().unwrap_or_default().to_lowercase();
-            if !words.iter().all(|word| author.contains(word.as_str())) || last == id {
+            if last == id || !authors.matches(fields.next().unwrap_or_default()) {
                 return true;
             }
             id.clone_into(&mut last);
             on_hit(last.clone())
+        });
+        result.map_err(|error| {
+            if filter.regex && error.message.contains("invalid regex") {
+                return GitError::invalid(error.message)
+                    .with_hint("Check brackets and backslashes, or search for the text as it is.");
+            }
+            error
         })
     }
 }
@@ -169,11 +226,17 @@ mod tests {
             search(&repo, filter)
         };
         assert_eq!(
-            with(|filter| filter.author = "LOVELACE ada@".into()),
+            with(|filter| filter.authors = vec!["LOVELACE ada@".into()]),
             ["Third", "First"]
         );
-        assert_eq!(with(|filter| filter.author = "李雷".into()), ["Fourth", "Second"]);
-        assert_eq!(with(|filter| filter.path = "src/".into()), ["Third", "First"]);
+        assert_eq!(
+            with(|filter| filter.authors = vec!["李雷".into()]),
+            ["Fourth", "Second"]
+        );
+        assert_eq!(
+            with(|filter| filter.paths = vec!["src/".into()]),
+            ["Third", "First"]
+        );
         assert_eq!(
             with(|filter| filter.content = "Needle".into()),
             ["Fourth", "Second"]
@@ -182,13 +245,13 @@ mod tests {
         assert_eq!(with(|filter| filter.merges = Some(true)), ["Join"]);
         assert_eq!(with(|filter| filter.merges = Some(false)).len(), 4);
         assert_eq!(
-            with(|filter| filter.branch = "topic".into()),
+            with(|filter| filter.branches = vec!["topic".into()]),
             ["Third", "Second", "First"]
         );
         assert_eq!(
             with(|filter| {
                 filter.first_parent = true;
-                filter.branch = "main".into();
+                filter.branches = vec!["main".into()];
             }),
             ["Join", "Fourth", "Second", "First"]
         );
@@ -202,12 +265,76 @@ mod tests {
         );
         assert_eq!(
             with(|filter| {
-                filter.author = "ada".into();
-                filter.path = "src/a".into();
+                filter.authors = vec!["ada".into()];
+                filter.paths = vec!["src/a".into()];
                 filter.content = "two".into();
             }),
             ["Third"]
         );
+    }
+
+    #[test]
+    fn several_values_of_one_condition_are_alternatives() {
+        let repo = sample();
+        let strings = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>();
+        let authors = |authors: &[&str]| {
+            search(
+                &repo,
+                HistoryFilter {
+                    authors: strings(authors),
+                    ..HistoryFilter::default()
+                },
+            )
+        };
+        // The user of the test repository only made the merge
+        assert_eq!(authors(&["me"]), ["Join"]);
+        assert_eq!(authors(&["@Me", "ada"]), ["Join", "Third", "First"]);
+        assert_eq!(authors(&["nobody", "李雷"]), ["Fourth", "Second"]);
+        assert_eq!(authors(&["  "]).len(), 5);
+        let mut filter = HistoryFilter {
+            paths: strings(&["b", "src"]),
+            ..HistoryFilter::default()
+        };
+        assert_eq!(search(&repo, filter.clone()).len(), 5);
+        filter.branches = strings(&["topic", "main~"]);
+        assert_eq!(search(&repo, filter).len(), 4);
+        // Without anyone to be, "me" is an error rather than everybody
+        repo.git(&["config", "user.name", ""]);
+        repo.git(&["config", "user.email", ""]);
+        let me = HistoryFilter {
+            authors: strings(&["me"]),
+            ..HistoryFilter::default()
+        };
+        let error = repo
+            .repo
+            .search_history(&me, &Cancel::new(), &mut |_| true)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::IdentityMissing);
+    }
+
+    #[test]
+    fn changed_lines_are_found_by_expression() {
+        let repo = TestRepo::new();
+        repo.commit("a", "let x1 = 1;\n", "add");
+        repo.commit("a", "let x1 = 2;\n", "edit");
+        repo.commit("a", "let x1 = 2;\nother\n", "unrelated");
+        let filter = |content: &str| HistoryFilter {
+            content: content.into(),
+            regex: true,
+            ..HistoryFilter::default()
+        };
+        // The number of occurrences stays the same, which only an expression notices
+        assert_eq!(search(&repo, filter(r"x[0-9] = ")), ["edit", "add"]);
+        assert_eq!(search(&repo, filter(r"^other$")), ["unrelated"]);
+        let run = |content: &str| {
+            let result = repo
+                .repo
+                .search_history(&filter(content), &Cancel::new(), &mut |_| true);
+            result.map_err(|error| error.code)
+        };
+        assert_eq!(run("(open"), Err(ErrorCode::InvalidArgument));
+        assert_eq!(run("--x"), Ok(()));
+        assert!(filter("").is_empty());
     }
 
     #[test]
@@ -243,8 +370,14 @@ mod tests {
                 .map_err(|error| error.code)
         };
         let filter = |branch: &str, path: &str| HistoryFilter {
-            branch: branch.into(),
-            path: path.into(),
+            branches: Some(branch.to_owned())
+                .filter(|name| !name.is_empty())
+                .into_iter()
+                .collect(),
+            paths: Some(path.to_owned())
+                .filter(|path| !path.is_empty())
+                .into_iter()
+                .collect(),
             ..HistoryFilter::default()
         };
         assert_eq!(run(filter("gone", ""), &Cancel::new()), Err(ErrorCode::NotFound));

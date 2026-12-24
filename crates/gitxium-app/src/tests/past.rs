@@ -1,0 +1,465 @@
+//! Which commits are listed, how the list looks, and the pages about lines, reflogs and archives.
+
+use gpui_kit::test::TestQueryExt as _;
+
+use super::{preview::label, *};
+use crate::{
+    actions::registry,
+    state::{ScopeRefs, history_layout::Column},
+};
+
+impl Ui {
+    async fn history(&self, cx: &mut TestAppContext, first: &str) {
+        self.press(cx, primary!("2"));
+        self.wait_for(cx, first).await;
+    }
+
+    fn type_search(&self, cx: &mut TestAppContext, text: &str) {
+        self.act(cx, |window, cx| {
+            window.click("history-search", cx);
+            window.press(primary!("a"), cx);
+            window.press("backspace", cx);
+            window.input(text, cx);
+        });
+    }
+
+    async fn search_says(&self, cx: &mut TestAppContext, text: &str) {
+        self.wait(cx, |window, _| label(window, "search-status") == text)
+            .await;
+    }
+
+    async fn page_title(&self, cx: &mut TestAppContext, title: &str) {
+        self.wait(cx, |window, _| label(window, "file-page-title") == title)
+            .await;
+    }
+
+    fn scope(&self, cx: &mut TestAppContext) -> ScopeRefs {
+        self.act(cx, |_, cx| {
+            let state = self.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+            state.read(cx).scope().refs.clone()
+        })
+    }
+
+    fn bounds(&self, cx: &mut TestAppContext, name: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        let name = id(name.to_owned());
+        self.act(cx, |window, _| window.find(name).bounds())
+    }
+}
+
+/// `main` with two commits, and `topic` and the tag `old` with one each that `main` lacks.
+fn branched() -> (TestRepo, [String; 4]) {
+    let repo = TestRepo::new();
+    let base = repo.commit("a.rs", "fn one() {\n    1\n}\n", "Base");
+    repo.git(&["checkout", "-qb", "topic"]);
+    let topic = repo.commit("topic", "t\n", "On topic");
+    repo.git(&["checkout", "-q", "--detach", "main"]);
+    let tagged = repo.commit("tagged", "x\n", "Tagged only");
+    repo.git(&["tag", "old"]);
+    repo.git(&["checkout", "-q", "main"]);
+    let main = repo.commit("a.rs", "fn one() {\n    2\n}\n", "On main");
+    (repo, [base, topic, tagged, main])
+}
+
+#[gpui_kit::test]
+async fn branches_are_chosen_and_the_others_stand_back(cx: &mut TestAppContext) {
+    let (repo, [base, topic, tagged, main]) = branched();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &topic).await;
+    ui.wait_for(cx, &tagged).await;
+    let outside = "not in the current branch";
+    assert!(ui.act(cx, |window, _| label(window, &topic).ends_with(outside)));
+    assert!(!ui.act(cx, |window, _| label(window, &base).ends_with(outside)));
+
+    ui.click(cx, "scope-current");
+    ui.wait_gone(cx, &topic).await;
+    ui.wait_for(cx, &main).await;
+    assert_eq!(ui.scope(cx), ScopeRefs::Current);
+
+    // A commit that is not listed brings back the branches it is on
+    ui.act(cx, |window, cx| {
+        let workspace = ui.shell.read(cx).workspace().unwrap().clone();
+        workspace.update(cx, |workspace, cx| workspace.reveal(&topic, window, cx));
+    });
+    ui.wait_for(cx, &topic).await;
+    assert_eq!(ui.scope(cx), ScopeRefs::All);
+
+    ui.choose_in(cx, "history-scope", "Choose branches and tags…")
+        .await;
+    ui.wait_for(cx, "scope:refs/tags/old").await;
+    ui.click_in(cx, "scope:refs/tags/old", "tick");
+    ui.act(cx, |window, cx| {
+        window.click("scope-filter", cx);
+        window.input("TOP", cx);
+    });
+    ui.wait_gone(cx, "scope:refs/heads/main").await;
+    ui.click_in(cx, "scope:refs/heads/topic", "tick");
+    ui.wait_visible(cx, "scope-apply").await;
+    ui.click(cx, "scope-apply");
+    ui.wait_gone(cx, &main).await;
+    for commit in [&topic, &tagged, &base] {
+        ui.wait_for(cx, commit).await;
+    }
+    let chosen = vec!["refs/heads/topic".to_owned(), "refs/tags/old".to_owned()];
+    assert_eq!(ui.scope(cx), ScopeRefs::Chosen(chosen));
+
+    // What is left of the choice stays; without anything left, everything is listed
+    repo.git(&["tag", "-d", "old"]);
+    ui.press(cx, primary!("r"));
+    ui.wait_gone(cx, &tagged).await;
+    ui.wait_for(cx, &topic).await;
+    repo.git(&["branch", "-qD", "topic"]);
+    ui.press(cx, primary!("r"));
+    ui.wait_for(cx, &main).await;
+
+    // Simple mode knows nothing of this and lists everything
+    ui.perform(cx, &registry::CURRENT_BRANCH);
+    ui.click(cx, "mode");
+    ui.wait_gone(cx, "sidebar").await;
+}
+
+#[gpui_kit::test]
+async fn conditions_can_be_typed_kept_and_copied(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let one = repo.commit("a", "call(1)\n", "First words");
+    repo.write("b", "call(2)\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Second", "--author=Bob <bob@example.com>"]);
+    let two = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &two).await;
+
+    // What the list knows is answered while typing
+    ui.type_search(cx, "author:me \"first words\"");
+    ui.search_says(cx, "Found: 1").await;
+    ui.wait_gone(cx, &two).await;
+    ui.type_search(cx, "after:tomorrow-ish");
+    ui.search_says(cx, "“tomorrow-ish” is not a date. Write it like 2026-12-24.")
+        .await;
+    // What Git has to look up waits for Enter
+    ui.type_search(cx, "path:b");
+    ui.search_says(cx, "Press Enter to search files, branches and changes")
+        .await;
+    ui.press(cx, "enter");
+    ui.search_says(cx, "Found: 1").await;
+    ui.wait_for(cx, &two).await;
+    ui.wait_gone(cx, &one).await;
+    ui.type_search(cx, r"regex:call\([12]\) author:me");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, &one).await;
+    ui.wait_gone(cx, &two).await;
+
+    ui.forget_copy(cx);
+    ui.perform(cx, &registry::COPY_SEARCH);
+    ui.wait(cx, |_, cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        copied.starts_with("git log ")
+            && copied.contains(r"'-Gcall\([12]\)'")
+            && copied.contains("--author=test@")
+    })
+    .await;
+
+    // Kept with its text, and found again from the palette
+    ui.choose_in(cx, "filter", "Save filter").await;
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.act(cx, |window, cx| window.input("My calls", cx));
+    ui.click(cx, "prompt-submit");
+    ui.wait_gone(cx, "prompt-submit").await;
+    ui.type_search(cx, "second");
+    ui.wait_for(cx, &two).await;
+    ui.press(cx, primary!("1"));
+    ui.palette(cx, "my calls");
+    ui.wait(cx, |window, _| {
+        let row = window.try_find(gpui_kit::component::IndexPath::new(0).section(0));
+        row.is_some_and(|row| row.label().is_some_and(|label| label.starts_with("My calls")))
+    })
+    .await;
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "history-view").await;
+    ui.wait_for(cx, &one).await;
+    ui.search_says(cx, "Found: 1").await;
+    ui.wait_gone(cx, &two).await;
+}
+
+#[gpui_kit::test]
+async fn columns_rows_and_details_are_arranged_and_stored(cx: &mut TestAppContext) {
+    let (repo, [base, _, _, main]) = branched();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &main).await;
+    let before = ui.bounds(cx, "column:author");
+    let row = ui.bounds(cx, &main).size.height;
+    ui.act(cx, |window, cx| {
+        use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let start = window.find("column-edge:author").bounds().center();
+        let at = |x: f32| point(start.x + px(x), start.y);
+        let mut send = |event: PlatformInput| {
+            window.dispatch_event(event, cx);
+            window.render_frame(cx);
+        };
+        send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }));
+        for x in [-10., -30., -60.] {
+            send(PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(x),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }));
+        }
+        send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at(-60.),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+    });
+    let after = ui.bounds(cx, "column:author");
+    assert!(
+        after.size.width > before.size.width + px(50.),
+        "{before:?} {after:?}"
+    );
+    assert_eq!(after.right(), before.right());
+
+    // A header dropped on another one takes its place
+    ui.act(cx, |window, cx| {
+        window.drag_to("column:date", "column:subject", cx)
+    });
+    assert!(ui.bounds(cx, "column:date").left() < ui.bounds(cx, "column:subject").left());
+    ui.choose_in(cx, "history-layout", "ID").await;
+    ui.wait_for(cx, "column:id").await;
+    ui.choose_in(cx, "history-layout", "Compact").await;
+    assert!(ui.bounds(cx, &main).size.height < row);
+
+    let detail = ui.bounds(cx, "commit-files-list");
+    ui.choose_in(cx, "history-layout", "Below the list").await;
+    assert!(ui.bounds(cx, "commit-files-list").top() > detail.top());
+    ui.choose_in(cx, "history-layout", "Hidden").await;
+    ui.wait_gone(cx, "commit-files-list").await;
+    // Files still open from the keyboard
+    ui.click(cx, &base);
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "diff-body").await;
+    ui.press(cx, "escape");
+    ui.perform(cx, &registry::DETAIL_PLACE);
+    ui.wait_for(cx, "commit-files-list").await;
+
+    let file = ui.config.path().join("settings.json");
+    ui.wait(cx, |_, _| {
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let columns: Vec<Column> = saved.history.shown().iter().map(|column| column.column).collect();
+        saved.history.compact && columns == [Column::Date, Column::Subject, Column::Author, Column::Id]
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn uncommitted_changes_come_first_and_lead_to_their_page(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &latest).await;
+    ui.wait_for(cx, "uncommitted").await;
+    assert_eq!(
+        ui.act(cx, |window, _| label(window, "uncommitted")),
+        "Uncommitted changes (3)"
+    );
+    ui.click(cx, &latest);
+    ui.press(cx, "up");
+    let selected = |ui: &Ui, cx: &mut TestAppContext, row: &str| {
+        let row = id(row.to_owned());
+        ui.act(cx, |window, _| window.find(row).selected()) == Some(true)
+    };
+    assert!(selected(&ui, cx, "uncommitted") && !selected(&ui, cx, &latest));
+    ui.press(cx, "down");
+    assert!(selected(&ui, cx, &latest) && !selected(&ui, cx, "uncommitted"));
+    ui.press(cx, "up");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.press(cx, primary!("2"));
+    // A search is about commits, and so is a clean folder
+    ui.type_search(cx, "second");
+    ui.wait_gone(cx, "uncommitted").await;
+    ui.type_search(cx, "");
+    ui.wait_for(cx, "uncommitted").await;
+    ui.click(cx, "uncommitted");
+    assert_eq!(ui.page(cx), Page::Changes);
+    repo.git(&["stash", "-qu"]);
+    ui.press(cx, primary!("2"));
+    ui.press(cx, primary!("r"));
+    ui.wait_gone(cx, "uncommitted").await;
+}
+
+#[gpui_kit::test]
+async fn a_commit_tells_which_branches_and_tags_contain_it(cx: &mut TestAppContext) {
+    let (repo, [base, topic, ..]) = branched();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &base).await;
+    for (commit, answer) in [
+        (&base, "In 3 branches and tags main topic old"),
+        (&topic, "In 1 branches and tags topic"),
+    ] {
+        ui.click(cx, commit);
+        // The answer for another commit must not stay
+        ui.wait_for(cx, "containing").await;
+        ui.click(cx, "containing");
+        ui.wait(cx, |window, _| {
+            let mut words: Vec<_> = label(window, "containing-refs")
+                .split(' ')
+                .map(str::to_owned)
+                .collect();
+            let mut wanted: Vec<_> = answer.split(' ').map(str::to_owned).collect();
+            words.sort();
+            wanted.sort();
+            words == wanted
+        })
+        .await;
+    }
+}
+
+#[gpui_kit::test]
+async fn lines_are_followed_from_the_browser_and_a_file_history(cx: &mut TestAppContext) {
+    let (repo, [base, _, _, main]) = branched();
+    repo.commit("a.rs", "// head\nfn one() {\n    2\n}\n", "Above");
+    let latest = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &latest).await;
+    ui.menu_on(cx, &latest, "Browse files").await;
+    ui.wait_for(cx, "browse:a.rs").await;
+    ui.click(cx, "browse:a.rs");
+    ui.wait(cx, |window, _| {
+        window.try_find(("content-line", 2usize)).is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| {
+        window.click(("content-line", 1usize), cx);
+        let shift = gpui_kit::Modifiers::shift();
+        window.click_with_modifiers(("content-line", 2usize), shift, cx);
+    });
+    ui.click(cx, "browse-lines");
+    ui.page_title(cx, "History of lines 2–3 in a.rs").await;
+    ui.wait(cx, |window, _| {
+        label(window, "line-history-count") == "Changed in 2 commits"
+    })
+    .await;
+    let rows = [format!("line:{main}"), format!("line:{base}")];
+    for row in &rows {
+        ui.wait_for(cx, row).await;
+    }
+    ui.press(cx, "down");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "history-list").await;
+    ui.wait_for(cx, &base).await;
+
+    // The same for a function, with what was typed kept while it is wrong
+    ui.wait(cx, |window, _| {
+        window.try_find(("commit-file-row", 0usize)).is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| {
+        window.right_click(("commit-file-row", 0usize), cx)
+    });
+    ui.choose_entry(cx, "File history").await;
+    ui.page_title(cx, "History of a.rs").await;
+    ui.click(cx, "line-history");
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.act(cx, |window, cx| window.input("9-2", cx));
+    ui.click(cx, "prompt-submit");
+    ui.wait(cx, |window, _| {
+        !window.find_all_by_label("Lines").is_empty() && window.try_find("prompt-submit").is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| {
+        window.click(("prompt-field", 0usize), cx);
+        window.press(primary!("a"), cx);
+        window.press("backspace", cx);
+        window.click(("prompt-field", 1usize), cx);
+        window.input("one", cx);
+    });
+    ui.click(cx, "prompt-submit");
+    ui.page_title(cx, "History of one in a.rs").await;
+    ui.wait(cx, |window, _| {
+        label(window, "line-history-count") == "Changed in 2 commits"
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn the_reflog_shows_lost_commits_and_starts_branches_there(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let one = repo.commit("a", "1\n", "One");
+    let lost = repo.commit("a", "2\n", "Lost");
+    repo.git(&["reset", "-q", "--hard", "HEAD~"]);
+    repo.git(&["branch", "other"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &one).await;
+    ui.perform(cx, &registry::REFLOG);
+    ui.page_title(cx, "Reference log of HEAD").await;
+    ui.wait_for(cx, "reflog:1").await;
+    assert_eq!(
+        ui.act(cx, |window, _| label(window, "reflog:1")),
+        "HEAD@{1} commit: Lost Lost"
+    );
+    ui.click_in(cx, "reflog:1", "reflog-branch");
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.act(cx, |window, cx| {
+        window.input("found", cx);
+        window.click(("prompt-toggle", 0usize), cx);
+    });
+    ui.click(cx, "prompt-submit");
+    ui.wait(cx, |_, _| {
+        repo.git(&["for-each-ref", "--format=%(objectname)", "refs/heads/found"]) == lost
+    })
+    .await;
+    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+
+    ui.click(cx, "reflog-ref");
+    ui.wait_for(cx, "popup-menu").await;
+    ui.act(cx, |window, cx| {
+        let item = window
+            .within("popup-menu")
+            .find_all_by_label("other")
+            .pop()
+            .unwrap();
+        let item = item.path().last().unwrap().clone();
+        window.within("popup-menu").click(item, cx);
+    });
+    ui.page_title(cx, "Reference log of other").await;
+    ui.wait_gone(cx, "reflog:1").await;
+    ui.wait_for(cx, "reflog:0").await;
+    ui.click(cx, "reflog:0");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "history-list").await;
+    ui.press(cx, "escape");
+    ui.perform(cx, &registry::GO_BACK);
+    ui.page_title(cx, "Reference log of other").await;
+}
+
+#[gpui_kit::test]
+async fn a_version_is_saved_as_an_archive(cx: &mut TestAppContext) {
+    let (repo, [base, ..]) = branched();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &base).await;
+    let folder = tempfile::tempdir().unwrap();
+    for (choice, name, saved) in [(0usize, "one.zip", "one.zip"), (2, "two", "two.tar")] {
+        ui.click(cx, &base);
+        ui.perform(cx, &registry::ARCHIVE_COMMIT);
+        ui.wait(cx, |window, _| window.try_find(("choice", choice)).is_some())
+            .await;
+        ui.act(cx, |window, cx| window.click(("choice", choice), cx));
+        ui.wait_gone(cx, "choice-cancel").await;
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        let target = folder.path().join(name);
+        cx.simulate_new_path_selection(|_| Some(target));
+        let saved = folder.path().join(saved);
+        ui.wait(cx, |_, _| saved.exists()).await;
+        assert!(std::fs::metadata(&saved).unwrap().len() > 0);
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}

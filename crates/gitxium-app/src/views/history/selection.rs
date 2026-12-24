@@ -281,7 +281,7 @@ mod tests {
                 subject: String::new(),
             })
             .collect();
-        list.push(layout(&mut GraphBuilder::new(), commits));
+        list.push(layout(&mut GraphBuilder::new(), None, commits));
         list
     }
 

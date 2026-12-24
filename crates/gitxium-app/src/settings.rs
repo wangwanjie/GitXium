@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     session::{TabSession, WindowSession},
-    state::filter::RepoFilters,
+    state::{filter::RepoFilters, history_layout::HistoryLayout},
     views::luggage::TabView,
 };
 
@@ -106,6 +106,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
+    /// Columns, rows and details of the history.
+    pub history: HistoryLayout,
     /// Saved and recent history filters of each repository.
     pub filters: Vec<RepoFilters>,
 }
@@ -131,6 +133,7 @@ impl Default for Settings {
             recent: Vec::new(),
             open_tabs: Vec::new(),
             active_tab: 0,
+            history: HistoryLayout::default(),
             filters: Vec::new(),
         }
     }

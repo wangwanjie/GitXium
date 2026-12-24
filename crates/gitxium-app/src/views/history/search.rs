@@ -6,11 +6,20 @@ use std::{
 };
 
 use futures::{StreamExt as _, channel::mpsc};
-use gitxium_core::{ErrorCode, GitError, runner::Cancel, search::HistoryFilter};
+use gitxium_core::{
+    ErrorCode, GitError, Repository, query::SearchQuery, runner::Cancel, search::HistoryFilter,
+};
+use gitxium_i18n::t;
 use gpui_kit::{AppContext as _, Context, ScrollStrategy, Window};
 
 use super::HistoryView;
-use crate::state::{CommitList, filter::FilterForm};
+use crate::{
+    format,
+    state::{
+        CommitList,
+        filter::{FilterForm, combine, explain},
+    },
+};
 
 /// Rows that match the search on screen.
 #[derive(Clone, Default)]
@@ -50,7 +59,16 @@ pub(super) struct Search {
     pub form: FilterForm,
     /// The search field is about changed content instead of the message.
     pub in_content: bool,
-    words: String,
+    /// The text to look for in changes is a regular expression.
+    pub regex: bool,
+    /// Why what was typed cannot be searched for. The previous search stays.
+    pub problem: Option<String>,
+    /// Git has not been asked for the typed conditions yet; it is when the user presses Enter.
+    pub waiting: bool,
+    /// Words and conditions the list answers by itself.
+    query: SearchQuery,
+    /// Typed conditions for Git that the user has confirmed.
+    typed: HistoryFilter,
     list: CommitList,
     git: Option<GitSearch>,
     /// Changes with everything that makes older matches wrong.
@@ -72,7 +90,7 @@ impl Drop for Search {
 pub(super) struct Found {
     matches: Matches,
     git: Option<GitSearch>,
-    words: String,
+    query: SearchQuery,
     list: CommitList,
 }
 
@@ -83,8 +101,70 @@ impl HistoryView {
         let text = self.input.read(cx).value().trim().to_owned();
         if self.search.in_content && !text.is_empty() {
             form.content = text;
+            form.regex = self.search.regex;
         }
         form
+    }
+
+    /// The words and conditions in the search field.
+    pub(super) fn typed(&self, cx: &Context<Self>) -> String {
+        if self.search.in_content {
+            String::new()
+        } else {
+            self.input.read(cx).value().trim().to_owned()
+        }
+    }
+
+    /// Takes the text of the field as confirmed, because it comes from an earlier search.
+    pub(super) fn confirm_typed(&mut self, cx: &Context<Self>) {
+        if let Ok(query) = SearchQuery::parse(&self.typed(cx)) {
+            self.search.typed = query.split().1;
+        }
+    }
+
+    /// Everything the current search asks for, for saving it and for the terminal.
+    pub(super) fn whole_query(&self, cx: &Context<Self>) -> Result<SearchQuery, String> {
+        let (own, typed) = SearchQuery::parse(&self.typed(cx))
+            .map_err(|error| explain(&error))?
+            .split();
+        let mut filter = combine(self.form(cx).conditions()?, &typed)?;
+        for (form, typed, name) in [
+            (
+                !filter.authors.is_empty(),
+                !own.filter.authors.is_empty(),
+                "app.filter.author",
+            ),
+            (
+                filter.since.is_some(),
+                own.filter.since.is_some(),
+                "app.filter.from",
+            ),
+            (
+                filter.until.is_some(),
+                own.filter.until.is_some(),
+                "app.filter.to",
+            ),
+            (
+                filter.merges.is_some(),
+                own.filter.merges.is_some(),
+                "app.filter.only_merges",
+            ),
+        ] {
+            // The search itself can tell them apart, but one command cannot
+            if form && typed {
+                return Err(t!("app.search.twice", name = t!(name)));
+            }
+        }
+        if filter.authors.is_empty() {
+            filter.authors = own.filter.authors;
+        }
+        filter.since = filter.since.or(own.filter.since);
+        filter.until = filter.until.or(own.filter.until);
+        filter.merges = filter.merges.or(own.filter.merges);
+        Ok(SearchQuery {
+            words: own.words,
+            filter,
+        })
     }
 
     pub(super) fn progress(&self) -> &Progress {
@@ -95,18 +175,37 @@ impl HistoryView {
     }
 
     /// Brings the matches up to date with the search field, the filter and the list.
-    /// `again` repeats a search that was stopped or has failed.
+    /// `again` is for a user who asks for it: it lets Git look for typed conditions, and repeats a search that was
+    /// stopped or has failed.
     pub(super) fn run_search(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(list) = self.rows(cx).cloned() else {
             return;
         };
-        let words = match self.search.in_content {
-            true => String::new(),
-            false => self.input.read(cx).value().trim().to_owned(),
+        self.search.problem = None;
+        self.search.waiting = false;
+        let query = match SearchQuery::parse(&self.typed(cx)).map(SearchQuery::split) {
+            Ok((query, typed)) => {
+                if again || typed.is_empty() {
+                    self.search.typed = typed;
+                } else {
+                    // Every letter of a path would start another walk through the whole history
+                    self.search.waiting = typed != self.search.typed;
+                }
+                query
+            }
+            Err(error) => {
+                self.search.problem = Some(explain(&error));
+                self.search.query.clone()
+            }
         };
         // The form only lets valid conditions through
-        let conditions = self.form(cx).conditions().unwrap_or_default();
-        if words.is_empty() && conditions.is_empty() {
+        let form = self.form(cx).conditions().unwrap_or_default();
+        let conditions = combine(form.clone(), &self.search.typed).unwrap_or_else(|problem| {
+            self.search.problem = Some(problem);
+            form
+        });
+        if query.is_empty() && conditions.is_empty() {
+            self.search.query = query;
             self.stop_git();
             self.search.git = None;
             self.search.generation += 1;
@@ -127,10 +226,10 @@ impl HistoryView {
         let ended_early = matches!(self.progress(), Progress::Cancelled | Progress::Failed(_));
         // A search the user stopped stays stopped when commits arrive
         let keep = same_conditions && (same_list || ended_early) && !(again && ended_early);
-        if !same_list || !same_conditions || self.search.words != words {
+        if !same_list || !same_conditions || self.search.query != query {
             self.search.generation += 1;
         }
-        self.search.words = words;
+        self.search.query = query;
         self.search.list = list;
         if !keep {
             self.stop_git();
@@ -221,17 +320,24 @@ impl HistoryView {
         self.search.matching = true;
         self.search.match_again = false;
         let generation = self.search.generation;
-        let (list, words) = (self.search.list.clone(), self.search.words.clone());
+        let (list, query) = (self.search.list.clone(), self.search.query.clone());
+        let repo = self.repo.read(cx).repo.clone();
         let git = self
             .search
             .git
             .as_ref()
             .map(|git| (git.found.clone(), git.before.clone()));
         cx.spawn(async move |this, cx| {
-            let matches = cx.background_spawn(async move { find(&list, &words, git) }).await;
+            let found = cx
+                .background_spawn(async move { find(&repo, &list, query, git) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.search.matching = false;
                 if this.search.generation == generation && this.matches.is_some() {
+                    let matches = found.unwrap_or_else(|error| {
+                        this.search.problem = Some(format::error_title(&error));
+                        Matches::default()
+                    });
                     this.marks.retain(|ix| matches.rows.binary_search(&ix).is_ok());
                     this.matches = Some(matches);
                     if !this.is_searching()
@@ -262,7 +368,7 @@ impl HistoryView {
         Some(Found {
             matches,
             git: self.search.git.clone(),
-            words: self.search.words.clone(),
+            query: self.search.query.clone(),
             list: self.search.list.clone(),
         })
     }
@@ -271,7 +377,7 @@ impl HistoryView {
     pub(super) fn show_found(&mut self, found: Option<Found>, cx: &mut Context<Self>) {
         self.stop_git();
         self.search.git = None;
-        self.search.words.clear();
+        self.search.query = SearchQuery::default();
         self.search.generation += 1;
         self.matches = None;
         if let Some(found) = found
@@ -279,7 +385,7 @@ impl HistoryView {
         {
             self.matches = Some(found.matches);
             self.search.git = found.git;
-            self.search.words = found.words;
+            self.search.query = found.query;
             self.search.list = found.list;
         }
         self.run_search(false, cx);
@@ -293,24 +399,30 @@ impl HistoryView {
     }
 }
 
-fn find(list: &CommitList, words: &str, git: Option<(Ids, Option<Ids>)>) -> Matches {
-    let by_words = (!words.is_empty()).then(|| list.search(words));
+fn find(
+    repo: &Repository,
+    list: &CommitList,
+    mut query: SearchQuery,
+    git: Option<(Ids, Option<Ids>)>,
+) -> gitxium_core::Result<Matches> {
+    query.filter = repo.with_identity(&query.filter)?;
+    let by_list = (!query.is_empty()).then(|| list.search(&query));
     let Some((found, before)) = git else {
-        return Matches {
-            rows: Arc::new(by_words.unwrap_or_default()),
+        return Ok(Matches {
+            rows: Arc::new(by_list.unwrap_or_default()),
             outside: 0,
-        };
+        });
     };
     let found = lock(&found);
     let before = before.as_ref().map(lock);
     let is_hit =
         |id: &String| found.contains(id) || before.as_ref().is_some_and(|before| before.contains(id));
-    if let Some(mut rows) = by_words {
+    if let Some(mut rows) = by_list {
         rows.retain(|ix| list.get(*ix).is_some_and(|row| is_hit(&row.commit.id)));
-        return Matches {
+        return Ok(Matches {
             rows: Arc::new(rows),
             outside: 0,
-        };
+        });
     }
     let rows: Vec<usize> = list
         .iter()
@@ -318,8 +430,8 @@ fn find(list: &CommitList, words: &str, git: Option<(Ids, Option<Ids>)>) -> Matc
         .filter(|(_, row)| is_hit(&row.commit.id))
         .map(|(ix, _)| ix)
         .collect();
-    Matches {
+    Ok(Matches {
         outside: found.len().saturating_sub(rows.len()),
         rows: Arc::new(rows),
-    }
+    })
 }

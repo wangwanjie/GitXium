@@ -2518,6 +2518,7 @@ dependencies = [
  "criterion",
  "dunce",
  "encoding_rs",
+ "jiff 1.1.1",
  "keyring",
  "memchr",
  "notify",

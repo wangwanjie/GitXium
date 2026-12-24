@@ -31,10 +31,14 @@ use crate::{
         scene::{Need, Scene},
         target::{Kind, Object, Target},
     },
-    format,
+    commands, format,
     icons::IconName,
     settings::settings,
-    state::{CommitList, RepoState, repo::RefIndex},
+    state::{
+        CommitList, RepoState,
+        filter::{SavedFilter, filters},
+        repo::RefIndex,
+    },
 };
 
 /// More hits than this are only announced: nobody reads them, and typing on narrows them down.
@@ -116,6 +120,7 @@ enum Choice {
     Offer(usize),
     Object(Object),
     Project(PathBuf),
+    Search(SavedFilter),
 }
 
 pub struct Palette {
@@ -304,6 +309,27 @@ impl Palette {
             })
             .collect();
         groups.push((title, found));
+        // Simple mode has no page to show them on
+        if let Some(repo) = self
+            .repo
+            .as_ref()
+            .filter(|_| self.asking.is_none() && !settings(cx).simple)
+        {
+            let searches = filters(&repo.read(cx).path(), cx)
+                .saved
+                .into_iter()
+                .filter(|saved| {
+                    let text = saved.name.to_lowercase();
+                    words.iter().all(|word| text.contains(word))
+                })
+                .map(|saved| {
+                    let note = [saved.text.clone(), saved.form.summary()].join(" ");
+                    let item = row(IconName::Funnel, &saved.name, note.trim().to_owned(), None);
+                    (item, Choice::Search(saved))
+                })
+                .collect();
+            groups.push((t!("app.search.saved_group"), searches));
+        }
         if self.asking.is_none() {
             let projects = registry::project_names(settings(cx))
                 .into_iter()
@@ -330,6 +356,13 @@ impl Palette {
             _ => Target::outside(object),
         };
         let (command, target) = match choice {
+            Choice::Search(saved) => {
+                window.close_dialog(cx);
+                if let Some(repo) = &self.repo {
+                    commands::open_search(repo, saved, cx);
+                }
+                return;
+            }
             Choice::Project(path) => (&registry::OPEN_PROJECT, Some(target(Object::Project(path)))),
             Choice::Object(object) => (self.asking.unwrap_or(&registry::SWITCH), Some(target(object))),
             Choice::Offer(ix) => {

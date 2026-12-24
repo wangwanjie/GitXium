@@ -276,10 +276,17 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID] <命令>
 ```
 
+`search` 的查询是一个参数：普通词和 `"短语"` 匹配标题、作者与编号开头；条件有 `author:`（`me` 是自己）、`after:`、`before:`（`2026-12-24`、`today`、`7d`、`2w`、`3m`、`1y`，含当天）、`path:`、`branch:`、`content:`（`-S`）、`regex:`（`-G`）、`is:merge`、`no:merge`。同一种条件写多次表示任一即可，不同条件须同时满足。
+
 | 命令 | 说明 |
 | --- | --- |
 | `status [--limit N] [--cursor C]` | 当前状态 |
 | `log [版本…] [--path P] [--all] [--first-parent] [-n N] [--skip N \| --cursor C]` | 历史 |
+| `search <查询> [-n N] [--print-command]` | 按条件找提交，写法见下；`--print-command` 只输出等价的 `git log` |
+| `lines <路径> (-L 起,止 \| --function 名称) [--revision V] [-n N]` | 几行或一个函数的历史，跨越改名；不给版本时行号以磁盘上的文件为准 |
+| `contains [版本]` | 包含此提交的分支和标签 |
+| `reflog [HEAD \| 完整引用名] [-n N]` | 引用去过哪里 |
+| `archive <版本> <文件> [--folder 名称]` | 把一个版本存成 `.zip`、`.tar.gz` 或 `.tar`，只能写到仓库以外 |
 | `show [版本] [-p \| --limit N --cursor C]` | 一个提交 |
 | `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
 | `blame <路径> [--revision V] [-L 起,止]` | 逐行追溯 |

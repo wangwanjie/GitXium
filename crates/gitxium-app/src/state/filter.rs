@@ -2,10 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use gitxium_core::search::HistoryFilter;
+use gitxium_core::{
+    query::{QueryError, day},
+    search::HistoryFilter,
+};
 use gitxium_i18n::t;
 use gpui_kit::App;
-use jiff::{civil::Date, tz::TimeZone};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{settings, update_settings};
@@ -14,7 +17,8 @@ const MAX_RECENT: usize = 8;
 const MAX_SAVED: usize = 30;
 const MAX_REPOS: usize = 50;
 
-/// The conditions as they were typed. Dates are days in local time.
+/// The conditions as they were typed. Dates are days in local time; authors, branches and paths may be several,
+/// separated by semicolons.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilterForm {
@@ -23,6 +27,8 @@ pub struct FilterForm {
     pub to: String,
     pub branch: String,
     pub content: String,
+    /// The content is a regular expression.
+    pub regex: bool,
     pub path: String,
     pub only_merges: bool,
     pub no_merges: bool,
@@ -33,6 +39,8 @@ pub struct FilterForm {
 #[serde(default)]
 pub struct SavedFilter {
     pub name: String,
+    /// What the search field contained.
+    pub text: String,
     pub form: FilterForm,
 }
 
@@ -46,19 +54,46 @@ pub struct RepoFilters {
     pub recent: Vec<FilterForm>,
 }
 
-/// First second of a day and the first one after it.
-fn day(text: &str) -> Option<(i64, i64)> {
-    // The parser alone would also accept `20261224` and a time after the date
-    let date: Date = text.parse().ok().filter(|_| text.len() == 10)?;
-    let start = |date: Date| {
-        Some(
-            date.to_zoned_datetime(TimeZone::system())
-                .ok()?
-                .timestamp()
-                .as_second(),
-        )
-    };
-    Some((start(date)?, start(date.tomorrow().ok()?)?))
+/// Why a query or a form cannot be carried out.
+pub fn explain(error: &QueryError) -> String {
+    match error {
+        QueryError::Date(text) => t!("app.filter.bad_date", text = text),
+        QueryError::Range => t!("app.filter.bad_range"),
+        QueryError::Merges => t!("app.filter.bad_merges"),
+        QueryError::Content => t!("app.search.one_content"),
+    }
+}
+
+/// Values separated by semicolons, also by the wide ones of Chinese and Japanese keyboards.
+fn several(text: &str) -> Vec<String> {
+    text.split([';', '；'])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Adds the conditions typed into the search field. Both can only name the same thing once, as Git cannot look for
+/// commits that touch one path and also another.
+pub fn combine(mut form: HistoryFilter, typed: &HistoryFilter) -> Result<HistoryFilter, String> {
+    let twice = |name: String| Err(t!("app.search.twice", name = name));
+    for (own, other, name) in [
+        (&mut form.paths, &typed.paths, "app.filter.path"),
+        (&mut form.branches, &typed.branches, "app.filter.branch"),
+    ] {
+        if own.is_empty() {
+            own.clone_from(other);
+        } else if !other.is_empty() && own != other {
+            return twice(t!(name));
+        }
+    }
+    if form.content.is_empty() {
+        form.content.clone_from(&typed.content);
+        form.regex = typed.regex;
+    } else if !typed.content.is_empty() {
+        return twice(t!("app.filter.content"));
+    }
+    Ok(form)
 }
 
 impl FilterForm {
@@ -68,11 +103,10 @@ impl FilterForm {
 
     /// The conditions for Git, or an explanation of what is wrong with them.
     pub fn conditions(&self) -> Result<HistoryFilter, String> {
+        let now = ZonedDateTime::now();
         let date = |text: &str| match text {
             "" => Ok(None),
-            text => day(text)
-                .map(Some)
-                .ok_or_else(|| t!("app.filter.bad_date", text = text)),
+            text => day(text, &now).map(Some).map_err(|error| explain(&error)),
         };
         let (from, to) = (date(&self.from)?, date(&self.to)?);
         if from.zip(to).is_some_and(|(from, to)| from.0 >= to.1) {
@@ -82,11 +116,15 @@ impl FilterForm {
             return Err(t!("app.filter.bad_merges"));
         }
         Ok(HistoryFilter {
-            author: self.author.clone(),
+            authors: several(&self.author),
             since: from.map(|(start, _)| start),
             until: to.map(|(_, end)| end - 1),
-            path: self.path.clone(),
-            branch: self.branch.clone(),
+            paths: several(&self.path),
+            // Names of refs cannot contain spaces
+            branches: several(&self.branch)
+                .iter()
+                .flat_map(|names| names.split_whitespace().map(str::to_owned))
+                .collect(),
             merges: match (self.only_merges, self.no_merges) {
                 (true, _) => Some(true),
                 (_, true) => Some(false),
@@ -94,6 +132,7 @@ impl FilterForm {
             },
             first_parent: self.first_parent,
             content: self.content.clone(),
+            regex: self.regex && !self.content.is_empty(),
         })
     }
 
@@ -106,7 +145,14 @@ impl FilterForm {
             (t!("app.filter.to"), &self.to),
             (t!("app.filter.path"), &self.path),
             (t!("app.filter.branch"), &self.branch),
-            (t!("app.filter.content"), &self.content),
+            (
+                if self.regex {
+                    t!("app.search.regex_label")
+                } else {
+                    t!("app.filter.content")
+                },
+                &self.content,
+            ),
         ] {
             if !value.is_empty() {
                 parts.push(t!("app.filter.condition", name = label, value = value));
@@ -154,13 +200,9 @@ pub fn remember_filter(repo: &Path, form: &FilterForm, cx: &mut App) {
 }
 
 /// Keeps a filter under a name; an existing one of that name is replaced.
-pub fn save_filter(repo: &Path, name: &str, form: FilterForm, cx: &mut App) {
+pub fn save_filter(repo: &Path, saved: SavedFilter, cx: &mut App) {
     edit(repo, cx, |filters| {
-        let saved = SavedFilter {
-            name: name.to_owned(),
-            form,
-        };
-        match filters.saved.iter_mut().find(|other| other.name == name) {
+        match filters.saved.iter_mut().find(|other| other.name == saved.name) {
             Some(other) => *other = saved,
             None => filters.saved.push(saved),
         }
@@ -197,6 +239,36 @@ mod tests {
         assert!((82_799..=89_999).contains(&(until - since)), "{since} {until}");
         assert_eq!(crate::format::date_time(since), "2026-12-24 00:00");
         assert_eq!(crate::format::date_time(until), "2026-12-24 23:59");
+    }
+
+    #[test]
+    fn several_values_are_separated_by_semicolons() {
+        let filter = form(|form| {
+            form.author = "Ada Lovelace; me；李雷 ;".into();
+            form.branch = "main topic;v1".into();
+            form.path = "src/a b.rs;docs".into();
+            form.regex = true;
+        })
+        .conditions()
+        .expect("valid");
+        assert_eq!(filter.authors, ["Ada Lovelace", "me", "李雷"]);
+        assert_eq!(filter.branches, ["main", "topic", "v1"]);
+        assert_eq!(filter.paths, ["src/a b.rs", "docs"]);
+        assert!(!filter.regex, "nothing to look for");
+    }
+
+    #[test]
+    fn typed_conditions_join_the_form_unless_both_name_the_same() {
+        let filter = |path: &str, content: &str| HistoryFilter {
+            paths: several(path),
+            content: content.into(),
+            ..HistoryFilter::default()
+        };
+        let both = combine(filter("a", ""), &filter("", "x")).expect("different");
+        assert_eq!(both, filter("a", "x"));
+        assert!(combine(filter("a", ""), &filter("a", "")).is_ok());
+        assert!(combine(filter("a", ""), &filter("b", "")).is_err());
+        assert!(combine(filter("", "a"), &filter("", "a")).is_err());
     }
 
     #[test]

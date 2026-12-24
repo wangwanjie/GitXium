@@ -7,6 +7,7 @@ mod commands;
 mod conflicts;
 mod execute;
 mod handover;
+mod history;
 mod mcp;
 mod ops;
 mod output;

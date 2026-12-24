@@ -4,26 +4,29 @@ use std::rc::Rc;
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    WeakEntity, Window,
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _,
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::Input,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        notification::Notification,
         spinner::Spinner,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 
 use super::{super::common, HistoryView, search::Progress};
 use crate::{
+    commands,
     dialogs::{self, Field, Prompt},
     icons::IconName,
-    state::filter::{FilterForm, filters, remember_filter, remove_filter, save_filter},
+    state::filter::{FilterForm, SavedFilter, filters, remember_filter, remove_filter, save_filter},
 };
 
 /// Menu entries stay readable even for filters with every condition.
@@ -42,12 +45,84 @@ impl HistoryView {
         self.run_search(true, cx);
     }
 
+    /// Puts back a search that was kept, whatever is being searched for now.
+    pub fn open_saved(&mut self, saved: &SavedFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_diff(cx);
+        self.search.in_content = false;
+        self.input
+            .update(cx, |input, cx| input.set_value(saved.text.clone(), window, cx));
+        self.search.form = saved.form.clone();
+        self.run_search(true, cx);
+    }
+
+    /// The search as it would be saved; `None` when there is none.
+    fn current(&self, cx: &Context<Self>) -> Option<SavedFilter> {
+        let saved = SavedFilter {
+            name: String::new(),
+            text: self.typed(cx),
+            form: self.form(cx),
+        };
+        (!saved.text.is_empty() || !saved.form.is_empty()).then_some(saved)
+    }
+
+    /// Copies the search as a command, and says where Git would answer differently.
+    pub fn copy_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = match self.whole_query(cx) {
+            Ok(query) => query,
+            Err(problem) => {
+                window.push_notification(Notification::warning(problem), cx);
+                return;
+            }
+        };
+        let state = self.repo.read(cx);
+        let (repo, scope, of_file) = (state.repo.clone(), state.scope().clone(), self.path.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let command = cx
+                .background_spawn(async move {
+                    let mut query = query;
+                    let scope = if let Some(path) = of_file {
+                        if query.filter.paths.is_empty() {
+                            query.filter.paths.push(path);
+                        }
+                        vec!["HEAD".to_owned()]
+                    } else {
+                        scope.revisions(&repo)?
+                    };
+                    repo.search_command(&query, &scope)
+                })
+                .await;
+            let _ = cx.update(|window, cx| match command {
+                Ok(command) => {
+                    let mut text = t!("app.search.command_copied");
+                    for (differs, note) in [
+                        (command.dates_differ, "app.search.dates_differ"),
+                        (command.words_differ, "app.search.words_differ"),
+                    ] {
+                        if differs {
+                            text = format!("{text} {}", t!(note));
+                        }
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.text));
+                    window.push_notification(Notification::info(text), cx);
+                }
+                Err(error) => dialogs::show_error(error, window, cx),
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::views) fn edit_filter(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let form = this.update(cx, |this, cx| this.form(cx));
         filter_dialog(this.clone(), form, None, window, cx);
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
+        if let Some(problem) = &self.search.problem {
+            return Some(problem.clone().into());
+        }
+        if self.search.waiting {
+            return Some(t!("app.search.press_enter").into());
+        }
         let matches = self.matches.as_ref()?;
         let count = matches.rows.len();
         let loading = self.list(cx).is_loading();
@@ -83,8 +158,9 @@ impl HistoryView {
             .flex_none()
             .px_3()
             .gap_2()
+            .when(self.path.is_none(), |this| this.child(self.render_scope(cx)))
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w(rems(8.)).child(
                     Input::new(&self.input)
                         .id("history-search")
                         .small()
@@ -141,13 +217,40 @@ impl HistoryView {
                 .selected(self.search.in_content)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_content_search(cx))),
             )
+            .when(self.search.in_content, |this| {
+                this.child(
+                    Button::new("search-regex")
+                        .small()
+                        .ghost()
+                        .label(".*")
+                        .accessibility_label(t!("app.search.regex"))
+                        .tooltip(t!("app.search.regex"))
+                        .selected(self.search.regex)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.search.regex ^= true;
+                            this.run_search(false, cx);
+                        })),
+                )
+            })
             .child(
                 common::icon_button("filter", IconName::Funnel, t!("app.filter.title"))
                     .selected(filtered)
                     .dropdown_menu(move |menu, window, cx| filter_menu(menu, &owner, window, cx)),
             )
-            .when(self.path.is_some(), |this| {
+            .child(self.render_layout_button(cx))
+            .when_some(self.path.clone(), |this, path| {
+                let repo = self.repo.clone();
                 this.child(
+                    Button::new("line-history")
+                        .small()
+                        .ghost()
+                        .label(t!("app.lines.button"))
+                        .tooltip(t!("app.lines.button_hint"))
+                        .on_click(move |_, window, cx| {
+                            commands::ask_lines(&repo, path.clone(), None, None, window, cx);
+                        }),
+                )
+                .child(
                     Button::new("follow-renames")
                         .small()
                         .ghost()
@@ -244,6 +347,8 @@ fn filter_menu(
     let (repo, form) = (view.repo.read(cx).path(), view.search.form.clone());
     let known = filters(&repo, cx);
     let active = !form.is_empty();
+    let typed = view.input.read(cx).value().trim().to_owned();
+    let searching = active || !typed.is_empty();
     let owner = owner.downgrade();
     let on = |label: String, run: fn(&Entity<HistoryView>, &mut Window, &mut App)| {
         let owner = owner.clone();
@@ -255,20 +360,37 @@ fn filter_menu(
     };
     let mut menu = menu
         .max_w(px(MENU_WIDTH))
-        .item(on(t!("app.filter.edit"), HistoryView::edit_filter));
+        .item(on(t!("app.filter.edit"), HistoryView::edit_filter))
+        .item(on(t!("app.search.mine"), |owner, window, cx| {
+            owner.update(cx, |this, cx| {
+                let mut form = this.search.form.clone();
+                form.author = "me".into();
+                this.apply_filter(form, window, cx);
+            });
+        }));
     if active {
-        menu = menu
-            .item(on(t!("app.filter.clear"), |owner, window, cx| {
-                owner.update(cx, |this, cx| {
-                    this.apply_filter(FilterForm::default(), window, cx);
-                });
-            }))
-            .item(on(t!("app.filter.save"), save_dialog));
+        menu = menu.item(on(t!("app.filter.clear"), |owner, window, cx| {
+            owner.update(cx, |this, cx| {
+                this.apply_filter(FilterForm::default(), window, cx);
+            });
+        }));
     }
+    if searching {
+        menu = menu.item(on(t!("app.filter.save"), save_dialog));
+    }
+    menu = menu.item(on(t!("app.command.copy_search"), |owner, window, cx| {
+        owner.update(cx, |this, cx| this.copy_command(window, cx));
+    }));
     if !known.saved.is_empty() {
         menu = menu.separator().label(t!("app.filter.saved"));
         for saved in &known.saved {
-            menu = menu.item(apply_item(saved.name.clone(), &saved.form, &form, &owner));
+            let (kept, owner) = (saved.clone(), owner.clone());
+            let checked = saved.form == form && saved.text == typed;
+            menu = menu.item(PopupMenuItem::new(saved.name.clone()).checked(checked).on_click(
+                move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| this.open_saved(&kept, window, cx));
+                },
+            ));
         }
         let names: Rc<[String]> = known.saved.iter().map(|saved| saved.name.clone()).collect();
         menu = menu.submenu(t!("app.filter.remove"), window, cx, move |menu, _, _| {
@@ -316,14 +438,14 @@ fn filter_dialog(
     let of_file = owner.read(cx).path.is_some();
     let field = |label: String, value: &str| Field::new(label).value(value).optional();
     let mut fields = vec![
-        field(t!("app.filter.author"), &form.author).placeholder(t!("app.filter.author_hint")),
+        field(t!("app.filter.author"), &form.author).placeholder(t!("app.search.author_hint")),
         field(t!("app.filter.from"), &form.from).placeholder(t!("app.filter.date_hint")),
         field(t!("app.filter.to"), &form.to).placeholder(t!("app.filter.date_hint")),
-        field(t!("app.filter.branch"), &form.branch).placeholder(t!("app.filter.branch_hint")),
+        field(t!("app.filter.branch"), &form.branch).placeholder(t!("app.search.branch_hint")),
         field(t!("app.filter.content"), &form.content).placeholder(t!("app.filter.content_hint")),
     ];
     if !of_file {
-        fields.push(field(t!("app.filter.path"), &form.path).placeholder(t!("app.filter.path_hint")));
+        fields.push(field(t!("app.filter.path"), &form.path).placeholder(t!("app.search.path_hint")));
     }
     dialogs::prompt(
         Prompt {
@@ -334,6 +456,7 @@ fn filter_dialog(
                 (t!("app.filter.only_merges"), form.only_merges),
                 (t!("app.filter.no_merges"), form.no_merges),
                 (t!("app.filter.first_parent"), form.first_parent),
+                (t!("app.search.regex"), form.regex),
             ],
             submit: t!("app.filter.apply"),
         },
@@ -350,6 +473,7 @@ fn filter_dialog(
                 only_merges: answers.toggle(0),
                 no_merges: answers.toggle(1),
                 first_parent: answers.toggle(2),
+                regex: answers.toggle(3),
             };
             match form.conditions() {
                 Ok(_) => owner.update(cx, |this, cx| this.apply_filter(form, window, cx)),
@@ -360,18 +484,28 @@ fn filter_dialog(
 }
 
 fn save_dialog(owner: &Entity<HistoryView>, window: &mut Window, cx: &mut App) {
-    let view = owner.read(cx);
-    let (repo, form) = (view.repo.read(cx).path(), view.search.form.clone());
+    let Some(search) = owner.update(cx, |this, cx| this.current(cx)) else {
+        return;
+    };
+    let repo = owner.read(cx).repo.read(cx).path();
+    let note = [search.text.clone(), search.form.summary()];
+    let note: Vec<String> = note.into_iter().filter(|part| !part.is_empty()).collect();
     dialogs::prompt(
         Prompt {
             title: t!("app.filter.save"),
-            note: Some(form.summary()),
+            note: Some(note.join(" · ")),
             fields: vec![Field::new(t!("app.filter.name"))],
             toggles: Vec::new(),
             submit: t!("app.common.save"),
         },
         window,
         cx,
-        move |answers, _, cx| save_filter(&repo, answers.text(0), form.clone(), cx),
+        move |answers, _, cx| {
+            let saved = SavedFilter {
+                name: answers.text(0).to_owned(),
+                ..search.clone()
+            };
+            save_filter(&repo, saved, cx);
+        },
     );
 }

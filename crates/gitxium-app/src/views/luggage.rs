@@ -7,7 +7,7 @@ use gitxium_core::model::FileChange;
 use serde::{Deserialize, Serialize};
 
 use super::{commit_box::CommitDraft, sidebar::Page};
-use crate::state::{filter::FilterForm, repo::Widths};
+use crate::state::{HistoryScope, filter::FilterForm, repo::Widths};
 
 /// Where the user was in a tab. Holds nothing that was written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -23,6 +23,8 @@ pub struct TabView {
     pub commit: Option<String>,
     pub search: String,
     pub search_content: bool,
+    pub search_regex: bool,
+    pub scope: HistoryScope,
     pub conditions: FilterForm,
     pub widths: Widths,
 }

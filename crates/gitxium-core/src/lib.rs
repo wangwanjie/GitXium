@@ -28,6 +28,7 @@ pub mod message;
 pub mod model;
 pub mod patch;
 pub mod publish;
+pub mod query;
 pub mod reflog;
 pub mod refs;
 pub mod remote;

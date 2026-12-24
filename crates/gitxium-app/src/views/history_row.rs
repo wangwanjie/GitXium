@@ -2,7 +2,7 @@
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, h_flex, menu::PopupMenu},
     div,
@@ -18,15 +18,22 @@ use crate::{
         target::{Object, Target},
     },
     format,
-    state::{HistoryRow, RepoState, repo::RefIndex},
+    state::{
+        HistoryRow, RepoState,
+        history_layout::{Column, ColumnLayout},
+        repo::RefIndex,
+    },
 };
 
-pub const ROW_HEIGHT: f32 = 1.87;
+/// How much is left of a commit that the current branch does not contain.
+const DIMMED: f32 = 0.5;
 
 pub fn render_row(
     item: &HistoryRow,
     refs: &RefIndex,
     selected: bool,
+    dimmed: bool,
+    height: f32,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let theme = cx.theme();
@@ -36,13 +43,19 @@ pub fn render_row(
         .test_support()
         .role(gpui_kit::Role::ListItem)
         .aria_label(format!(
-            "{} {} {}",
+            "{} {} {}{}",
             item.commit.subject,
             item.commit.author,
-            names.join(" ")
+            names.join(" "),
+            // Colors alone would keep it from those who cannot see them
+            if dimmed {
+                t!("app.columns.not_in_branch")
+            } else {
+                String::new()
+            }
         ))
         .aria_selected(selected)
-        .h(rems(ROW_HEIGHT))
+        .h(rems(height))
         .w_full()
         .px_2()
         .gap_2()
@@ -51,7 +64,71 @@ pub fn render_row(
         .when(!selected, |this| this.hover(|this| this.bg(theme.list_hover)))
 }
 
-pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl IntoElement {
+/// `graph` goes in front of the message, wherever that column is.
+pub fn render_columns(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    columns: &[ColumnLayout],
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let mut graph = graph;
+    let cells: Vec<AnyElement> = columns
+        .iter()
+        .map(|known| {
+            render_cell(
+                item,
+                refs,
+                known,
+                graph.take_if(|_| known.column == Column::Subject),
+                dimmed,
+                cx,
+            )
+        })
+        .collect();
+    h_flex().flex_1().min_w_0().h_full().gap_2().children(cells)
+}
+
+fn render_cell(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    known: &ColumnLayout,
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let commit = &item.commit;
+    let cell = div()
+        .when(dimmed, |this| this.opacity(DIMMED))
+        .w(rems(known.width))
+        .flex_none()
+        .truncate()
+        .text_color(theme.muted_foreground);
+    match known.column {
+        Column::Subject => render_subject(item, refs, graph, dimmed, cx),
+        Column::Author => cell.child(commit.author.to_string()).into_any_element(),
+        Column::Date => cell
+            .text_right()
+            .text_xs()
+            .child(format::relative(commit.time))
+            .into_any_element(),
+        Column::Id => cell
+            .text_xs()
+            .font_family(theme.mono_font_family.clone())
+            .child(format::short_id(&commit.id).to_owned())
+            .into_any_element(),
+    }
+}
+
+fn render_subject(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let commit = &item.commit;
     let badges: Vec<_> = refs
@@ -60,11 +137,12 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
         .map(|info| common::ref_badge(info, cx))
         .collect();
     let hidden = refs.at(&commit.id).count().saturating_sub(3);
-    h_flex()
+    let text = h_flex()
         .flex_1()
         .min_w_0()
         .h_full()
         .gap_2()
+        .when(dimmed, |this| this.opacity(DIMMED))
         .children(badges)
         .when(hidden > 0, |this| {
             this.child(
@@ -88,24 +166,16 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                 } else {
                     commit.subject.clone()
                 }),
-        )
-        .child(
-            div()
-                .w(rems(7.))
-                .flex_none()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(commit.author.to_string()),
-        )
-        .child(
-            div()
-                .w(rems(5.8))
-                .flex_none()
-                .text_right()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format::relative(commit.time)),
-        )
+        );
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap_2()
+        // The lanes stay as they are: lines of the current branch pass through these rows
+        .children(graph)
+        .child(text)
+        .into_any_element()
 }
 
 /// Comparing needs several entries, which would push the everyday ones off the screen.
@@ -162,7 +232,7 @@ pub fn commit_menu(
     .into_iter()
     .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
     .separator();
-    let reset = target.clone();
+    let (reset, export) = (target.clone(), target.clone());
     menu.submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
         menu.item(item(&registry::RESET_SOFT, &reset, cx))
             .item(item(&registry::RESET_MIXED, &reset, cx))
@@ -172,5 +242,11 @@ pub fn commit_menu(
     .separator()
     .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
     .item(item(&registry::COPY_COMMIT, &target, cx))
-    .item(item(&registry::EXPORT_COMMIT, &target, cx))
+    .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
+        menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(
+            &registry::ARCHIVE_COMMIT,
+            &export,
+            cx,
+        ))
+    })
 }

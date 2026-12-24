@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use gitxium_core::{
     content::{ContentSource, is_missing_object},
+    line_history::{LineHistoryQuery, LineRange},
     model::{ChangeKind, DiffSource, FileChange},
     runner::Cancel,
     tree::{Tree, TreeKind},
@@ -38,7 +39,7 @@ use crate::{
         Activate, LIST_CONTEXT, SelectNext, SelectPrevious, item, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
-    format,
+    commands, format,
     icons::IconName,
     settings::settings,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
@@ -312,6 +313,27 @@ impl BrowserView {
         self.diff.update(cx, |pane, cx| pane.show(target, cx));
     }
 
+    /// The history of the lines selected in the content, or of those the user names.
+    fn show_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_file().map(|(path, _)| path.to_owned()) else {
+            return;
+        };
+        let selected = self.content.read(cx).selected_lines().filter(|_| !self.comparing);
+        let (repo, revision) = (self.repo.clone(), Some(self.commit.clone()));
+        match selected {
+            Some((start, end)) => {
+                let query = LineHistoryQuery {
+                    path,
+                    range: LineRange::Lines { start, end },
+                    revision,
+                    limit: None,
+                };
+                commands::show_line_history(&repo, query, cx);
+            }
+            None => commands::ask_lines(&repo, path, revision, None, window, cx),
+        }
+    }
+
     fn compare(&mut self, comparing: bool, cx: &mut Context<Self>) {
         self.comparing = comparing;
         self.show_selected(cx);
@@ -536,6 +558,14 @@ impl BrowserView {
                     )
                     .child(tab("browse-content", t!("app.preview.content"), false))
                     .child(tab("browse-compare", t!("app.compare.with_folder"), true))
+                    .child(
+                        Button::new("browse-lines")
+                            .small()
+                            .icon(IconName::Clock)
+                            .label(t!("app.lines.button"))
+                            .tooltip(t!("app.lines.select_hint"))
+                            .on_click(cx.listener(|this, _, window, cx| this.show_lines(window, cx))),
+                    )
                     .child(command("browse-restore", &registry::RESTORE_FILE))
                     .child(command("browse-export", &registry::EXPORT_FILE)),
             )
@@ -614,7 +644,7 @@ const MENU: [&[&registry::Command]; 3] = [
         &registry::RESTORE_FILE_INDEX,
         &registry::EXPORT_FILE,
     ],
-    &[&registry::FILE_HISTORY],
+    &[&registry::FILE_HISTORY, &registry::LINE_HISTORY],
     &[&registry::COPY_PATH],
 ];
 

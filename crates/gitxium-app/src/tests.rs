@@ -50,6 +50,7 @@ mod keys;
 mod menus;
 mod navigation;
 mod objects;
+mod past;
 mod preview;
 mod recovery;
 mod rescue;

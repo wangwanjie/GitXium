@@ -2,14 +2,18 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gitxium_core::model::{CommitDetail, DiffSource, FileChange};
+use gitxium_core::{
+    containing::ContainingRef,
+    model::{CommitDetail, DiffSource, FileChange},
+    runner::Cancel,
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
@@ -37,6 +41,9 @@ use crate::{
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
 
+/// Branches and tags shown of those that contain a commit; an old one is in thousands.
+const MAX_CONTAINING: usize = 60;
+
 pub enum CommitDetailEvent {
     OpenFile { commit: String, path: String },
     SelectCommit(String),
@@ -46,6 +53,11 @@ pub struct CommitDetailView {
     repo: Entity<RepoState>,
     id: Option<String>,
     detail: Load<Arc<CommitDetail>>,
+    /// Branches and tags that contain the commit, once somebody has asked.
+    containing: Load<Arc<Vec<ContainingRef>>>,
+    containing_cancel: Cancel,
+    /// Below the list there is more room side by side.
+    pub wide: bool,
     open_file: Option<String>,
     /// The file the keyboard is on, which need not be open.
     current: Option<String>,
@@ -62,6 +74,9 @@ impl CommitDetailView {
             repo,
             id: None,
             detail: Load::default(),
+            containing: Load::default(),
+            containing_cancel: Cancel::new(),
+            wide: false,
             open_file: None,
             current: None,
             anchor: RowAnchor::default(),
@@ -77,6 +92,8 @@ impl CommitDetailView {
         self.id = id;
         self.open_file = None;
         self.current = None;
+        self.containing_cancel.cancel();
+        self.containing.clear();
         // The previous commit stays visible until the next one is ready, so moving with the
         // arrow keys does not flicker; `load` drops results that arrive out of order
         self.load(cx);
@@ -211,6 +228,80 @@ impl CommitDetailView {
         .detach();
     }
 
+    /// Walks much of the history, so only on request.
+    fn load_containing(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.id.clone() else {
+            return;
+        };
+        self.containing_cancel = Cancel::new();
+        let generation = self.containing.begin();
+        let (repo, cancel) = (self.repo.read(cx).repo.clone(), self.containing_cancel.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { repo.refs_containing(&id, &cancel).map(Arc::new) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.containing.finish(generation, result) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_containing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let quiet = cx.theme().muted_foreground;
+        let error = self.containing.error.as_ref().map(format::error_title);
+        let Some(found) = self.containing.value.as_ref().filter(|_| error.is_none()) else {
+            return h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(quiet)
+                .child(
+                    Button::new("containing")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::GitBranch)
+                        .label(t!("app.containing.ask"))
+                        .tooltip(t!("app.containing.ask_hint"))
+                        .loading(self.containing.is_loading())
+                        .on_click(cx.listener(|this, _, _, cx| this.load_containing(cx))),
+                )
+                .children(error)
+                .into_any_element();
+        };
+        let names: Vec<&str> = found.iter().map(|found| found.name.as_str()).collect();
+        let label = if names.is_empty() {
+            t!("app.containing.none")
+        } else {
+            t!("app.containing.title", count = names.len())
+        };
+        let badges = found.iter().take(MAX_CONTAINING).map(|found| {
+            h_flex()
+                .gap_1()
+                .child(Icon::new(common::ref_icon(found.kind)).size_3())
+                .child(found.name.clone())
+        });
+        let more = found.len().saturating_sub(MAX_CONTAINING);
+        v_flex()
+            .id("containing-refs")
+            .test_support()
+            .aria_label(format!("{label} {}", names.join(" ")))
+            .gap_1()
+            .text_xs()
+            .child(div().text_color(quiet).child(label))
+            .child(h_flex().flex_wrap().gap_x_3().gap_y_1().children(badges))
+            .when(more > 0, |this| {
+                this.child(
+                    div()
+                        .text_color(quiet)
+                        .child(t!("app.containing.more", count = more)),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_message(&self, detail: &CommitDetail, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let refs = self.repo.read(cx).refs.value.clone();
@@ -284,6 +375,7 @@ impl CommitDetailView {
                             }))
                     })),
             )
+            .child(self.render_containing(cx))
             .into_any_element()
     }
 
@@ -299,8 +391,10 @@ impl CommitDetailView {
         });
         v_flex()
             .flex_1()
-            .min_h(rems(10.))
-            .border_t_1()
+            .min_h(rems(if self.wide { 0. } else { 10. }))
+            .min_w_0()
+            .when(!self.wide, |this| this.border_t_1())
+            .when(self.wide, |this| this.h_full().border_l_1())
             .border_color(cx.theme().border)
             .child(
                 h_flex()
@@ -444,7 +538,7 @@ fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
             &registry::RESTORE_FILE_INDEX,
             &registry::EXPORT_FILE,
         ],
-        &[&registry::FILE_HISTORY, &registry::BLAME],
+        &[&registry::FILE_HISTORY, &registry::LINE_HISTORY, &registry::BLAME],
         &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
     ];
     let menu = groups
@@ -475,13 +569,20 @@ impl Render for CommitDetailView {
                 cx,
             )
         } else if let Some(detail) = self.detail.value.clone() {
-            v_flex()
+            div()
+                .flex()
                 .size_full()
+                .when(!self.wide, |this| this.flex_col())
                 .child(
                     div()
                         .id("commit-message")
-                        .flex_none()
-                        .max_h(gpui_kit::relative(0.5))
+                        .map(|this| {
+                            if self.wide {
+                                this.flex_1().min_w_0().h_full()
+                            } else {
+                                this.flex_none().max_h(gpui_kit::relative(0.5))
+                            }
+                        })
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(self.render_message(&detail, cx)),

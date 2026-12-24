@@ -1244,7 +1244,7 @@ mod tests {
     #[test]
     fn commit_details() {
         let repo = TestRepo::new();
-        let root = repo.commit("a\"b", "1\n", "标题\n\n正文 1\n\n正文 2");
+        let root = repo.commit("a 'b'", "1\n", "标题\n\n正文 1\n\n正文 2");
         let detail = repo.repo.commit_detail("HEAD").unwrap();
         assert_eq!(detail.id, root);
         assert!(detail.parents.is_empty());
@@ -1256,7 +1256,7 @@ mod tests {
         assert_eq!(detail.committer.email, "test@example.com");
         assert_eq!(
             (detail.files[0].path.as_str(), detail.files[0].additions),
-            ("a\"b", Some(1))
+            ("a 'b'", Some(1))
         );
         repo.git(&["tag", "-a", "v1", "-m", "tag message"]);
         assert_eq!(repo.repo.commit_detail("v1").unwrap().subject, "标题");

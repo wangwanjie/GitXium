@@ -34,3 +34,7 @@ keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 tempfile = "3"
+
+[[bench]]
+name = "read"
+harness = false

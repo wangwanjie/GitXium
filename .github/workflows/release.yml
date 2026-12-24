@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Trial run from a branch: builds the Windows and Linux packages as artifacts and publishes nothing
+  workflow_dispatch:
 
 # Only the last job may write, and no job reads signing secrets: macOS packages are signed and
 # notarized on a maintainer's machine (scripts/build_dmg.sh, scripts/publish_release.sh)
@@ -25,11 +27,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/bump_version.sh --check "${GITHUB_REF_NAME}"
+      - if: github.ref_type == 'tag'
+        run: scripts/bump_version.sh --check "${GITHUB_REF_NAME}"
+      - if: github.ref_type != 'tag'
+        run: scripts/bump_version.sh --check
 
   macos:
     name: macOS ${{ matrix.arch }}
     needs: version
+    if: github.ref_type == 'tag'
     strategy:
       matrix:
         include:
@@ -100,6 +106,7 @@ jobs:
 
   publish:
     name: Draft release
+    if: github.ref_type == 'tag'
     needs: [macos, windows, linux]
     runs-on: ubuntu-24.04
     permissions:

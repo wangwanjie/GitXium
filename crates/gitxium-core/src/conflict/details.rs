@@ -74,6 +74,7 @@ pub struct ConflictDetails {
     pub rename: Option<RenameConflict>,
     /// When only one side still has the file: what that side did to it, as lines starting with `+`, `-` or a space.
     pub change: Option<String>,
+    /// For a rename, whether either of the new names was touched.
     pub on_disk: OnDisk,
     /// The commit checked out in the folder of a submodule.
     pub checked_out: Option<CommitTitle>,
@@ -128,9 +129,19 @@ impl Repository {
         } else {
             self.on_disk(path, &stages, &file, kind)?
         };
-        let version = match &rename {
-            Some(rename) => self.rename_version(rename)?,
-            None => own_version,
+        let (version, on_disk) = match &rename {
+            Some(rename) => {
+                let version = self.rename_version(rename)?;
+                let mut on_disk = OnDisk::AsGitLeftIt;
+                for name in [&rename.ours, &rename.theirs] {
+                    let now = self.on_disk(name, &self.stages(name)?, &file, kind)?;
+                    if now != OnDisk::AsGitLeftIt {
+                        on_disk = now;
+                    }
+                }
+                (version, on_disk)
+            }
+            None => (own_version, on_disk),
         };
         Ok(ConflictDetails {
             file,

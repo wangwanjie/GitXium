@@ -275,6 +275,19 @@ impl ConflictView {
                                 .text_color(theme.muted_foreground)
                                 .child(hint(details)),
                         )
+                        .when(
+                            details.rename.is_some() && details.on_disk != OnDisk::AsGitLeftIt,
+                            |this| {
+                                this.child(
+                                    div()
+                                        .id("rename-edited")
+                                        .test_support()
+                                        .text_sm()
+                                        .text_color(theme.warning)
+                                        .child(t!("app.conflict.rename_edited")),
+                                )
+                            },
+                        )
                         .children(cards)
                         .children(change),
                 ),

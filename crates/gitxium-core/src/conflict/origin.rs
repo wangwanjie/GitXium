@@ -153,7 +153,7 @@ impl Repository {
     }
 
     /// The branch named in the prepared message. Several branches may point at the same commit.
-    fn merged_name(&self, commit: &Option<Oid>) -> Option<String> {
+    pub(super) fn merged_name(&self, commit: &Option<Oid>) -> Option<String> {
         let message = fs::read_to_string(self.git_dir().join("MERGE_MSG")).ok()?;
         let line = message.lines().next()?.strip_prefix("Merge ")?;
         let name = line.split('\'').nth(1)?;

@@ -367,6 +367,7 @@
   "app.conflict.ready": "全部处理完毕，可以保存",
   "app.conflict.redo": "重做结果中的修改",
   "app.conflict.remaining": "共 {total} 处，还有 {count} 处需要决定",
+  "app.conflict.rename_edited": "Git 停下后，磁盘上的文件又被改过。选择名字会替换这些修改，需要时请先复制；撤销也能找回。",
   "app.conflict.renamed_from": "由 {name} 重命名而来",
   "app.conflict.replayed": "之上已重放 {count} 个提交",
   "app.conflict.result": "合成结果",

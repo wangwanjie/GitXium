@@ -367,6 +367,7 @@
   "app.conflict.ready": "すべて決定済みです。保存できます",
   "app.conflict.redo": "結果の編集をやり直す",
   "app.conflict.remaining": "未決定：{total} か所中 {count} か所",
+  "app.conflict.rename_edited": "Git が停止した後にディスク上のファイルが編集されました。名前を選ぶとその編集は置き換えられます。必要なら先にコピーしてください。元に戻すと復元できます。",
   "app.conflict.renamed_from": "{name} から名前変更",
   "app.conflict.replayed": "その上に再適用済み {count} 件",
   "app.conflict.result": "統合結果",

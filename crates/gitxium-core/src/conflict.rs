@@ -259,7 +259,8 @@ impl Repository {
         match self.ongoing_kind() {
             Some(OngoingKind::Merge) => {
                 let other = self
-                    .branch_at("MERGE_HEAD")
+                    .merged_name(&self.resolve("MERGE_HEAD").ok())
+                    .or_else(|| self.branch_at("MERGE_HEAD"))
                     .unwrap_or_else(|| theirs("MERGE_HEAD"));
                 (current, other)
             }

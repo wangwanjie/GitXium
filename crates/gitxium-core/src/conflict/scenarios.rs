@@ -345,7 +345,12 @@ fn choosing_a_name_leaves_conflicting_content_as_an_ordinary_conflict() {
         .resolve_rename(&rename, RenameChoice::Ours, &now.version);
     assert_eq!(stale.unwrap_err().code, ErrorCode::StalePlan);
     assert_eq!(repo.read("theirs"), "edited outside\n");
-    let version = details(&repo, "ours").version;
+    // Mentioned whichever of the names is looked at
+    let ConflictDetails { version, on_disk, .. } = details(&repo, "ours");
+    assert_eq!(
+        (&now.on_disk, &on_disk),
+        (&OnDisk::AsGitLeftIt, &OnDisk::Changed(None))
+    );
     repo.repo
         .resolve_rename(&rename, RenameChoice::Theirs, &version)
         .unwrap();
@@ -500,5 +505,7 @@ fn a_name_taken_by_git_is_not_misread() {
     let repo = diverged();
     repo.git(&["branch", "another", "topic"]);
     let _ = repo.repo.merge("topic", MergeMode::Auto).unwrap_err();
-    assert_eq!(details(&repo, "f").origin.theirs.name.as_deref(), Some("topic"));
+    let now = details(&repo, "f");
+    assert_eq!(now.origin.theirs.name.as_deref(), Some("topic"));
+    assert_eq!(now.file.theirs_label, "topic");
 }

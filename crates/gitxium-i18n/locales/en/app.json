@@ -367,6 +367,7 @@
   "app.conflict.ready": "Everything is decided and ready to save",
   "app.conflict.redo": "Redo in the result",
   "app.conflict.remaining": "Still to decide: {count} of {total}",
+  "app.conflict.rename_edited": "The files on disk were edited after Git stopped. Choosing a name replaces those edits; copy them first if you need them. Undo also brings them back.",
   "app.conflict.renamed_from": "renamed from {name}",
   "app.conflict.replayed": "with {count} replayed commits on top",
   "app.conflict.result": "Result",

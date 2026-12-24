@@ -15,6 +15,8 @@ use crate::{
     repo::Repository,
 };
 
+mod partial;
+
 /// What goes into a new stash.
 #[derive(Debug, Clone, Default)]
 pub struct StashOptions {

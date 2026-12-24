@@ -203,6 +203,44 @@ impl Repository {
         })
     }
 
+    /// The index version of a file with only the chosen unstaged changes, provided they still are what was on screen.
+    pub(crate) fn unstaged_part(
+        &self,
+        path: &str,
+        selection: &LineSelection,
+        seen: &[Hunk],
+    ) -> Result<UnstagedPart> {
+        let diff = self.file_diff(&DiffSource::Unstaged, path, DiffOptions::default())?;
+        if diff.hunks != seen {
+            return Err(GitError::stale(path));
+        }
+        check_editable(&diff)?;
+        let selected = Selected::new(&diff, selection)?;
+        let base = match diff.change.kind {
+            ChangeKind::Untracked => vec![],
+            _ => {
+                let staged = self
+                    .git()
+                    .args(["cat-file", "blob", &format!(":0:{path}")])
+                    .run()?;
+                staged.stdout
+            }
+        };
+        let content = splice(&base, &diff, &selected, Side::Old, false)?;
+        Ok(UnstagedPart {
+            removes_file: diff.change.kind == ChangeKind::Deleted && selected.all && content.is_empty(),
+            mode: diff.new_mode.clone().unwrap_or_else(|| "100644".into()),
+            content,
+            diff,
+            selected,
+        })
+    }
+
+    /// Takes that part out of the file on disk.
+    pub(crate) fn drop_part(&self, path: &str, part: &UnstagedPart) -> Result<()> {
+        self.edit_file(path, &part.diff, &part.selected)
+    }
+
     /// Applies the selected part of a diff to the index or the file on disk.
     fn edit_lines(
         &self,
@@ -616,6 +654,16 @@ fn check_editable(diff: &FileDiff) -> Result<()> {
         GitError::invalid(format!("cannot select lines in {}: {reason}", diff.change.path))
             .with_hint("Apply the operation to the whole file instead."),
     )
+}
+
+/// Chosen changes of a file that are not staged.
+pub(crate) struct UnstagedPart {
+    pub content: Vec<u8>,
+    pub mode: String,
+    /// The change is that the file is gone.
+    pub removes_file: bool,
+    diff: FileDiff,
+    selected: Selected,
 }
 
 /// Which side of the diff the edited content is on.

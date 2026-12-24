@@ -3,12 +3,15 @@
 pub mod ai;
 pub mod bisect;
 pub mod blame;
+pub mod bytes;
 pub mod candidate;
 pub mod commit;
 pub mod compare;
 pub mod conflict;
 pub mod content;
 pub mod diff;
+pub mod edit;
+pub mod encoding;
 pub mod error;
 pub mod fingerprint;
 pub mod graph;
@@ -23,6 +26,7 @@ pub mod integration;
 pub mod journal;
 pub mod message;
 pub mod model;
+pub mod pairs;
 pub mod patch;
 pub mod publish;
 pub mod refs;
@@ -41,6 +45,7 @@ pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tree;
+pub mod view;
 pub mod watch;
 pub mod worktree;
 

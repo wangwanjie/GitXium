@@ -553,13 +553,13 @@ pub fn is_missing_object(error: &GitError) -> bool {
 }
 
 #[cfg(unix)]
-fn same_file(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
+pub(crate) fn same_file(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (before.dev(), before.ino()) == (opened.dev(), opened.ino())
 }
 
 #[cfg(not(unix))]
-fn same_file(_: &fs::Metadata, opened: &fs::Metadata) -> bool {
+pub(crate) fn same_file(_: &fs::Metadata, opened: &fs::Metadata) -> bool {
     opened.is_file()
 }
 
@@ -631,7 +631,7 @@ pub(crate) fn lfs_pointer(data: &[u8]) -> Option<(String, u64)> {
 }
 
 /// Text with the encoding it was read as; `None` for binary data.
-fn decode(data: &[u8], truncated: bool) -> Option<(String, &'static str)> {
+pub(crate) fn decode(data: &[u8], truncated: bool) -> Option<(String, &'static str)> {
     if data.starts_with(b"%PDF-") {
         return None;
     }

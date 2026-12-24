@@ -19,6 +19,7 @@ pub mod home;
 pub mod integration;
 pub mod journal;
 pub mod list;
+pub mod luggage;
 pub mod menu_bar;
 pub mod palette;
 pub mod preview;

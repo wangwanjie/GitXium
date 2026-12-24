@@ -19,6 +19,7 @@ use super::{
     *,
 };
 use crate::{
+    closing,
     commands::{self, Version},
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
@@ -27,6 +28,7 @@ use crate::{
     views::{
         rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
     },
+    windows,
 };
 
 /// Where a command makes sense. Keys only conflict within overlapping scopes.
@@ -999,6 +1001,31 @@ commands! {
             }
         }))
         .needs(&[Need::OtherTabs]).reads();
+    OPEN_IN_NEW_WINDOW = command("project.open_in_new_window", "app.project.open_in_new_window", IconName::AppWindow,
+        "open new window",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                let path = path.clone();
+                windows::open_new(cx, move |shell, window, cx| shell.open(path, window, cx));
+            }
+        }))
+        .reads().menu_only();
+    MOVE_TO_NEW_WINDOW = command("tab.move_to_new_window", "app.command.move_to_new_window", IconName::AppWindow,
+        "move tab new window detach",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.move_path(path, None, window, cx);
+            }
+        }))
+        .needs(&[Need::OtherTabs]).reads();
+    MOVE_TO_WINDOW = command("tab.move_to_window", "app.command.move_to_window", IconName::AppWindow,
+        "move tab other window merge",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.choose_window_for(path, window, cx);
+            }
+        }))
+        .needs(&[Need::OtherWindows]).reads();
     FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {
@@ -1024,7 +1051,7 @@ commands! {
         Run::App(Shell::reopen_tab))
         .on(|| Box::new(ReopenTab)).keys(&["secondary-shift-t"]).needs(&[Need::ClosedTab]).reads();
     CLOSE_WINDOW = command("window.close", "app.command.close_window", IconName::Close, "close window",
-        Run::App(|_, window, _| window.remove_window()))
+        Run::App(|shell, _, cx| shell.close_window(cx)))
         .on(|| Box::new(CloseWindow)).keys(&["secondary-shift-w"]).reads();
     NEXT_TAB = command("tab.next", "app.command.next_tab", IconName::ArrowRight, "next tab",
         Run::App(|shell, window, cx| shell.step_tab(true, window, cx)))
@@ -1059,6 +1086,12 @@ commands! {
     FORGET_ALL = command("project.forget_all", "app.command.forget_all", IconName::Close, "clear recent",
         Run::App(|_, _, cx| update_settings(cx, |settings| settings.recent.clear())))
         .needs(&[Need::Recent]).reads();
+    NEW_WINDOW = command("window.new", "app.command.new_window", IconName::AppWindow, "new window",
+        Run::App(|_, _, cx| windows::open_new(cx, |_, _, _| {})))
+        .on(|| Box::new(NewWindow)).keys(&["secondary-shift-n"]).reads();
+    GO_TO_WINDOW = command("window.go_to", "app.command.go_to_window", IconName::AppWindow, "switch window list",
+        Run::App(Shell::go_to_window))
+        .needs(&[Need::OtherWindows]).reads();
     MINIMIZE = command("window.minimize", "app.command.minimize", IconName::Minus, "minimize window",
         Run::App(|_, window, _| window.minimize_window()))
         .reads();
@@ -1072,7 +1105,7 @@ commands! {
         Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
         .reads();
     QUIT = command("app.quit", "app.command.quit", IconName::Close, "quit exit",
-        Run::App(|_, _, cx| cx.quit()))
+        Run::App(|_, _, cx| closing::request(closing::What::App, cx)))
         .on(|| Box::new(Quit)).keys(&["secondary-q"]).reads();
 
     // ---- Lists ----

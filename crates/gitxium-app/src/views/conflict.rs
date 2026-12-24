@@ -75,6 +75,10 @@ impl ConflictView {
         }
     }
 
+    pub fn is_working(&self) -> bool {
+        self.busy
+    }
+
     /// Shows a file. The same path is read again, because a later rebase step may conflict there too, or somebody may
     /// have worked on the file.
     pub fn show(&mut self, path: Option<String>, cx: &mut Context<Self>) {

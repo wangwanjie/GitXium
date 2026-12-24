@@ -12,22 +12,21 @@ use super::*;
 const MAX_NAMED: usize = 6;
 
 /// Examines a worktree and asks before removing it. When something speaks against it, only the reason is shown.
-pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, window: &mut Window, cx: &mut App) {
+pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, _: &mut Window, cx: &mut App) {
     let path = worktree.path.clone();
+    let shown = windows::all(cx).iter().flat_map(|window| &window.tabs);
+    if shown.into_iter().any(|tab| tab.path == path || tab.key == path) {
+        // Its tab would be left without a folder, and with it whatever is not saved there
+        let notice = Notification::warning(t!("app.worktree.still_open", path = path.display()));
+        windows::tell(repo, notice, cx);
+        return;
+    }
     let work = repo.update(cx, |state, cx| {
         state.run(Op::quiet("app.worktree.checking"), cx, move |repo, _, _| {
             repo.inspect_worktree_removal(&path)
         })
     });
-    let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(plan) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| confirm_removal(&repo, plan, window, cx));
-        })
-        .detach();
+    present_when(repo.clone(), work, cx, confirm_removal);
 }
 
 fn confirm_removal(repo: &Entity<RepoState>, plan: WorktreeRemoval, window: &mut Window, cx: &mut App) {

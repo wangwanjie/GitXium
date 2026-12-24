@@ -53,9 +53,7 @@ async fn a_patch_is_applied_only_when_all_of_it_fits(cx: &mut TestAppContext) {
     ui.wait_for(cx, "unstaged:two.txt").await;
     let state = ui.state(cx);
     // two.txt has the change already
-    ui.act(cx, |window, cx| {
-        commands::check_patch(&state, file.clone(), window, cx)
-    });
+    ui.act(cx, |_, cx| commands::check_patch(&state, file.clone(), cx));
     ui.wait_for(cx, "ok").await;
     assert!(ui.act(cx, |window, _| window.try_find("cancel").is_none()));
     ui.click(cx, "ok");
@@ -64,7 +62,7 @@ async fn a_patch_is_applied_only_when_all_of_it_fits(cx: &mut TestAppContext) {
 
     repo.git(&["checkout", "-q", "--", "two.txt"]);
     ui.wait_gone(cx, "unstaged:two.txt").await;
-    ui.act(cx, |window, cx| commands::check_patch(&state, file, window, cx));
+    ui.act(cx, |_, cx| commands::check_patch(&state, file, cx));
     ui.wait_for(cx, "cancel").await;
     ui.click(cx, "ok");
     ui.wait_for(cx, "unstaged:two.txt").await;

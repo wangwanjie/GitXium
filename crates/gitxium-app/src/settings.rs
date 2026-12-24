@@ -1,4 +1,4 @@
-//! Persistent preferences and window state, stored as one JSON file.
+//! Persistent preferences, stored as one JSON file. Windows and tabs are in `session`.
 
 use std::{
     collections::BTreeMap,
@@ -14,10 +14,15 @@ use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::state::filter::RepoFilters;
+use crate::{
+    session::{TabSession, WindowSession},
+    state::filter::RepoFilters,
+    views::luggage::TabView,
+};
 
 /// Overrides the configuration folder, so tests and scripts never touch the user's own.
 pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
+const FILE: &str = "settings.json";
 const MAX_RECENT: usize = 20;
 const MAX_IDENTITIES: usize = 6;
 
@@ -97,6 +102,8 @@ pub struct Settings {
     /// Latest first.
     pub identities: Vec<KnownIdentity>,
     pub recent: Vec<RecentRepo>,
+    /// Tabs of the only window that versions up to 0.1 had. They move to the session file; see `session::load`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
     /// Saved and recent history filters of each repository.
@@ -130,6 +137,25 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The one window of an older version as a session.
+    pub fn legacy_window(&self) -> Option<WindowSession> {
+        let tabs: Vec<TabSession> = self
+            .open_tabs
+            .iter()
+            .map(|path| TabSession {
+                path: path.clone(),
+                view: TabView::default(),
+            })
+            .collect();
+        // Out of range meant the home page
+        let active = Some(self.active_tab).filter(|active| *active < tabs.len());
+        (!tabs.is_empty()).then(|| WindowSession {
+            tabs,
+            active,
+            ..WindowSession::default()
+        })
+    }
+
     pub fn remember_identity(&mut self, person: KnownIdentity) {
         self.identities.retain(|known| *known != person);
         self.identities.insert(0, person);
@@ -152,7 +178,7 @@ impl AppSettings {
     /// Reads settings before the first window opens. A broken file falls back to defaults
     /// and is kept aside instead of being overwritten.
     pub fn load(dir: PathBuf) -> Self {
-        let path = dir.join("settings.json");
+        let path = dir.join(FILE);
         let values = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
@@ -188,17 +214,17 @@ impl AppSettings {
                 return;
             }
             // Losing a preference is harmless, so a failed write must not interrupt the user
-            let _ = write_atomically(&dir, &bytes);
+            let _ = write_atomically(&dir, FILE, &bytes);
         })
         .detach();
     }
 }
 
-fn write_atomically(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join("settings.json.tmp");
+    let temporary = dir.join(format!("{name}.tmp"));
     std::fs::write(&temporary, bytes)?;
-    std::fs::rename(temporary, dir.join("settings.json"))
+    std::fs::rename(temporary, dir.join(name))
 }
 
 /// The platform's configuration folder for GitXium.

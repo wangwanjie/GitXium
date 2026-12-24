@@ -20,40 +20,34 @@ use crate::dialogs;
 const LARGEST: u64 = 64 << 20;
 
 /// Asks where to save, then writes the patch.
-pub fn export_patch(
-    repo: &Entity<RepoState>,
-    source: PatchSource,
-    name: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn export_patch(repo: &Entity<RepoState>, source: PatchSource, name: &str, _: &mut Window, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
+    let repo = repo.clone();
     let folder = core.root().parent().unwrap_or(core.root()).to_owned();
     let chosen = cx.prompt_for_new_path(&folder, Some(&format!("{name}.patch")));
-    window
-        .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(path))) = chosen.await else {
-                return;
-            };
-            let written = cx
-                .background_spawn(async move {
-                    core.save_patch(&source, &path)?;
-                    Ok::<_, gitxium_core::GitError>(path)
-                })
-                .await;
-            let _ = cx.update(|window, cx| match written {
-                Ok(path) => window.push_notification(
-                    Notification::success(t!("app.patch.exported", path = path.display())),
-                    cx,
-                ),
-                Err(error) => dialogs::show_error(error, window, cx),
-            });
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(path))) = chosen.await else {
+            return;
+        };
+        let written = cx
+            .background_spawn(async move {
+                core.save_patch(&source, &path)?;
+                Ok::<_, gitxium_core::GitError>(path)
+            })
+            .await;
+        cx.update(|cx| match written {
+            Ok(path) => {
+                let text = t!("app.patch.exported", path = path.display());
+                windows::tell(&repo, Notification::success(text), cx);
+            }
+            Err(error) => windows::present(&repo, cx, |window, cx| dialogs::show_error(error, window, cx)),
+        });
+    })
+    .detach();
 }
 
 /// Asks for a patch file, shows what it changes and what does not fit, and applies it when confirmed.
-pub fn import_patch(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+pub fn import_patch(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
     let repo = repo.clone();
     let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
         files: true,
@@ -61,21 +55,19 @@ pub fn import_patch(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
         multiple: false,
         prompt: Some(t!("app.patch.choose").into()),
     });
-    window
-        .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = cx.update(|window, cx| check_patch(&repo, path, window, cx));
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = chosen.await else {
+            return;
+        };
+        if let Some(path) = paths.into_iter().next() {
+            cx.update(|cx| check_patch(&repo, path, cx));
+        }
+    })
+    .detach();
 }
 
 /// Reads the file once: what was checked is what gets applied, even if the file changes meanwhile.
-pub fn check_patch(repo: &Entity<RepoState>, path: PathBuf, window: &mut Window, cx: &mut App) {
+pub fn check_patch(repo: &Entity<RepoState>, path: PathBuf, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
     let repo = repo.clone();
     let checked = cx.background_spawn(async move {
@@ -86,15 +78,15 @@ pub fn check_patch(repo: &Entity<RepoState>, path: PathBuf, window: &mut Window,
         let check = core.check_patch(&patch, false)?;
         Ok((patch, check))
     });
-    window
-        .spawn(cx, async move |cx| {
-            let checked = checked.await;
-            let _ = cx.update(|window, cx| match checked {
-                Ok((patch, check)) => confirm_patch(&repo, patch.into(), &check, window, cx),
-                Err(error) => dialogs::show_error(error, window, cx),
-            });
-        })
-        .detach();
+    present_when(
+        repo,
+        async move { Some(checked.await) },
+        cx,
+        |repo, checked, window, cx| match checked {
+            Ok((patch, check)) => confirm_patch(repo, patch.into(), &check, window, cx),
+            Err(error) => dialogs::show_error(error, window, cx),
+        },
+    );
 }
 
 fn confirm_patch(
@@ -129,12 +121,13 @@ fn confirm_patch(
     } else {
         t!("app.patch.does_not_fit", count = failing.max(1)).into()
     };
+    let title: SharedString = windows::question_title(t!("app.patch.title"), window, cx).into();
     window.open_alert_dialog(cx, move |alert, window, cx| {
         let (repo, patch) = (repo.clone(), patch.clone());
         let danger = cx.theme().danger;
         let alert = alert
             .width(rems(34.).to_pixels(window.rem_size()))
-            .title(t!("app.patch.title"))
+            .title(title.clone())
             .child(
                 v_flex().gap_3().text_sm().child(note.clone()).child(
                     v_flex()

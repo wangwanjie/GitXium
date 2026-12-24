@@ -88,20 +88,20 @@ pub fn branch_from_stash(repo: &Entity<RepoState>, stash: &Stash, window: &mut W
 }
 
 /// Lists the files of a stash and takes the chosen one, leaving the stash as it is.
-pub fn take_from_stash(repo: &Entity<RepoState>, stash: &Stash, window: &mut Window, cx: &mut App) {
+pub fn take_from_stash(repo: &Entity<RepoState>, stash: &Stash, _: &mut Window, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
     let (repo, id) = (repo.clone(), stash.id.clone());
     let wanted = id.clone();
     let files = cx.background_spawn(async move { core.stash_files(&wanted) });
-    window
-        .spawn(cx, async move |cx| {
-            let files = files.await;
-            let _ = cx.update(|window, cx| match files {
-                Ok(files) => offer(&repo, id, files, window, cx),
-                Err(error) => dialogs::show_error(error, window, cx),
-            });
-        })
-        .detach();
+    present_when(
+        repo,
+        async move { Some(files.await) },
+        cx,
+        |repo, files, window, cx| match files {
+            Ok(files) => offer(repo, id, files, window, cx),
+            Err(error) => dialogs::show_error(error, window, cx),
+        },
+    );
 }
 
 fn offer(repo: &Entity<RepoState>, id: String, files: Vec<StashedFile>, window: &mut Window, cx: &mut App) {

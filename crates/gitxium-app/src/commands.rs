@@ -33,6 +33,7 @@ use gpui_kit::{App, Entity, PathPromptOptions, Window};
 use crate::{
     dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
     state::{Op, RepoState},
+    windows,
 };
 
 pub use bisect::*;
@@ -62,6 +63,24 @@ pub fn run(
     repo.update(cx, |state, cx| {
         state.run(op, cx, |repo, _, _| work(repo)).detach()
     });
+}
+
+/// Waits for a preview, then shows it where its repository is by then. `None` has been reported already.
+fn present_when<T: 'static>(
+    repo: Entity<RepoState>,
+    work: impl Future<Output = Option<T>> + 'static,
+    cx: &mut App,
+    show: impl FnOnce(&Entity<RepoState>, T, &mut Window, &mut App) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        if let Some(value) = work.await {
+            cx.update(|cx| {
+                let shown = repo.clone();
+                windows::present(&shown, cx, move |window, cx| show(&repo, value, window, cx));
+            });
+        }
+    })
+    .detach();
 }
 
 fn run_network(
@@ -123,7 +142,7 @@ pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window
         },
         window,
         cx,
-        move |answers, window, cx| {
+        move |answers, _, cx| {
             let (url, name) = (answers.text(0).to_owned(), answers.text(1).to_owned());
             let chosen = name.clone();
             let added = repo.update(cx, |state, cx| {
@@ -132,13 +151,12 @@ pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window
                 })
             });
             let repo = repo.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    if added.await.is_some() && then_sync {
-                        let _ = cx.update(|window, cx| start(&repo, Some(chosen), false, window, cx));
-                    }
-                })
-                .detach();
+            cx.spawn(async move |cx| {
+                if added.await.is_some() && then_sync {
+                    cx.update(|cx| start(&repo, Some(chosen), false, cx));
+                }
+            })
+            .detach();
         },
     );
 }

@@ -30,6 +30,7 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     find::{self, FindBar, FindEvent, Finder},
     list::{self, RowAnchor},
+    luggage::{ProfessionalWork, TabView},
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
@@ -43,7 +44,7 @@ use crate::{
     },
     commands,
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{RepoEvent, RepoState},
 };
 
@@ -96,6 +97,8 @@ pub struct ChangesView {
     status: Arc<Status>,
     /// The file whose diff is shown.
     current: Option<Key>,
+    /// The file to return to once the files are known.
+    wanted: Option<(bool, String)>,
     /// Where the current file was, so staging it moves on to its neighbour.
     current_row: usize,
     selected: BTreeSet<Key>,
@@ -127,6 +130,7 @@ impl ChangesView {
             rows: Rc::default(),
             status: Arc::default(),
             current: None,
+            wanted: None,
             current_row: 0,
             selected: BTreeSet::new(),
             diff,
@@ -144,6 +148,39 @@ impl ChangesView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView) {
+        view.file = self.current.as_ref().map(|(_, path)| path.clone());
+        view.staged = matches!(self.current, Some((Group::Staged, _)));
+    }
+
+    /// A decision about a conflict is being checked, which only this view can finish.
+    pub fn is_working(&self, cx: &App) -> bool {
+        self.commit_box.read(cx).is_working() || self.conflict.read(cx).is_working()
+    }
+
+    pub fn pack(&self, cx: &App) -> ProfessionalWork {
+        ProfessionalWork {
+            message: self.commit_box.read(cx).pack(cx),
+        }
+    }
+
+    pub fn unpack(
+        &mut self,
+        view: &TabView,
+        work: Option<ProfessionalWork>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(work) = work {
+            self.commit_box
+                .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
+        }
+        if let Some(path) = &view.file {
+            self.wanted = Some((view.staged, path.clone()));
+            self.on_status(cx);
+        }
     }
 
     fn key(&self, row: usize) -> Option<Key> {
@@ -175,6 +212,18 @@ impl ChangesView {
         let present: std::collections::HashSet<Key> =
             (0..self.rows.len()).filter_map(|row| self.key(row)).collect();
         self.selected.retain(|key| present.contains(key));
+        if let Some((staged, path)) = self.wanted.take() {
+            let groups = if staged {
+                [Group::Staged, Group::Conflicts, Group::Unstaged]
+            } else {
+                [Group::Conflicts, Group::Unstaged, Group::Staged]
+            };
+            let known = groups.map(|group| (group, path.clone()));
+            if let Some(key) = known.into_iter().find(|key| self.row_of(key).is_some()) {
+                self.selected = BTreeSet::from([key.clone()]);
+                self.current = Some(key);
+            }
+        }
         let row = self.current.as_ref().and_then(|key| self.row_of(key));
         match row {
             Some(row) => self.current_row = row,
@@ -642,11 +691,19 @@ impl Render for ChangesView {
         } else {
             self.diff.clone().into_any_element()
         };
-        let files_width = settings(cx).files_width;
+        let repo = self.repo.clone();
+        let files_width = repo.read(cx).widths.files.unwrap_or(settings(cx).files_width);
         h_resizable("changes-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.files_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.files = Some(width),
+                            |settings| settings.files_width = width,
+                        );
+                    });
                 }
             })
             .child(

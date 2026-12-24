@@ -2,11 +2,13 @@
 
 mod actions;
 mod ai;
+mod closing;
 mod commands;
 mod dialogs;
 mod format;
 mod icons;
 mod impact;
+mod session;
 mod settings;
 mod shell;
 mod state;
@@ -14,21 +16,28 @@ mod state;
 mod tests;
 mod themes;
 mod views;
+mod windows;
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, WindowBounds, WindowOptions, component::TitleBar, px, size,
-};
+use gpui_kit::App;
 
 use crate::settings::AppSettings;
 
 /// Prepares everything a window needs. Tests pass their own configuration folder.
 fn init(config: PathBuf, cx: &mut App) {
     gpui_kit::init(cx);
-    cx.set_global(AppSettings::load(config));
+    let mut loaded = AppSettings::load(config.clone());
+    let (session, stored) = session::load(&config, loaded.values.legacy_window());
+    if stored {
+        loaded.values.open_tabs.clear();
+    }
+    cx.set_global(loaded);
+    cx.set_global(session);
+    session::init(cx);
     settings::apply_language(cx);
     themes::init(cx);
+    windows::init(cx);
     actions::init(cx);
     let mut applied = settings::settings(cx).clone();
     cx.observe_global::<AppSettings>(move |cx| {
@@ -63,26 +72,17 @@ fn requested_paths() -> Vec<PathBuf> {
 
 fn main() {
     let paths = requested_paths();
-    gpui_kit::application()
-        .with_assets(icons::AppAssets)
-        .run(move |cx| {
-            init(settings::config_dir(), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
-                window_min_size: Some(size(px(880.), px(560.))),
-                app_id: Some("cn.vanjay.GitXium".into()),
-                ..TitleBar::window_options()
-            };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| shell::Shell::new(paths, window, cx))
-            })
-            .detach_and_log_err(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+    let application = gpui_kit::application().with_assets(icons::AppAssets);
+    // macOS keeps the application after the last window; clicking its icon brings a window back.
+    // Elsewhere closing the last window quits, which is the default
+    application.on_reopen(|cx| {
+        if windows::all(cx).is_empty() {
+            windows::restore(Vec::new(), cx).detach();
+        }
+    });
+    application.run(move |cx| {
+        init(settings::config_dir(), cx);
+        windows::restore(paths, cx).detach();
+        cx.activate(true);
+    });
 }

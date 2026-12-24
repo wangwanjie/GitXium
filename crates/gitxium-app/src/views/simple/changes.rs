@@ -42,7 +42,7 @@ use crate::{
     },
     commands, format,
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{RepoEvent, RepoState},
     views::{
         commit_box::CommitBox,
@@ -51,6 +51,7 @@ use crate::{
         diff_pane::{DiffPane, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
+        luggage::{SimpleWork, TabView},
         preview::{Items, PreviewFile, PreviewList},
     },
 };
@@ -152,6 +153,54 @@ impl SimpleChanges {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        view.file = self.current.clone();
+        view.staged = false;
+        view.filter = self.filter.read(cx).value().to_string();
+    }
+
+    /// A decision about a conflict is being checked, which only this view can finish.
+    pub fn is_working(&self, cx: &App) -> bool {
+        self.commit_box.read(cx).is_working() || self.conflict.read(cx).is_working()
+    }
+
+    pub fn pack(&self, cx: &App) -> SimpleWork {
+        SimpleWork {
+            excluded: self.excluded.clone(),
+            settled: self.settled,
+            arrived: self.arrived.clone(),
+            collapsed: self.collapsed.clone(),
+            files: self.files.clone(),
+            message: self.commit_box.read(cx).pack(cx),
+        }
+    }
+
+    pub fn unpack(
+        &mut self,
+        view: &TabView,
+        work: Option<SimpleWork>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter.update(cx, |filter, cx| {
+            filter.set_value(view.filter.clone(), window, cx);
+        });
+        if let Some(work) = work {
+            self.commit_box
+                .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
+            self.excluded = work.excluded;
+            self.settled = work.settled;
+            self.arrived = work.arrived;
+            self.collapsed = work.collapsed;
+            // Known to the user already, so they do not count as new when the list is compared
+            self.files = work.files;
+        }
+        if view.file.is_some() {
+            self.current = view.file.clone();
+        }
+        self.on_status(cx);
     }
 
     fn on_status(&mut self, cx: &mut Context<Self>) {
@@ -831,15 +880,24 @@ impl Render for SimpleChanges {
         } else {
             self.diff.clone().into_any_element()
         };
+        let repo = self.repo.clone();
+        let files_width = repo.read(cx).widths.files.unwrap_or(settings(cx).files_width);
         h_resizable("simple-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.files_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.files = Some(width),
+                            |settings| settings.files_width = width,
+                        );
+                    });
                 }
             })
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).files_width.max(300.)))
+                    .size(px(files_width.max(300.)))
                     .size_range(px(300.)..px(640.))
                     .child(
                         v_flex()

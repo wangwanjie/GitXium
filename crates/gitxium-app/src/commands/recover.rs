@@ -3,7 +3,7 @@
 use gitxium_core::impact::{Change, Impact};
 use gitxium_core::journal;
 use gitxium_core::model::{Actor, JournalEntry};
-use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::component::notification::Notification;
 
 use super::*;
 use crate::impact;
@@ -63,7 +63,7 @@ pub fn request(repo: &Entity<RepoState>, change: Change, window: &mut Window, cx
 pub fn request_if(
     repo: &Entity<RepoState>,
     change: Change,
-    window: &mut Window,
+    _: &mut Window,
     cx: &mut App,
     check: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
 ) {
@@ -83,23 +83,21 @@ pub fn request_if(
         })
     });
     let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(impact) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| settle(&repo, impact, window, cx));
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        if let Some(impact) = work.await {
+            cx.update(|cx| settle(&repo, impact, cx));
+        }
+    })
+    .detach();
 }
 
-fn settle(repo: &Entity<RepoState>, impact: Impact, window: &mut Window, cx: &mut App) {
+fn settle(repo: &Entity<RepoState>, impact: Impact, cx: &mut App) {
     if impact.is_empty() {
         let text = impact.skipped.first().map_or_else(
             || t!("app.impact.nothing"),
             |file| t!("app.impact.only_skipped", name = file.path),
         );
-        window.push_notification(Notification::info(text), cx);
+        windows::tell(repo, Notification::info(text), cx);
         return;
     }
     if !needs_confirmation(&impact) {
@@ -107,9 +105,13 @@ fn settle(repo: &Entity<RepoState>, impact: Impact, window: &mut Window, cx: &mu
         return;
     }
     let repo = repo.clone();
+    let shown = repo.clone();
     let question = impact::question(&impact, cx);
-    impact::ask(question, window, cx, move |_, cx| {
-        carry_out(&repo, impact.clone(), cx);
+    // The user may look at another repository by now
+    windows::present(&shown, cx, move |window, cx| {
+        impact::ask(question, window, cx, move |_, cx| {
+            carry_out(&repo, impact.clone(), cx);
+        });
     });
 }
 

@@ -40,11 +40,14 @@ use gpui_kit::{
 
 use crate::{
     actions::{OpenSettings, perform, registry, scene::Scene},
-    ai, commands, dialogs, format,
+    ai,
+    closing::{Stop, Work},
+    commands, dialogs, format,
     icons::IconName,
     settings::{KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
     views::common,
+    windows,
 };
 
 mod message_menu;
@@ -74,6 +77,23 @@ struct Proposal {
     text: SharedString,
     /// The selected content changed while the draft was written.
     outdated: bool,
+}
+
+/// What was written into a commit box, for the window its tab moves to.
+#[derive(Default)]
+pub struct CommitDraft {
+    message: String,
+    amend: bool,
+    sign_off: bool,
+    proposal: Option<Proposal>,
+    draft_input: Option<DraftInput>,
+    saved: Option<usize>,
+}
+
+impl CommitDraft {
+    pub fn is_written(&self) -> bool {
+        !self.message.trim().is_empty() || self.proposal.is_some()
+    }
 }
 
 pub struct CommitBox {
@@ -170,6 +190,60 @@ impl CommitBox {
 
     pub fn has_message(&self, cx: &App) -> bool {
         !self.message.read(cx).value().trim().is_empty()
+    }
+
+    /// What would be interrupted or lost if this went away now.
+    pub fn at_stake(this: &Entity<Self>, cx: &App) -> Vec<Work> {
+        let view = this.read(cx);
+        let mut all = Vec::new();
+        if view.busy {
+            all.push(Work::running(format::action("commit", cx), None));
+        }
+        if view.drafting.is_some() {
+            let owner = this.downgrade();
+            let stop: Stop = Rc::new(move |cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.stop_draft();
+                    cx.notify();
+                });
+            });
+            all.push(Work::running(t!("app.closing.drafting"), Some(stop)));
+        }
+        if view.has_message(cx) || view.proposal.is_some() {
+            all.push(Work::unsaved(t!("app.closing.message")));
+        }
+        all
+    }
+
+    /// A version is being saved or a message written. Both answer to the window they began in.
+    pub fn is_working(&self) -> bool {
+        self.busy || self.drafting.is_some()
+    }
+
+    pub fn pack(&self, cx: &App) -> CommitDraft {
+        let proposal = self.proposal.as_ref().map(|proposal| Proposal {
+            text: proposal.text.clone(),
+            outdated: proposal.outdated,
+        });
+        CommitDraft {
+            message: self.message.read(cx).value().to_string(),
+            amend: self.amend,
+            sign_off: self.sign_off,
+            proposal,
+            draft_input: self.draft_input.clone(),
+            saved: self.saved,
+        }
+    }
+
+    pub fn unpack(&mut self, draft: CommitDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.message
+            .update(cx, |message, cx| message.set_value(draft.message, window, cx));
+        self.amend = draft.amend;
+        self.sign_off = draft.sign_off;
+        self.proposal = draft.proposal;
+        self.draft_input = draft.draft_input;
+        self.saved = draft.saved;
+        cx.notify();
     }
 
     pub fn set_scope(&mut self, scope: CommitScope, cx: &mut Context<Self>) {
@@ -279,18 +353,20 @@ impl CommitBox {
                 Ok((checked, Ok(findings))) => {
                     this.busy = false;
                     cx.notify();
-                    this.show_findings(checked, findings, window, cx);
+                    this.show_findings(checked, findings, cx);
                 }
                 // The checks are advice, so committing stays possible, but never without saying so
                 Ok((checked, Err(error))) => {
                     this.busy = false;
                     cx.notify();
-                    this.show_unchecked(checked, &error, window, cx);
+                    this.show_unchecked(checked, &error, cx);
                 }
                 Err(error) => {
                     this.busy = false;
                     cx.notify();
-                    dialogs::show_error(error, window, cx);
+                    windows::present(&this.repo, cx, |window, cx| {
+                        dialogs::show_error(error, window, cx)
+                    });
                 }
             });
         })
@@ -453,28 +529,16 @@ impl CommitBox {
         Some(h_flex().min_w_0().child(button).into_any_element())
     }
 
-    fn show_findings(
-        &self,
-        checked: Checked,
-        findings: Vec<Finding>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_findings(&self, checked: Checked, findings: Vec<Finding>, cx: &mut Context<Self>) {
         let title = t!("app.safety.title", count = findings.len());
-        self.ask_before_commit(checked, title, window, cx, move |cx| {
+        self.ask_before_commit(checked, title, cx, move |cx| {
             render_findings(&findings, cx).into_any_element()
         });
     }
 
-    fn show_unchecked(
-        &self,
-        checked: Checked,
-        error: &GitError,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_unchecked(&self, checked: Checked, error: &GitError, cx: &mut Context<Self>) {
         let details: SharedString = format::error_details(error).into();
-        self.ask_before_commit(checked, t!("app.safety.unchecked"), window, cx, move |cx| {
+        self.ask_before_commit(checked, t!("app.safety.unchecked"), cx, move |cx| {
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(t!("app.safety.unchecked_note")))
@@ -486,33 +550,35 @@ impl CommitBox {
     fn ask_before_commit(
         &self,
         checked: Checked,
-        title: impl Into<SharedString>,
-        window: &mut Window,
+        title: impl Into<String>,
         cx: &mut Context<Self>,
         body: impl Fn(&App) -> AnyElement + 'static,
     ) {
         let owner = cx.entity().downgrade();
-        let title = title.into();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let (owner, checked) = (owner.clone(), checked.clone());
-            alert
-                .confirm()
-                .width(rems(34.).to_pixels(window.rem_size()))
-                .icon(
-                    Icon::new(IconName::ShieldAlert)
-                        .size_8()
-                        .text_color(cx.theme().warning),
-                )
-                .title(title.clone())
-                .child(body(cx))
-                .ok_text(t!("app.safety.commit_anyway"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(t!("app.safety.go_back"))
-                .on_ok(move |_, window, cx| {
-                    let checked = checked.clone();
-                    let _ = owner.update(cx, |this, cx| this.commit_now(checked, window, cx));
-                    true
-                })
+        let title: String = title.into();
+        windows::present(&self.repo, cx, move |window, cx| {
+            let title: SharedString = windows::question_title(title, window, cx).into();
+            window.open_alert_dialog(cx, move |alert, window, cx| {
+                let (owner, checked) = (owner.clone(), checked.clone());
+                alert
+                    .confirm()
+                    .width(rems(34.).to_pixels(window.rem_size()))
+                    .icon(
+                        Icon::new(IconName::ShieldAlert)
+                            .size_8()
+                            .text_color(cx.theme().warning),
+                    )
+                    .title(title.clone())
+                    .child(body(cx))
+                    .ok_text(t!("app.safety.commit_anyway"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text(t!("app.safety.go_back"))
+                    .on_ok(move |_, window, cx| {
+                        let checked = checked.clone();
+                        let _ = owner.update(cx, |this, cx| this.commit_now(checked, window, cx));
+                        true
+                    })
+            });
         });
     }
 
@@ -578,7 +644,11 @@ impl CommitBox {
                 match result {
                     Ok((text, same)) => this.receive_draft(text, same && this.scope == scope, window, cx),
                     Err(error) if error.code == ErrorCode::Cancelled => {}
-                    Err(error) => dialogs::show_error(error, window, cx),
+                    Err(error) => {
+                        windows::present(&this.repo, cx, |window, cx| {
+                            dialogs::show_error(error, window, cx)
+                        });
+                    }
                 }
                 cx.notify();
             });

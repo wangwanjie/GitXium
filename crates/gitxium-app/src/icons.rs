@@ -9,6 +9,7 @@ pub use gpui_kit::assets::IconName;
 gpui_kit::assets::icon_assets!(
     GitIcons,
     [
+        AppWindow,
         Archive,
         ArchiveRestore,
         ArrowDownUp,

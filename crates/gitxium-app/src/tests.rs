@@ -8,8 +8,8 @@ use std::{
 
 use gitxium_core::{model::Actor, testing::TestRepo};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, Window,
-    WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, Window, point,
+    px,
     test::{TestAppContextExt as _, TestWindowExt as _},
 };
 use tempfile::TempDir;
@@ -40,6 +40,7 @@ macro_rules! primary {
 // Below the macro, which they use
 mod actions;
 mod browse;
+mod closing;
 mod commits;
 mod compare;
 mod conflicts;
@@ -53,8 +54,10 @@ mod preview;
 mod recovery;
 mod rescue;
 mod rewrite;
+mod session;
 mod sync;
 mod tidy;
+mod windows;
 
 struct Ui {
     handle: AnyWindowHandle,
@@ -89,14 +92,14 @@ impl Ui {
         )
         .unwrap();
         cx.update(|cx| crate::init(config.path().to_owned(), cx));
-        let (handle, shell) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| Shell::new(paths, window, cx))
-                })
-            })
-            .await
-            .unwrap();
+        cx.update(|cx| crate::windows::restore(paths, cx)).await;
+        let (handle, shell) = cx.update(|cx| {
+            let front = crate::windows::all(cx).last().unwrap();
+            let shell = crate::windows::shell_of(front.id(), cx).unwrap();
+            (front.handle, shell)
+        });
+        // Tall enough for whole pages, as clicks only reach what is in view
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1536.), px(1000.)));
         Self {
             handle,
             shell,
@@ -216,7 +219,16 @@ async fn opening_a_repository_lists_changes_and_remembers_it(cx: &mut TestAppCon
     let file = ui.config.path().join("settings.json");
     ui.wait(cx, |_, _| {
         let saved: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        saved.recent.len() == 1 && saved.open_tabs.len() == 1
+        saved.recent.len() == 1
+    })
+    .await;
+    let file = ui.config.path().join("session.json");
+    ui.wait(cx, |_, _| {
+        let Ok(bytes) = std::fs::read(&file) else {
+            return false;
+        };
+        let saved: crate::session::Session = serde_json::from_slice(&bytes).unwrap();
+        saved.windows.len() == 1 && saved.windows[0].tabs.len() == 1
     })
     .await;
 }

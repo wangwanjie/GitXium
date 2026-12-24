@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -21,16 +22,26 @@ use gitxium_core::{
     watch::{RepoChange, Watcher},
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use serde::{Deserialize, Serialize};
 
 use super::{
     CommitList, ConflictDraft, Load,
     history::{HistoryRow, layout},
 };
-use crate::settings::{RecentRepo, remember_repo};
+use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
 
 /// Loads shorter than this show no placeholder, so fast repositories never flicker.
 pub const SLOW_AFTER: Duration = Duration::from_millis(150);
 const JOURNAL_LIMIT: usize = 500;
+
+/// Widths of the parts of a tab, where the user has changed them. The settings hold those for new tabs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Widths {
+    pub sidebar: Option<f32>,
+    pub files: Option<f32>,
+    pub detail: Option<f32>,
+}
 
 /// Branches, tags and remotes with a lookup by commit for the history badges.
 #[derive(Debug, Default)]
@@ -94,6 +105,13 @@ impl Op {
         }
     }
 
+    /// Reads or asks a remote for a preview, so nothing is lost when nobody waits for it any more.
+    pub fn only_looks(&self) -> bool {
+        // Anything unknown counts as work, which costs a question at most
+        let looks = [".checking", ".planning", ".verifying"];
+        self.quiet && looks.iter().any(|ending| self.name.ends_with(ending))
+    }
+
     /// Network work; local undo cannot take it back from the remote.
     pub fn network(name: &'static str) -> Self {
         Self {
@@ -133,6 +151,9 @@ pub struct Running {
     id: u64,
 }
 
+/// Answers from the current state of a view.
+type Ask = Rc<dyn Fn(&App) -> bool>;
+
 pub struct RepoState {
     pub repo: Repository,
     pub status: Load<Arc<Status>>,
@@ -149,6 +170,9 @@ pub struct RepoState {
     /// Results in progress by path. Kept here so that neither another file nor the other mode loses them.
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     pub running: Vec<Running>,
+    pub widths: Widths,
+    /// Whether an open dialog holds a rearrangement of commits that is not carried out.
+    pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
     pub history_needed: usize,
     /// Changes with every completed status load, so open diffs know when to reload.
@@ -180,6 +204,8 @@ impl RepoState {
             history: Load::default(),
             conflict_drafts: HashMap::new(),
             running: Vec::new(),
+            widths: Widths::default(),
+            unsaved_plan: None,
             history_needed: 0,
             status_revision: 0,
             compare_base: None,
@@ -198,6 +224,28 @@ impl RepoState {
 
     pub fn path(&self) -> PathBuf {
         self.repo.root().to_path_buf()
+    }
+
+    /// Lets go of what belongs to the window this repository was shown in. Unsaved results stay.
+    pub fn leave_window(&mut self, cx: &mut Context<Self>) {
+        for draft in self.conflict_drafts.values() {
+            draft.update(cx, |draft, cx| draft.leave_window(cx));
+        }
+    }
+
+    /// Remembers a width for this tab, and for tabs opened later.
+    pub fn set_widths(
+        &mut self,
+        cx: &mut Context<Self>,
+        tab: impl FnOnce(&mut Widths),
+        new_tabs: impl FnOnce(&mut Settings),
+    ) {
+        let before = self.widths;
+        tab(&mut self.widths);
+        if self.widths != before {
+            cx.notify();
+            update_settings(cx, new_tabs);
+        }
     }
 
     /// Whether the repository has uncommitted changes, once known.

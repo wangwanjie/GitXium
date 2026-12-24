@@ -1,7 +1,7 @@
 //! Taking one file out of a version: back into the folder, into the index, or somewhere else.
 
 use gitxium_core::impact::Change;
-use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::component::notification::Notification;
 
 use super::*;
 use crate::actions::target::{FileSource, Files};
@@ -51,41 +51,35 @@ pub fn restore_staged(repo: &Entity<RepoState>, files: &Files, window: &mut Wind
 }
 
 /// Asks where to save a copy, which has to be outside the repository.
-pub fn export_file(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
+pub fn export_file(repo: &Entity<RepoState>, files: &Files, _: &mut Window, cx: &mut App) {
     let Some((revision, path)) = find(files, Version::This) else {
         return;
     };
     let root = repo.read(cx).path();
     let folder = root.parent().unwrap_or(&root);
     let picked = cx.prompt_for_new_path(folder, Some(crate::format::split_path(&path).1));
-    let repo = repo.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            let target = match picked.await {
-                Ok(Ok(Some(target))) => target,
-                Ok(Err(_)) => {
-                    let _ = cx.update(|window, cx| {
-                        window.push_notification(Notification::error(t!("app.file.no_picker")), cx);
-                    });
-                    return;
-                }
-                _ => return,
-            };
-            let saved = target.clone();
-            let work = repo.update(cx, |state, cx| {
-                state.run(Op::quiet(EXPORTING), cx, move |repo, cancel, _| {
-                    repo.export_file(&revision, &path, &target, cancel)
-                })
-            });
-            // A failure is reported like that of any other operation
-            if let Ok(work) = work
-                && work.await.is_some()
-            {
-                let _ = cx.update(|window, cx| {
-                    let text = t!("app.file.exported", path = saved.display());
-                    window.push_notification(Notification::success(text), cx);
-                });
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        let target = match picked.await {
+            Ok(Ok(Some(target))) => target,
+            Ok(Err(_)) => {
+                let notice = Notification::error(t!("app.file.no_picker"));
+                cx.update(|cx| windows::tell(&repo, notice, cx));
+                return;
             }
-        })
-        .detach();
+            _ => return,
+        };
+        let saved = target.clone();
+        let work = repo.update(cx, |state, cx| {
+            state.run(Op::quiet(EXPORTING), cx, move |repo, cancel, _| {
+                repo.export_file(&revision, &path, &target, cancel)
+            })
+        });
+        // A failure is reported like that of any other operation
+        if work.await.is_some() {
+            let text = t!("app.file.exported", path = saved.display());
+            cx.update(|cx| windows::tell(&repo, Notification::success(text), cx));
+        }
+    })
+    .detach();
 }

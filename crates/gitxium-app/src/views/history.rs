@@ -35,6 +35,7 @@ use super::{
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
     list::{self, RowAnchor},
+    luggage::TabView,
     preview::{Items, PreviewList},
 };
 use crate::{
@@ -44,7 +45,7 @@ use crate::{
         target::{Kind, Object},
     },
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{
         CommitList, HistoryRow, Load, RepoEvent, RepoState, filter::FilterForm, history::layout,
         repo::SLOW_AFTER,
@@ -100,6 +101,8 @@ pub struct HistoryView {
     restore_offset: Option<Point<Pixels>>,
     selected: Option<String>,
     selected_ix: Option<usize>,
+    /// The selection comes from another window or session, and the commit may be gone.
+    returning: bool,
     marks: selection::Marks,
     /// First visible commit, used to keep the viewport in place when commits appear above it.
     anchor: Option<(String, usize)>,
@@ -177,6 +180,7 @@ impl HistoryView {
             restore_offset: None,
             selected: None,
             selected_ix: None,
+            returning: false,
             marks: selection::Marks::default(),
             anchor: None,
             detail,
@@ -204,6 +208,32 @@ impl HistoryView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        view.commit = self.selected.clone();
+        view.search = self.input.read(cx).value().to_string();
+        view.search_content = self.search.in_content;
+        view.conditions = self.search.form.clone();
+    }
+
+    pub fn unpack(&mut self, view: &TabView, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value(view.search.clone(), window, cx));
+        self.search.in_content = view.search_content;
+        self.search.form = view.conditions.clone();
+        if !view.search.trim().is_empty() || !view.conditions.is_empty() {
+            // Nothing is shown until the search has an answer, instead of commits that do not belong to it
+            self.matches = Some(search::Matches::default());
+        }
+        if let Some(commit) = &view.commit {
+            self.selected = Some(commit.clone());
+            self.selected_ix = None;
+            self.returning = true;
+            self.detail
+                .update(cx, |detail, cx| detail.show(Some(commit.clone()), cx));
+        }
+        self.on_rows_changed(cx);
     }
 
     /// Finds in the open diff, otherwise in the list.
@@ -333,6 +363,17 @@ impl HistoryView {
             known.or_else(|| list.position(id))
         });
         self.marks.shift(before, self.selected_ix, &list);
+        if self.returning {
+            if let Some(ix) = self.selected_ix {
+                self.returning = false;
+                if self.matches.is_none() {
+                    self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+                }
+            } else if !self.list(cx).is_loading() {
+                self.returning = false;
+                self.selected = None;
+            }
+        }
         if self.selected.is_none()
             && let Some(first) = list.get(0)
         {
@@ -680,7 +721,8 @@ impl Render for HistoryView {
                 )
                 .into_any_element()
         };
-        let detail_width = settings(cx).detail_width;
+        let repo = self.repo.clone();
+        let detail_width = repo.read(cx).widths.detail.unwrap_or(settings(cx).detail_width);
         div()
             .id("history-view")
             .test_support()
@@ -731,9 +773,16 @@ impl Render for HistoryView {
             }))
             .child(
                 h_resizable("history-split")
-                    .on_resize(|state, _, cx| {
+                    .on_resize(move |state, _, cx| {
                         if let Some(width) = state.read(cx).sizes().get(1).copied() {
-                            update_settings(cx, |settings| settings.detail_width = width.into());
+                            let width = f32::from(width);
+                            repo.update(cx, |repo, cx| {
+                                repo.set_widths(
+                                    cx,
+                                    |widths| widths.detail = Some(width),
+                                    |settings| settings.detail_width = width,
+                                );
+                            });
                         }
                     })
                     .child(resizable_panel().size_range(px(320.)..px(10_000.)).child(main))

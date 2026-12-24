@@ -12,6 +12,7 @@ use gpui_kit::{
     },
 };
 
+use super::Shell;
 use crate::{
     commands, dialogs, format,
     state::{Completion, RepoState},
@@ -22,14 +23,26 @@ use crate::{
 struct SuccessNotice;
 struct ExternalNotice;
 
+/// Where a notice comes from.
+pub struct Source {
+    pub state: Entity<RepoState>,
+    pub workspace: WeakEntity<Workspace>,
+    pub shell: WeakEntity<Shell>,
+    /// Name of the repository when another tab is in front, so that nobody takes the notice for that one's.
+    pub background: Option<String>,
+}
+
+impl Source {
+    fn title(&self, text: String) -> String {
+        match &self.background {
+            Some(name) => format!("{name}: {text}"),
+            None => text,
+        }
+    }
+}
+
 /// Reports how an operation ended, with "undo" or the details one click away.
-pub fn notify_finished(
-    state: &Entity<RepoState>,
-    workspace: &WeakEntity<Workspace>,
-    completion: &Completion,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn notify_finished(source: Source, completion: &Completion, window: &mut Window, cx: &mut App) {
     let name = toolbar::op_name(completion.op.name, cx);
     if let Some(error) = completion.error.clone() {
         // The commit box asks for the missing name and email itself
@@ -38,7 +51,7 @@ pub fn notify_finished(
         if asked || error.code == ErrorCode::Cancelled {
             return;
         }
-        let title = t!("app.notice.failed", name = name);
+        let title = source.title(t!("app.notice.failed", name = name));
         let message = format!("{}\n{}", format::error_title(&error), format::error_hint(&error));
         window.push_notification(
             Notification::error(message)
@@ -58,10 +71,12 @@ pub fn notify_finished(
     if completion.op.quiet {
         return;
     }
-    let repo = state.clone();
-    let mut notice = Notification::success(t!("app.notice.done", name = name)).id::<SuccessNotice>();
+    let text = source.title(t!("app.notice.done", name = name));
+    let (repo, shell) = (source.state, source.shell);
+    let mut notice = Notification::success(text).id::<SuccessNotice>();
     if let Some(entry) = completion.entry.clone() {
-        notice = notice.content(view_record(workspace.clone(), entry));
+        let (shell, repo) = (shell.clone(), repo.downgrade());
+        notice = notice.content(view_record(shell, repo, source.workspace, entry));
     }
     // After a redo, undo is about the step that came back and not about the entry of the redo
     let entry = completion.entry.clone().filter(|_| completion.op.name != "redo");
@@ -71,7 +86,7 @@ pub fn notify_finished(
     let notice = if offers_undo && completion.op.name != "checkpoint" {
         notice
             .action(move |_, _, cx| {
-                let (repo, entry) = (repo.clone(), entry.clone());
+                let (repo, shell, entry) = (repo.clone(), shell.clone(), entry.clone());
                 Button::new("notice-undo")
                     .small()
                     .label(if undo {
@@ -81,6 +96,10 @@ pub fn notify_finished(
                     })
                     .on_click(cx.listener(move |notice, _, window, cx| {
                         notice.dismiss(window, cx);
+                        // Whatever is asked next has to be seen over the repository it is about
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.show_repo(&repo.downgrade(), window, cx);
+                        });
                         if undo {
                             // The step this notice is about, never a newer one by someone else
                             match entry.clone() {
@@ -102,10 +121,13 @@ pub fn notify_finished(
 
 /// A link from a notice to the journal entry, where the step and everything around it can be taken back.
 fn view_record(
+    shell: WeakEntity<Shell>,
+    repo: WeakEntity<RepoState>,
     workspace: WeakEntity<Workspace>,
     entry: String,
 ) -> impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement + 'static {
     move |_, _, cx| {
+        let (shell, repo) = (shell.clone(), repo.clone());
         let (workspace, entry) = (workspace.clone(), entry.clone());
         h_flex()
             .child(
@@ -115,8 +137,10 @@ fn view_record(
                     .label(t!("app.notice.view_record"))
                     .on_click(cx.listener(move |notice, _, window, cx| {
                         notice.dismiss(window, cx);
+                        let (shell, repo) = (shell.clone(), repo.clone());
                         let (workspace, entry) = (workspace.clone(), entry.clone());
                         window.defer(cx, move |window, cx| {
+                            let _ = shell.update(cx, |shell, cx| shell.show_repo(&repo, window, cx));
                             let _ = workspace.update(cx, |workspace, cx| {
                                 workspace.reveal_entry(&entry, window, cx);
                             });
@@ -127,11 +151,11 @@ fn view_record(
     }
 }
 
-pub fn notify_external(entry: &JournalEntry, window: &mut Window, cx: &mut App) {
-    let text = t!(
+pub fn notify_external(source: Source, entry: &JournalEntry, window: &mut Window, cx: &mut App) {
+    let text = source.title(t!(
         "app.notice.external",
         actor = actor_name(entry.actor),
         action = format::action(&entry.action, cx)
-    );
+    ));
     window.push_notification(Notification::info(text).id::<ExternalNotice>(), cx);
 }

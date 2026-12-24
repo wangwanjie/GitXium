@@ -1,7 +1,7 @@
 //! Sending branches and tags to a remote. Whatever goes beyond the current branch is listed before it is sent.
 
 use gitxium_core::publish::{PushEffect, PushPlan, PushUpdate};
-use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::component::notification::Notification;
 
 use super::*;
 
@@ -123,32 +123,24 @@ fn publish(repo: &Entity<RepoState>, options: PushOptions, window: &mut Window, 
         state.run(op, cx, move |repo, cancel, _| repo.inspect_push(&asked, cancel))
     });
     let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(plan) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| confirm_plan(&repo, options, plan, window, cx));
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        if let Some(plan) = work.await {
+            cx.update(|cx| confirm_plan(&repo, options, plan, cx));
+        }
+    })
+    .detach();
 }
 
-fn confirm_plan(
-    repo: &Entity<RepoState>,
-    options: PushOptions,
-    plan: PushPlan,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn confirm_plan(repo: &Entity<RepoState>, options: PushOptions, plan: PushPlan, cx: &mut App) {
     if plan.is_up_to_date() {
         let text = t!("app.publish.nothing", name = plan.remote);
-        window.push_notification(Notification::info(text), cx);
+        windows::tell(repo, Notification::info(text), cx);
         return;
     }
     let sends = |update: &PushUpdate| matches!(update.effect, PushEffect::Create | PushEffect::Update);
     if !plan.updates.iter().any(sends) {
         let text = t!("app.publish.refused", name = plan.remote);
-        window.push_notification(Notification::warning(text).autohide(false), cx);
+        windows::tell(repo, Notification::warning(text).autohide(false), cx);
         return;
     }
     let mut effect = t!("app.publish.effect", url = plan.urls.join(", "));
@@ -156,31 +148,30 @@ fn confirm_plan(
         effect = format!("{} {effect}", t!("app.force_push.effect"));
     }
     let repo = repo.clone();
-    confirm(
-        Confirmation {
-            title: if plan.force {
-                t!("app.force_push.title")
-            } else {
-                t!("app.publish.title", name = plan.remote)
-            },
-            effect,
-            scope: describe(&plan, repo.read(cx).status().map_or(0, |status| status.behind)),
-            undo: t!("app.confirm.remote_not_undoable"),
-            confirm: if plan.force {
-                t!("app.force_push.confirm")
-            } else {
-                t!("app.publish.confirm")
-            },
+    let shown = repo.clone();
+    let spec = Confirmation {
+        title: if plan.force {
+            t!("app.force_push.title")
+        } else {
+            t!("app.publish.title", name = plan.remote)
         },
-        window,
-        cx,
-        move |_, cx| {
+        effect,
+        scope: describe(&plan, repo.read(cx).status().map_or(0, |status| status.behind)),
+        undo: t!("app.confirm.remote_not_undoable"),
+        confirm: if plan.force {
+            t!("app.force_push.confirm")
+        } else {
+            t!("app.publish.confirm")
+        },
+    };
+    windows::present(&shown, cx, move |window, cx| {
+        confirm(spec, window, cx, move |_, cx| {
             let (options, plan) = (options.clone(), plan.clone());
             run_network(&repo, "push", cx, move |repo, cancel, progress| {
                 repo.push_planned(&options, &plan, cancel, progress)
             });
-        },
-    );
+        });
+    });
 }
 
 fn describe(plan: &PushPlan, behind: u32) -> String {

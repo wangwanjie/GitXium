@@ -389,6 +389,15 @@ impl ConflictDraft {
         editor
     }
 
+    /// Keeps the text and drops the editor, which belongs to a window. The next one makes its own.
+    pub fn leave_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.take() {
+            self._edits = None;
+            // Conflicts are found by their place in the text, which stays the same
+            self.text = editor.read(cx).text().to_string().into();
+        }
+    }
+
     fn on_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
         let Some((_, latest)) = event.edits().last() else {
             return;

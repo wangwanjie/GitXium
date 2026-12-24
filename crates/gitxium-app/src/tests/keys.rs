@@ -27,7 +27,7 @@ impl Ui {
         });
     }
 
-    fn message(&self, cx: &mut TestAppContext) -> String {
+    pub(super) fn message(&self, cx: &mut TestAppContext) -> String {
         self.act(cx, |_, cx| {
             self.shell
                 .read(cx)
@@ -74,7 +74,7 @@ impl Ui {
         selected
     }
 
-    fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
+    pub(super) fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
         self.act(cx, |window, cx| window.has_active_dialog(cx))
     }
 }

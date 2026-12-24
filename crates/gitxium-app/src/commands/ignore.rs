@@ -14,7 +14,7 @@ use crate::dialogs;
 const LISTED: usize = 500;
 
 /// Offers the rules for one new file, each with its effect.
-pub fn ignore_file(repo: &Entity<RepoState>, path: String, window: &mut Window, cx: &mut App) {
+pub fn ignore_file(repo: &Entity<RepoState>, path: String, _: &mut Window, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
     let repo = repo.clone();
     let name = path.clone();
@@ -25,15 +25,15 @@ pub fn ignore_file(repo: &Entity<RepoState>, path: String, window: &mut Window, 
             .map(|kind| core.preview_ignore(&path, kind))
             .collect::<Result<Vec<_>>>()
     });
-    window
-        .spawn(cx, async move |cx| {
-            let previews = previews.await;
-            let _ = cx.update(|window, cx| match previews {
-                Ok(previews) => offer(&repo, &name, previews, window, cx),
-                Err(error) => dialogs::show_error(error, window, cx),
-            });
-        })
-        .detach();
+    present_when(
+        repo,
+        async move { Some(previews.await) },
+        cx,
+        move |repo, previews, window, cx| match previews {
+            Ok(previews) => offer(repo, &name, previews, window, cx),
+            Err(error) => dialogs::show_error(error, window, cx),
+        },
+    );
 }
 
 fn describe(preview: &IgnorePreview) -> String {
@@ -79,18 +79,18 @@ fn offer(
 }
 
 /// Lists what is left out and which rule does it.
-pub fn show_ignored(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+pub fn show_ignored(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
     let ignored = cx.background_spawn(async move { core.ignored(LISTED) });
-    window
-        .spawn(cx, async move |cx| {
-            let ignored = ignored.await;
-            let _ = cx.update(|window, cx| match ignored {
-                Ok((files, more)) => list(files, more, window, cx),
-                Err(error) => dialogs::show_error(error, window, cx),
-            });
-        })
-        .detach();
+    present_when(
+        repo.clone(),
+        async move { Some(ignored.await) },
+        cx,
+        |_, ignored, window, cx| match ignored {
+            Ok((files, more)) => list(files, more, window, cx),
+            Err(error) => dialogs::show_error(error, window, cx),
+        },
+    );
 }
 
 fn list(files: Vec<Ignored>, more: bool, window: &mut Window, cx: &mut App) {

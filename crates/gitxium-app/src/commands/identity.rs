@@ -15,20 +15,24 @@ type Then = Rc<dyn Fn(&mut Window, &mut App)>;
 pub fn ask_identity(
     repo: &Entity<RepoState>,
     then: impl Fn(&mut Window, &mut App) + 'static,
-    window: &mut Window,
+    _: &mut Window,
     cx: &mut App,
 ) {
     let core = repo.read(cx).repo.clone();
     let repo = repo.clone();
     let then: Then = Rc::new(then);
     let info = cx.background_spawn(async move { core.identity_info() });
-    window
-        .spawn(cx, async move |cx| {
-            // The form is also the way out of broken settings, so it opens without them
-            let info = info.await.unwrap_or_default();
-            let _ = cx.update(|window, cx| open_form(&repo, &info, then, window, cx));
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        // The form is also the way out of broken settings, so it opens without them
+        let info = info.await.unwrap_or_default();
+        cx.update(|cx| {
+            let shown = repo.clone();
+            windows::present(&shown, cx, move |window, cx| {
+                open_form(&repo, &info, then, window, cx)
+            });
+        });
+    })
+    .detach();
 }
 
 fn open_form(repo: &Entity<RepoState>, info: &IdentityInfo, then: Then, window: &mut Window, cx: &mut App) {
@@ -71,7 +75,7 @@ pub fn set_identity(
     person: KnownIdentity,
     everywhere: bool,
     then: Then,
-    window: &mut Window,
+    _: &mut Window,
     cx: &mut App,
 ) {
     let known = person.clone();
@@ -85,16 +89,16 @@ pub fn set_identity(
             Ok(())
         })
     });
-    window
-        .spawn(cx, async move |cx| {
-            if work.await.is_some() {
-                let _ = cx.update(|window, cx| {
-                    update_settings(cx, |settings| settings.remember_identity(known));
-                    then(window, cx);
-                });
-            }
-        })
-        .detach();
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        if work.await.is_some() {
+            cx.update(|cx| {
+                update_settings(cx, |settings| settings.remember_identity(known));
+                windows::in_window_of(&repo, cx, move |window, cx| then(window, cx));
+            });
+        }
+    })
+    .detach();
 }
 
 /// Goes back to the author all repositories share.

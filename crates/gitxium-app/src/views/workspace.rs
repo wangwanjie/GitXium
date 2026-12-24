@@ -4,7 +4,7 @@ mod places;
 
 use std::rc::Rc;
 
-use gitxium_core::{Repository, model::DiffSource};
+use gitxium_core::model::DiffSource;
 use gitxium_i18n::t;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
@@ -28,10 +28,12 @@ use super::{
     blame::{BlameEvent, BlameView},
     browser::BrowserView,
     changes::ChangesView,
+    commit_box::CommitBox,
     common,
     compare::{self, CompareEvent, CompareView},
     history::{HistoryEvent, HistoryView},
     journal::{JournalEvent, JournalView},
+    luggage::{Luggage, TabView},
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
     rescue::{RescueEvent, RescueView, Section},
     sequence,
@@ -44,10 +46,11 @@ use crate::{
         Dismiss, perform, registry,
         target::{FileSource, Files, Kind, Object, Target},
     },
+    closing::{Stop, Work},
     commands::{CompareEnd, Navigate},
     format,
     icons::IconName,
-    settings::{AppSettings, settings, update_settings},
+    settings::{AppSettings, settings},
     state::{RepoEvent, RepoState},
 };
 
@@ -115,6 +118,8 @@ pub struct Workspace {
     preview: Option<Overlay>,
     /// The mode on screen; the preview belongs to a list of that mode.
     simple_shown: bool,
+    /// What this tab brought from another window and what the views of a mode have not taken yet.
+    luggage: Luggage,
 }
 
 impl EventEmitter<SelectionChanged> for Workspace {}
@@ -126,8 +131,13 @@ fn nothing_to_find(window: &mut Window, cx: &mut App) {
 }
 
 impl Workspace {
-    pub fn new(repo: Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| RepoState::new(repo, cx));
+    pub fn new(
+        state: Entity<RepoState>,
+        luggage: Luggage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        state.update(cx, |state, _| state.widths = luggage.view.widths);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |_, _, event: &RepoEvent, window, cx| {
             if let RepoEvent::Navigate(target) = event {
@@ -167,7 +177,7 @@ impl Workspace {
         .detach();
         let mut this = Self {
             state,
-            page: Page::Changes,
+            page: luggage.view.page,
             professional: None,
             simple: None,
             journal,
@@ -176,15 +186,113 @@ impl Workspace {
             places: Places::default(),
             preview: None,
             simple_shown: settings(cx).simple,
+            luggage,
         };
         this.ensure_mode(window, cx);
+        this.rescue
+            .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
         this
+    }
+
+    /// Where the user is, in terms that survive the views.
+    pub fn view(&self, cx: &App) -> TabView {
+        let mut view = self.luggage.view.clone();
+        view.page = self.page;
+        view.widths = self.state.read(cx).widths;
+        if let Some(views) = &self.professional {
+            views.history.read(cx).describe(&mut view, cx);
+        }
+        // Both modes list the changes, and the one in use knows which file is meant
+        if settings(cx).simple {
+            if let Some(simple) = &self.simple {
+                simple.changes.read(cx).describe(&mut view, cx);
+            }
+        } else if let Some(views) = &self.professional {
+            views.changes.read(cx).describe(&mut view);
+        }
+        view
+    }
+
+    /// Everything the user would miss in another window. What was never unpacked travels on.
+    pub fn pack(&mut self, cx: &mut App) -> Luggage {
+        let state = self.state.clone();
+        state.update(cx, |state, cx| state.leave_window(cx));
+        let simple = self.simple.as_ref();
+        let professional = self.professional.as_ref();
+        Luggage {
+            view: self.view(cx),
+            simple: simple
+                .map(|views| views.changes.read(cx).pack(cx))
+                .or_else(|| self.luggage.simple.take()),
+            professional: professional
+                .map(|views| views.changes.read(cx).pack(cx))
+                .or_else(|| self.luggage.professional.take()),
+        }
+    }
+
+    /// Saving a version, writing a message or saving the result of a conflict is still going on in one of the views.
+    pub fn is_working(&self, cx: &App) -> bool {
+        let simple = self.simple.as_ref();
+        let professional = self.professional.as_ref();
+        simple.is_some_and(|views| views.changes.read(cx).is_working(cx))
+            || professional.is_some_and(|views| views.changes.read(cx).is_working(cx))
+    }
+
+    /// What would be interrupted or lost if this tab went away now.
+    pub fn at_stake(&self, cx: &App) -> Vec<Work> {
+        let state = self.state.read(cx);
+        let mut all: Vec<Work> = state
+            .running
+            .iter()
+            .filter(|running| !running.op.only_looks())
+            .map(|running| {
+                let cancel = running.cancel.clone();
+                // Only long operations listen to it; the others are over before anyone could stop them
+                let stop = running
+                    .op
+                    .long
+                    .then(|| -> Stop { Rc::new(move |_| cancel.cancel()) });
+                Work::running(toolbar::op_name(running.op.name, cx), stop)
+            })
+            .collect();
+        for commit_box in self.commit_boxes(cx) {
+            all.extend(CommitBox::at_stake(commit_box, cx));
+        }
+        // What a mode that is not in use has not unpacked is written work all the same
+        let packed = [
+            self.luggage.simple.as_ref().map(|work| &work.message),
+            self.luggage.professional.as_ref().map(|work| &work.message),
+        ];
+        if packed.into_iter().flatten().any(|draft| draft.is_written()) {
+            all.push(Work::unsaved(t!("app.closing.message")));
+        }
+        let open = state.status().map(|status| status.conflicts.as_slice());
+        all.extend(open.unwrap_or_default().iter().filter_map(|file| {
+            let draft = state.conflict_drafts.get(&file.path)?;
+            let touched = draft.read(cx).touched;
+            touched.then(|| Work::unsaved(t!("app.closing.conflict", name = file.path)))
+        }));
+        if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
+            all.push(Work::unsaved(t!("app.closing.plan")));
+        }
+        all
+    }
+
+    fn commit_boxes<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<CommitBox>> {
+        let simple = self.simple.iter().map(|views| &views.changes.read(cx).commit_box);
+        let professional = self
+            .professional
+            .iter()
+            .map(|views| &views.changes.read(cx).commit_box);
+        simple.chain(professional)
     }
 
     fn ensure_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if settings(cx).simple {
             if self.simple.is_none() {
                 let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
+                let (view, work) = (self.luggage.view.clone(), self.luggage.simple.take());
+                changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
                 let timeline = cx.new(|cx| TimelineView::new(self.state.clone(), cx));
                 let subscriptions = [
                     cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
@@ -201,6 +309,9 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_page(self.page, cx));
             let changes = cx.new(|cx| ChangesView::new(self.state.clone(), window, cx));
             let history = cx.new(|cx| HistoryView::new(self.state.clone(), None, window, cx));
+            let (view, work) = (self.luggage.view.clone(), self.luggage.professional.take());
+            changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
+            history.update(cx, |history, cx| history.unpack(&view, window, cx));
             let subscriptions = vec![
                 cx.subscribe_in(
                     &sidebar,
@@ -632,7 +743,7 @@ impl Workspace {
     }
 
     /// The commit box of the current mode, once its page was opened.
-    pub fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+    pub fn commit_box(&self, cx: &App) -> Option<Entity<CommitBox>> {
         if settings(cx).simple {
             self.simple
                 .as_ref()
@@ -667,12 +778,8 @@ impl Workspace {
 
     /// Texts copied into input fields must follow a language or mode change.
     pub fn relabel(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut boxes = Vec::new();
-        if let Some(simple) = &self.simple {
-            boxes.push(simple.changes.read(cx).commit_box.clone());
-        }
+        let boxes: Vec<_> = self.commit_boxes(cx).cloned().collect();
         if let Some(professional) = &self.professional {
-            boxes.push(professional.changes.read(cx).commit_box.clone());
             professional
                 .history
                 .update(cx, |history, cx| history.relabel(window, cx));
@@ -783,15 +890,24 @@ impl Workspace {
             (None, Page::Journal) => self.journal.clone().into_any_element(),
             (None, Page::Rescue) => self.rescue.clone().into_any_element(),
         };
+        let repo = self.state.clone();
+        let sidebar_width = repo.read(cx).widths.sidebar.unwrap_or(settings(cx).sidebar_width);
         h_resizable("workspace-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.sidebar_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.sidebar = Some(width),
+                            |settings| settings.sidebar_width = width,
+                        );
+                    });
                 }
             })
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).sidebar_width))
+                    .size(px(sidebar_width))
                     .size_range(px(170.)..px(420.))
                     .child(views.sidebar.clone()),
             )

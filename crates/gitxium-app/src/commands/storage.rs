@@ -28,15 +28,15 @@ pub fn clean_snapshots(repo: &Entity<RepoState>, operations: usize, window: &mut
         labels,
         window,
         cx,
-        move |chosen, window, cx| {
+        move |chosen, _, cx| {
             if let Some((_, keep)) = options.iter().find(|(label, _)| label == chosen) {
-                preview(&repo, *keep, window, cx);
+                preview(&repo, *keep, cx);
             }
         },
     );
 }
 
-fn preview(repo: &Entity<RepoState>, keep: usize, window: &mut Window, cx: &mut App) {
+fn preview(repo: &Entity<RepoState>, keep: usize, cx: &mut App) {
     // Estimating sizes walks all snapshots, so it shows progress and can be cancelled
     let op = Op {
         quiet: true,
@@ -45,15 +45,7 @@ fn preview(repo: &Entity<RepoState>, keep: usize, window: &mut Window, cx: &mut 
     let work = repo.update(cx, |state, cx| {
         state.run(op, cx, move |repo, cancel, _| repo.inspect_cleaning(keep, cancel))
     });
-    let repo = repo.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(plan) = work.await else {
-                return;
-            };
-            let _ = cx.update(|window, cx| confirm_cleaning(&repo, plan, window, cx));
-        })
-        .detach();
+    present_when(repo.clone(), work, cx, confirm_cleaning);
 }
 
 fn confirm_cleaning(repo: &Entity<RepoState>, plan: CleaningPlan, window: &mut Window, cx: &mut App) {

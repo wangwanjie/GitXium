@@ -687,8 +687,11 @@ mod tests {
         fetch(None).unwrap();
         let before = repo.git(&["rev-parse", "HEAD"]);
         let after = repo.commit("a", "b", "two");
+        // The remotes fetch the commit themselves: newer git moves the tracking branch even on a push by path
+        let local = repo.path().to_string_lossy();
         for path in [&origin, &upstream] {
-            repo.git(&["push", "-q", &path.to_string_lossy(), "main"]);
+            let path = path.to_string_lossy();
+            repo.git(&["-C", &path, "fetch", "-q", &local, "main:refs/heads/main"]);
         }
         let tracked = |name: &str| repo.git(&["rev-parse", &format!("refs/remotes/{name}/main")]);
         fetch(Some("upstream")).unwrap();

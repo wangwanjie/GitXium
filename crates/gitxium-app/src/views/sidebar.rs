@@ -529,7 +529,8 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
             item(
                 t!("app.branch.integrate", name = current),
                 |repo, info, window, cx| {
-                    commands::integrate(repo, info.name.clone(), window, cx);
+                    // A short name would mean the tag when a branch and a tag share it
+                    commands::integrate(repo, info.full_name.clone(), window, cx);
                 },
             )
             .disabled(info.is_head),

@@ -57,7 +57,7 @@ pub enum StrategyBlocker {
 /// How the current branch relates to another one. Only the current branch ever moves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegrationPlan {
-    /// The other branch, as the user named it.
+    /// The other branch or commit as given. A full name such as `refs/heads/topic` cannot be mistaken for a tag.
     pub source: String,
     pub source_head: Oid,
     /// The branch that moves; `None` when HEAD is detached.
@@ -79,6 +79,11 @@ pub struct IntegrationPlan {
 }
 
 impl IntegrationPlan {
+    /// The other branch as people call it.
+    pub fn source_name(&self) -> &str {
+        short_ref(&self.source)
+    }
+
     pub fn blocker(&self, strategy: Strategy) -> Option<StrategyBlocker> {
         if self.ongoing {
             return Some(StrategyBlocker::Ongoing);
@@ -119,6 +124,14 @@ pub struct BranchRemoval {
     pub worktree: Option<PathBuf>,
     /// Remotes that call a branch of this name their default.
     pub default_of: Vec<String>,
+}
+
+/// Removes the part of a full reference name that only tells its kind.
+pub(crate) fn short_ref(name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
 }
 
 impl Repository {
@@ -164,8 +177,16 @@ impl Repository {
 
     /// Integrates as planned; fails with `StalePlan` when either branch moved or another one is checked out.
     pub fn integrate(&self, plan: &IntegrationPlan, strategy: Strategy) -> Result<()> {
+        // Git writes the name it is given into the merge message, so the short one is better unless it means a tag
+        let means_source = |name: &str| self.resolve(name).is_ok_and(|id| id == plan.source_head);
+        let source = Some(plan.source_name())
+            .filter(|name| means_source(name))
+            .unwrap_or(&plan.source);
         let recheck = || {
             let now = self.integration_plan(&plan.source)?;
+            if !means_source(source) {
+                return Err(GitError::stale("one of the two branches"));
+            }
             if (&now.branch, &now.head, &now.source_head) != (&plan.branch, &plan.head, &plan.source_head)
                 || now.own_published != plan.own_published
             {
@@ -187,9 +208,9 @@ impl Repository {
             Strategy::Merge => MergeMode::Auto,
             Strategy::MergeCommit => MergeMode::NoFastForward,
             Strategy::Squash => MergeMode::Squash,
-            Strategy::Rebase => return self.rebase_checked(&plan.source, &recheck),
+            Strategy::Rebase => return self.rebase_checked(source, &recheck),
         };
-        self.merge_checked(&plan.source, mode, &recheck)
+        self.merge_checked(source, mode, &recheck)
     }
 
     /// Finds out what would be lost with a branch. Changes nothing.
@@ -316,6 +337,25 @@ mod tests {
         let plan = repo.repo.integration_plan("topic").unwrap();
         for strategy in Strategy::ALL {
             assert_eq!(plan.blocker(strategy), Some(StrategyBlocker::UpToDate));
+        }
+    }
+
+    #[test]
+    fn a_tag_of_the_same_name_is_not_taken_for_the_branch() {
+        for strategy in [Strategy::Merge, Strategy::Rebase] {
+            let repo = diverged();
+            let plan = repo.repo.integration_plan("refs/heads/topic").unwrap();
+            repo.repo.integrate(&plan, Strategy::MergeCommit).unwrap();
+            assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Merge branch 'topic'");
+
+            let repo = diverged();
+            repo.git(&["tag", "topic", "main"]);
+            let plan = repo.repo.integration_plan("refs/heads/topic").unwrap();
+            assert_eq!(plan.source_name(), "topic");
+            assert_eq!(plan.source_head, repo.git(&["rev-parse", "refs/heads/topic"]));
+            repo.repo.integrate(&plan, strategy).unwrap();
+            repo.git(&["cat-file", "-e", "HEAD:t"]);
+            assert_eq!(repo.repo.journal(1).unwrap()[0].target, "topic");
         }
     }
 

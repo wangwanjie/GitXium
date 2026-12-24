@@ -62,7 +62,7 @@ fn source_name(plan: &IntegrationPlan) -> String {
     if plan.source == plan.source_head {
         format::short_id(&plan.source).to_owned()
     } else {
-        plan.source.clone()
+        plan.source_name().to_owned()
     }
 }
 

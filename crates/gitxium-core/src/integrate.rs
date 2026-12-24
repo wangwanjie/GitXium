@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
+    integration::short_ref,
     model::Oid,
     repo::Repository,
     runner::Git,
@@ -110,7 +111,7 @@ impl Repository {
 
     pub(crate) fn merge_checked(&self, revision: &str, mode: MergeMode, recheck: Recheck) -> Result<()> {
         self.guard_ignored_merge(&self.resolve(revision)?)?;
-        self.mutate("merge", revision, |git| {
+        self.mutate("merge", short_ref(revision), |git| {
             self.refuse_ongoing()?;
             recheck()?;
             let git = quiet(git).args(["merge", "--no-edit", "--no-overwrite-ignore"]);
@@ -133,7 +134,7 @@ impl Repository {
 
     pub(crate) fn rebase_checked(&self, onto: &str, recheck: Recheck) -> Result<()> {
         self.guard_ignored(&self.resolve(onto)?)?;
-        self.mutate("rebase", onto, |git| {
+        self.mutate("rebase", short_ref(onto), |git| {
             self.refuse_ongoing()?;
             recheck()?;
             quiet(git).args(["rebase", onto]).run()?;

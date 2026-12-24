@@ -234,13 +234,30 @@ impl Repository {
             self.check_remote(remote)?;
         }
         self.mutate("fetch", remote.unwrap_or_default(), |git| {
-            let git = git.args(["fetch", "--prune", "--progress"]);
+            let git = self.keep_snapshots(git)?.args(["fetch", "--prune", "--progress"]);
             let git = match remote {
                 Some(remote) => git.args(["--", remote]),
                 None => git.arg("--all"),
             };
             run_network(git, cancel, on_progress)
         })
+    }
+
+    /// A mirror fetches `refs/*`, so pruning would delete the snapshots, which the remote does not have.
+    fn keep_snapshots(&self, mut git: Git) -> Result<Git> {
+        let output = self
+            .git()
+            .args(["config", "-z", "--get-regexp", r"^remote\..*\.fetch$"])
+            .output()?
+            .text();
+        for record in output.split('\0') {
+            if let Some((key, value)) = record.split_once('\n')
+                && value.ends_with(":refs/*")
+            {
+                git = git.args(["-c", &format!("{key}=^refs/gitxium/*")]);
+            }
+        }
+        Ok(git)
     }
 
     /// Pulls the current branch.
@@ -262,7 +279,9 @@ impl Repository {
         self.mutate("pull", &branch, |git| {
             // `.` means the branch tracks another local branch
             if remote != "." {
-                let git = git.args(["fetch", "--prune", "--progress", "--", &remote]);
+                let git = self
+                    .keep_snapshots(git)?
+                    .args(["fetch", "--prune", "--progress", "--", &remote]);
                 run_network(git, cancel, on_progress)?;
             }
             let output = self
@@ -275,7 +294,11 @@ impl Repository {
                 )));
             }
             let upstream = output.line();
-            self.guard_ignored("@{upstream}")?;
+            let commit = self.resolve("@{upstream}")?;
+            match mode {
+                PullMode::Rebase => self.guard_ignored(&commit)?,
+                PullMode::FastForward | PullMode::Merge => self.guard_ignored_merge(&commit)?,
+            }
             let git = self
                 .git()
                 .writes()
@@ -542,6 +565,27 @@ mod tests {
             .unwrap()
             .text();
         assert!(!objects.contains("GitXium") && !objects.contains("not committed"));
+    }
+
+    #[test]
+    fn fetching_into_a_mirror_keeps_snapshots() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let path = repo.sibling("mirror.git");
+        Git::bare()
+            .writes()
+            .args(["clone", "-q", "--mirror"])
+            .args([&origin, &path])
+            .run()
+            .unwrap();
+        let mirror = Repository::open(&path).unwrap();
+        mirror.create_branch("local", None, false).unwrap();
+        repo.git(&["push", "-q", "origin", "main:new"]);
+        mirror.fetch(None, &Cancel::new(), &mut quiet).unwrap();
+        let refs = remote_refs(&path);
+        assert!(refs.contains("refs/heads/new") && !refs.contains("refs/heads/local"));
+        assert_eq!(refs.matches("refs/gitxium/snapshots/").count(), 2);
     }
 
     #[test]

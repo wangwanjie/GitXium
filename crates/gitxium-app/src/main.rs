@@ -8,6 +8,7 @@ mod dialogs;
 mod format;
 mod icons;
 mod impact;
+mod instance;
 mod session;
 mod settings;
 mod shell;
@@ -20,9 +21,16 @@ mod windows;
 
 use std::path::PathBuf;
 
-use gpui_kit::App;
+use futures::{
+    StreamExt as _,
+    channel::mpsc::{UnboundedReceiver, unbounded},
+};
+use gpui_kit::{App, AppContext as _};
 
-use crate::settings::AppSettings;
+use crate::{
+    instance::{Instance, Start},
+    settings::AppSettings,
+};
 
 /// Prepares everything a window needs. Tests pass their own configuration folder.
 fn init(config: PathBuf, cx: &mut App) {
@@ -70,8 +78,48 @@ fn requested_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Something from outside while the application runs.
+enum Call {
+    /// Other processes left requests.
+    Requests,
+    /// The system wants these folders opened.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only macOS sends them"))]
+    Open(Vec<PathBuf>),
+}
+
+/// Opens the windows, and after that whatever is asked for from outside.
+async fn serve(
+    paths: Vec<PathBuf>,
+    instance: Option<Instance>,
+    mut calls: UnboundedReceiver<Call>,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    // Anything earlier would find no window and open one of its own
+    cx.update(|cx| windows::restore(paths, cx)).await;
+    while let Some(call) = calls.next().await {
+        let folders = match call {
+            Call::Open(folders) => Some(folders),
+            Call::Requests => {
+                // Answered from here, so that nobody relies on an application whose windows hang
+                let inbox = instance.as_ref().and_then(Instance::inbox).map(PathBuf::from);
+                cx.background_spawn(async move { instance::take(&inbox?) }).await
+            }
+        };
+        if let Some(folders) = folders {
+            cx.update(|cx| windows::open_requested(folders, cx)).await;
+        }
+    }
+}
+
 fn main() {
     let paths = requested_paths();
+    let config = settings::config_dir();
+    let mut instance = match instance::start(&config, &paths) {
+        Start::Handed => return,
+        Start::First(instance) => Some(instance),
+        Start::Alone => None,
+    };
+    let (caller, calls) = unbounded();
     let application = gpui_kit::application().with_assets(icons::AppAssets);
     // macOS keeps the application after the last window; clicking its icon brings a window back.
     // Elsewhere closing the last window quits, which is the default
@@ -80,9 +128,20 @@ fn main() {
             windows::restore(Vec::new(), cx).detach();
         }
     });
+    #[cfg(target_os = "macos")]
+    {
+        let caller = caller.clone();
+        application.on_open_urls(move |urls| {
+            let _ = caller.unbounded_send(Call::Open(instance::folders_of(&urls)));
+        });
+    }
+    if let Some(instance) = &mut instance {
+        instance.listen(move || caller.unbounded_send(Call::Requests).is_ok());
+    }
     application.run(move |cx| {
-        init(settings::config_dir(), cx);
-        windows::restore(paths, cx).detach();
+        init(config, cx);
+        cx.spawn(async move |cx| serve(paths, instance, calls, cx).await)
+            .detach();
         cx.activate(true);
     });
 }

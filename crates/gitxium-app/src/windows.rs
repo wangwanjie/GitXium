@@ -379,6 +379,29 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
     })
 }
 
+/// Opens folders that were asked for from outside, in the window used last. Without folders it only comes forward.
+pub fn open_requested(folders: Vec<PathBuf>, cx: &mut App) -> Task<()> {
+    cx.activate(true);
+    let windows = all(cx);
+    let Some(front) = windows
+        .iter()
+        .max_by_key(|window| window.turn)
+        .map(OpenWindow::id)
+    else {
+        return restore(folders, cx);
+    };
+    later(front, cx, move |shell, window, cx| {
+        if folders.is_empty() || !window.has_active_dialog(cx) {
+            window.activate_window();
+            shell.open_all(folders, window, cx);
+        } else {
+            // Whatever is said about these folders must not cover the question that is open there
+            open_new(cx, move |shell, window, cx| shell.open_all(folders, window, cx));
+        }
+    });
+    Task::ready(())
+}
+
 /// Opens a window that was closed before.
 pub fn reopen(session: WindowSession, cx: &mut App) {
     cx.defer(move |cx| open_session(session, cx).detach_and_log_err(cx));

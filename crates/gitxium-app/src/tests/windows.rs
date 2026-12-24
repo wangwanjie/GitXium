@@ -502,3 +502,57 @@ async fn the_last_of_several_repositories_is_in_front(cx: &mut TestAppContext) {
         assert_eq!(front.read(cx).path(), paths[3]);
     });
 }
+
+#[gpui_kit::test]
+async fn folders_from_outside_open_in_the_window_used_last(cx: &mut TestAppContext) {
+    let (a, b, c, d) = (changed_repo(), changed_repo(), changed_repo(), changed_repo());
+    let request = |cx: &mut TestAppContext, repos: &[&TestRepo]| {
+        let folders = repos.iter().map(|repo| repo.path().to_owned()).collect();
+        cx.update(|cx| windows::open_requested(folders, cx))
+    };
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.open_beside(cx, &b).await;
+    ui.look_at(cx, 0);
+    ui.act(cx, |window, _| window.activate_window());
+    request(cx, &[&c, &b]).await;
+    // One is new and the other one is open already, so its window comes forward
+    let second = cx.update(|cx| windows::all(cx)[1].handle);
+    ui.wait(cx, |_, cx| cx.active_window() == Some(second)).await;
+    let expected = [
+        vec![a.path().to_owned(), c.path().to_owned()],
+        vec![b.path().to_owned()],
+    ];
+    assert_eq!(ui.tab_paths(cx), expected);
+    // Started again without anything to open
+    request(cx, &[]).await;
+    assert_eq!(ui.tab_paths(cx), expected);
+
+    // A question that is open stays the only one in its window
+    ui.look_at(cx, 1);
+    let state = ui.state(cx);
+    ui.act(cx, |window, cx| restore_first(&state, &b, window, cx));
+    ui.wait_for(cx, "ok").await;
+    request(cx, &[&d]).await;
+    ui.wait(cx, |_, cx| {
+        windows::all(cx)
+            .get(2)
+            .is_some_and(|window| window.tabs.len() == 1)
+    })
+    .await;
+    assert!(ui.has_dialog(cx));
+    assert_eq!(ui.tab_paths(cx)[2], [d.path().to_owned()]);
+}
+
+#[gpui_kit::test]
+async fn a_folder_from_outside_brings_the_windows_back_first(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.settle(cx).await;
+    // As on macOS, where the application stays without a window
+    ui.act(cx, |window, _| window.remove_window());
+    cx.update(|cx| windows::open_requested(vec![b.path().to_owned()], cx))
+        .await;
+    ui.look_at(cx, 0);
+    ui.wait_for(cx, "workspace").await;
+    assert_eq!(ui.tab_paths(cx), [vec![a.path().to_owned(), b.path().to_owned()]]);
+}

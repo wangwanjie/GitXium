@@ -803,14 +803,17 @@ fn placeholder(cx: &App) -> SharedString {
     }
 }
 
-fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
-    let kind = |kind: FindingKind| match kind {
+pub fn finding_name(kind: FindingKind) -> String {
+    match kind {
         FindingKind::Secret => t!("app.safety.secret"),
         FindingKind::LargeFile => t!("app.safety.large_file"),
         FindingKind::Unwanted => t!("app.safety.unwanted"),
         FindingKind::ConflictMarker => t!("app.safety.conflict_marker"),
         FindingKind::Unchecked => t!("app.safety.unchecked_files"),
-    };
+    }
+}
+
+fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
     div()
         .max_h(rems(18.))
         .overflow_y_scrollbar()
@@ -822,7 +825,7 @@ fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
             v_flex()
                 .gap_1()
                 .text_sm()
-                .child(div().child(kind(finding.kind)))
+                .child(div().child(finding_name(finding.kind)))
                 .child(
                     div()
                         .text_xs()

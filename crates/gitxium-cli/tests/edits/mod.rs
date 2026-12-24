@@ -542,6 +542,47 @@ fn unsafe_rewrites_are_refused() {
 }
 
 #[test]
+fn a_rewrite_keeps_merges() {
+    let t = TestRepo::new();
+    t.commit("a", "1\n", "Base");
+    t.git(&["switch", "-qc", "side"]);
+    let side = t.commit("s", "1\n", "Side");
+    t.git(&["switch", "-q", "main"]);
+    let first = t.commit("b", "1\n", "Frist");
+    t.git(&["merge", "-q", "--no-ff", "-m", "Join", "side"]);
+    let last = t.commit("c", "1\n", "Last");
+    let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+    let mut client = Client::start(t.path(), &[]);
+    let listed = client.ok("get_rewrite_plan", json!({ "base": "HEAD~3" }));
+    assert_eq!(listed["can_rewrite"], true, "{listed}");
+    let commits = listed["commits"]["items"].as_array().unwrap().clone();
+    let steps = |action: &str, on: &str| -> Vec<Value> {
+        let commits = commits.iter().map(|commit| commit["id"].as_str().unwrap());
+        commits
+            .map(|id| match id == on {
+                true if action == "reword" => with(step(action, id), json!({ "message": "First" })),
+                true => step(action, id),
+                false => step("pick", id),
+            })
+            .collect()
+    };
+    let merge = commits.iter().find(|commit| commit["merge"] == true).unwrap();
+    let merge = merge["id"].as_str().unwrap();
+    for (action, on) in [("drop", merge), ("fixup", last.as_str())] {
+        let call = json!({ "base": "HEAD~3", "steps": steps(action, on) });
+        refused(&t, &mut client, "rewrite_commits", call, "invalid_argument");
+    }
+    let call = json!({ "base": "HEAD~3", "steps": steps("reword", &first) });
+    client.ok("rewrite_commits", call);
+    assert_eq!(
+        t.git(&["log", "--first-parent", "--format=%s"]),
+        "Last\nJoin\nFirst\nBase"
+    );
+    assert_eq!(t.git(&["rev-parse", "HEAD~1^2"]), side);
+    assert_eq!(t.git(&["rev-parse", "HEAD^{tree}"]), tree);
+}
+
+#[test]
 fn rewriting_published_commits_needs_consent() {
     let (t, ids) = attempts();
     t.git(&["push", "-q", "origin", "main"]);

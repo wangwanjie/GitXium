@@ -618,6 +618,13 @@ pub(crate) fn summary(paths: &[Raw]) -> String {
     }
 }
 
+/// The old content with the given changed lines applied, as `(hunk, line)`.
+pub(crate) fn with_lines(old: &[u8], diff: &FileDiff, lines: &[(usize, usize)]) -> Result<Vec<u8>> {
+    check_editable(diff)?;
+    let selected = Selected::new(diff, &LineSelection::Lines(lines.to_vec()))?;
+    splice(old, diff, &selected, Side::Old, false)
+}
+
 /// Refuses files of which no single lines can be staged or discarded.
 pub fn check_editable(diff: &FileDiff) -> Result<()> {
     let special = |mode: &Option<String>| matches!(mode.as_deref(), Some("120000" | "160000"));

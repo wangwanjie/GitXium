@@ -652,6 +652,14 @@ commands! {
         "interactive rebase squash fixup reword reorder drop",
         Run::Commit(commands::organize_history))
         .needs(&[Need::Settled, Need::HasLater]).advanced();
+    SPLIT_COMMIT = command("commit.split", "app.history.split", IconName::Scissors,
+        "split divide break up commit",
+        Run::Commit(commands::split_commit))
+        .needs(&[Need::Settled]).advanced();
+    AMEND_INTO = command("commit.amend_into", "app.history.amend_into", IconName::Pencil,
+        "amend older commit staged fixup autosquash",
+        Run::Commit(commands::amend_into))
+        .needs(&[Need::Settled, Need::Staged]).advanced();
     RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
         .advanced();

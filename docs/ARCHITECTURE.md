@@ -37,6 +37,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
+| rewrite / topology / edit_commit / rebuild | 整理历史、保留合并的整理、拆分与并入较早的提交；`rebuild` 在临时索引和临时对象库里做出新提交，核对后才移动分支 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | ai | 模型接入 | agent 会话 |

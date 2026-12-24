@@ -213,7 +213,7 @@ impl Repository {
                 }
                 Some(true) if step.action != RebaseAction::Drop => {
                     return Err(GitError::invalid(format!("{short} is a merge commit"))
-                        .with_hint("Interactive rebase flattens history; leave merge commits out."));
+                        .with_hint("This way of rebasing flattens history; leave merge commits out."));
                 }
                 _ => {}
             }
@@ -263,7 +263,7 @@ impl Repository {
         Ok(todo)
     }
 
-    fn message_of(&self, commit: &str) -> Result<String> {
+    pub(crate) fn message_of(&self, commit: &str) -> Result<String> {
         Ok(self
             .git()
             .args([

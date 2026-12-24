@@ -77,7 +77,7 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    fn index(&self) -> PathBuf {
+    pub fn index(&self) -> PathBuf {
         self.dir.path().join("index")
     }
 
@@ -281,7 +281,8 @@ impl Repository {
         })
     }
 
-    fn scratch_index(&self, detached: bool) -> Result<Overlay> {
+    /// A copy of the index, optionally with a store of its own for new objects.
+    pub(crate) fn scratch_index(&self, detached: bool) -> Result<Overlay> {
         let overlay = Overlay {
             dir: tempfile::Builder::new().prefix("gitxium-").tempdir()?,
             detached,

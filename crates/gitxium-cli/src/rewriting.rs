@@ -206,6 +206,7 @@ pub fn describe(repo: &Repository, base: &str, cursor: Option<&str>) -> Result<V
                 "message": &commit.message[..cut.unwrap_or(commit.message.len())],
                 "message_cut": cut.is_some(),
                 "published": commit.published,
+                "merge": commit.is_merge(),
             })
         })
         .collect();
@@ -228,16 +229,11 @@ fn blocker(blocker: &RebaseBlocker) -> String {
         RebaseBlocker::NotAnAncestor => "the base is not part of the current branch".into(),
         RebaseBlocker::NoCommits => "there are no commits after the base".into(),
         RebaseBlocker::TooManyCommits => format!("there are more than {MAX_COMMITS} commits after the base"),
-        RebaseBlocker::Merges(merges) => {
-            let ids: Vec<_> = merges.iter().take(5).map(|merge| short(&merge.id)).collect();
-            format!(
-                "a rewrite would flatten {} merge(s): {}",
-                merges.len(),
-                ids.join(", ")
-            )
-        }
         RebaseBlocker::Ongoing => "another merge, rebase or similar operation is unfinished".into(),
         RebaseBlocker::Dirty => "tracked files have uncommitted changes".into(),
+        RebaseBlocker::OtherWorktree(path) => {
+            format!("the branch is also checked out in {}", path.display())
+        }
     }
 }
 

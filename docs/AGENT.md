@@ -122,7 +122,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `get_journal` | 最近的操作记录和可恢复的编号 | `limit`、`cursor` |
 | `compare_versions` | 比较两个提交、分支或标签，或与已暂存、未提交的内容比较 | `from`、`to` 或 `to_local`（index / worktree）、`since_split`、`base`、`paths`、`patch`、`cursor` |
 | `get_blocks` | 一个文件的改动块和行，带编号与 `version`，供按块操作 | `path`、`staged` 或 `branch`、`cursor` |
-| `get_rewrite_plan` | 某个提交之后的提交、是否已推送、现在能否整理 | `base`、`cursor` |
+| `get_rewrite_plan` | 某个提交之后的提交、是否已推送、是否为合并、现在能否整理 | `base`、`cursor` |
 | `get_task_notes` | 当前目录这项工作的留言：用户交代的内容、自己之前的说明、用户的答复（最近 10 条） | |
 
 ### 写入
@@ -191,7 +191,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 ### 拣选、还原和整理提交
 
 - `replay_commits` 按历史顺序应用，与传入顺序无关。以下情况直接拒绝：有已暂存内容、提交会改到有未提交改动的文件、提交已在当前分支里、提交没有改动文件。合并提交只能单独处理，并用 `mainline` 指明与哪个上级比较。
-- `rewrite_commits` 的 `steps` 从旧到新列出 `base` 之后的**每一个**提交，`commit` 用 `get_rewrite_plan` 给出的完整编号，`action` 为 `pick`、`reword`、`squash`、`fixup`、`drop`。漏掉一个会报错，不会当成删除。
+- `rewrite_commits` 的 `steps` 从旧到新列出 `base` 之后的**每一个**提交，`commit` 用 `get_rewrite_plan` 给出的完整编号，`action` 为 `pick`、`reword`、`squash`、`fixup`、`drop`。漏掉一个会报错，不会当成删除。合并提交（`merge` 为 `true`）只能在原位 `pick`，它两边的提交只能在合并之间调整；做不到时预演就会说明原因，不会停在冲突里。
   预演的 `resulting_commits` 就是结果：由哪些提交组成、说明是什么。成功后 `same_files` 说明整理前后文件是否相同。
 - 其中有提交已在远端时，风险级别为 `danger`：需要 `confirm`，`--strict` 下需要人批准。整理后再推送必须强制推送，会影响已经拿到旧提交的人。
 - 冲突返回 `conflict`，操作停在中途：用 `get_conflict`、`resolve_conflict` 解决，再用 `integrate_changes` 的 `continue`、`skip` 或 `abort`。
@@ -293,7 +293,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 - **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
 - **接收任务内容。** 由用户在桌面或命令行做（`handover accept`）。MCP 没有接收任务、代用户答复的工具：接收表示用户认可了这份工作，Agent 不能替用户认可。
   `take_from_branch` 是给 Agent 自己用的：只能在单独的工作树里用，在项目主文件夹里返回 `not_permitted`；只读另一个分支已提交的内容，看不到别的文件夹里未提交的文件；写成未提交的改动，不留下任何答复。命令行的接收记为「命令行」，同样不会留下「已接收」的答复。
-- **高级历史操作。** 二分查找、重置、删除标签目前只在桌面提供，命令行和 MCP 没有。
+- **高级历史操作。** 拆分提交、并入较早的提交、二分查找、重置、删除标签目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 

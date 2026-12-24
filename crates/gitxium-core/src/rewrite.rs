@@ -1,6 +1,7 @@
-//! Previewing and carrying out a rewrite of the latest commits. The rebase itself is `Repository::rebase_interactive`.
+//! Previewing and carrying out a rewrite of the latest commits. The rebase itself is `Repository::rebase_interactive`;
+//! a range that contains merges is rebuilt by `topology` instead.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 use crate::{
     error::{GitError, Result},
@@ -24,13 +25,19 @@ pub struct RebaseCommit {
     pub id: Oid,
     /// The complete message without trailing newlines.
     pub message: String,
+    pub parents: Vec<Oid>,
     /// Some remote-tracking branch contained it at the last fetch.
     pub published: bool,
+    pub signed: bool,
 }
 
 impl RebaseCommit {
     pub fn subject(&self) -> &str {
         self.message.lines().next().unwrap_or_default()
+    }
+
+    pub fn is_merge(&self) -> bool {
+        self.parents.len() > 1
     }
 }
 
@@ -42,12 +49,12 @@ pub enum RebaseBlocker {
     /// Nothing comes after the base.
     NoCommits,
     TooManyCommits,
-    /// Rebasing would flatten these merges.
-    Merges(Vec<CommitTitle>),
     /// Another merge, rebase or similar operation is unfinished.
     Ongoing,
     /// Tracked files have uncommitted changes.
     Dirty,
+    /// This other worktree has the same branch checked out, and its files would not follow.
+    OtherWorktree(PathBuf),
 }
 
 /// The commits after `base`, as they were when the plan was made.
@@ -66,6 +73,11 @@ pub struct RebasePlan {
 impl RebasePlan {
     pub fn published(&self) -> usize {
         self.commits.iter().filter(|commit| commit.published).count()
+    }
+
+    /// Merges keep both of their sides, which limits what can be rearranged. See `topology::misplaced`.
+    pub fn has_merges(&self) -> bool {
+        self.commits.iter().any(RebaseCommit::is_merge)
     }
 }
 
@@ -91,6 +103,10 @@ impl Repository {
         if self.has_tracked_changes()? {
             blockers.push(RebaseBlocker::Dirty);
         }
+        let branch = self.current_branch()?;
+        if let Some(path) = self.branch_elsewhere(branch.as_deref())? {
+            blockers.push(RebaseBlocker::OtherWorktree(path));
+        }
         let mut commits = vec![];
         if !self.is_ancestor(&base, &head)? {
             blockers.push(RebaseBlocker::NotAnAncestor);
@@ -109,25 +125,19 @@ impl Repository {
                 .args(["--encoding=UTF-8", "--format=%H%n%P%n%B", &limit, &range])
                 .run()?
                 .text();
-            let mut merges = vec![];
             for record in output.split('\0') {
                 let mut fields = record.splitn(3, '\n');
                 let (Some(id), Some(parents), Some(message)) = (fields.next(), fields.next(), fields.next())
                 else {
                     continue;
                 };
-                let commit = RebaseCommit {
+                commits.push(RebaseCommit {
                     id: id.to_owned(),
                     message: message.trim_end().to_owned(),
+                    parents: parents.split_whitespace().map(str::to_owned).collect(),
                     published: !unpublished.contains(id),
-                };
-                if parents.contains(' ') {
-                    merges.push(CommitTitle {
-                        id: id.to_owned(),
-                        subject: commit.subject().to_owned(),
-                    });
-                }
-                commits.push(commit);
+                    signed: false,
+                });
             }
             if commits.is_empty() {
                 blockers.push(RebaseBlocker::NoCommits);
@@ -137,14 +147,15 @@ impl Repository {
                 // The rest is missing anyway, and an incomplete list must not be taken for the whole
                 commits.clear();
             }
-            if !merges.is_empty() {
-                blockers.push(RebaseBlocker::Merges(merges));
+            let ids: Vec<Oid> = commits.iter().map(|commit| commit.id.clone()).collect();
+            for (commit, raw) in commits.iter_mut().zip(self.raw_commits(&ids)?) {
+                commit.signed = raw.is_signed();
             }
         }
         Ok(RebasePlan {
             base: self.title(&base)?,
             head,
-            branch: self.current_branch()?,
+            branch,
             commits,
             blockers,
         })
@@ -152,8 +163,14 @@ impl Repository {
 
     /// The commits `steps` would lead to, after the same checks as when they are carried out. Changes nothing.
     pub fn rewrite_outcome(&self, plan: &RebasePlan, steps: &[RebaseStep]) -> Result<Vec<Combined>> {
-        self.guard_ignored(&plan.base.id)?;
-        let steps = self.check_steps(&plan.base.id, steps)?;
+        let steps = if plan.has_merges() {
+            // Such a range is changed as a whole or not at all, so everything in the way is known beforehand
+            self.rebuild_preview(plan, steps)??;
+            steps.to_vec()
+        } else {
+            self.guard_ignored(&plan.base.id)?;
+            self.check_steps(&plan.base.id, steps)?
+        };
         combine(&steps, &mut |id| {
             let commit = plan.commits.iter().find(|commit| commit.id == id);
             commit
@@ -165,36 +182,35 @@ impl Repository {
     /// Carries out `steps` if the repository still looks exactly as in `plan`, and fails with `StalePlan` otherwise.
     /// On a conflict the rebase stops and can be continued or aborted.
     pub fn rebase_planned(&self, plan: &RebasePlan, steps: &[RebaseStep]) -> Result<Rewritten> {
-        let recheck = || {
-            if self.rebase_plan(&plan.base.id)? == *plan {
-                return Ok(());
-            }
-            Err(GitError::stale("the branch, its commits or the worktree"))
-        };
+        let recheck = || self.recheck_rebase(plan);
         // Refused before anything is recorded
         recheck()?;
         if !plan.blockers.is_empty() {
             return Err(GitError::invalid("these commits cannot be rewritten now")
                 .with_hint("Preview it again to see what is in the way."));
         }
-        self.rebase_interactive_checked(&plan.base.id, steps, &recheck)?;
+        if plan.has_merges() {
+            self.rebuild_planned(plan, steps)?;
+        } else {
+            self.rebase_interactive_checked(&plan.base.id, steps, &recheck)?;
+        }
         self.rewritten(&plan.base.id, &plan.head)
+    }
+
+    pub(crate) fn recheck_rebase(&self, plan: &RebasePlan) -> Result<()> {
+        if self.rebase_plan(&plan.base.id)? == *plan {
+            return Ok(());
+        }
+        Err(GitError::stale("the branch, its commits or the worktree"))
     }
 
     /// Compares the commits after `base` up to an old branch position with those up to HEAD.
     pub fn rewritten(&self, base: &str, old_head: &str) -> Result<Rewritten> {
-        let tree = |revision: &str| -> Result<String> {
-            Ok(self
-                .git()
-                .args(["rev-parse", "--verify", &format!("{revision}^{{tree}}")])
-                .run()?
-                .line())
-        };
         let head = self.resolve("HEAD")?;
         Ok(Rewritten {
             before: self.titles_between(base, old_head, MAX_COMMITS)?,
             after: self.titles_between(base, &head, MAX_COMMITS)?,
-            same_files: tree(old_head)? == tree(&head)?,
+            same_files: self.tree_id(old_head)? == self.tree_id(&head)?,
         })
     }
 
@@ -429,11 +445,25 @@ mod tests {
         assert_eq!(blockers("HEAD~1"), [RebaseBlocker::Dirty]);
         repo.git(&["checkout", "-q", "--", "login"]);
         repo.git(&["merge", "-q", "--no-edit", "side"]);
-        let merge = repo.repo.title(&repo.git(&["rev-parse", "HEAD"])).unwrap();
+        // A merge alone is no reason to refuse; see `topology`
         let plan = repo.repo.rebase_plan(&before).unwrap();
-        assert_eq!(plan.blockers, [RebaseBlocker::Merges(vec![merge])]);
+        assert_eq!(plan.blockers, []);
+        assert!(plan.has_merges());
+        // The same branch in another folder, whose files would stay behind
+        let other = repo.sibling("other");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--force",
+            &other.to_string_lossy(),
+            "main",
+        ]);
+        let plan = repo.repo.rebase_plan(&before).unwrap();
+        assert!(matches!(plan.blockers[..], [RebaseBlocker::OtherWorktree(_)]));
         let error = repo.repo.rebase_planned(&plan, &[]).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
+        repo.git(&["worktree", "remove", &other.to_string_lossy()]);
         // An untracked file is not in the way
         repo.write("untracked", "x");
         assert_eq!(blockers("HEAD"), [RebaseBlocker::NoCommits]);

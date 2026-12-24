@@ -2,6 +2,7 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod edit_commit;
 mod files;
 mod handover;
 mod identity;
@@ -37,6 +38,7 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use edit_commit::*;
 pub use files::*;
 pub use handover::*;
 pub use identity::*;

@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gitxium_core::{
     integrate::RebaseAction,
+    rebuild::Obstacle,
     rewrite::{CommitTitle, RebaseBlocker, RebasePlan, Rewritten},
 };
 use gitxium_i18n::t;
@@ -28,7 +29,7 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::common;
+use super::{common, split::describe_obstacle};
 use crate::{
     actions::{Activate, LIST_CONTEXT, MoveItemDown, MoveItemUp, SelectNext, SelectPrevious},
     commands,
@@ -39,6 +40,7 @@ use crate::{
         Op, RepoState,
         rebase_draft::{DraftProblem, RebaseDraft},
     },
+    windows,
 };
 
 /// Results a confirmation lists before it only counts the rest.
@@ -78,6 +80,8 @@ pub struct RebasePlanView {
     running: bool,
     /// The repository moved on; this is what it looks like now.
     newer: Option<RebasePlan>,
+    /// Why the last try was refused; gone with the next change.
+    refused: Option<Obstacle>,
     _subscription: Subscription,
 }
 
@@ -128,7 +132,7 @@ fn action_label(action: RebaseAction) -> String {
     }
 }
 
-fn subject_of(message: &str) -> String {
+pub(super) fn subject_of(message: &str) -> String {
     match message.lines().next().unwrap_or_default() {
         "" => t!("app.history.no_subject"),
         subject => subject.to_owned(),
@@ -145,20 +149,9 @@ fn describe(blocker: &RebaseBlocker) -> String {
                 count = gitxium_core::rewrite::MAX_COMMITS
             )
         }
-        RebaseBlocker::Merges(merges) => {
-            let names: Vec<_> = merges
-                .iter()
-                .take(3)
-                .map(|title| title.subject.as_str())
-                .collect();
-            t!(
-                "app.rewrite.blocked_merges",
-                count = merges.len(),
-                names = names.join(", ")
-            )
-        }
         RebaseBlocker::Ongoing => t!("app.rewrite.blocked_ongoing"),
         RebaseBlocker::Dirty => t!("app.rewrite.blocked_dirty"),
+        RebaseBlocker::OtherWorktree(path) => t!("app.rewrite.blocked_worktree", path = path.display()),
     }
 }
 
@@ -169,6 +162,7 @@ impl RebasePlanView {
             if matches!(event, InputEvent::Change) && !this.running {
                 let text = editor.read(cx).value().to_string();
                 this.draft.set_message(this.selected, &text);
+                this.refused = None;
                 cx.notify();
             }
         });
@@ -183,6 +177,7 @@ impl RebasePlanView {
             dialog: None,
             running: false,
             newer: None,
+            refused: None,
             _subscription: subscription,
         };
         this.show_message(window, cx);
@@ -219,6 +214,7 @@ impl RebasePlanView {
             return;
         }
         change(&mut self.draft);
+        self.refused = None;
         self.show_message(window, cx);
         cx.notify();
     }
@@ -246,7 +242,7 @@ impl RebasePlanView {
     }
 
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.message(self.selected).is_some() {
+        if self.draft.message(self.selected).is_some() && !self.draft.is_merge(self.selected) {
             self.editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
     }
@@ -314,10 +310,69 @@ impl RebasePlanView {
         }
     }
 
-    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running || self.blocked() || self.newer.is_some() || self.draft.problem().is_some() {
+    /// Closes the arrangement, asking first when it would be lost, and splits the commit instead.
+    fn split(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(commit) = self.draft.commit(row).map(|commit| commit.id.clone()) else {
+            return;
+        };
+        if !self.may_close(window, cx) {
             return;
         }
+        self.close(window, cx);
+        let repo = self.repo.clone();
+        window.defer(cx, move |window, cx| {
+            commands::split_commit(&repo, commit, window, cx)
+        });
+    }
+
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running
+            || self.blocked()
+            || self.newer.is_some()
+            || self.refused.is_some()
+            || self.draft.problem().is_some()
+        {
+            return;
+        }
+        if !self.plan.has_merges() {
+            let (published, signed) = (self.plan.published(), self.draft.signed());
+            self.confirm(published, signed, window, cx);
+            return;
+        }
+        // Whether the merges can be made again is known only after trying
+        self.running = true;
+        cx.notify();
+        let (plan, steps) = (self.plan.clone(), self.draft.plan());
+        let work = self.repo.update(cx, |repo, cx| {
+            repo.run(Op::quiet("app.rewrite.checking"), cx, move |repo, _, _| {
+                repo.rebuild_preview(&plan, &steps)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.running = false;
+                match result {
+                    Some(Ok(preview)) => {
+                        // Asked over this repository, wherever its tab is by now
+                        let view = cx.entity();
+                        windows::present(&this.repo, cx, move |window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.confirm(preview.published, preview.signed, window, cx);
+                            });
+                        });
+                    }
+                    Some(Err(obstacle)) => this.refused = Some(obstacle),
+                    // Reported already
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm(&mut self, published: usize, signed: usize, window: &mut Window, cx: &mut Context<Self>) {
         let results = self.draft.result();
         let mut scope: Vec<String> = results
             .iter()
@@ -339,8 +394,15 @@ impl RebasePlanView {
         if self.draft.dropped() > 0 {
             effect.push(t!("app.rewrite.effect_dropped", count = self.draft.dropped()));
         }
-        if self.plan.published() > 0 {
-            effect.push(t!("app.rewrite.effect_published", count = self.plan.published()));
+        if published > 0 {
+            effect.push(t!("app.rewrite.effect_published", count = published));
+        }
+        if signed > 0 {
+            effect.push(t!("app.split.effect_signed", count = signed));
+        }
+        if self.plan.has_merges() {
+            effect.push(t!("app.rewrite.effect_merges"));
+            effect.push(t!("app.split.effect_hooks"));
         }
         let spec = Confirmation {
             title: t!("app.rewrite.confirm_title", name = self.target()),
@@ -402,6 +464,7 @@ impl RebasePlanView {
         if let Some(plan) = self.newer.take() {
             self.draft = RebaseDraft::new(plan.commits.clone());
             self.plan = plan;
+            self.refused = None;
             self.select(0, window, cx);
             // The button that was just pressed is gone, and the focus would go with it
             self.focus.focus(window, cx);
@@ -414,9 +477,14 @@ impl RebasePlanView {
         let theme = cx.theme();
         let selected = row == self.selected;
         let dropped = step.action == RebaseAction::Drop;
+        let merge = commit.is_merge();
         let combined = matches!(step.action, RebaseAction::Squash | RebaseAction::Fixup);
         let subject: SharedString = subject_of(commit.subject()).into();
-        let action = action_label(step.action);
+        let action = if merge {
+            t!("app.rewrite.merge")
+        } else {
+            action_label(step.action)
+        };
         let last = self.draft.steps().len() - 1;
         let view = cx.entity();
         let menu_view = view.clone();
@@ -462,8 +530,8 @@ impl RebasePlanView {
                         Button::new(SharedString::from(format!("action:{row}")))
                             .xsmall()
                             .label(action)
-                            .dropdown_caret(true)
-                            .disabled(self.running)
+                            .dropdown_caret(!merge)
+                            .disabled(self.running || merge)
                             .dropdown_menu(move |menu, _, _| {
                                 [
                                     RebaseAction::Pick,
@@ -514,8 +582,18 @@ impl RebasePlanView {
                             .child(t!("app.rewrite.published")),
                     )
                 })
-                .when(selected, |this| {
-                    this.child(
+                .when(selected && !merge, |this| {
+                    this.when(!commit.published, |this| {
+                        this.child(
+                            common::icon_button("split-commit", IconName::Scissors, t!("app.rewrite.split"))
+                                .xsmall()
+                                .disabled(self.running)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.split(row, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
                         common::icon_button("move-up", IconName::ChevronUp, t!("app.rewrite.move_up"))
                             .xsmall()
                             .disabled(row == 0 || self.running)
@@ -641,7 +719,7 @@ impl RebasePlanView {
             .child(
                 Textarea::new(&self.editor)
                     .aria_label(t!("app.rewrite.message"))
-                    .disabled(current.is_none() || self.running),
+                    .disabled(current.is_none() || self.running || self.draft.is_merge(self.selected)),
             )
             .into_any_element()
     }
@@ -650,6 +728,11 @@ impl RebasePlanView {
         let problem = self.draft.problem();
         let text = match problem {
             _ if self.newer.is_some() => None,
+            _ if self.refused.is_some() => self.refused.as_ref().map(describe_obstacle),
+            Some(DraftProblem::Misplaced(row)) => self
+                .draft
+                .commit(row)
+                .map(|commit| t!("app.rewrite.misplaced", name = subject_of(commit.subject()))),
             Some(DraftProblem::NothingBefore(row)) => self
                 .draft
                 .commit(row)
@@ -681,6 +764,9 @@ impl RebasePlanView {
             )
             .child(
                 div()
+                    .id("draft-problem")
+                    .test_support()
+                    .aria_label(text.clone().unwrap_or_default())
                     .flex_1()
                     .min_w_0()
                     .text_sm()
@@ -702,7 +788,7 @@ impl RebasePlanView {
                     .primary()
                     .label(t!("app.rewrite.apply"))
                     .loading(self.running)
-                    .disabled(problem.is_some() || self.newer.is_some() || !idle)
+                    .disabled(problem.is_some() || self.newer.is_some() || self.refused.is_some() || !idle)
                     .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))),
             )
             .into_any_element()
@@ -732,7 +818,7 @@ impl RebasePlanView {
 }
 
 /// A quiet line above or below a list.
-fn caption(text: String, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn caption(text: String, cx: &App) -> impl IntoElement + use<> {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -818,6 +904,10 @@ impl Render for RebasePlanView {
 
 /// Old and new commits side by side after a finished rebase.
 pub fn show_result(result: &Rewritten, window: &mut Window, cx: &mut App) {
+    show_rewritten(t!("app.rewrite.done_title"), result, window, cx);
+}
+
+pub(super) fn show_rewritten(title: String, result: &Rewritten, window: &mut Window, cx: &mut App) {
     let result = result.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         let column = |label: String, titles: &[CommitTitle]| {
@@ -843,7 +933,7 @@ pub fn show_result(result: &Rewritten, window: &mut Window, cx: &mut App) {
         };
         dialog
             .w(rems(46.).to_pixels(window.rem_size()))
-            .title(t!("app.rewrite.done_title"))
+            .title(title.clone())
             .child(
                 v_flex()
                     .id("rewrite-result")

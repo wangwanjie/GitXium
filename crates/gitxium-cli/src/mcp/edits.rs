@@ -379,7 +379,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Reorder, reword, combine or drop the commits after a base on the current branch. Read get_rewrite_plan first and preview with dry_run: resulting_commits shows what comes out. Commits that are on a remote need confirm. A `conflict` error means: resolve, then integrate_changes with continue or abort. Only when the user wants it.",
+        description = "Reorder, reword, combine or drop the commits after a base on the current branch. Read get_rewrite_plan first and preview with dry_run: resulting_commits shows what comes out. Merges have to be picked where they are; only the commits between them can be rearranged. Commits that are on a remote need confirm. A `conflict` error means: resolve, then integrate_changes with continue or abort. Only when the user wants it.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn rewrite_commits(

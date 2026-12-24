@@ -60,5 +60,7 @@
   "action.handover": "交接工作",
   "action.handover.reply": "回覆任務",
   "action.handover.accept": "從任務接收改動",
-  "action.restore_file.index": "還原單一檔案的暫存內容"
+  "action.restore_file.index": "還原單一檔案的暫存內容",
+  "action.commit.split": "拆分提交",
+  "action.commit.amend_into": "修訂較早的提交"
 }

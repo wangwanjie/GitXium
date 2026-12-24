@@ -33,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         Pin,
         Rows2,
         Save,
+        Scissors,
         ShieldAlert,
         Sparkles,
         Tag,

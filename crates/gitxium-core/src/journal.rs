@@ -37,7 +37,7 @@ pub(crate) use self::{
     raw::{Raw, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::{copy_index, unsaveable},
-    steps::worked_in,
+    steps::{Activity, activity},
 };
 use crate::{
     error::{ErrorCode, GitError, Result},
@@ -88,6 +88,12 @@ enum Line {
         /// Identifies the request of an agent, to find out later what became of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
+        /// The plan that was carried out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_id: Option<String>,
+        /// What the caller named the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
     Finish {
         id: String,
@@ -260,6 +266,8 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 before,
                 config,
                 request,
+                plan_id,
+                request_id,
             }) => records.push(Record {
                 entry: JournalEntry {
                     id,
@@ -271,6 +279,8 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                     undone_by: None,
                     undoable: false,
                     changed: true,
+                    plan_id,
+                    request_id,
                 },
                 worktree,
                 before,
@@ -364,6 +374,10 @@ fn record(
                 .execution()
                 .and_then(|execution| execution.request())
                 .map(str::to_owned),
+            plan_id: repo.execution().and_then(|execution| execution.plan_id.clone()),
+            request_id: repo
+                .execution()
+                .and_then(|execution| execution.request_id.clone()),
         },
     )?;
     if let Some(execution) = repo.execution() {

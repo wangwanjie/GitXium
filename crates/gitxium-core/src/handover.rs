@@ -21,7 +21,7 @@ pub use self::accept::{Acceptance, Piece, TaskSource};
 use crate::{
     candidate::{Candidate, CommitScope},
     error::{ErrorCode, GitError, Result},
-    journal::{self, Steps},
+    journal::{self, Activity, Steps},
     model::{Actor, ChangeKind, DiffSource, FileChange, Oid},
     publish::PushCommit,
     repo::Repository,
@@ -134,6 +134,8 @@ pub struct TaskSummary {
     pub uncommitted: Option<usize>,
     /// GitXium recorded operations of an agent there.
     pub agent_seen: bool,
+    /// When something last happened there as far as anyone can tell: operations, notes, commits and edited files.
+    pub last_active: i64,
     /// The latest statement.
     pub statement: Option<Note>,
     /// The latest note from the person.
@@ -300,7 +302,7 @@ fn write(repo: &Repository, note: &Note) -> Result<()> {
 
 /// Drops characters that would let a text pretend to be something else: control characters except line breaks and
 /// tabs, and those that change the direction of writing.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .filter(|character| {
             let steers = matches!(
@@ -493,13 +495,18 @@ impl Repository {
 
     /// Tasks in the worktrees and branches of this repository. Reads only.
     pub fn tasks(&self) -> Result<Vec<TaskSummary>> {
-        self.places()?.iter().map(|place| self.summarize(place)).collect()
+        let activity = journal::activity(self)?;
+        let places = self.places()?;
+        places
+            .iter()
+            .map(|place| self.summarize(place, &activity))
+            .collect()
     }
 
     /// Everything about one task. Reads only.
     pub fn task(&self, id: &str) -> Result<Task> {
         let place = self.place(id)?;
-        let summary = self.summarize(&place)?;
+        let summary = self.summarize(&place, &journal::activity(self)?)?;
         let steps = match &place.key {
             Some(key) => self.steps_of(key, place.branch.as_deref())?,
             None => Steps::default(),
@@ -582,7 +589,7 @@ impl Repository {
         })
     }
 
-    fn summarize(&self, place: &Place) -> Result<TaskSummary> {
+    fn summarize(&self, place: &Place, activity: &HashMap<String, Activity>) -> Result<TaskSummary> {
         let commits = if place.here {
             0
         } else {
@@ -590,7 +597,13 @@ impl Repository {
             let count = self.git().args(["rev-list", "--count", &range, "--"]).run()?;
             count.line().parse().unwrap_or(0)
         };
-        let agents = journal::worked_in(self)?;
+        let recorded = place.key.as_ref().and_then(|key| activity.get(key));
+        let moments = [
+            recorded.map(|activity| activity.last),
+            place.notes.iter().map(|note| note.time).max(),
+            self.last_move(place)?,
+            place.repo.as_ref().and_then(last_edit),
+        ];
         let reply = place.notes.iter().rfind(|note| note.statement().is_none());
         let decision_holds = reply.is_some_and(|reply| {
             reply.head.as_ref() == Some(&place.head)
@@ -607,11 +620,34 @@ impl Repository {
                 Some(repo) => self.uncommitted_in(repo.root()).ok(),
                 None => Some(0),
             },
-            agent_seen: place.key.as_ref().is_some_and(|key| agents.contains(key)),
+            agent_seen: recorded.is_some_and(|activity| activity.agent),
+            last_active: moments.into_iter().flatten().max().unwrap_or(0),
             statement: place.statement().cloned(),
             reply: reply.cloned(),
             decision_holds,
         })
+    }
+
+    /// When HEAD last moved there, which includes the creation of the folder. Without a record of that, the date of
+    /// the commit has to do.
+    fn last_move(&self, place: &Place) -> Result<Option<i64>> {
+        if let Some(repo) = &place.repo {
+            let output = repo
+                .git()
+                .args(["log", "-g", "-1", "--format=%gd", "--date=unix", "HEAD", "--"])
+                .output()?;
+            // `HEAD@{1766530000}`
+            let line = output.line();
+            let time = line.split_once("@{").and_then(|(_, rest)| rest.strip_suffix('}'));
+            if let Some(time) = time.and_then(|time| time.parse().ok()) {
+                return Ok(Some(time));
+            }
+        }
+        let output = self
+            .git()
+            .args(["log", "-1", "--format=%ct", &place.head, "--"])
+            .run()?;
+        Ok(output.line().parse().ok())
     }
 
     fn place(&self, id: &str) -> Result<Place> {
@@ -854,6 +890,21 @@ impl Repository {
             .map(|(path, id)| (path, id.to_owned()))
             .collect())
     }
+}
+
+/// When the newest of the changed files was written. Editing leaves no other trace.
+fn last_edit(repo: &Repository) -> Option<i64> {
+    let output = repo
+        .git()
+        .args(["ls-files", "-z", "-m", "-o", "--exclude-standard"])
+        .output()
+        .ok()?;
+    journal::nul_split(&output.stdout)
+        .take(CAPTURED)
+        .filter_map(|path| path.under(repo.root()).symlink_metadata().ok()?.modified().ok())
+        .filter_map(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .filter_map(|time| i64::try_from(time.as_secs()).ok())
+        .max()
 }
 
 /// Drops what was done here before the agent came, or before the person last decided about its work.

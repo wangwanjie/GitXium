@@ -230,7 +230,7 @@ pub fn execute(
             settle_earlier_pushes(repo, &push.remote)?;
         }
     }
-    carry_out(repo, &operation, prepared, claim, cancel, on_progress)
+    carry_out(repo, call, &operation, prepared, claim, cancel, on_progress)
 }
 
 fn unconfirmed(call: &Call, operation: &Operation, prepared: &Prepared) -> Failure {
@@ -324,6 +324,7 @@ fn remote_check(operation: &Operation, preview: Option<&Preview>) -> Option<Remo
 
 fn carry_out(
     repo: &Repository,
+    call: &Call,
     operation: &Operation,
     prepared: Option<Prepared>,
     mut claim: Option<Claim>,
@@ -334,7 +335,8 @@ fn carry_out(
     if let Some(claim) = &mut claim {
         claim.begin(operation.action(), remote.clone())?;
     }
-    let mut execution = Execution::new(claim.as_ref().map(|claim| claim.key.clone()));
+    let mut execution = Execution::new(claim.as_ref().map(|claim| claim.key.clone()))
+        .from_call(call.plan.clone(), call.request.clone());
     let mut bound = Bound::default();
     if let Some(prepared) = prepared {
         execution = execution.expecting(prepared.watched, prepared.local);

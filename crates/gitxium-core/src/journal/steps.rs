@@ -71,13 +71,28 @@ impl Seen {
     }
 }
 
-/// Keys of the worktrees in which an agent did something, once per operation.
-pub(crate) fn worked_in(repo: &Repository) -> Result<Vec<String>> {
-    Ok(read(repo)?
-        .into_iter()
-        .filter(|record| record.entry.actor == Actor::Agent && !is_note(&record.entry.action))
-        .map(|record| record.worktree)
-        .collect())
+/// What is on record about a worktree as a whole.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Activity {
+    /// An agent did something there.
+    pub agent: bool,
+    /// When the latest operation started.
+    pub last: i64,
+}
+
+/// The activity in every worktree, by its key.
+pub(crate) fn activity(repo: &Repository) -> Result<HashMap<String, Activity>> {
+    let mut found: HashMap<String, Activity> = HashMap::new();
+    for record in read(repo)? {
+        // Answers are written from another folder than the one they are about
+        if is_note(&record.entry.action) {
+            continue;
+        }
+        let activity = found.entry(record.worktree).or_default();
+        activity.agent |= record.entry.actor == Actor::Agent;
+        activity.last = activity.last.max(record.entry.time);
+    }
+    Ok(found)
 }
 
 fn is_note(action: &str) -> bool {

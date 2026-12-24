@@ -184,7 +184,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 还在执行 | `locked` |
 | 同一编号用于别的参数或别的工作树 | `invalid_argument` |
 
-结果存在 git 目录的 `gitxium/requests` 下，服务重启后仍有效，每个仓库最多保留 500 个，超出后先删最旧的。只存编号和参数的哈希、操作名称、结果和远端引用，不存提交说明；较长的文件列表会省略（`not_stored`）。
+结果存在 git 目录的 `gitxium/requests` 下，服务重启后仍有效，每个仓库最多保留 500 个，超出后先删最旧的。只存编号和参数的哈希、操作名称、结果和远端引用，不存提交说明；
+操作记录另外记下本次的 `plan_id` 和 `request_id` 原文，`get_journal`、`handover show` 和界面里的步骤都会显示，便于和 Agent 自己的日志对照。编号里不要放敏感内容。较长的文件列表会省略（`not_stored`）。
 
 成功的回复都会多出 `operation_id`、`journal_id`（目前两者相同，都是操作记录的编号）、`undoable`、`changed`，有建议时还有 `next_step`。失败但已留下记录的操作在 `error` 里给出前四项。
 

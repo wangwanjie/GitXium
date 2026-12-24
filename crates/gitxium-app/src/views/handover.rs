@@ -30,7 +30,8 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffTarget, Elsewhere, TakePart},
-    journal::{actor_icon, actor_name},
+    journal::{actor_icon, actor_name, as_planned},
+    period::{self, Period},
 };
 use crate::{
     actions::{
@@ -60,6 +61,9 @@ pub struct HandoverView {
     repo: Entity<RepoState>,
     active: bool,
     tasks: Load<Arc<Vec<TaskSummary>>>,
+    period: Period,
+    /// Fixed when the period was chosen.
+    since: i64,
     selected: Option<String>,
     task: Load<Arc<Task>>,
     commits: HashSet<Oid>,
@@ -82,6 +86,8 @@ impl HandoverView {
             repo,
             active: false,
             tasks: Load::default(),
+            period: Period::Any,
+            since: Period::Any.start(),
             selected: None,
             task: Load::default(),
             commits: HashSet::new(),
@@ -131,13 +137,42 @@ impl HandoverView {
         let Some(tasks) = self.tasks.value.clone() else {
             return;
         };
+        // Somebody came back to this task, which counts more than the filter
+        let hidden = |task: &TaskSummary| self.selected.as_ref() == Some(&task.id) && !self.lists(task);
+        if tasks.iter().any(hidden) {
+            self.period = Period::Any;
+            self.since = Period::Any.start();
+        }
         let known = |id: &String| tasks.iter().any(|task| task.id == *id);
         if self.selected.as_ref().is_some_and(known) {
             if let Some(generation) = self.task.begin_or_queue() {
                 self.load_task(generation, cx);
             }
         } else {
-            self.select(tasks.first().map(|task| task.id.clone()), cx);
+            let first = tasks.iter().find(|task| self.lists(task));
+            self.select(first.map(|task| task.id.clone()), cx);
+        }
+    }
+
+    /// Whether something happened there within the chosen period.
+    fn lists(&self, task: &TaskSummary) -> bool {
+        task.last_active >= self.since
+    }
+
+    fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
+        self.period = period;
+        self.since = period.start();
+        cx.notify();
+        let Some(tasks) = self.tasks.value.clone() else {
+            return;
+        };
+        let mut listed = tasks.iter().filter(|task| self.lists(task));
+        let stays = listed
+            .clone()
+            .any(|task| self.selected.as_ref() == Some(&task.id));
+        if !stays {
+            let first = listed.next().map(|task| task.id.clone());
+            self.select(first, cx);
         }
     }
 
@@ -322,8 +357,10 @@ impl HandoverView {
     }
 
     fn render_list(&self, tasks: &[TaskSummary], cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<_> = tasks
-            .iter()
+        let listed: Vec<&TaskSummary> = tasks.iter().filter(|task| self.lists(task)).collect();
+        let hidden = tasks.len() - listed.len();
+        let rows: Vec<_> = listed
+            .into_iter()
             .map(|task| {
                 let theme = cx.theme();
                 let selected = self.selected.as_ref() == Some(&task.id);
@@ -375,6 +412,10 @@ impl HandoverView {
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
             })
             .collect();
+        let owner = cx.entity().downgrade();
+        let period = period::picker("tasks-period", self.period, move |period, _, cx| {
+            let _ = owner.update(cx, |this, cx| this.set_period(period, cx));
+        });
         v_flex()
             .w(rems(15.))
             .h_full()
@@ -401,6 +442,7 @@ impl HandoverView {
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )
+            .child(h_flex().flex_none().px_2().pb_2().child(period))
             .child(
                 v_flex()
                     .id("task-list")
@@ -408,7 +450,16 @@ impl HandoverView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .children(rows),
+                    .children(rows)
+                    .when(hidden > 0, |this| {
+                        this.child(
+                            quiet(t!("app.handover.older_tasks", count = hidden), cx)
+                                .id("tasks-older")
+                                .test_support()
+                                .px_3()
+                                .py_2(),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -961,6 +1012,7 @@ fn render_step(step: &Step, cx: &App) -> AnyElement {
                     let text = t!("app.handover.step_files", count = step.files.count);
                     this.child(files("files", text, &step.files))
                 })
+                .children(as_planned(entry, cx))
                 .child(quiet(actor_name(entry.actor), cx))
                 .child(quiet(format::relative(entry.time), cx)),
         )
@@ -1005,6 +1057,13 @@ impl Render for HandoverView {
                 IconName::Bot,
                 t!("app.handover.empty_title"),
                 t!("app.handover.empty_hint"),
+                cx,
+            )
+        } else if self.selected.is_none() {
+            common::empty(
+                IconName::Clock,
+                t!("app.journal.filter.none_title"),
+                t!("app.handover.none_in_period"),
                 cx,
             )
         } else if let Some(task) = self.task.value.clone() {

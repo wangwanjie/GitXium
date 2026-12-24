@@ -417,3 +417,78 @@ async fn find_searches_an_open_diff_and_otherwise_says_so(cx: &mut TestAppContex
     })
     .await;
 }
+
+/// Rewrites when the operations of one folder happened, and when its HEAD moved.
+fn age(repo: &TestRepo, work: &Repository) {
+    let key = work.worktree_id().unwrap();
+    let path = repo.path().join(".git/gitxium/journal.jsonl");
+    let mut text = String::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+        if entry["worktree"] == key.as_str() {
+            entry["time"] = 1_000.into();
+        }
+        text.push_str(&format!("{entry}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let path = work.git_dir().join("logs/HEAD");
+    let mut text = String::new();
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let (who, rest) = line.split_once("> ").unwrap();
+        let (_, rest) = rest.split_once(' ').unwrap();
+        text.push_str(&format!("{who}> 1000 {rest}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+}
+
+#[gpui_kit::test]
+async fn tasks_are_filtered_by_their_latest_activity(cx: &mut TestAppContext) {
+    let scene = scene();
+    age(&scene.repo, &scene.two);
+    let ui = Ui::repo(cx, &scene.repo, false).await;
+    show_tasks(&ui, cx).await;
+    ui.wait_for(cx, "task:two").await;
+    ui.click(cx, "task:two");
+    ui.choose_in(cx, "tasks-period", "Last 7 days").await;
+    ui.wait_gone(cx, "task:two").await;
+    // The details follow to a task that is listed, and the rest is not kept secret
+    ui.wait_for(cx, &format!("task-commit:{}", scene.commits[0]))
+        .await;
+    ui.wait_for(cx, "tasks-older").await;
+    ui.choose_in(cx, "tasks-period", "Any time").await;
+    ui.wait_for(cx, "task:two").await;
+    ui.act(cx, |window, _| assert!(window.try_find("tasks-older").is_none()));
+}
+
+#[gpui_kit::test]
+async fn operations_are_filtered_by_time_and_name_their_plan(cx: &mut TestAppContext) {
+    use gitxium_core::fingerprint::Execution;
+    let repo = TestRepo::new();
+    repo.commit("shared.txt", "1\n", "Base");
+    repo.repo.create_branch("old", None, false).unwrap();
+    age(&repo, &repo.repo);
+    let agent = Repository::open(repo.path()).unwrap().with_actor(Actor::Agent);
+    let execution = Execution::new(None).from_call(Some("gxp1.123.abc".into()), Some("task-7".into()));
+    let agent = agent.with_execution(std::sync::Arc::new(execution));
+    agent.create_branch("new", None, false).unwrap();
+    let entries = repo.repo.journal(10).unwrap();
+    let row = |ix: usize| format!("journal:{}", entries[ix].id);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("3"));
+    ui.wait_for(cx, &row(1)).await;
+    let planned = format!("planned:{}", entries[0].id);
+    ui.act(cx, |window, _| {
+        let label = window.find(id(planned)).label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("As previewed") && label.contains("gxp1.123.abc") && label.contains("task-7"),
+            "{label}"
+        );
+        let other = id(format!("planned:{}", entries[1].id));
+        assert!(window.try_find(other).is_none());
+    });
+    ui.choose_in(cx, "journal-period", "Last 24 hours").await;
+    ui.wait_gone(cx, &row(1)).await;
+    ui.wait_for(cx, &row(0)).await;
+    ui.choose_in(cx, "journal-period", "Any time").await;
+    ui.wait_for(cx, &row(1)).await;
+}

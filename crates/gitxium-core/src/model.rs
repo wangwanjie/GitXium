@@ -317,4 +317,10 @@ pub struct JournalEntry {
     /// Whether anything is different afterwards; a failed operation may still have changed something.
     #[serde(default)]
     pub changed: bool,
+    /// The previewed plan this carried out; nothing it depended on had changed in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    /// What the caller named the request. A text of theirs, checked by nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }

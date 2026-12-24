@@ -32,6 +32,7 @@ use super::{
     find::{self, FindBar, FindEvent, Finder},
     handover::HandoverView,
     list::RowAnchor,
+    period::{self, Period},
 };
 use crate::{
     actions::{
@@ -87,6 +88,9 @@ pub struct JournalView {
     /// It still has to be scrolled to, because the list may not contain it yet.
     seek: bool,
     filter: Filter,
+    period: Period,
+    /// Fixed when the period was chosen, so that no row disappears on its own.
+    since: i64,
     tasks: Entity<HandoverView>,
     shows_tasks: bool,
     /// The page is on screen.
@@ -115,6 +119,8 @@ impl JournalView {
         Self {
             tasks: cx.new(|cx| HandoverView::new(repo.clone(), cx)),
             filter: Filter::All,
+            period: Period::Any,
+            since: Period::Any.start(),
             shows_tasks: false,
             active: false,
             repo,
@@ -157,11 +163,13 @@ impl JournalView {
     /// The listed entries, which row numbers refer to.
     fn entries(&self, cx: &App) -> Option<Arc<Vec<JournalEntry>>> {
         let entries = self.repo.read(cx).journal.value.as_ref()?;
-        let filter = self.filter;
-        if filter == Filter::All {
+        let (filter, since) = (self.filter, self.since);
+        if filter == Filter::All && self.period == Period::Any {
             return Some(entries.clone());
         }
-        let listed = entries.iter().filter(|entry| filter.has(entry));
+        let listed = entries
+            .iter()
+            .filter(|entry| filter.has(entry) && entry.time >= since);
         Some(Arc::new(listed.cloned().collect()))
     }
 
@@ -198,8 +206,25 @@ impl JournalView {
             }))
     }
 
+    fn render_period(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        period::picker("journal-period", self.period, move |period, _, cx| {
+            let _ = owner.update(cx, |this, cx| this.set_period(period, cx));
+        })
+    }
+
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
+        self.relist(cx);
+    }
+
+    fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
+        self.period = period;
+        self.since = period.start();
+        self.relist(cx);
+    }
+
+    fn relist(&mut self, cx: &mut Context<Self>) {
         // The matches are row numbers of the list that was shown
         if let Some((bar, _)) = &self.find {
             bar.update(cx, |bar, cx| bar.refresh(cx));
@@ -216,6 +241,7 @@ impl JournalView {
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         self.show_tasks(false, cx);
         self.set_filter(Filter::All, cx);
+        self.set_period(Period::Any, cx);
         self.marked = Some(id.to_owned());
         self.seek = true;
         cx.notify();
@@ -480,6 +506,7 @@ fn render_entry(
                                 move |window, cx| Tooltip::new(exact_time.clone()).build(window, cx),
                             ),
                         )
+                        .children(as_planned(entry, cx))
                         .when_some(note, |this, note| {
                             this.child("·").child(
                                 div()
@@ -515,6 +542,38 @@ fn render_entry(
                     }),
             )
         })
+}
+
+/// Says that an operation went through a plan or a named request, so that it can be found in the log of an agent.
+pub fn as_planned(entry: &JournalEntry, cx: &App) -> Option<AnyElement> {
+    /// Enough to recognize a plan; the rest are hashes of what it depended on.
+    const PLAN: usize = 40;
+    let mut lines = vec![];
+    let label = match (&entry.plan_id, &entry.request_id) {
+        (Some(_), _) => t!("app.journal.planned"),
+        (None, Some(_)) => t!("app.journal.requested"),
+        (None, None) => return None,
+    };
+    if let Some(plan) = &entry.plan_id {
+        let start: String = plan.chars().take(PLAN).collect();
+        lines.push(t!("app.journal.plan_id", id = start));
+    }
+    if let Some(request) = &entry.request_id {
+        lines.push(t!("app.journal.request_id", id = request));
+    }
+    let details: SharedString = lines.join("\n").into();
+    Some(
+        div()
+            .id(SharedString::from(format!("planned:{}", entry.id)))
+            .test_support()
+            .aria_label(format!("{label}\n{details}"))
+            .flex_none()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(label)
+            .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+            .into_any_element(),
+    )
 }
 
 fn entry_title(entry: &JournalEntry, cx: &App) -> String {
@@ -591,7 +650,15 @@ impl Render for JournalView {
                         }),
                 ),
         )
-        .child(h_flex().flex_none().px_4().py_2().child(self.render_filter(cx)))
+        .child(
+            h_flex()
+                .flex_none()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .child(self.render_filter(cx))
+                .child(self.render_period(cx)),
+        )
         .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
         .child(
             div()

@@ -23,6 +23,8 @@ impl TestRepo {
             ("core.autocrlf", "false"),
             ("core.hooksPath", ".git/hooks"),
             ("gc.auto", "0"),
+            // Newer versions of Git repack in the background regardless of the setting above
+            ("maintenance.auto", "false"),
         ] {
             Git::at(&path)
                 .writes()

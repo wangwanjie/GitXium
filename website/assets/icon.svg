@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  GitXium application icon (original work, Apache-2.0).
+  A trunk with a side branch that ends in a bookmark: history you can branch from and save.
+  The canvas follows the macOS icon grid; render.sh crops the margin for Windows and Linux.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#3b5bdb"/>
+      <stop offset="1" stop-color="#1e2a6e"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#ff9f1c"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/>
+  <!-- A light rim keeps the plate edge visible on dark backgrounds -->
+  <rect x="103" y="103" width="818" height="818" rx="183" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
+
+  <g fill="none" stroke="#ffffff" stroke-width="64" stroke-linecap="round">
+    <path d="M356 300 V724"/>
+    <path d="M356 668 C356 540 660 604 660 468 V400"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="356" cy="292" r="78"/>
+    <circle cx="356" cy="732" r="78"/>
+  </g>
+
+  <path d="M580 218 H740 Q764 218 764 242 V466 Q764 486 746 476 L660 426 L574 476 Q556 486 556 466 V242 Q556 218 580 218 Z" fill="url(#mark)"/>
+</svg>

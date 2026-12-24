@@ -149,6 +149,8 @@ impl Workspace {
         self.close_file_page();
         self.rescue
             .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
+        self.journal
+            .update(cx, |journal, cx| journal.set_active(page == Page::Journal, cx));
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -209,6 +211,13 @@ impl Workspace {
     pub fn reveal_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Page::Journal, window, cx);
         self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
+    }
+
+    /// Opens the tasks next to the journal.
+    pub fn show_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.journal
+            .update(cx, |journal, cx| journal.show_tasks(true, cx));
+        self.show(Page::Journal, window, cx);
     }
 
     pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,6 +299,12 @@ impl Workspace {
                 .as_ref()
                 .map(|views| views.changes.read(cx).commit_box.clone())
         }
+    }
+
+    #[cfg(test)]
+    pub fn show_operations_of(&self, actor: gitxium_core::model::Actor, cx: &mut App) {
+        self.journal
+            .update(cx, |journal, cx| journal.show_only(actor, cx));
     }
 
     #[cfg(test)]

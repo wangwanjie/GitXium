@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Reads in the background and hands the result to a dialog. Changes nothing, so it is not offered for undo.
-fn inspect<T: Send + 'static>(
+pub(super) fn inspect<T: Send + 'static>(
     repo: &Entity<RepoState>,
     window: &mut Window,
     cx: &mut App,

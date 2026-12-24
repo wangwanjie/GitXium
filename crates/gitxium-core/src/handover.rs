@@ -35,6 +35,8 @@ const COMMITS: usize = 200;
 const COMPARED: usize = 500;
 /// More uncommitted files than this are not captured, so later changes to them go unnoticed.
 const CAPTURED: usize = 2000;
+/// The same for their total size; capturing copies them.
+const CAPTURED_BYTES: u64 = 64 << 20;
 /// Notes kept in a repository; the oldest go first.
 const KEPT: usize = 500;
 const TITLE: usize = 200;
@@ -318,8 +320,13 @@ fn uncommitted(repo: &Repository) -> Result<Candidate> {
         .flat_map(|file| file.old_path.iter().chain([&file.path]))
         .cloned()
         .collect();
-    if paths.len() + status.staged.len() > CAPTURED {
-        return Err(GitError::invalid("too many files are changed"));
+    let size: u64 = paths
+        .iter()
+        .filter_map(|path| repo.root().join(path).symlink_metadata().ok())
+        .map(|found| found.len())
+        .sum();
+    if paths.len() + status.staged.len() > CAPTURED || size > CAPTURED_BYTES {
+        return Err(GitError::invalid("too much is changed to capture it"));
     }
     let scope = if paths.is_empty() {
         CommitScope::Index
@@ -781,7 +788,7 @@ impl Repository {
             .filter(|path| !path.contains('\n') && !path.starts_with('"'))
             .filter(|path| {
                 let found = self.root().join(path).symlink_metadata();
-                found.is_ok_and(|found| found.is_file())
+                found.is_ok_and(|found| found.is_file() && found.len() <= CAPTURED_BYTES)
             })
             .collect();
         if paths.is_empty() {

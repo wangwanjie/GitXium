@@ -2,6 +2,7 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod handover;
 mod identity;
 mod ignore;
 mod patch;
@@ -33,6 +34,7 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use handover::*;
 pub use identity::*;
 pub use ignore::*;
 pub use patch::*;
@@ -252,7 +254,7 @@ pub fn add_worktree(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
 }
 
 /// A sibling folder such as `project-feature-login`, outside the repository so it never shows as untracked.
-fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {
+pub(crate) fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {
     let name = root
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());

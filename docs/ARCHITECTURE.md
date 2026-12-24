@@ -34,6 +34,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
+| handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | ai | 模型接入 | agent 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。

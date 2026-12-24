@@ -389,6 +389,11 @@ commands! {
     SHOW_JOURNAL = command("view.journal", "app.nav.journal", IconName::Clock, "journal operations",
         Run::Workspace(|view, window, cx| view.show(Page::Journal, window, cx)))
         .on(|| Box::new(ShowJournal)).keys(&["secondary-3"]).reads();
+    HANDOVER = command("view.handover", "app.command.handover", IconName::Bot, "agent task handover review",
+        Run::Workspace(Workspace::show_tasks)).reads();
+    NEW_TASK = command("task.create", "app.command.new_task", IconName::FolderPlus, "agent task worktree new",
+        Run::Repo(commands::new_task))
+        .needs(&[Need::Commits]);
     RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
         Run::Workspace(|view, window, cx| view.show_rescue(Section::Commits, window, cx)))
         .on(|| Box::new(ShowRescue)).reads();

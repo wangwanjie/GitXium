@@ -41,6 +41,7 @@ macro_rules! primary {
 mod actions;
 mod commits;
 mod first_use;
+mod handover;
 mod menus;
 mod recovery;
 mod rescue;

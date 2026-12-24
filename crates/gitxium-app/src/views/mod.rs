@@ -8,6 +8,7 @@ pub mod common;
 pub mod conflict;
 pub mod diff_pane;
 pub mod graph;
+pub mod handover;
 pub mod history;
 pub mod history_row;
 pub mod home;

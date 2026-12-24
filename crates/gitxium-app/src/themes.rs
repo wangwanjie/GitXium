@@ -63,7 +63,10 @@ pub fn init(cx: &mut App) {
         .collect();
     cx.set_global(BuiltIn { themes });
     let dir = cx.global::<AppSettings>().dir().join("themes");
-    let _ = ThemeRegistry::watch_dir(dir, cx, apply);
+    // Applications of finished tests stay around, and with them their watchers, of which Linux allows 128 per user
+    if !cfg!(test) {
+        let _ = ThemeRegistry::watch_dir(dir, cx, apply);
+    }
     cx.observe_global::<ThemeRegistry>(apply).detach();
     apply(cx);
 }

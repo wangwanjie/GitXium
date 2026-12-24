@@ -1,0 +1,139 @@
+//! What has to stay visible in the smallest window, with long names and with large text.
+
+use gpui_kit::component::Theme;
+
+use super::*;
+use crate::actions::{registry, target::Object};
+
+/// The smallest window the application allows.
+fn smallest(ui: &Ui, cx: &mut TestAppContext) {
+    cx.simulate_window_resize(ui.handle, gpui_kit::size(px(880.), px(560.)));
+}
+
+/// Left and right edge.
+fn span(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (f32, f32) {
+    let name = id(name.to_owned());
+    ui.act(cx, |window, _| {
+        let bounds = window.find(name).bounds();
+        (f32::from(bounds.left()), f32::from(bounds.right()))
+    })
+}
+
+#[gpui_kit::test]
+async fn a_row_of_the_history_keeps_its_subject_and_date(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let commit = repo.commit("one.txt", "1\n", "A subject that is worth reading");
+    for name in ["feature/one-long-name", "feature/two-long-name", "feature/three"] {
+        repo.git(&["branch", name]);
+    }
+    let ui = Ui::repo(cx, &repo, false).await;
+    smallest(&ui, cx);
+    ui.perform(cx, &registry::SHOW_HISTORY);
+    ui.wait_for(cx, &commit).await;
+    let (_, end) = span(&ui, cx, &commit);
+    let row = id(commit);
+    let (subject, time) = ui.act(cx, |window, _| {
+        let row = window.within(row);
+        (
+            row.find("commit-subject").bounds(),
+            row.find("commit-time").bounds(),
+        )
+    });
+    assert!(subject.size.width > px(30.), "{subject:?}");
+    assert!(f32::from(time.right()) <= end, "{time:?} ends after {end}");
+}
+
+#[gpui_kit::test]
+async fn the_commit_button_fits_with_large_text(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "commit").await;
+    ui.act(cx, |_, cx| Theme::update(cx, |theme| theme.font_size = px(21.)));
+    smallest(&ui, cx);
+    let (_, end) = span(&ui, cx, "commit");
+    let (diff, _) = span(&ui, cx, "diff-lines");
+    assert!(end <= diff, "the button ends at {end}, the list at {diff}");
+}
+
+#[gpui_kit::test]
+async fn whole_file_choices_of_a_conflict_fit(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("note.txt", "base\n", "Base");
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    let long = "A subject that is much longer than the narrow page beside the two lists can show";
+    repo.commit("note.txt", "theirs\n", long);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("note.txt", "ours\n", "Ours");
+    assert!(repo.repo.merge("other", Default::default()).is_err());
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "take-theirs").await;
+    smallest(&ui, cx);
+    let (_, end) = span(&ui, cx, "take-theirs");
+    assert!(end <= 880., "{end}");
+}
+
+#[gpui_kit::test]
+async fn the_number_of_chosen_files_stays_on_one_line(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "include-all").await;
+    smallest(&ui, cx);
+    let height = ui.act(cx, |window, _| window.find("include-all").bounds().size.height);
+    assert!(height < px(30.), "{height:?}");
+}
+
+#[gpui_kit::test]
+async fn the_palette_marks_the_best_hit_while_typing(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("k"));
+    for letter in ["f", "i", "l", "t", "e", "r"] {
+        ui.act(cx, |window, cx| window.input(letter, cx));
+    }
+    // “Filter history” comes before “Find…”, which only has “filter” among its aliases
+    let first = ui.act(cx, |window, _| {
+        let row = window.find(gpui_kit::component::IndexPath::new(0));
+        (row.label().map(str::to_owned), row.selected())
+    });
+    assert_eq!(first, (Some("Filter history".into()), Some(true)));
+}
+
+#[gpui_kit::test]
+async fn the_palette_lists_what_works_first(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.wait_for(cx, "home-open").await;
+    ui.press(cx, primary!("k"));
+    let usable = ui.act(cx, |window, _| {
+        use gpui_kit::component::IndexPath;
+        (0..8usize)
+            .filter_map(|row| Some(window.try_find(IndexPath::new(row))?.disabled() != Some(true)))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        usable.len() > 4 && usable[..4].iter().all(|usable| *usable),
+        "{usable:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn committing_nothing_says_why(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "commit").await;
+    ui.type_message(cx, "A message");
+    ui.press(cx, primary!("enter"));
+    assert_eq!(ui.refusal(cx), "Nothing is staged");
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Second");
+}
+
+#[gpui_kit::test]
+async fn comparing_without_a_base_has_a_whole_name(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    let commit = Object::Commit(repo.git(&["rev-parse", "HEAD"]));
+    let label = ui.act(cx, |_, cx| {
+        let shell = ui.shell.read(cx);
+        registry::COMPARE_COMMIT.label_for(Some(&commit), &shell.scene(cx))
+    });
+    assert_eq!(label, "Compare a commit with the base");
+}

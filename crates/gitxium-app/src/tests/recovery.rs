@@ -108,7 +108,7 @@ async fn the_ticked_files_ask_first_and_leave_the_conflict(cx: &mut TestAppConte
     let ui = Ui::repo(cx, &repo, true).await;
     ui.wait_for(cx, "change:e").await;
     // The conflict is ticked too, but is not something to discard
-    assert_eq!(ui.label(cx, "discard"), "Discard selected (5)");
+    assert_eq!(ui.label(cx, "discard"), "Discard (5)");
     let entries = repo.repo.journal(100).unwrap().len();
     ui.click(cx, "discard");
     ui.wait_for(cx, "ok").await;

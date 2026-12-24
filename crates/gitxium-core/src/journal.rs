@@ -162,7 +162,8 @@ fn wait_for_lock(repo: &Repository) -> Result<fs::File> {
     let start = Instant::now();
     let first_in_line = wait_for(&folder(repo).join("queue"), start)?;
     let lock = wait_for(&folder(repo).join("lock"), start)?;
-    drop(first_in_line);
+    // Closing the file is not enough: a process another thread is just starting may hold a copy of it for a moment
+    let _ = first_in_line.unlock();
     Ok(lock)
 }
 

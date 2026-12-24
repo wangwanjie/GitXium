@@ -7,7 +7,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -22,6 +22,8 @@ const FILE: &str = "session.json";
 const DELAY: Duration = Duration::from_millis(500);
 /// Closed tabs and windows that can be opened again.
 const MAX_CLOSED: usize = 20;
+/// Windows closed at most this long after each other were closed together, as when leaving the application.
+const TOGETHER: Duration = Duration::from_secs(10);
 /// At least this much of a window has to be on a screen for the user to find and move it.
 const MIN_VISIBLE: f32 = 120.;
 
@@ -85,8 +87,10 @@ pub struct SessionStore {
     /// Windows that are open now, in the order they were opened.
     open: Vec<(WindowId, WindowSession)>,
     front: Option<WindowId>,
-    /// Windows to bring back at the next start: those of the last session, and the last window that was closed.
+    /// Windows to bring back at the next start: those of the last session, and those closed at the end.
     kept: Session,
+    /// Windows closed one after the other, the last of them at this time.
+    leaving: Option<(Instant, Vec<WindowSession>)>,
     revision: Arc<AtomicU64>,
     write_lock: Arc<Mutex<()>>,
 }
@@ -121,6 +125,7 @@ pub fn load(dir: &Path, legacy: Option<WindowSession>) -> (SessionStore, bool) {
         open: Vec::new(),
         front: None,
         kept,
+        leaving: None,
         revision: Arc::default(),
         write_lock: Arc::default(),
     };
@@ -203,6 +208,8 @@ pub fn record(id: WindowId, session: WindowSession, in_front: bool, cx: &mut App
         }
         None => {
             store.open.push((id, session));
+            // Whoever opens a window goes on working
+            store.leaving = None;
             changed = true;
         }
     }
@@ -211,18 +218,40 @@ pub fn record(id: WindowId, session: WindowSession, in_front: bool, cx: &mut App
     }
 }
 
-/// A closed window can be opened again. The last one also comes back at the next start.
+/// A closed window can be opened again. The last one also comes back at the next start, together with those that were
+/// closed just before it: closing all windows is a way of leaving, and nobody means to give up all but one then.
 fn forget(id: WindowId, cx: &mut App) {
+    let now = cx.background_executor().now();
     let store = cx.global_mut::<SessionStore>();
     let Some(ix) = store.open.iter().position(|(open, _)| *open == id) else {
         return;
     };
     let (_, session) = store.open.remove(ix);
+    let recent = store.leaving.take();
+    let recent = recent.filter(|(last, _)| now.saturating_duration_since(*last) <= TOGETHER);
+    let mut together = recent.map_or_else(Vec::new, |(_, windows)| windows);
     if store.open.is_empty() {
-        store.kept.windows = vec![session];
-        store.kept.front = 0;
-    } else if !session.tabs.is_empty() {
-        push_closed(store, Closed::Window(session));
+        // One that was opened again in the meantime is no longer listed as closed
+        together.retain(|window| {
+            let closed = &mut store.kept.closed;
+            let same = |known: &Closed| matches!(known, Closed::Window(known) if known == window);
+            closed
+                .iter()
+                .rposition(same)
+                .map(|ix| closed.remove(ix))
+                .is_some()
+        });
+        if together.is_empty() || !session.tabs.is_empty() {
+            together.push(session);
+        }
+        store.kept.front = together.len() - 1;
+        store.kept.windows = together;
+    } else {
+        if !session.tabs.is_empty() {
+            together.push(session.clone());
+            push_closed(store, Closed::Window(session));
+        }
+        store.leaving = Some((now, together));
     }
     save_later(cx);
 }

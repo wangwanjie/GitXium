@@ -17,6 +17,18 @@ impl Ui {
         self.wait(cx, |_, _| ready(&self.saved())).await;
     }
 
+    /// The same without a window to look at.
+    async fn wait_saved_after_closing(&self, cx: &mut TestAppContext, expected: &Session) {
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if self.saved() == *expected {
+                return;
+            }
+        }
+        panic!("the session was not saved");
+    }
+
     /// Ends the session without closing its windows one by one, and starts again from what is on disk.
     pub(super) async fn restart(&mut self, cx: &mut TestAppContext, paths: Vec<PathBuf>) {
         let dir = self.config.path().to_owned();
@@ -170,14 +182,52 @@ async fn closing_one_window_leaves_the_session_of_the_other(cx: &mut TestAppCont
         [vec![a.path().to_owned()], vec![b.path().to_owned()]]
     );
 
-    // Closed one after the other, the last one is what the next start begins with
-    ui.act(cx, |window, _| window.remove_window());
+    // Closed long before the other one, it was not meant to come back by itself
+    let snapshot = |cx: &mut TestAppContext| cx.update(|cx| cx.global::<session::SessionStore>().snapshot());
     ui.look_at(cx, 0);
     ui.act(cx, |window, _| window.remove_window());
-    let left = cx.update(|cx| cx.global::<session::SessionStore>().snapshot());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    ui.look_at(cx, 0);
+    ui.act(cx, |window, _| window.remove_window());
+    let left = snapshot(cx);
     assert_eq!(left.windows.len(), 1);
     assert_eq!(left.windows[0].tabs[0].path, b.path());
     assert_eq!(left.closed.len(), 1);
+}
+
+#[gpui_kit::test]
+async fn windows_closed_one_after_the_other_come_back_together(cx: &mut TestAppContext) {
+    let (a, b, c) = (changed_repo(), changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.open_beside(cx, &b).await;
+    ui.open_beside(cx, &c).await;
+    let close = |ui: &mut Ui, cx: &mut TestAppContext, ix: usize| {
+        ui.look_at(cx, ix);
+        ui.act(cx, |window, _| window.remove_window());
+    };
+    // This one was closed and opened again, which is not leaving
+    close(&mut ui, cx, 1);
+    ui.look_at(cx, 0);
+    ui.perform(cx, &registry::REOPEN_TAB);
+    ui.wait_windows(cx, 3).await;
+    // Now they are A, C and B
+    close(&mut ui, cx, 0);
+    close(&mut ui, cx, 1);
+    close(&mut ui, cx, 0);
+    let left = cx.update(|cx| cx.global::<session::SessionStore>().snapshot());
+    let shown: Vec<_> = left.windows.iter().map(|window| &window.tabs[0].path).collect();
+    assert_eq!(shown, [a.path(), b.path(), c.path()]);
+    assert_eq!(left.front, 2);
+    // Listed only once, or opening the last closed one would show it twice
+    assert!(left.closed.is_empty());
+    ui.wait_saved_after_closing(cx, &left).await;
+
+    // On macOS the application is still there, and its icon brings them back as well
+    cx.update(|cx| windows::restore(Vec::new(), cx)).await;
+    assert_eq!(
+        ui.tab_paths(cx),
+        [&a, &b, &c].map(|repo| vec![repo.path().to_owned()])
+    );
 }
 
 #[gpui_kit::test]

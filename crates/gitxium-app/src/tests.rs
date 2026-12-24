@@ -458,10 +458,11 @@ fn repo_with_two_remotes() -> TestRepo {
     repo.git(&["clone", "-q", "--bare", &from, &to]);
     repo.git(&["remote", "add", "backup", &to]);
     repo.git(&["fetch", "-q", "backup"]);
-    let ahead = repo.commit("one.txt", "2\n", "Elsewhere");
+    repo.commit("one.txt", "2\n", "Elsewhere");
+    // The remotes fetch the commit themselves: newer git moves the tracking branch even on a push by path
+    let local = repo.path().to_string_lossy();
     for remote in [&from, &to] {
-        // By path, so that no remote-tracking branch moves
-        repo.git(&["push", "-q", remote, &format!("{ahead}:refs/heads/main")]);
+        repo.git(&["-C", remote, "fetch", "-q", &local, "main:refs/heads/main"]);
     }
     repo.git(&["reset", "-q", "--hard", "HEAD~"]);
     repo

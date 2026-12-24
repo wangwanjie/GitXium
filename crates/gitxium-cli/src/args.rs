@@ -119,10 +119,86 @@ pub enum Command {
         #[arg(short = 'L', long, value_name = "START,END")]
         lines: Option<String>,
     },
-    /// Stage files.
-    Stage(Paths),
-    /// Remove files from the index.
-    Unstage(Paths),
+    /// Stage files, or chosen blocks or lines of one file.
+    Stage {
+        #[command(flatten)]
+        paths: Paths,
+        #[command(flatten)]
+        choice: Choose,
+    },
+    /// Remove files, or chosen blocks or lines of one file, from the index.
+    Unstage {
+        #[command(flatten)]
+        paths: Paths,
+        #[command(flatten)]
+        choice: Choose,
+    },
+    /// Blocks and lines of one changed file, with the numbers `stage` and `unstage` take.
+    Blocks {
+        path: String,
+        /// Staged changes instead of unstaged ones.
+        #[arg(long)]
+        staged: bool,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Compare two commits, branches or tags, or one with uncommitted work.
+    Compare {
+        from: String,
+        /// Without it, the files on disk.
+        to: Option<String>,
+        /// Compare with what is staged.
+        #[arg(long, conflicts_with = "to")]
+        staged: bool,
+        /// Only what the second side changed since both split.
+        #[arg(long)]
+        since_split: bool,
+        /// Which of several common ancestors counts.
+        #[arg(long, value_name = "REVISION", requires = "since_split")]
+        base: Option<String>,
+        /// Limit to this file or folder; repeatable.
+        #[arg(long = "path", value_name = "PATH")]
+        paths: Vec<String>,
+        /// Patches instead of the list of files.
+        #[arg(short, long)]
+        patch: bool,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Bring back one file as it was in a version.
+    RestoreFile {
+        path: String,
+        #[arg(long, value_name = "REVISION")]
+        from: String,
+        /// Change what is staged instead of the file on disk.
+        #[arg(long)]
+        staged: bool,
+    },
+    /// Copy commits onto the current branch.
+    CherryPick(Replay),
+    /// Add commits that take other commits back.
+    Revert(Replay),
+    /// Create a tag; `branch` lists them.
+    Tag {
+        name: String,
+        #[arg(default_value = "HEAD")]
+        target: String,
+        /// Makes an annotated tag.
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// List the commits after a base, or rewrite them from a list of steps.
+    Rewrite {
+        /// The last commit that stays as it is.
+        base: String,
+        /// JSON list of `{"action": "pick|reword|squash|fixup|drop", "commit": ID, "message": TEXT}`, oldest
+        /// first, with every commit; `-` reads standard input.
+        #[arg(long, value_name = "FILE", conflicts_with = "cursor")]
+        steps: Option<PathBuf>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Throw away unstaged changes (restorable with undo).
     Discard(Paths),
     /// Commit staged changes after checking them for secrets.
@@ -377,6 +453,16 @@ pub enum StashCommand {
     Drop {
         index: usize,
     },
+}
+
+/// Commits to copy or take back, in any order.
+#[derive(Debug, Args)]
+pub struct Replay {
+    #[arg(required = true, value_name = "COMMIT")]
+    pub commits: Vec<String>,
+    /// For a single merge commit: the parent it is compared with, counted from 1.
+    #[arg(long, value_name = "N")]
+    pub mainline: Option<usize>,
 }
 
 /// Blocks or lines by the numbers a listing gave them.

@@ -5,6 +5,7 @@ mod args;
 mod blocks;
 mod capabilities;
 mod commands;
+mod compare;
 mod conflicts;
 mod execute;
 mod handover;

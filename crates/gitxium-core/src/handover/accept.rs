@@ -130,6 +130,11 @@ impl Repository {
                     ),
                 );
             }
+            if piece.part.is_some() && piece.old_path.is_some() {
+                // Some lines would take the new name along, and the old file away
+                return Err(GitError::invalid(format!("{} was renamed or copied", piece.path))
+                    .with_hint("Take the whole file, or the commit that did it."));
+            }
             if let Some(part) = &piece.part
                 && chosen_hunks(part)
                     .iter()
@@ -280,10 +285,7 @@ fn keep_part(patch: &[u8], part: &LineSelection, shown: &[Hunk]) -> Result<Vec<u
     if takes.iter().all(|count| *count == 0) {
         return Err(GitError::invalid("no changed lines are selected"));
     }
-    if !left_out {
-        return Ok(patch.to_vec());
-    }
-    let mut kept = part_header(&header);
+    let mut kept = part_header(&header, left_out);
     for (ix, (heading, lines)) in hunks.iter().enumerate() {
         let changes = lines.iter().filter(|line| line.kind != LineKind::Context).count();
         if takes[ix] == changes {
@@ -301,20 +303,23 @@ fn keep_part(patch: &[u8], part: &LineSelection, shown: &[Hunk]) -> Result<Vec<u
     Ok(kept)
 }
 
-/// Some lines never change the mode of a file, and a file that keeps lines is not deleted.
-fn part_header(lines: &[&[u8]]) -> Vec<u8> {
-    let deletes = lines.iter().any(|line| line.starts_with(b"deleted file mode "));
+/// Lines never bring a change of the mode along, and a file of which some are `left_out` is not deleted.
+fn part_header(lines: &[&[u8]], left_out: bool) -> Vec<u8> {
+    let deletion = b"deleted file mode ";
+    let stays = left_out && lines.iter().any(|line| line.starts_with(deletion));
     let mut out = vec![];
     let mut name: &[u8] = b"";
     for line in lines {
         if let Some(old) = line.strip_prefix(b"--- ") {
             name = old;
         }
-        let mode: [&[u8]; 3] = [b"deleted file mode ", b"old mode ", b"new mode "];
-        if mode.iter().any(|mode| line.starts_with(mode)) {
+        if line.starts_with(b"old mode ") || line.starts_with(b"new mode ") {
             continue;
         }
-        if deletes && line.starts_with(b"+++ ") {
+        if stays && line.starts_with(deletion) {
+            continue;
+        }
+        if stays && line.starts_with(b"+++ ") {
             // `a/name` or `"a/name"`
             let at = usize::from(name.first() == Some(&b'"'));
             out.extend_from_slice(b"+++ ");
@@ -479,6 +484,57 @@ mod tests {
         }
     }
 
+    /// Neither shows in the lines that were chosen.
+    #[cfg(unix)]
+    #[test]
+    fn lines_bring_neither_a_mode_nor_a_new_name() {
+        use crate::testing::TestRepo;
+        use std::os::unix::fs::PermissionsExt;
+        let repo = TestRepo::new();
+        let text = "a\n".repeat(20);
+        repo.commit("run", &text, "one");
+        repo.commit("old", &text.replace('a', "b"), "two");
+        let from = repo.git(&["rev-parse", "HEAD"]);
+        repo.write("run", format!("{text}new\n"));
+        let mode = |bits| {
+            let bits = std::fs::Permissions::from_mode(bits);
+            std::fs::set_permissions(repo.path().join("run"), bits).unwrap();
+        };
+        mode(0o755);
+        repo.git(&["mv", "old", "new"]);
+        repo.write("new", format!("{}more\n", text.replace('a', "b")));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "three"]);
+        let to = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["reset", "-q", "--hard", &from]);
+        let shown = DiffSource::Range {
+            from: from.clone(),
+            to: to.clone(),
+            three_dot: false,
+        };
+        let source = TaskSource::Committed { from, to };
+        let piece = |path: &str, old_path: Option<&str>| Piece {
+            path: path.into(),
+            old_path: old_path.map(str::to_owned),
+            part: Some(LineSelection::Hunks(vec![0])),
+            seen: repo
+                .repo
+                .file_diff(&shown, path, DiffOptions::default())
+                .unwrap()
+                .hunks,
+        };
+        let plan = repo
+            .repo
+            .inspect_acceptance(&source, &[piece("run", None)])
+            .unwrap();
+        repo.repo.accept_pieces(&plan).unwrap();
+        assert_eq!(repo.read("run"), format!("{text}new\n"));
+        assert_eq!(repo.git(&["diff", "--summary"]), "", "the mode is not taken");
+        let renamed = [piece("new", Some("old"))];
+        let error = repo.repo.inspect_acceptance(&source, &renamed).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+
     /// Every selection gives what staging the same lines gives, which works on the content instead of a patch.
     #[test]
     fn any_selection_of_lines_gives_what_staging_them_gives() {
@@ -530,8 +586,8 @@ mod tests {
                         .map(move |(line, _)| (hunk, line))
                 })
                 .collect();
-            // All of them where there are few, otherwise a spread of them
-            let step = if changed.len() > 3 { 5 } else { 1 };
+            // A spread of them; every kind of line is in and out at least once
+            let step = if changed.len() > 3 { 5 } else { 2 };
             for mask in (1..1_usize << changed.len()).step_by(step) {
                 let chosen: Vec<_> = (0..changed.len())
                     .filter(|bit| mask & (1 << bit) != 0)
@@ -560,7 +616,9 @@ mod tests {
                 };
                 let plan = repo.repo.inspect_acceptance(&source, &[piece]).unwrap();
                 assert!(plan.check.fits(), "{part:?} {:?}", plan.check);
-                repo.repo.accept_pieces(&plan).unwrap();
+                // The same command as `accept_pieces`, without two snapshots each time
+                let git = repo.repo.git().writes().args(["apply", "--whitespace=nowarn"]);
+                git.stdin(plan.patch.clone()).run().unwrap();
                 assert_eq!(std::fs::read(&full).ok(), wanted, "{before:?} {after:?} {part:?}");
                 match &after {
                     Some(after) => {

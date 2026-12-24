@@ -7,6 +7,7 @@ use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     fingerprint::digest,
     handover::{Piece, TaskSource},
+    index::check_editable,
     model::{DiffOptions, DiffSource, FileDiff, Hunk, LineKind, LineSelection},
 };
 use serde_json::{Value, json};
@@ -219,4 +220,114 @@ pub fn preview_taking(
         "They arrive as uncommitted changes. The task, its branch and its folder stay as they are.".into(),
     );
     Ok(())
+}
+pub fn preview_lines(path: &str, unstage: bool, selection: &LineSelection, preview: &mut Preview) {
+    let verb = if unstage { "unstage" } else { "stage" };
+    preview.summary = format!("{verb} {} of {path}", count(selection));
+    preview
+        .notes
+        .push("Only the index changes; the file on disk stays as it is.".into());
+}
+
+/// Staging or unstaging a choice of blocks or lines.
+pub fn stage(repo: &Repository, path: &str, unstage: bool, choice: &Choice) -> Result<Operation> {
+    let diff = load(repo, &index_source(unstage), path)?;
+    check_editable(&diff)?;
+    let (selection, seen) = choice.of(&diff)?;
+    Ok(Operation::EditLines {
+        path: path.to_owned(),
+        unstage,
+        selection,
+        seen,
+    })
+}
+
+/// What can be staged, or with `staged` what can be unstaged.
+pub fn index_source(staged: bool) -> DiffSource {
+    if staged {
+        DiffSource::Staged
+    } else {
+        DiffSource::Unstaged
+    }
+}
+
+/// What the commits of a local branch changed since it left the current one, pinned to commit IDs.
+pub fn of_branch(repo: &Repository, branch: &str) -> Result<TaskSource> {
+    repo.check_ref_name("refs/heads/", branch)?;
+    let to = repo.resolve(&format!("refs/heads/{branch}"))?;
+    let bases = repo.merge_bases("HEAD", &to)?;
+    match bases.as_slice() {
+        [base] => Ok(TaskSource::Committed {
+            from: base.clone(),
+            to,
+        }),
+        _ => Err(GitError::invalid(format!(
+            "{branch} and the current branch have {} common ancestors, so it is not clear what it changed",
+            bases.len()
+        ))
+        .with_hint("Merge the branch, or copy single commits.")),
+    }
+}
+
+/// The two sides of `of_branch` for reading.
+pub fn range(source: &TaskSource) -> Result<DiffSource> {
+    match source {
+        TaskSource::Committed { from, to } => Ok(DiffSource::Range {
+            from: from.clone(),
+            to: to.clone(),
+            three_dot: false,
+        }),
+        TaskSource::Uncommitted { .. } => Err(GitError::invalid("only commits can be read here")),
+    }
+}
+
+/// Files another branch changed, or a part of one of them, for the worktree an agent has to itself.
+pub fn take_from_branch(
+    repo: &Repository,
+    branch: &str,
+    paths: &[String],
+    choice: &Choice,
+) -> Result<Operation> {
+    if repo.git_dir() == repo.common_dir() {
+        // Here it would look as if the person had taken the work over
+        return Err(GitError::new(
+            ErrorCode::NotPermitted,
+            "this is the main folder of the project, where only the user takes over work",
+        )
+        .with_hint("Create a worktree of your own with manage_worktrees and work there."));
+    }
+    if paths.is_empty() {
+        return Err(GitError::invalid("name the files to take in `paths`"));
+    }
+    if !choice.is_empty() && paths.len() > 1 {
+        return Err(GitError::invalid(
+            "blocks and lines belong to one file; pass one path",
+        ));
+    }
+    let source = of_branch(repo, branch)?;
+    let shown = range(&source)?;
+    let changed = repo.changed_files(&shown)?;
+    let pieces = paths
+        .iter()
+        .map(|path| {
+            check_path(path)?;
+            let file = changed.iter().find(|file| file.path == *path).ok_or_else(|| {
+                GitError::new(ErrorCode::NotFound, format!("{branch} did not change {path}"))
+                    .with_hint("compare_versions with since_split=true lists the files.")
+            })?;
+            let (part, seen) = if choice.is_empty() {
+                (None, vec![])
+            } else {
+                let (selection, seen) = choice.of(&load(repo, &shown, path)?)?;
+                (Some(selection), seen)
+            };
+            Ok(Piece {
+                path: file.path.clone(),
+                old_path: file.old_path.clone(),
+                part,
+                seen,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(take(source, pieces, branch.to_owned()))
 }

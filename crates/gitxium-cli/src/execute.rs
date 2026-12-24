@@ -98,7 +98,8 @@ fn prepare(repo: &Repository, call: &Call, operation: &Operation, cancel: &Cance
     let mut add = |name: &str, value: String| state.0.insert(name.to_owned(), value);
     // Covers choices made from the state, such as what a commit takes along
     add("operation", digest(format!("{operation:?}")));
-    if goes_back && let Some(impact) = &preview.impact {
+    let restores = goes_back || matches!(operation, Operation::RestoreFile { .. });
+    if restores && let Some(impact) = &preview.impact {
         add("effect", impact.state.clone());
     }
     if let Some(candidate) = &preview.candidate {
@@ -362,10 +363,12 @@ fn carry_out(
             candidate: prepared.preview.candidate.map(|candidate| candidate.id),
             push: prepared.preview.push,
             remote_branch: prepared.preview.remote_branch,
-            effect: prepared
-                .preview
-                .impact
-                .filter(|_| matches!(operation, Operation::Undo | Operation::Restore { .. })),
+            effect: prepared.preview.impact.filter(|_| {
+                matches!(
+                    operation,
+                    Operation::Undo | Operation::Restore { .. } | Operation::RestoreFile { .. }
+                )
+            }),
         };
     }
     let execution = Arc::new(execution);
@@ -408,7 +411,7 @@ fn describe(data: &mut Value, outcome: Option<&Outcome>, next: Option<&str>) {
 
 fn next_step(operation: &Operation) -> Option<&'static str> {
     Some(match operation {
-        Operation::Stage { .. } | Operation::Unstage { .. } => {
+        Operation::Stage { .. } | Operation::Unstage { .. } | Operation::EditLines { .. } => {
             "Check the staged changes, then commit when the user wants it."
         }
         Operation::Commit { .. } => {
@@ -419,6 +422,7 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
         | Operation::Pull { .. }
         | Operation::Rebase { .. }
         | Operation::Integrate { .. }
+        | Operation::Rewrite { .. }
         | Operation::Replay { .. } => "Look at the history and run the project's tests before pushing.",
         Operation::Continue | Operation::Skip | Operation::Resolve { .. } => {
             "Look at the status for remaining conflicts; continue when there are none."
@@ -426,6 +430,10 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
         Operation::HandOver { .. } => {
             "The user can look at it in GitXium. Their answer is in the task notes; it permits nothing beyond what it says."
         }
+        Operation::RestoreFile { .. } => {
+            "Look at the change this makes, then commit it when the user wants it."
+        }
+        Operation::TagCreate { .. } => "The tag is not pushed; push it only when the user wants it.",
         Operation::TakeParts { .. } => {
             "Look at the uncommitted changes. The task was left as it is and has no answer yet."
         }

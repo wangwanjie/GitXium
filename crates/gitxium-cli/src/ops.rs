@@ -12,13 +12,15 @@ use gitxium_core::{
     handover::{Piece, Statement, TaskSource},
     history::HistoryQuery,
     impact::{Change, Impact},
-    integrate::MergeMode,
+    index::LineEdit,
+    integrate::{Combined, MergeMode, RebaseStep},
     integration::{IntegrationPlan, Strategy},
     journal::{next_redo, next_undo},
-    model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
+    model::{DiffSource, FileChange, Hunk, JournalEntry, LineSelection, Ongoing, RefKind, Risk},
     patch::PatchFile,
     publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
+    rewrite::RebasePlan,
     runner::Cancel,
     safety::{Finding, FindingKind},
     sequence::{ReplayAction, ReplayPlan},
@@ -127,6 +129,31 @@ pub enum Operation {
     Restore {
         id: String,
     },
+    /// Stages or unstages blocks or lines of one file.
+    EditLines {
+        path: String,
+        unstage: bool,
+        selection: LineSelection,
+        /// The blocks as they were when the choice was made.
+        seen: Vec<Hunk>,
+    },
+    /// Brings back one file of a version, on disk or in the index.
+    RestoreFile {
+        change: Change,
+    },
+    TagCreate {
+        name: String,
+        /// The commit it points to, already looked up.
+        target: String,
+        message: Option<String>,
+    },
+    /// Changes, combines, reorders or drops the latest commits.
+    Rewrite {
+        plan: Box<RebasePlan>,
+        steps: Vec<RebaseStep>,
+        /// What comes out of it.
+        result: Vec<Combined>,
+    },
     /// Copies or reverts commits, as core planned it.
     Replay {
         plan: Box<ReplayPlan>,
@@ -184,6 +211,9 @@ pub struct Preview {
     /// For parts of a task: every file that is written.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<PatchFile>,
+    /// For a rewrite: the commits it leads to, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resulting_commits: Vec<rewriting::Resulting>,
     /// What is needed to carry out exactly this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
@@ -328,6 +358,14 @@ impl Operation {
             Self::Resolve { .. } => "conflict.resolve",
             Self::Checkpoint { .. } => "checkpoint",
             Self::HandOver { .. } => "handover",
+            Self::EditLines { unstage: true, .. } => "unstage.lines",
+            Self::EditLines { .. } => "stage.lines",
+            Self::RestoreFile {
+                change: Change::StageFile { .. },
+            } => "restore_file.index",
+            Self::RestoreFile { .. } => "restore_file",
+            Self::TagCreate { .. } => "tag.create",
+            Self::Rewrite { .. } => "rebase.interactive",
             Self::Replay { plan, .. } => match plan.action {
                 ReplayAction::CherryPick => "cherry_pick",
                 ReplayAction::Revert => "revert",
@@ -346,7 +384,11 @@ impl Operation {
             Self::Push { .. }
             | Self::BranchDeleteRemote { .. }
             | Self::WorktreeRemove { force: true, .. } => Risk::Danger,
+            // Others may have these commits, and the way to publish the new ones is a force push
+            Self::Rewrite { plan, .. } if plan.published() > 0 => Risk::Danger,
             Self::Stage { .. }
+            | Self::EditLines { unstage: false, .. }
+            | Self::TagCreate { .. }
             | Self::Fetch { .. }
             | Self::BranchCreate { switch: false, .. }
             | Self::WorktreeAdd { .. }
@@ -372,6 +414,7 @@ impl Operation {
             | Self::Push { .. }
             | Self::BranchDeleteRemote { .. }
             | Self::StashDrop { .. }
+            | Self::TagCreate { .. }
             | Self::WorktreeRemove { .. } => vec![],
             _ => vec![Watch::Head],
         };
@@ -379,6 +422,23 @@ impl Operation {
             Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
                 vec![index(paths), files(paths)]
             }
+            Self::EditLines { path, .. } => {
+                let path = std::slice::from_ref(path);
+                vec![index(path), files(path)]
+            }
+            // The impact covers the version and the file as well
+            Self::RestoreFile {
+                change: Change::RestoreFile { path, .. } | Change::StageFile { path, .. },
+            } => {
+                let path = std::slice::from_ref(path);
+                vec![index(path), files(path)]
+            }
+            Self::RestoreFile { .. } => vec![],
+            Self::TagCreate { name, target, .. } => vec![
+                Watch::Revision(format!("refs/tags/{name}")),
+                Watch::Revision(target.clone()),
+            ],
+            Self::Rewrite { .. } => vec![index(&[]), Watch::Ongoing],
             // The plans of core have the rest, and are compared once more under the lock
             Self::Replay { .. } => vec![index(&[]), Watch::Ongoing],
             Self::Integrate { plan, .. } => {
@@ -475,6 +535,17 @@ impl Operation {
                 all => format!("{} commits", all.len()),
             },
             Self::Integrate { plan, .. } => plan.source_name().to_owned(),
+            Self::EditLines { path, .. } => path.clone(),
+            Self::RestoreFile {
+                change: Change::RestoreFile { path, .. } | Change::StageFile { path, .. },
+            } => path.clone(),
+            Self::RestoreFile { .. } => String::new(),
+            Self::TagCreate { name, .. } => name.clone(),
+            Self::Rewrite { plan, .. } => format!(
+                "{} after {}",
+                plan.branch.as_deref().unwrap_or("HEAD"),
+                plan.base.subject
+            ),
             Self::TakeParts { pieces, .. } => {
                 let names: Vec<_> = pieces.iter().map(|piece| piece.path.as_str()).collect();
                 names.join(", ")
@@ -550,6 +621,7 @@ impl Operation {
                 paths: paths.clone(),
                 staged: false,
             }),
+            Self::RestoreFile { change } => Some(change.clone()),
             Self::Undo => self.reverted_id(repo)?.map(|id| Change::Undo { id }),
             Self::Restore { id } => Some(Change::RestoreSnapshot { id: id.clone() }),
             Self::BranchDelete { name, .. } => Some(Change::DeleteBranch { name: name.clone() }),
@@ -620,6 +692,7 @@ impl Operation {
             candidate: None,
             impact: None,
             taken: Vec::new(),
+            resulting_commits: Vec::new(),
             remote_queries: Vec::new(),
             plan: None,
             remote_error: None,
@@ -767,6 +840,45 @@ impl Operation {
                         .push("Uncommitted changes in that worktree are lost for good.".into());
                 }
             }
+            Self::EditLines {
+                path,
+                unstage,
+                selection,
+                ..
+            } => blocks::preview_lines(path, *unstage, selection, &mut preview),
+            Self::RestoreFile { change } => {
+                if let Change::RestoreFile { revision, path } | Change::StageFile { revision, path } = change
+                {
+                    let place = match change {
+                        Change::StageFile { .. } => "the index",
+                        _ => "the folder",
+                    };
+                    let version = revision.get(..8).unwrap_or(revision);
+                    preview.summary = format!("bring back {path} of {version} in {place}");
+                }
+            }
+            Self::TagCreate { name, target, .. } => {
+                repo.check_ref_name("refs/tags/", name)?;
+                if repo
+                    .refs()?
+                    .iter()
+                    .any(|info| info.kind == RefKind::Tag && info.name == *name)
+                {
+                    return Err(GitError::new(
+                        ErrorCode::AlreadyExists,
+                        format!("there is a tag {name} already"),
+                    )
+                    .with_hint("Choose another name; existing tags are not moved."));
+                }
+                preview.commits = recent_commits(repo, target, 1)?;
+                preview.summary = format!("create tag {name}");
+                preview
+                    .notes
+                    .push("The tag stays on this computer until it is pushed.".into());
+            }
+            Self::Rewrite { plan, steps, result } => {
+                rewriting::preview_rewrite(plan, steps, result, &mut preview);
+            }
             Self::Replay { plan, .. } => rewriting::preview_replay(repo, plan, &mut preview)?,
             Self::Integrate { plan, left_out, .. } => {
                 rewriting::preview_integration(repo, plan, *left_out, &mut preview)?;
@@ -885,6 +997,37 @@ impl Operation {
             Self::HandOver { statement } => {
                 let note = repo.hand_over(statement)?;
                 return Ok(json!({ "action": self.action(), "target": self.target(), "note_id": note.id }));
+            }
+            Self::EditLines {
+                path,
+                unstage,
+                selection,
+                seen,
+            } => {
+                let edit = if *unstage {
+                    LineEdit::Unstage
+                } else {
+                    LineEdit::Stage
+                };
+                repo.edit_seen_lines(edit, path, selection, seen)?;
+            }
+            Self::RestoreFile { change } => match &bound.effect {
+                Some(effect) => repo.carry_out(&effect.change, &effect.state)?,
+                None => repo.carry_out(change, &repo.inspect(change)?.state)?,
+            },
+            Self::TagCreate {
+                name,
+                target,
+                message,
+            } => {
+                repo.create_tag(name, target, message.as_deref())?;
+            }
+            Self::Rewrite { plan, steps, .. } => {
+                let done_as = repo.rebase_planned(plan, steps)?;
+                let mut reply = done;
+                reply["commits"] = json!(rewriting::listed(done_as.after));
+                reply["same_files"] = json!(done_as.same_files);
+                return Ok(reply);
             }
             Self::Replay { plan, mainline } => {
                 let ids: Vec<_> = plan

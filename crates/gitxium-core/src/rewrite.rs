@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::{
     error::{GitError, Result},
-    integrate::RebaseStep,
+    integrate::{Combined, RebaseStep, combine},
     model::Oid,
     repo::Repository,
 };
@@ -147,6 +147,18 @@ impl Repository {
             branch: self.current_branch()?,
             commits,
             blockers,
+        })
+    }
+
+    /// The commits `steps` would lead to, after the same checks as when they are carried out. Changes nothing.
+    pub fn rewrite_outcome(&self, plan: &RebasePlan, steps: &[RebaseStep]) -> Result<Vec<Combined>> {
+        self.guard_ignored(&plan.base.id)?;
+        let steps = self.check_steps(&plan.base.id, steps)?;
+        combine(&steps, &mut |id| {
+            let commit = plan.commits.iter().find(|commit| commit.id == id);
+            commit
+                .map(|commit| commit.message.clone())
+                .ok_or_else(|| GitError::stale("the commits after the base"))
         })
     }
 

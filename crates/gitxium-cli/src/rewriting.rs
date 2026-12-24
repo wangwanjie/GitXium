@@ -1,17 +1,27 @@
-//! Bringing in branches and single commits: what the plans of core say, in the form of a preview.
+//! Bringing in branches and single commits, and rewriting the latest ones: what the plans of core say, in the form of a preview.
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
+    integrate::{Combined, RebaseAction, RebaseStep},
     integration::{IntegrationPlan, Strategy, StrategyBlocker},
     model::{DiffSource, FileChange},
-    rewrite::CommitTitle,
+    rewrite::{CommitTitle, MAX_COMMITS, RebaseBlocker, RebasePlan},
     sequence::{ReplayAction, ReplayNote, ReplayPlan},
 };
+
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::{
     ops::{Operation, Preview, PreviewCommit},
     output::short,
+    page::{self, Key},
 };
+
+/// Characters of a message in the list of commits; `show` has all of it.
+const MESSAGE: usize = 400;
+/// Commits per page of that list.
+const PAGE: usize = 100;
 
 /// Reading the files of more commits than this takes too long for a preview.
 const FILES_OF: usize = 20;
@@ -180,4 +190,164 @@ pub fn preview_integration(
         ));
     }
     Ok(())
+}
+
+/// The commits after `base` with everything a list of steps has to cover.
+pub fn describe(repo: &Repository, base: &str, cursor: Option<&str>) -> Result<Value> {
+    gitxium_core::repo::check_revision(base)?;
+    let plan = repo.rebase_plan(base)?;
+    let commits: Vec<Value> = plan
+        .commits
+        .iter()
+        .map(|commit| {
+            let cut = commit.message.char_indices().nth(MESSAGE).map(|(end, _)| end);
+            json!({
+                "id": commit.id,
+                "message": &commit.message[..cut.unwrap_or(commit.message.len())],
+                "message_cut": cut.is_some(),
+                "published": commit.published,
+            })
+        })
+        .collect();
+    let key = Key::new("rewrite", repo.root(), base);
+    let seed = format!("{} {}", plan.base.id, plan.head);
+    let page = page::list(&key, commits, &seed, cursor, PAGE)?;
+    Ok(json!({
+        "base": { "id": plan.base.id, "subject": plan.base.subject },
+        "head": plan.head,
+        "branch": plan.branch,
+        "commits": page,
+        "published": plan.published(),
+        "can_rewrite": plan.blockers.is_empty(),
+        "in_the_way": plan.blockers.iter().map(blocker).collect::<Vec<_>>(),
+    }))
+}
+
+fn blocker(blocker: &RebaseBlocker) -> String {
+    match blocker {
+        RebaseBlocker::NotAnAncestor => "the base is not part of the current branch".into(),
+        RebaseBlocker::NoCommits => "there are no commits after the base".into(),
+        RebaseBlocker::TooManyCommits => format!("there are more than {MAX_COMMITS} commits after the base"),
+        RebaseBlocker::Merges(merges) => {
+            let ids: Vec<_> = merges.iter().take(5).map(|merge| short(&merge.id)).collect();
+            format!(
+                "a rewrite would flatten {} merge(s): {}",
+                merges.len(),
+                ids.join(", ")
+            )
+        }
+        RebaseBlocker::Ongoing => "another merge, rebase or similar operation is unfinished".into(),
+        RebaseBlocker::Dirty => "tracked files have uncommitted changes".into(),
+    }
+}
+
+pub fn rewrite(repo: &Repository, base: &str, steps: Vec<RebaseStep>) -> Result<Operation> {
+    gitxium_core::repo::check_revision(base)?;
+    let plan = repo.rebase_plan(base)?;
+    if !plan.blockers.is_empty() {
+        let reasons: Vec<_> = plan.blockers.iter().map(blocker).collect();
+        let code = if plan.blockers.contains(&RebaseBlocker::Dirty) {
+            ErrorCode::DirtyWorktree
+        } else {
+            ErrorCode::InvalidArgument
+        };
+        return Err(GitError::new(
+            code,
+            format!("these commits cannot be rewritten now: {}", reasons.join("; ")),
+        )
+        .with_hint("Nothing was changed. Remove what is in the way, or choose another base."));
+    }
+    for step in &steps {
+        let takes_message = matches!(step.action, RebaseAction::Reword | RebaseAction::Squash);
+        let empty = step.message.as_ref().is_none_or(|text| text.trim().is_empty());
+        if step.message.is_some() && !takes_message {
+            return Err(GitError::invalid("only reword and squash take a message"));
+        }
+        if step.action == RebaseAction::Reword && empty {
+            return Err(GitError::invalid("reword needs the new message"));
+        }
+        // Names could mean another commit by the time the steps are carried out
+        if !plan.commits.iter().any(|commit| commit.id == step.commit) {
+            return Err(GitError::invalid(format!(
+                "{:?} is not one of the commits after the base",
+                step.commit
+            ))
+            .with_hint("Use the full IDs from the list of commits."));
+        }
+    }
+    let result = repo.rewrite_outcome(&plan, &steps)?;
+    Ok(Operation::Rewrite {
+        plan: Box::new(plan),
+        steps,
+        result,
+    })
+}
+
+/// A commit a rewrite leads to.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resulting {
+    /// What it is made of, oldest first.
+    pub commits: Vec<String>,
+    pub message: String,
+}
+
+pub fn preview_rewrite(plan: &RebasePlan, steps: &[RebaseStep], result: &[Combined], preview: &mut Preview) {
+    let branch = plan.branch.as_deref().unwrap_or("a detached HEAD");
+    preview.summary = format!(
+        "rewrite {} commit(s) of {branch} after {} into {}",
+        plan.commits.len(),
+        short(&plan.base.id),
+        result.len()
+    );
+    preview.commits = plan
+        .commits
+        .iter()
+        .map(|commit| PreviewCommit {
+            id: commit.id.clone(),
+            subject: commit.subject().to_owned(),
+        })
+        .collect();
+    let message_of = |id: &String| {
+        let commit = plan.commits.iter().find(|commit| commit.id == *id);
+        commit.map(|commit| commit.message.clone()).unwrap_or_default()
+    };
+    preview.resulting_commits = result
+        .iter()
+        .map(|group| Resulting {
+            message: match &group.message {
+                Some(message) => message.trim_end().to_owned(),
+                None => group.commits.first().map(message_of).unwrap_or_default(),
+            },
+            commits: group.commits.clone(),
+        })
+        .collect();
+    for step in steps.iter().filter(|step| step.action == RebaseAction::Drop) {
+        preview
+            .notes
+            .push(format!("The changes of {} go away.", short(&step.commit)));
+    }
+    if plan.published() > 0 {
+        preview.notes.push(format!(
+            "{} of these commits are on a remote already. It keeps the old ones, and publishing the new ones \
+takes a force push that affects everyone who has the old ones.",
+            plan.published()
+        ));
+    }
+    // Snapshots have all of it, although it needs a confirmation
+    preview.undoable = true;
+}
+
+pub fn tag(
+    repo: &Repository,
+    name: String,
+    target: Option<&str>,
+    message: Option<String>,
+) -> Result<Operation> {
+    let target = target.unwrap_or("HEAD");
+    gitxium_core::repo::check_revision(target)?;
+    Ok(Operation::TagCreate {
+        name,
+        target: repo.resolve(target)?,
+        message,
+    })
 }

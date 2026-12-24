@@ -595,7 +595,8 @@ pub(crate) fn summary(paths: &[Raw]) -> String {
     }
 }
 
-fn check_editable(diff: &FileDiff) -> Result<()> {
+/// Refuses files of which no single lines can be staged or discarded.
+pub fn check_editable(diff: &FileDiff) -> Result<()> {
     let special = |mode: &Option<String>| matches!(mode.as_deref(), Some("120000" | "160000"));
     let reason = if diff.binary {
         "the file is binary"

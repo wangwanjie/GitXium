@@ -16,21 +16,23 @@ use gitxium_core::{
     model::{Actor, DiffOptions, DiffSource, RefKind},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
+    sequence::ReplayAction,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
-    capabilities, conflicts,
+    blocks, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
     handover,
+    mcp::edits::steps_of,
     ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
     plan,
     policy::Policy,
-    query,
+    query, rewriting,
 };
 
 pub struct Reply {
@@ -62,6 +64,17 @@ fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
 
 /// `build` is not called for a request that was carried out before.
 fn change(cli: &Cli, repo: &Repository, action: &str, build: impl FnOnce() -> Result<Operation>) -> Outcome {
+    change_with(cli, repo, action, "", build)
+}
+
+/// `input` is what the command read from a file; it decides what happens just like the arguments.
+fn change_with(
+    cli: &Cli,
+    repo: &Repository,
+    action: &str,
+    input: &str,
+    build: impl FnOnce() -> Result<Operation>,
+) -> Outcome {
     let show_progress = !cli.json && std::io::stderr().is_terminal();
     let mut on_progress = move |progress: Progress| {
         if show_progress {
@@ -75,7 +88,7 @@ fn change(cli: &Cli, repo: &Repository, action: &str, build: impl FnOnce() -> Re
     let call = Call {
         tool: "",
         // Holds the arguments of the command but none of the global options
-        params: format!("{:?}", cli.command),
+        params: format!("{:?}{input}", cli.command),
         gate: Gate {
             dry_run: cli.dry_run,
             confirmed: cli.yes,
@@ -155,14 +168,17 @@ fn resolution(with: &ResolveWith) -> Result<conflicts::Request> {
     let Some(file) = &with.content_file else {
         return Ok(conflicts::Request::Delete);
     };
-    let content = if file.as_os_str() == "-" {
+    Ok(conflicts::Request::Content(read_input(file)?))
+}
+
+/// A file, or standard input for `-`.
+fn read_input(file: &Path) -> Result<String> {
+    if file.as_os_str() == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)?;
-        text
-    } else {
-        std::fs::read_to_string(file)?
-    };
-    Ok(conflicts::Request::Content(content))
+        return Ok(text);
+    }
+    Ok(std::fs::read_to_string(file)?)
 }
 
 /// Text form of a paged reply: the JSON is what the pages are for, so it is shown as is.
@@ -363,8 +379,97 @@ pub fn run(cli: &Cli) -> Outcome {
             }
             reply(&json!({ "path": path, "lines": blame }), text)
         }
-        Command::Stage(chosen) => mutate(cli, &repo, Operation::Stage { paths: paths(chosen) }),
-        Command::Unstage(chosen) => mutate(cli, &repo, Operation::Unstage { paths: paths(chosen) }),
+        Command::Stage {
+            paths: chosen,
+            choice,
+        }
+        | Command::Unstage {
+            paths: chosen,
+            choice,
+        } if !choice.choice().is_empty() => {
+            let unstage = matches!(cli.command, Command::Unstage { .. });
+            let action = if unstage { "unstage.lines" } else { "stage.lines" };
+            change(cli, &repo, action, || match chosen.paths.as_slice() {
+                [path] => blocks::stage(&repo, path, unstage, &choice.choice()),
+                _ => Err(GitError::invalid(
+                    "blocks and lines belong to one file; name one path",
+                )),
+            })
+        }
+        Command::Stage { paths: chosen, .. } => mutate(cli, &repo, Operation::Stage { paths: paths(chosen) }),
+        Command::Unstage { paths: chosen, .. } => {
+            mutate(cli, &repo, Operation::Unstage { paths: paths(chosen) })
+        }
+        Command::Blocks { path, staged, cursor } => {
+            let size = (query::PAGE_LINES, query::PAGE_BYTES);
+            let data = blocks::view(
+                &repo,
+                &blocks::index_source(*staged),
+                path,
+                cursor.as_deref(),
+                size,
+            )?;
+            let text = blocks::text(&data);
+            Ok(Reply { data, text })
+        }
+        Command::Compare {
+            from,
+            to,
+            staged,
+            since_split,
+            base,
+            paths,
+            patch,
+            cursor,
+        } => paged(compare::view(
+            &repo,
+            &compare::Request {
+                from: from.clone(),
+                to: match to {
+                    Some(name) => compare::To::Revision(name.clone()),
+                    None if *staged => compare::To::Index,
+                    None => compare::To::Worktree,
+                },
+                since_split: *since_split,
+                base: base.clone(),
+                paths: paths.clone(),
+                patch: *patch,
+                cursor: cursor.clone(),
+                max_lines: None,
+            },
+        )?),
+        Command::RestoreFile { path, from, staged } => change(cli, &repo, "restore_file", || {
+            compare::restore(&repo, from, path, *staged)
+        }),
+        Command::CherryPick(chosen) => change(cli, &repo, "cherry_pick", || {
+            rewriting::replay(&repo, ReplayAction::CherryPick, &chosen.commits, chosen.mainline)
+        }),
+        Command::Revert(chosen) => change(cli, &repo, "revert", || {
+            rewriting::replay(&repo, ReplayAction::Revert, &chosen.commits, chosen.mainline)
+        }),
+        Command::Tag {
+            name,
+            target,
+            message,
+        } => change(cli, &repo, "tag.create", || {
+            rewriting::tag(&repo, name.clone(), Some(target), message.clone())
+        }),
+        Command::Rewrite {
+            base,
+            steps: None,
+            cursor,
+        } => paged(rewriting::describe(&repo, base, cursor.as_deref())?),
+        Command::Rewrite {
+            base,
+            steps: Some(file),
+            ..
+        } => {
+            // Read before the plan is checked, because the steps are part of the call
+            let steps = read_input(file)?;
+            change_with(cli, &repo, "rebase.interactive", &steps, || {
+                rewriting::rewrite(&repo, base, steps_of(&steps)?)
+            })
+        }
         Command::Discard(chosen) => mutate(cli, &repo, Operation::Discard { paths: paths(chosen) }),
         Command::Commit {
             message,

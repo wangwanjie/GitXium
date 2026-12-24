@@ -107,7 +107,10 @@ impl<'a> Shadow<'a> {
         seed_index: &Path,
     ) -> Result<(Oid, Omitted)> {
         if !self.index().is_file() {
-            self.seed(seed_index, &seed()?)?;
+            // Split indexes cannot be read from here; the scan then builds one from scratch
+            if self.seed(seed_index, &seed()?).is_err() {
+                let _ = fs::remove_file(self.index());
+            }
         }
         match self.scan(&tracked_ignored()?) {
             Ok(result) => Ok(result),
@@ -232,15 +235,11 @@ impl<'a> Shadow<'a> {
                 }
             }
         }
-        let result = self
-            .git()
+        // Runs even without anything to drop, which proves that the copy is readable
+        self.git()
             .args(["update-index", "--force-remove", "-z", "--stdin"])
             .stdin(nul_joined(&drop))
-            .run();
-        if result.is_err() {
-            // Split indexes cannot be read from here; the scan then builds a fresh one
-            fs::remove_file(&target)?;
-        }
+            .run()?;
         Ok(())
     }
 }

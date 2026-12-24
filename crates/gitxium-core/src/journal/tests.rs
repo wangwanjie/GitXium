@@ -884,6 +884,101 @@ fn worktrees_have_separate_histories() {
 }
 
 #[test]
+fn works_with_split_index_and_sparse_checkout() {
+    let repo = busy();
+    repo.git(&["config", "core.splitIndex", "true"]);
+    repo.git(&["update-index", "--split-index"]);
+    cycle(&repo, "stage", |repo| repo.stage(&[]).unwrap());
+    cycle(&repo, "hard reset", |repo| {
+        repo.reset("HEAD", ResetMode::Hard).unwrap()
+    });
+
+    let repo = TestRepo::new();
+    repo.commit("in/a", "a", "one");
+    repo.commit("out/b", "b", "two");
+    repo.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
+    assert!(!repo.path().join("out").exists());
+    repo.write("in/a", "changed");
+    repo.write("in/new", "new");
+    cycle(&repo, "stage", |repo| repo.stage(&paths(&["in"])).unwrap());
+    cycle(&repo, "commit", |repo| commit(repo, "sparse"));
+    cycle(&repo, "hard reset", |repo| {
+        repo.reset("HEAD~2", ResetMode::Hard).unwrap();
+    });
+    assert!(!repo.path().join("out").exists());
+}
+
+/// Needs git-lfs; without it there is nothing to check.
+#[test]
+fn large_file_storage_keeps_working() {
+    if Git::bare().args(["lfs", "version"]).run().is_err() {
+        return;
+    }
+    let repo = TestRepo::new();
+    repo.git(&["lfs", "install", "--local", "--skip-repo"]);
+    repo.write(".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    repo.commit("a.bin", "first version", "one");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "attributes"]);
+    repo.write("a.bin", "edited and never staged");
+    repo.write("b.bin", "untracked");
+    cycle(&repo, "discard", |repo| repo.discard(&[]).unwrap());
+    repo.repo.undo().unwrap();
+    assert_eq!(repo.read("a.bin"), "edited and never staged");
+    assert_eq!(repo.read("b.bin"), "untracked");
+    // Only pointers go into the object store
+    let objects = Git::at(repo.path())
+        .args(["cat-file", "--batch", "--batch-all-objects"])
+        .run()
+        .unwrap()
+        .text();
+    assert!(!objects.contains("edited and never staged"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_files_do_not_block_other_operations() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = busy();
+    repo.write("locked.txt", "no access");
+    let path = repo.path().join("locked.txt");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&path).is_ok() {
+        // Root can read everything
+        return;
+    }
+    cycle(&repo, "stage", |repo| repo.stage(&paths(&["b.txt"])).unwrap());
+    let error = repo.repo.discard(&paths(&["locked.txt"])).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+    assert!(path.exists());
+}
+
+/// The global identity can only be tested in a process with its own home, so this test starts itself again.
+#[test]
+fn the_global_identity_is_not_part_of_the_journal() {
+    const NAME: &str = "journal::tests::the_global_identity_is_not_part_of_the_journal";
+    let repo = TestRepo::new();
+    if std::env::var_os("GITXIUM_TEST_CHILD").is_some() {
+        repo.repo
+            .set_identity("全局", "global@example.com", true)
+            .unwrap();
+        assert!(repo.repo.journal(1).unwrap().is_empty());
+        return;
+    }
+    let config = repo.sibling("global-config");
+    fs::write(&config, "").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .env("GITXIUM_TEST_CHILD", "1")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(fs::read_to_string(config).unwrap().contains("global@example.com"));
+}
+
+#[test]
 fn supports_other_repository_formats() {
     for (key, value) in [("--object-format", "sha256"), ("--ref-format", "reftable")] {
         let dir = tempfile::tempdir().unwrap();

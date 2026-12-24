@@ -39,13 +39,25 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
-| ai | 模型接入 | agent 会话 |
+| ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
+| hosting | 托管平台：识别与网页地址（`address`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
+| ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
+| annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
+| config | 配置目录，桌面与命令行共用 | hosting 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。
 
 ## 线程模型
 
 core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务接收 `Cancel` 与进度回调。界面在后台执行器调用。
+
+## 托管平台
+
+- 令牌只在系统钥匙串里，按「平台@地址@账号」存放；`accounts.json` 只有地址和账号名。`Token` 的调试输出是 `***`，平台返回的文字先去掉令牌和控制字符再进入错误信息。
+- 请求带超时、取消、大小上限；重定向只在同一服务内跟随，且只限读取。限流后到期前不再发请求。
+- 写操作分两步：`Client::preview` 只读并给出 `state`，`Client::perform` 重新核对 `state` 后只发一次。连接中断或平台报 5xx 时返回 `outcome_unknown`，绝不自动重发。
+- 给 Git 的登录信息走环境变量（`GIT_CONFIG_*`），不进参数和文件；只对账号所在地址生效。
+- CLI 的这些命令不走 `execute`：它们没有仓库日志可记，计划号是预览 `state` 的摘要，不支持 `--request-id`。MCP 没有开放它们。
 
 ## 窗口、标签页与归属（gitxium-app）
 

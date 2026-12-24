@@ -74,6 +74,17 @@ impl Repository {
         });
         Ok(found)
     }
+
+    /// Whether a commit was uploaded to a remote, as far as is known here.
+    pub fn is_on_remote(&self, remote: &str, commit: &str) -> Result<bool> {
+        let commit = self.resolve(commit)?;
+        let output = self
+            .git()
+            .args(["for-each-ref", "--count=1", "--format=x", "--contains", &commit])
+            .arg(format!("refs/remotes/{remote}/"))
+            .run()?;
+        Ok(!output.stdout.is_empty())
+    }
 }
 
 /// Access to one platform, and to one project on it where that matters.

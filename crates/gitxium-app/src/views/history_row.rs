@@ -173,4 +173,7 @@ pub fn commit_menu(
     .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
     .item(item(&registry::COPY_COMMIT, &target, cx))
     .item(item(&registry::EXPORT_COMMIT, &target, cx))
+    .separator()
+    .item(item(&registry::EXPLAIN_COMMIT, &target, cx))
+    .item(item(&registry::WEB_COMMIT, &target, cx))
 }

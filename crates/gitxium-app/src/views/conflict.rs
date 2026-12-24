@@ -406,6 +406,15 @@ impl ConflictView {
                         })),
                 )
             })
+            .child(
+                Button::new("explain-conflict")
+                    .small()
+                    .label(t!("hosting.explain.conflict"))
+                    .on_click({
+                        let file = details.file.clone();
+                        move |_, window, cx| super::explain::conflict(&file, window, cx)
+                    }),
+            )
             .into_any_element()
     }
 

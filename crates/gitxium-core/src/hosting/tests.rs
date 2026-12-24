@@ -867,7 +867,7 @@ fn accounts_are_kept_without_their_tokens() {
     Accounts::add(dir.path(), &keys, account.clone(), &token()).unwrap();
     Accounts::add(dir.path(), &keys, account.clone(), &token()).unwrap();
     let all = Accounts::load(dir.path()).unwrap();
-    assert_eq!(all.accounts, [account.clone()]);
+    assert_eq!(all.accounts, std::slice::from_ref(&account));
     for entry in std::fs::read_dir(dir.path()).unwrap() {
         let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
         assert!(!text.contains(SECRET), "{text}");

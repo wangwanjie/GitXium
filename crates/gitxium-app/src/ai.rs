@@ -3,8 +3,9 @@
 #[cfg(not(test))]
 use gitxium_core::ai::SystemKeyStore;
 use gitxium_core::{
-    Repository, Result,
-    ai::{self, AiSettings, Assistant, DraftInput, Provider},
+    GitError, Repository, Result,
+    ai::{self, AiSettings, Assistant, DraftInput, Provider, Question},
+    model::{ConflictFile, DiffSource},
     runner::Cancel,
 };
 use gitxium_i18n::{current_language, t};
@@ -41,6 +42,29 @@ pub fn draft_input(settings: &AiSettings, repo: &Repository) -> Result<DraftInpu
 /// Writes a commit message in the interface language. Blocks; run in the background.
 pub fn draft_message(settings: &AiSettings, input: &DraftInput, cancel: &Cancel) -> Result<String> {
     Assistant::new(settings, &KEYS).commit_message(input, current_language().code(), cancel)
+}
+
+/// Collects what explaining changes would send, without sending it. Blocks; run in the background.
+pub fn changes_question(
+    settings: &AiSettings,
+    repo: &Repository,
+    source: &DiffSource,
+    paths: &[String],
+) -> Result<Question> {
+    Assistant::new(settings, &KEYS).changes_question(repo, source, paths)
+}
+
+pub fn error_question(settings: &AiSettings, error: &GitError) -> Result<Question> {
+    Assistant::new(settings, &KEYS).error_question(error)
+}
+
+pub fn conflict_question(settings: &AiSettings, file: &ConflictFile) -> Result<Question> {
+    Assistant::new(settings, &KEYS).conflict_question(file)
+}
+
+/// Sends exactly the question that was shown. Blocks; run in the background.
+pub fn explain(settings: &AiSettings, question: &Question, cancel: &Cancel) -> Result<String> {
+    Assistant::new(settings, &KEYS).ask(question, current_language().code(), cancel)
 }
 
 /// Stores a key in the system keychain; it never reaches the settings file.

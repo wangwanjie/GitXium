@@ -48,6 +48,8 @@ pub enum Page {
     Journal,
     /// Reached from the operations page, so it has no row of its own.
     Rescue,
+    /// Pull requests and issues.
+    Hosting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,6 +165,7 @@ impl Sidebar {
             Row::Page(Page::Changes),
             Row::Page(Page::History),
             Row::Page(Page::Journal),
+            Row::Page(Page::Hosting),
         ];
         let open = |section| !self.collapsed.contains(&section);
         let refs = state.refs.value.clone().unwrap_or_default();
@@ -299,6 +302,7 @@ impl Sidebar {
             Page::History => (IconName::GitCommitHorizontal, t!("app.nav.history")),
             Page::Journal => (IconName::Clock, t!("app.nav.journal")),
             Page::Rescue => (IconName::ArchiveRestore, t!("app.rescue.title")),
+            Page::Hosting => (IconName::GitMerge, t!("hosting.title")),
         };
         let count = match page {
             Page::Changes => self.repo.read(cx).change_count(),
@@ -450,6 +454,7 @@ impl Sidebar {
                     &registry::FETCH_REMOTE,
                     &registry::EDIT_REMOTE,
                     &registry::COPY_REMOTE,
+                    &registry::WEB_REMOTE,
                 ],
                 cx,
             );
@@ -622,7 +627,11 @@ fn ref_menu(
     let menu = add(
         menu,
         &target,
-        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
+        &[
+            &registry::COPY_REF,
+            &registry::COPY_REF_COMMIT,
+            &registry::WEB_REF,
+        ],
         cx,
     )
     .separator();

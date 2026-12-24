@@ -660,6 +660,19 @@ impl Shell {
         self.home.update(cx, |home, cx| home.clone_repository(window, cx));
     }
 
+    /// Clones a repository picked from an account.
+    pub fn clone_from(
+        &mut self,
+        url: String,
+        account: gitxium_core::hosting::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_home(window, cx);
+        self.home
+            .update(cx, |home, cx| home.clone_from(url, account, window, cx));
+    }
+
     /// An existing repository in the chosen folder is opened instead of being initialized again.
     pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {

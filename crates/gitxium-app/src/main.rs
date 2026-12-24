@@ -6,6 +6,7 @@ mod closing;
 mod commands;
 mod dialogs;
 mod format;
+mod hosting;
 mod icons;
 mod impact;
 mod session;

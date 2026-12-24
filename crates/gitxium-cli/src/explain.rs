@@ -75,7 +75,9 @@ pub fn run(cli: &Cli, repo: &Repository, command: &ExplainCommand) -> Outcome {
         }
         ExplainCommand::Error => {
             let mut text = String::new();
-            std::io::stdin().read_to_string(&mut text).map_err(GitError::from)?;
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(GitError::from)?;
             if text.trim().is_empty() {
                 return Err(GitError::invalid("there is no error on standard input").into());
             }

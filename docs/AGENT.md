@@ -321,11 +321,12 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `switch <名称> [--detach]` | 切换 |
-| `fetch [远端]`、`pull [--merge \| --rebase]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
+| `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并 |
 | `rebase <目标> \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
 | `worktree [list \| add <目录> <分支> [-b] \| remove <目录> [--force]]` | 工作树 |
+| `submodules`、`lfs`、`merged-branches` | 只读：子模块状态、LFS 规则与缺失内容、可清理的分支及须保留的原因 |
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
 | `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |

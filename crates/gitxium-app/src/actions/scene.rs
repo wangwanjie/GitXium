@@ -4,7 +4,8 @@ use std::path::Path;
 
 use gitxium_core::{
     journal::{next_redo, next_undo, sent_since},
-    model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status},
+    model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefInfo, RefKind, Status},
+    submodule::SubmoduleState,
 };
 use gitxium_i18n::t;
 use gpui_kit::{App, WindowId};
@@ -15,7 +16,7 @@ use crate::{
     impact::entry_name_in,
     session,
     settings::{Settings, settings},
-    state::RepoState,
+    state::{FlowState, RepoState},
     windows::{self, OpenWindow, ShownTab},
 };
 
@@ -97,6 +98,25 @@ pub enum Need {
     ClosedTab,
     /// The recent list is not empty.
     Recent,
+    /// All of the refs are branches and tags here, or all are branches on remotes.
+    OneSide,
+    /// The refs have something on a remote: branches there, or branches that track one.
+    OnRemotes,
+    /// The refs are branches and tags here.
+    Local,
+    /// Git Flow is set up.
+    Flow,
+    /// The branch belongs to Git Flow.
+    FlowBranch,
+    /// Finishing a Git Flow branch has stopped on the way.
+    FlowPending,
+    Submodules,
+    /// The submodule has been downloaded.
+    Downloaded,
+    LockedWorktree,
+    UnlockedWorktree,
+    /// The file is a submodule.
+    SubmoduleFile,
 }
 
 impl<'a> Scene<'a> {
@@ -184,12 +204,28 @@ impl<'a> Scene<'a> {
             }
             Need::CompareBase => require(self.compare_base().is_some(), || t!("app.reason.no_compare_base")),
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
+            Need::Flow => require(self.flow().is_some_and(|flow| flow.config.is_some()), || {
+                t!("repo.reason.no_flow")
+            }),
+            Need::FlowPending => require(self.flow().is_some_and(|flow| flow.pending.is_some()), || {
+                t!("app.reason.nothing_ongoing")
+            }),
+            Need::Submodules => {
+                let modules = self.repo.and_then(|repo| repo.submodules.value.as_ref());
+                require(modules.is_some_and(|modules| !modules.is_empty()), || {
+                    t!("repo.reason.no_submodules")
+                })
+            }
             Need::ClosedTab => require(self.closed_tabs > 0, || t!("app.reason.no_closed_tab")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             Need::OtherWindows => require(self.windows.len() > 1, || t!("app.reason.only_window")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }
+    }
+
+    fn flow(&self) -> Option<&'a FlowState> {
+        self.repo?.flow.value.as_deref()
     }
 
     pub fn compare_base(&self) -> Option<&'a CompareEnd> {
@@ -266,6 +302,35 @@ impl<'a> Scene<'a> {
             (Need::Tag, Object::Ref { info, .. }) => {
                 require(info.kind == RefKind::Tag, t!("app.reason.tags_only"))
             }
+            (Need::FlowBranch, Object::Ref { info, .. }) => {
+                let config = self.flow().and_then(|flow| flow.config.as_ref());
+                let known = config.is_some_and(|config| config.parse(&info.name).is_some());
+                require(
+                    info.kind == RefKind::LocalBranch && known,
+                    t!("repo.reason.not_flow_branch"),
+                )
+            }
+            (Need::OneSide, Object::Refs(refs)) => {
+                let remote = refs
+                    .iter()
+                    .filter(|info| info.kind == RefKind::RemoteBranch)
+                    .count();
+                require(remote == 0 || remote == refs.len(), t!("repo.reason.both_sides"))
+            }
+            (Need::Local, Object::Refs(refs)) => require(
+                refs.iter().all(|info| info.kind != RefKind::RemoteBranch),
+                t!("repo.reason.local_only"),
+            ),
+            (Need::OnRemotes, Object::Refs(refs)) => {
+                let there = |info: &RefInfo| {
+                    info.kind == RefKind::RemoteBranch || (info.upstream.is_some() && !info.upstream_gone)
+                };
+                require(refs.iter().any(there), t!("repo.reason.nothing_remote"))
+            }
+            (Need::Downloaded, Object::Submodule(module)) => require(
+                module.state != SubmoduleState::NotInitialized,
+                t!("repo.reason.not_downloaded"),
+            ),
             (_, Object::Files(files)) => self.check_files(need, files),
             (Need::OtherWorktree, Object::Worktree(worktree)) => {
                 let here = self.repo.is_some_and(|repo| repo.path() == worktree.path);
@@ -273,6 +338,12 @@ impl<'a> Scene<'a> {
             }
             (Need::LinkedWorktree, Object::Worktree(worktree)) => {
                 require(!worktree.is_main, t!("app.reason.main_worktree"))
+            }
+            (Need::LockedWorktree, Object::Worktree(worktree)) => {
+                require(worktree.locked, t!("repo.reason.not_locked"))
+            }
+            (Need::UnlockedWorktree, Object::Worktree(worktree)) => {
+                require(!worktree.locked, t!("repo.reason.locked"))
             }
             (Need::UndoableEntry, Object::Entry(id)) => {
                 let entry = self
@@ -387,6 +458,10 @@ impl<'a> Scene<'a> {
             },
             Need::FromWorktree => require(files.source == FileSource::Worktree, t!("app.reason.simple_only")),
             Need::Unconflicted => require(!any(ChangeKind::Conflicted), t!("app.reason.conflicted_files")),
+            Need::SubmoduleFile => require(
+                files.files.iter().all(|file| file.is_submodule),
+                t!("repo.reason.not_submodule"),
+            ),
             Need::KnownLine => require(files.line.is_some(), t!("app.reason.line_unknown")),
             _ => None,
         }
@@ -411,10 +486,12 @@ pub fn missing(kind: Kind) -> String {
     match kind {
         Kind::Commit => t!("app.reason.pick_commit"),
         Kind::Ref => t!("app.reason.pick_ref"),
+        Kind::Refs => t!("repo.reason.pick_refs"),
         Kind::Remote => t!("app.reason.pick_remote"),
         Kind::Files => t!("app.reason.pick_file"),
         Kind::Stash => t!("app.reason.pick_stash"),
         Kind::Worktree => t!("app.reason.pick_worktree"),
+        Kind::Submodule => t!("repo.reason.pick_submodule"),
         Kind::Entry => t!("app.reason.pick_entry"),
         Kind::Project => t!("app.reason.pick_repository"),
     }

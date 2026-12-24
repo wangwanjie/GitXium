@@ -1,0 +1,523 @@
+//! Submodules: other repositories pinned to a commit. Undo does not reach into them, so whatever could leave work
+//! behind there is refused up front.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::{
+    error::{ErrorCode, GitError, Result, redact},
+    index::{LITERAL, clean_paths, summary},
+    model::{DiffSource, Oid},
+    publish::PushCommit,
+    remote::{Progress, run_network},
+    repo::Repository,
+    runner::{Cancel, Git},
+};
+
+/// Commits listed between two versions; the count is always complete.
+const MAX_COMMITS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmoduleState {
+    /// Nothing has been downloaded yet.
+    NotInitialized,
+    UpToDate,
+    /// Another commit is checked out than the one recorded.
+    Moved,
+    /// Two sides of a merge want different commits.
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submodule {
+    /// The name in `.gitmodules`; it stays when the folder is moved.
+    pub name: String,
+    pub path: String,
+    /// Credentials are redacted.
+    pub url: String,
+    /// The branch to follow, if one is configured.
+    pub branch: Option<String>,
+    /// The commit the index pins it to.
+    pub recorded: Option<Oid>,
+    pub checked_out: Option<Oid>,
+    pub state: SubmoduleState,
+    /// There are uncommitted changes inside.
+    pub dirty: bool,
+}
+
+/// What lies between two commits of a submodule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PointerChange {
+    /// Newest first.
+    pub added: Vec<PushCommit>,
+    pub added_count: usize,
+    /// Commits that are left out, because the pointer went back or to another branch.
+    pub removed: Vec<PushCommit>,
+    pub removed_count: usize,
+    /// One of the two commits has not been downloaded.
+    pub missing: bool,
+}
+
+/// Git refuses local paths as submodules since they once allowed an attack; the tests have nothing else.
+fn transport(git: Git) -> Git {
+    if cfg!(any(test, feature = "testing")) {
+        git.args(["-c", "protocol.file.allow=always"])
+    } else {
+        git
+    }
+}
+
+impl Repository {
+    /// Lists the submodules of the current index.
+    pub fn submodules(&self) -> Result<Vec<Submodule>> {
+        if self.is_bare() || !self.root().join(".gitmodules").is_file() {
+            return Ok(vec![]);
+        }
+        let output = self
+            .git()
+            .args(["config", "--file", ".gitmodules", "-z", "--get-regexp"])
+            .arg(r"^submodule\..*\.(path|url|branch)$")
+            .output()?;
+        let mut modules: Vec<Submodule> = vec![];
+        for record in output.text().split('\0') {
+            let Some((key, value)) = record.split_once('\n') else {
+                continue;
+            };
+            let Some((name, field)) = key
+                .strip_prefix("submodule.")
+                .and_then(|rest| rest.rsplit_once('.'))
+            else {
+                continue;
+            };
+            let ix = match modules.iter().position(|module| module.name == name) {
+                Some(ix) => ix,
+                None => {
+                    modules.push(Submodule {
+                        name: name.to_owned(),
+                        path: String::new(),
+                        url: String::new(),
+                        branch: None,
+                        recorded: None,
+                        checked_out: None,
+                        state: SubmoduleState::NotInitialized,
+                        dirty: false,
+                    });
+                    modules.len() - 1
+                }
+            };
+            match field {
+                "path" => modules[ix].path = value.to_owned(),
+                "url" => modules[ix].url = redact(value),
+                _ => modules[ix].branch = Some(value.to_owned()),
+            }
+        }
+        // The file is part of the repository, so its paths may be anything
+        modules.retain(|module| {
+            clean_paths(std::slice::from_ref(&module.path)).is_ok() && !module.path.is_empty()
+        });
+        for module in &mut modules {
+            self.examine_submodule(module)?;
+        }
+        modules.retain(|module| module.recorded.is_some() || module.state == SubmoduleState::Conflict);
+        modules.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(modules)
+    }
+
+    fn examine_submodule(&self, module: &mut Submodule) -> Result<()> {
+        let entry = self
+            .git()
+            .args([LITERAL, "ls-files", "-s", "-z", "--", &module.path])
+            .run()?
+            .text();
+        let pins: Vec<&str> = entry
+            .split('\0')
+            .filter(|line| line.starts_with("160000 "))
+            .collect();
+        let conflict = pins.len() > 1 || pins.iter().any(|line| !line.contains(" 0\t"));
+        if !conflict {
+            module.recorded = pins
+                .first()
+                .and_then(|line| line.split(' ').nth(1))
+                .map(str::to_owned);
+        }
+        let inner = self.submodule_at(&module.path);
+        if let Some(inner) = &inner {
+            module.checked_out = inner.head_commit()?;
+            let status = inner
+                .git()
+                .args(["status", "--porcelain", "--untracked-files=normal"])
+                .run()?;
+            module.dirty = !status.stdout.is_empty();
+        }
+        module.state = if conflict {
+            SubmoduleState::Conflict
+        } else if module.checked_out.is_none() {
+            SubmoduleState::NotInitialized
+        } else if module.checked_out == module.recorded {
+            SubmoduleState::UpToDate
+        } else {
+            SubmoduleState::Moved
+        };
+        Ok(())
+    }
+
+    /// The folder of a submodule that has been downloaded, for opening it like any other repository.
+    pub fn submodule_folder(&self, path: &str) -> Option<PathBuf> {
+        self.submodule_at(path).map(|inner| inner.root().to_owned())
+    }
+
+    fn submodule_at(&self, path: &str) -> Option<Repository> {
+        let full = self.root().join(path);
+        // Without its own `.git`, Git would answer for the repository around it
+        if !full.join(".git").exists() {
+            return None;
+        }
+        Repository::open(&full)
+            .ok()
+            .filter(|inner| !is_same(inner.root(), self.root()))
+            .map(|inner| inner.with_actor(self.actor()))
+    }
+
+    /// Takes over the addresses from `.gitmodules`, so that `update` downloads them. No paths means all of them.
+    pub fn init_submodules(&self, paths: &[String]) -> Result<()> {
+        let chosen = clean_paths(paths)?;
+        self.mutate("submodule.init", &summary(&chosen), |git| {
+            git.args(["submodule", "--quiet", "init", "--"])
+                .args(paths)
+                .run()?;
+            Ok(())
+        })
+    }
+
+    /// Checks out the recorded commit in each submodule, downloading what is missing. No paths means all of them.
+    ///
+    /// Work inside a submodule is out of reach for undo. Uncommitted changes and commits that no branch has
+    /// therefore stop this before anything happens.
+    pub fn update_submodules(
+        &self,
+        paths: &[String],
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        let chosen = clean_paths(paths)?;
+        self.mutate("submodule.update", &summary(&chosen), |_| {
+            for module in self.submodules()? {
+                let wanted = paths.is_empty() || paths.contains(&module.path);
+                if wanted && module.state == SubmoduleState::Moved {
+                    self.refuse_leaving(&module)?;
+                }
+            }
+            self.fetch_submodules(paths, None, cancel, on_progress)
+        })
+    }
+
+    fn refuse_leaving(&self, module: &Submodule) -> Result<()> {
+        let Some(inner) = self.submodule_at(&module.path) else {
+            return Ok(());
+        };
+        if module.dirty {
+            return Err(GitError::new(
+                ErrorCode::DirtyWorktree,
+                format!("the submodule {} has uncommitted changes", module.path),
+            )
+            .with_hint("Open the submodule and commit or stash them there first."));
+        }
+        let lonely = inner
+            .git()
+            .args([
+                "rev-list",
+                "--count",
+                "HEAD",
+                "--not",
+                "--branches",
+                "--tags",
+                "--remotes",
+            ])
+            .run()?
+            .line();
+        if lonely != "0" {
+            return Err(GitError::new(
+                ErrorCode::ConfirmationRequired,
+                format!(
+                    "the submodule {} has {lonely} commits without a branch",
+                    module.path
+                ),
+            )
+            .with_hint("Open the submodule and create a branch there first, so that they are not lost."));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fetch_submodules(
+        &self,
+        paths: &[String],
+        depth: Option<u32>,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        let mut git = transport(self.git().writes()).args([
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--checkout",
+            "--progress",
+        ]);
+        if let Some(depth) = depth {
+            git = git.args(["--depth", &depth.to_string()]);
+        }
+        run_network(git.arg("--").args(paths), cancel, on_progress)
+    }
+
+    /// Takes over changed addresses from `.gitmodules`, here and in the submodules. No paths means all of them.
+    pub fn sync_submodules(&self, paths: &[String]) -> Result<()> {
+        let chosen = clean_paths(paths)?;
+        self.mutate("submodule.sync", &summary(&chosen), |git| {
+            git.args(["submodule", "--quiet", "sync", "--recursive", "--"])
+                .args(paths)
+                .run()?;
+            Ok(())
+        })
+    }
+
+    /// The commits a submodule is pinned to on both sides of a diff; `None` where it does not exist.
+    pub fn submodule_pointers(&self, source: &DiffSource, path: &str) -> Result<[Option<Oid>; 2]> {
+        clean_paths(&[path.to_owned()])?;
+        let at = |revision: &str| -> Result<Option<Oid>> {
+            let entry = self.entry_in(revision, path)?;
+            Ok(entry
+                .filter(|entry| entry.mode == "160000")
+                .map(|entry| entry.oid))
+        };
+        let head = || match self.head_commit()? {
+            Some(head) => at(&head),
+            None => Ok(None),
+        };
+        let module = || -> Result<Option<Submodule>> {
+            Ok(self.submodules()?.into_iter().find(|module| module.path == path))
+        };
+        Ok(match source {
+            DiffSource::Unstaged => {
+                module()?.map_or([None, None], |module| [module.recorded, module.checked_out])
+            }
+            DiffSource::Staged => [head()?, module()?.and_then(|module| module.recorded)],
+            DiffSource::Commit { id } => {
+                let id = self.resolve(id)?;
+                let parent = self.resolve(&format!("{id}^1")).ok();
+                [parent.map(|parent| at(&parent)).transpose()?.flatten(), at(&id)?]
+            }
+            _ => [head()?, module()?.and_then(|module| module.checked_out)],
+        })
+    }
+
+    /// Commits between two versions of a submodule, such as both sides of a diff.
+    pub fn submodule_commits(
+        &self,
+        path: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<PointerChange> {
+        clean_paths(&[path.to_owned()])?;
+        let Some(inner) = self.submodule_at(path) else {
+            return Ok(PointerChange {
+                missing: true,
+                ..PointerChange::default()
+            });
+        };
+        let ends = [from, to].map(|end| end.map(|id| inner.resolve(id)).transpose());
+        let [Ok(from), Ok(to)] = ends else {
+            return Ok(PointerChange {
+                missing: true,
+                ..PointerChange::default()
+            });
+        };
+        let list = |wanted: &Option<Oid>, without: &Option<Oid>| match wanted {
+            None => Ok((vec![], 0)),
+            Some(wanted) => {
+                let without = without.as_ref().map(|id| format!("^{id}"));
+                let range: Vec<&str> = [wanted.as_str()].into_iter().chain(without.as_deref()).collect();
+                inner.log_range(&range, MAX_COMMITS)
+            }
+        };
+        let (added, added_count) = list(&to, &from)?;
+        let (removed, removed_count) = list(&from, &to)?;
+        Ok(PointerChange {
+            added,
+            added_count,
+            removed,
+            removed_count,
+            missing: false,
+        })
+    }
+}
+
+fn is_same(one: &Path, other: &Path) -> bool {
+    crate::worktree::canonical(one) == crate::worktree::canonical(other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cloning::CloneOptions, remote::clone_with, testing::TestRepo};
+
+    fn quiet(_: Progress) {}
+
+    /// A project with the submodule `库/lib`, pinned to the first of two commits.
+    fn project() -> (TestRepo, TestRepo, [String; 2]) {
+        let library = TestRepo::new();
+        let first = library.commit("lib.txt", "1", "第一版");
+        let second = library.commit("lib.txt", "2", "second");
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let url = library.path().to_string_lossy().into_owned();
+        repo.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "库/lib",
+        ]);
+        repo.git(&["-C", "库/lib", "checkout", "-q", &first]);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "add library"]);
+        (repo, library, [first, second])
+    }
+
+    #[test]
+    fn follows_the_recorded_commit() {
+        let (repo, _library, [first, second]) = project();
+        let only = || repo.repo.submodules().unwrap().remove(0);
+        let module = only();
+        assert_eq!(
+            (module.path.as_str(), module.state),
+            ("库/lib", SubmoduleState::UpToDate)
+        );
+        assert_eq!(module.recorded.as_ref(), Some(&first));
+
+        repo.git(&["-C", "库/lib", "checkout", "-q", &second]);
+        assert_eq!(only().state, SubmoduleState::Moved);
+        let change = repo
+            .repo
+            .submodule_commits("库/lib", Some(&first), Some(&second))
+            .unwrap();
+        assert_eq!((change.added_count, change.removed_count), (1, 0));
+        assert_eq!(change.added[0].subject, "second");
+        let back = repo
+            .repo
+            .submodule_commits("库/lib", Some(&second), Some(&first))
+            .unwrap();
+        assert_eq!((back.added_count, back.removed_count), (0, 1));
+        let unknown = "1".repeat(40);
+        assert!(
+            repo.repo
+                .submodule_commits("库/lib", Some(&unknown), Some(&first))
+                .unwrap()
+                .missing
+        );
+
+        let pointers = |source| repo.repo.submodule_pointers(&source, "库/lib").unwrap();
+        let (one, two) = (Some(first.clone()), Some(second.clone()));
+        assert_eq!(pointers(DiffSource::Unstaged), [one.clone(), two]);
+        assert_eq!(pointers(DiffSource::Staged), [one.clone(), one.clone()]);
+        assert_eq!(pointers(DiffSource::Commit { id: "HEAD".into() }), [None, one]);
+        assert_eq!(
+            repo.repo.submodule_pointers(&DiffSource::Staged, "a").unwrap(),
+            [None, None]
+        );
+
+        repo.repo
+            .update_submodules(&[], &Cancel::new(), &mut quiet)
+            .unwrap();
+        assert_eq!(only().state, SubmoduleState::UpToDate);
+        let entry = repo.repo.journal(1).unwrap().remove(0);
+        assert!(
+            entry.action == "submodule.update" && !entry.undoable,
+            "undo does not reach there"
+        );
+        assert!(repo.repo.submodule_folder("库/lib").is_some());
+    }
+
+    #[test]
+    fn never_leaves_work_behind_in_a_submodule() {
+        let (repo, _library, [_, second]) = project();
+        let update = || {
+            repo.repo
+                .update_submodules(&["库/lib".into()], &Cancel::new(), &mut quiet)
+                .unwrap_err()
+                .code
+        };
+        repo.git(&["-C", "库/lib", "checkout", "-q", &second]);
+        repo.write("库/lib/lib.txt", "edited");
+        assert!(repo.repo.submodules().unwrap()[0].dirty);
+        assert_eq!(update(), ErrorCode::DirtyWorktree);
+        repo.git(&[
+            "-C",
+            "库/lib",
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@x",
+            "commit",
+            "-q",
+            "-am",
+            "mine",
+        ]);
+        assert_eq!(update(), ErrorCode::ConfirmationRequired);
+        assert_eq!(repo.read("库/lib/lib.txt"), "edited");
+    }
+
+    #[test]
+    fn a_fresh_clone_gets_them_on_request() {
+        let (repo, library, _) = project();
+        let url = repo.path().to_string_lossy().into_owned();
+        let clone = |name: &str, submodules: bool| {
+            let options = CloneOptions {
+                submodules,
+                ..CloneOptions::default()
+            };
+            clone_with(&url, &repo.sibling(name), &options, &Cancel::new(), &mut quiet).unwrap()
+        };
+        let full = clone("full", true);
+        assert_eq!(full.submodules().unwrap()[0].state, SubmoduleState::UpToDate);
+
+        let bare = clone("without", false);
+        assert_eq!(
+            bare.submodules().unwrap()[0].state,
+            SubmoduleState::NotInitialized
+        );
+        assert!(bare.submodule_folder("库/lib").is_none());
+        assert!(
+            bare.submodule_commits("库/lib", None, Some("HEAD"))
+                .unwrap()
+                .missing
+        );
+        let url = || {
+            bare.git()
+                .args(["config", "--get", "submodule.库/lib.url"])
+                .output()
+                .unwrap()
+                .line()
+        };
+        bare.init_submodules(&[]).unwrap();
+        assert_eq!(url(), library.path().to_string_lossy());
+        bare.undo().unwrap();
+        assert_eq!(url(), "");
+        bare.update_submodules(&["库/lib".into()], &Cancel::new(), &mut quiet)
+            .unwrap();
+        assert_eq!(bare.submodules().unwrap()[0].state, SubmoduleState::UpToDate);
+
+        let moved = "https://example.com/moved.git";
+        bare.git()
+            .writes()
+            .args(["config", "--file", ".gitmodules", "submodule.库/lib.url", moved])
+            .run()
+            .unwrap();
+        bare.sync_submodules(&[]).unwrap();
+        assert_eq!(url(), moved);
+        assert!(bare.init_submodules(&["../x".into()]).is_err());
+    }
+}

@@ -175,6 +175,9 @@ impl Git {
         ] {
             command.env_remove(key);
         }
+        if let Some(path) = search_path() {
+            command.env("PATH", path);
+        }
         command.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
         if !self.writes {
             command.env("GIT_OPTIONAL_LOCKS", "0");
@@ -555,6 +558,30 @@ fn git_program() -> &'static OsStr {
             .find(|path| Path::new(path).is_file())
             .map_or_else(|| name.into(), |path| (*path).into())
     })
+}
+
+/// The search path for what git starts itself, such as `git-lfs` or a credential helper. Apps launched from Finder or a
+/// desktop miss the folders of package managers; they are added at the end, so nothing changes its meaning.
+fn search_path() -> Option<&'static OsStr> {
+    static PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        if cfg!(windows) {
+            return None;
+        }
+        let known = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&known).collect();
+        let before = dirs.len();
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            let extra = PathBuf::from(extra);
+            if !dirs.contains(&extra) && extra.is_dir() {
+                dirs.push(extra);
+            }
+        }
+        (dirs.len() > before)
+            .then(|| std::env::join_paths(dirs).ok())
+            .flatten()
+    })
+    .as_deref()
 }
 
 /// `/usr/bin/git` on macOS only looks up the selected developer tools and starts the real git, which adds about 10 ms to

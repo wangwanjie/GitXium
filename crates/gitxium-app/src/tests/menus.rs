@@ -44,7 +44,7 @@ impl Ui {
         found.unwrap_or_else(|| panic!("{command:?} is not in the menu bar"))
     }
 
-    fn enabled(&self, cx: &mut TestAppContext, command: &Command) -> bool {
+    pub(super) fn enabled(&self, cx: &mut TestAppContext, command: &Command) -> bool {
         self.state_of(cx, command).1
     }
 

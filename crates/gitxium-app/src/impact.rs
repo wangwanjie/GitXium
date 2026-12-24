@@ -32,7 +32,6 @@ pub struct Question {
     pub danger: bool,
     /// Ruled out; the facts say why.
     pub blocked: bool,
-    /// Enter confirms. Only for questions where nothing is taken away.
     /// A second way to go on, with its label.
     pub other: Option<(String, Run)>,
 }

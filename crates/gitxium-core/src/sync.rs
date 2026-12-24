@@ -356,6 +356,7 @@ impl Repository {
         match mode {
             PullMode::FastForward => known.merge(&source, MergeMode::FastForwardOnly),
             PullMode::Merge => known.merge(&source, MergeMode::Auto),
+            PullMode::NoFastForward => known.merge(&source, MergeMode::NoFastForward),
             PullMode::Rebase => known.rebase(&source),
         }
     }

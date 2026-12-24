@@ -19,7 +19,7 @@ use gitxium_core::{
     model::{DiffSource, FileChange, Hunk, JournalEntry, LineSelection, Ongoing, RefKind, Risk},
     patch::PatchFile,
     publish::{PushEffect, PushPlan},
-    remote::{Progress, PullMode, PushOptions},
+    remote::{FetchOptions, Progress, PullOptions, PushOptions},
     rewrite::RebasePlan,
     runner::Cancel,
     safety::{Finding, FindingKind},
@@ -75,10 +75,10 @@ pub enum Operation {
         revision: String,
     },
     Fetch {
-        remote: Option<String>,
+        options: FetchOptions,
     },
     Pull {
-        mode: PullMode,
+        options: PullOptions,
     },
     Push {
         options: PushOptions,
@@ -309,9 +309,12 @@ fn remote_caveat(entries: &[JournalEntry], until: &str) -> bool {
         .iter()
         .position(|entry| entry.id == until)
         .map_or(entries.len(), |index| index + 1);
-    entries[..end]
-        .iter()
-        .any(|entry| matches!(entry.action.as_str(), "push" | "remote.branch.delete"))
+    entries[..end].iter().any(|entry| {
+        matches!(
+            entry.action.as_str(),
+            "push" | "remote.branch.delete" | "remote.tag.delete"
+        )
+    })
 }
 
 fn entry_json(entry: &JournalEntry) -> Value {
@@ -505,7 +508,7 @@ impl Operation {
             Self::BranchRename { from, to } => format!("{from} -> {to}"),
             Self::BranchDeleteRemote { remote, branch } => format!("{remote}/{branch}"),
             Self::Detach { revision } | Self::Merge { revision, .. } => revision.clone(),
-            Self::Fetch { remote } => remote.clone().unwrap_or_else(|| "all remotes".to_owned()),
+            Self::Fetch { options } => options.remote.clone().unwrap_or_else(|| "all remotes".to_owned()),
             Self::Push {
                 options:
                     PushOptions {
@@ -593,7 +596,7 @@ impl Operation {
             }
             Self::Detach { revision } | Self::Merge { revision, .. } => check_name(revision),
             Self::Rebase { onto } => check_name(onto),
-            Self::Fetch { remote } => remote.as_deref().map_or(Ok(()), check_name),
+            Self::Fetch { options } => options.remote.as_deref().map_or(Ok(()), check_name),
             Self::Push { options } => {
                 options.remote.as_deref().map_or(Ok(()), check_name)?;
                 options.branch.as_deref().map_or(Ok(()), check_name)?;
@@ -957,8 +960,8 @@ impl Operation {
             }
             Self::Switch { name } => repo.switch(name)?,
             Self::Detach { revision } => repo.checkout_detached(revision)?,
-            Self::Fetch { remote } => repo.fetch(remote.as_deref(), cancel, on_progress)?,
-            Self::Pull { mode } => repo.pull(*mode, cancel, on_progress)?,
+            Self::Fetch { options } => repo.fetch_with(options, cancel, on_progress)?,
+            Self::Pull { options } => repo.pull_with(*options, cancel, on_progress)?,
             Self::Push { options } => match &bound.push {
                 Some(plan) => repo.push_planned(options, plan, cancel, on_progress)?,
                 None => repo.push(options, cancel, on_progress)?,

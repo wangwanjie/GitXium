@@ -55,10 +55,17 @@ const KEPT_WHEN_FULL: usize = LIMIT * 4 / 5;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Undo skips these: they only change what is known about a remote, or nothing at all.
-const PASSIVE: [&str; 6] = [
+const PASSIVE: [&str; 12] = [
     "fetch",
+    "fetch.unshallow",
     "push",
     "remote.branch.delete",
+    "remote.tag.delete",
+    // Snapshots do not reach into other repositories, and these only bring content to where Git expects it
+    "submodule.update",
+    "submodule.sync",
+    "lfs.pull",
+    "worktree.repair",
     "checkpoint",
     HAND_OVER,
     REPLY,
@@ -437,7 +444,11 @@ fn incomplete(repo: &Repository, before: &State, after: &State) -> Option<String
 
 /// Whether the entry changed a remote, where undo does not reach.
 fn is_sent(entry: &JournalEntry) -> bool {
-    entry.success && matches!(entry.action.as_str(), "push" | "remote.branch.delete")
+    entry.success
+        && matches!(
+            entry.action.as_str(),
+            "push" | "remote.branch.delete" | "remote.tag.delete"
+        )
 }
 
 /// Whether something was sent to a remote since the entry; `entries` are the newest first.
@@ -528,6 +539,11 @@ fn forget(repo: &Repository, records: &[Record], gone: &HashSet<&str>) -> Result
 /// Moves a linked worktree into the trash, so undo can bring it back. Called inside `mutate`.
 pub(crate) fn retire_worktree(repo: &Repository, name: &str, path: &Path) -> Result<()> {
     trash::put(repo, name, path)
+}
+
+/// Whether undo could still bring back a removed worktree.
+pub(crate) fn keeps_worktrees(repo: &Repository) -> bool {
+    trash::usage(repo, &crate::runner::Cancel::new()).0 > 0
 }
 
 /// Linked worktrees as `(administrative name, path)`.

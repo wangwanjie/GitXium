@@ -447,6 +447,7 @@ fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
         &[&registry::FILE_HISTORY, &registry::BLAME],
         &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
     ];
+    let menu = crate::commands::with_submodule_item(menu, target, cx);
     let menu = groups
         .iter()
         .fold(menu, |menu, group| items(menu, group, target, cx).separator());

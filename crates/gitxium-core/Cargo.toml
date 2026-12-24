@@ -29,6 +29,7 @@ sha2 = "0.11"
 tempfile = "3"
 memchr = "2.8.4"
 notify = "9.0.1"
+reflink-copy = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

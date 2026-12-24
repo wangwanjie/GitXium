@@ -333,12 +333,37 @@ fn fetch_and_pull_from_another_clone() {
     ok(t.path(), &["pull"]);
     assert_eq!(t.read("b.txt"), "b\n");
     ok(t.path(), &["fetch", "origin"]);
+
+    // Options: a merge commit in any case, and uncommitted changes come back
+    std::fs::write(other.join("b.txt"), "b2\n").unwrap();
+    git(&other, &["commit", "-q", "-am", "again"]);
+    git(&other, &["push", "-q"]);
+    std::fs::write(t.path().join("draft.txt"), "draft\n").unwrap();
+    ok(t.path(), &["stage", "draft.txt"]);
+    ok(t.path(), &["fetch", "--no-prune", "--tags"]);
+    ok(t.path(), &["pull", "--no-ff", "--autostash"]);
+    assert_eq!(t.read("b.txt"), "b2\n");
+    assert_eq!(t.read("draft.txt"), "draft\n");
+    assert_eq!(t.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
     fails(
         t.path(),
         &["fetch", "--", "--upload-pack=x"],
         "invalid_argument",
         2,
     );
+}
+
+#[test]
+fn lists_submodules_large_files_and_finished_branches() {
+    let t = TestRepo::new();
+    t.commit("a.txt", "a\n", "one");
+    t.git(&["branch", "done"]);
+    assert_eq!(ok(t.path(), &["submodules"]).as_array().unwrap().len(), 0);
+    assert_eq!(ok(t.path(), &["lfs"])["files"].as_array().unwrap().len(), 0);
+    let plan = ok(t.path(), &["merged-branches"]);
+    assert_eq!(plan["main"], "main");
+    assert_eq!(plan["branches"][0]["name"], "done");
+    assert!(plan["branches"][0]["protection"].is_null());
 }
 
 #[test]

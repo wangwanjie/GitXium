@@ -6,7 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gitxium_core::model::{FileChange, Oid, RefInfo, Remote, Stash, Status, Worktree};
+use gitxium_core::{
+    model::{FileChange, Oid, RefInfo, Remote, Stash, Status, Worktree},
+    submodule::Submodule,
+};
 use gitxium_i18n::t;
 use gpui_kit::{Entity, WeakEntity};
 
@@ -113,10 +116,13 @@ impl Files {
 pub enum Kind {
     Commit,
     Ref,
+    /// Several branches or tags.
+    Refs,
     Remote,
     Files,
     Stash,
     Worktree,
+    Submodule,
     /// An entry of the operation journal.
     Entry,
     /// A repository in the recent list or in a tab.
@@ -124,13 +130,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Commit,
         Self::Ref,
+        Self::Refs,
         Self::Remote,
         Self::Files,
         Self::Stash,
         Self::Worktree,
+        Self::Submodule,
         Self::Entry,
         Self::Project,
     ];
@@ -139,7 +147,7 @@ impl Kind {
     pub fn can_be_picked(self) -> bool {
         matches!(
             self,
-            Self::Commit | Self::Ref | Self::Remote | Self::Stash | Self::Worktree
+            Self::Commit | Self::Ref | Self::Remote | Self::Stash | Self::Worktree | Self::Submodule
         )
     }
 }
@@ -154,10 +162,12 @@ pub enum Object {
         /// Where a tag is sent; `None` lets the command ask.
         remote: Option<String>,
     },
+    Refs(Vec<RefInfo>),
     Remote(Remote),
     Files(Files),
     Stash(Stash),
     Worktree(Worktree),
+    Submodule(Submodule),
     Entry(String),
     Project(PathBuf),
 }
@@ -167,10 +177,12 @@ impl Object {
         match self {
             Self::Commit(_) | Self::Commits(_) => Kind::Commit,
             Self::Ref { .. } => Kind::Ref,
+            Self::Refs(_) => Kind::Refs,
             Self::Remote(_) => Kind::Remote,
             Self::Files(_) => Kind::Files,
             Self::Stash(_) => Kind::Stash,
             Self::Worktree(_) => Kind::Worktree,
+            Self::Submodule(_) => Kind::Submodule,
             Self::Entry(_) => Kind::Entry,
             Self::Project(_) => Kind::Project,
         }
@@ -189,6 +201,7 @@ impl Object {
             Self::Commit(id) => format::short_id(id).to_owned(),
             Self::Commits(ids) => t!("app.history.selected", count = ids.len()),
             Self::Ref { info, .. } => info.name.clone(),
+            Self::Refs(refs) => t!("repo.refs.selected", count = refs.len()),
             Self::Remote(remote) => remote.name.clone(),
             Self::Files(files) => match files.single() {
                 Some(file) => format::split_path(&file.path).1.to_owned(),
@@ -199,6 +212,7 @@ impl Object {
                 .branch
                 .clone()
                 .unwrap_or_else(|| folder_name(&worktree.path)),
+            Self::Submodule(module) => module.path.clone(),
             Self::Entry(id) => id.clone(),
             Self::Project(path) => folder_name(path),
         }
@@ -208,6 +222,7 @@ impl Object {
         match self {
             Self::Files(files) => files.files.len(),
             Self::Commits(ids) => ids.len(),
+            Self::Refs(refs) => refs.len(),
             _ => 1,
         }
     }
@@ -238,6 +253,16 @@ impl Object {
                 };
                 found && remote.as_ref().is_none_or(known)
             }
+            Self::Refs(all) => {
+                let refs = state.refs.value.as_ref();
+                let now: HashSet<_> = refs
+                    .into_iter()
+                    .flat_map(|refs| &refs.refs)
+                    .map(|info| (&info.full_name, &info.target))
+                    .collect();
+                all.iter()
+                    .all(|info| now.contains(&(&info.full_name, &info.target)))
+            }
             Self::Remote(remote) => {
                 let remotes = state.remotes.value.as_ref();
                 remotes.is_some_and(|remotes| remotes.contains(remote))
@@ -253,6 +278,10 @@ impl Object {
                     all.iter()
                         .any(|now| now.path == worktree.path && now.branch == worktree.branch)
                 })
+            }
+            Self::Submodule(module) => {
+                let modules = state.submodules.value.as_ref();
+                modules.is_some_and(|all| all.iter().any(|now| now.path == module.path))
             }
             Self::Entry(id) => {
                 let entries = state.journal.value.as_ref();

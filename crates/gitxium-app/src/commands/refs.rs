@@ -125,7 +125,11 @@ pub fn delete_ref(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Window,
 }
 
 /// Remote names may contain slashes, so the configured remotes decide where the name splits.
-fn split_remote_branch(repo: &Entity<RepoState>, name: &str, cx: &App) -> Option<(String, String)> {
+pub(super) fn split_remote_branch(
+    repo: &Entity<RepoState>,
+    name: &str,
+    cx: &App,
+) -> Option<(String, String)> {
     let remotes = repo.read(cx).remotes.value.clone()?;
     remotes
         .iter()
@@ -148,17 +152,27 @@ pub fn create_tag(repo: &Entity<RepoState>, target: Option<String>, window: &mut
                     .placeholder(t!("app.tag.message_hint"))
                     .optional(),
             ],
-            toggles: Vec::new(),
+            // Signing takes a key, which nobody in simple mode has asked for
+            toggles: if crate::settings::settings(cx).simple {
+                Vec::new()
+            } else {
+                vec![(t!("repo.tag.sign"), false)]
+            },
             submit: t!("app.common.create"),
         },
         window,
         cx,
         move |answers, _, cx| {
             let name = answers.text(0).to_owned();
-            let message = answers.optional(1).map(str::to_owned);
+            let sign = answers.toggle(0);
+            // A signed tag needs some message, and the name says enough
+            let message = answers
+                .optional(1)
+                .map(str::to_owned)
+                .or_else(|| sign.then(|| name.clone()));
             let target = target.clone().unwrap_or_else(|| "HEAD".into());
             run(&repo, Op::new("tag.create"), cx, move |repo| {
-                repo.create_tag(&name, &target, message.as_deref())
+                repo.create_tag_with(&name, &target, message.as_deref(), sign)
             });
         },
     );

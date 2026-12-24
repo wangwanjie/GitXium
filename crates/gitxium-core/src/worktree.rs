@@ -9,8 +9,10 @@ use crate::{
     repo::Repository,
 };
 
+mod manage;
 mod overview;
 
+pub use manage::*;
 pub use overview::*;
 
 impl Repository {
@@ -98,7 +100,7 @@ impl Repository {
                 ErrorCode::Locked,
                 format!("the worktree {} is locked", full.display()),
             )
-            .with_hint("Unlock it first: git worktree unlock <path>"));
+            .with_hint("Unlock it first."));
         }
         self.mutate("worktree.remove", &worktree.path.to_string_lossy(), |git| {
             if !force && real.is_dir() && self.uncommitted_in(&real)? > 0 {

@@ -14,7 +14,7 @@ use gitxium_core::{
     commit::CommitOptions,
     integrate::MergeMode,
     model::{Actor, DiffOptions, DiffSource, RefKind},
-    remote::{Progress, PullMode, PushOptions},
+    remote::{FetchOptions, Progress, PullMode, PullOptions, PushOptions, TagFetch},
     runner::Cancel,
     sequence::ReplayAction,
 };
@@ -510,22 +510,48 @@ pub fn run(cli: &Cli) -> Outcome {
             };
             mutate(cli, &repo, operation)
         }
-        Command::Fetch { remote } => mutate(
+        Command::Fetch {
+            remote,
+            no_prune,
+            tags,
+            no_tags,
+        } => mutate(
             cli,
             &repo,
             Operation::Fetch {
-                remote: remote.clone(),
+                options: FetchOptions {
+                    remote: remote.clone(),
+                    keep_deleted: *no_prune,
+                    tags: if *tags {
+                        TagFetch::All
+                    } else if *no_tags {
+                        TagFetch::None
+                    } else {
+                        TagFetch::Auto
+                    },
+                },
             },
         ),
-        Command::Pull { merge, rebase } => {
+        Command::Pull {
+            merge,
+            rebase,
+            no_ff,
+            autostash,
+        } => {
             let mode = if *merge {
                 PullMode::Merge
+            } else if *no_ff {
+                PullMode::NoFastForward
             } else if *rebase {
                 PullMode::Rebase
             } else {
                 PullMode::FastForward
             };
-            mutate(cli, &repo, Operation::Pull { mode })
+            let options = PullOptions {
+                mode,
+                autostash: *autostash,
+            };
+            mutate(cli, &repo, Operation::Pull { options })
         }
         Command::Push {
             remote,
@@ -545,6 +571,7 @@ pub fn run(cli: &Cli) -> Outcome {
                     tags: *tags,
                     tags_only: *tags_only,
                     tag: tag.clone(),
+                    ..PushOptions::default()
                 },
             },
         ),
@@ -592,6 +619,37 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Stash { command } => stash(cli, &repo, command.as_ref()),
         Command::Worktree { command } => worktree(cli, &repo, command.as_ref()),
+        Command::Submodules => {
+            let modules = repo.submodules()?;
+            let mut text = String::new();
+            for module in &modules {
+                let commit = module.recorded.as_deref().unwrap_or("-");
+                let _ = writeln!(text, "{} {commit} {:?}", module.path, module.state);
+            }
+            reply(&modules, text)
+        }
+        Command::Lfs => {
+            let overview = repo.lfs_overview(&Cancel::new())?;
+            let mut text = String::new();
+            for file in &overview.files {
+                let state = if file.downloaded { "here" } else { "missing" };
+                let _ = writeln!(text, "{state} {} {}", file.size, file.path);
+            }
+            reply(&overview, text)
+        }
+        Command::MergedBranches => {
+            let plan = repo.tidy_plan()?;
+            let mut text = String::new();
+            for branch in &plan.branches {
+                let state = match (&branch.protection, branch.merged) {
+                    (Some(_), _) => "keep",
+                    (None, true) => "merged",
+                    (None, false) => "gone",
+                };
+                let _ = writeln!(text, "{state} {}", branch.name);
+            }
+            reply(&plan, text)
+        }
         Command::Conflicts { path: None } => {
             let status = repo.status()?;
             let text = output::files_text(&status.conflicts);

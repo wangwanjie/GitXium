@@ -12,12 +12,14 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc};
 use gitxium_core::{
     GitError, Repository, Result,
+    flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
     history::HistoryQuery,
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
     sequence::SequenceProgress,
+    submodule::Submodule,
     sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
@@ -150,6 +152,16 @@ pub enum RepoEvent {
     Navigate(crate::commands::Navigate),
 }
 
+/// Whether Git Flow is set up, and what it is in the middle of.
+#[derive(Debug, Clone, Default)]
+pub struct FlowState {
+    pub config: Option<FlowConfig>,
+    pub pending: Option<PendingFinish>,
+}
+
+/// How many recently used branches are offered.
+const RECENT_BRANCHES: usize = 5;
+
 /// Work in progress, shown in the status bar.
 pub struct Running {
     pub op: Op,
@@ -168,6 +180,10 @@ pub struct RepoState {
     pub remotes: Load<Arc<Vec<Remote>>>,
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
+    pub submodules: Load<Arc<Vec<Submodule>>>,
+    /// Names of branches used lately, latest first.
+    pub recent: Load<Arc<Vec<String>>>,
+    pub flow: Load<Arc<FlowState>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
     /// How far a stopped rebase, cherry-pick or revert got.
     pub sequence: Load<Option<Arc<SequenceProgress>>>,
@@ -195,6 +211,7 @@ pub struct RepoState {
     /// Watching failed for good, so changes by others are only noticed on a refresh.
     unwatched: bool,
     _watch_task: Task<()>,
+    _auto_fetch: Task<()>,
 }
 
 impl EventEmitter<RepoEvent> for RepoState {}
@@ -208,6 +225,9 @@ impl RepoState {
             remotes: Load::default(),
             stashes: Load::default(),
             worktrees: Load::default(),
+            submodules: Load::default(),
+            recent: Load::default(),
+            flow: Load::default(),
             journal: Load::default(),
             sequence: Load::default(),
             sync: Load::default(),
@@ -226,6 +246,7 @@ impl RepoState {
             _watcher: None,
             unwatched: false,
             _watch_task: Task::ready(()),
+            _auto_fetch: super::auto_fetch::start(cx),
         };
         // History starts right away instead of waiting for refs, so the first screen appears sooner
         this.load_history(cx);
@@ -338,8 +359,33 @@ impl RepoState {
     pub fn refresh(&mut self, change: RepoChange, cx: &mut Context<Self>) {
         if change.files || change.refs {
             self.load_status(cx);
+            self.load(
+                |this| &mut this.submodules,
+                |repo| repo.submodules().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.flow,
+                |repo| {
+                    let config = repo.flow_config()?;
+                    let pending = match &config {
+                        Some(_) => repo.flow_pending()?,
+                        None => None,
+                    };
+                    Ok(Arc::new(FlowState { config, pending }))
+                },
+                |_, _| {},
+                cx,
+            );
         }
         if change.refs {
+            self.load(
+                |this| &mut this.recent,
+                |repo| repo.recent_branches(RECENT_BRANCHES).map(Arc::new),
+                |_, _| {},
+                cx,
+            );
             self.load(
                 |this| &mut this.refs,
                 |repo| repo.refs().map(|refs| Arc::new(RefIndex::new(refs))),

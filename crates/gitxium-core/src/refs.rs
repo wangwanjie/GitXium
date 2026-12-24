@@ -205,15 +205,34 @@ impl Repository {
 
     /// Creates a tag; annotated when `message` is given.
     pub fn create_tag(&self, name: &str, target: &str, message: Option<&str>) -> Result<()> {
+        self.create_tag_with(name, target, message, false)
+    }
+
+    /// Like `create_tag`. A signed tag uses the key of the user's configuration and always has a message.
+    pub fn create_tag_with(&self, name: &str, target: &str, message: Option<&str>, sign: bool) -> Result<()> {
         self.check_ref_name("refs/tags/", name)?;
         let target = self.resolve(if target.is_empty() { "HEAD" } else { target })?;
+        let message = message.filter(|message| !message.trim().is_empty());
+        if sign && message.is_none() {
+            return Err(GitError::invalid("a signed tag needs a message")
+                .with_hint("Say what this version is, then create the tag."));
+        }
         self.mutate("tag.create", name, |git| {
             let git = git.arg("tag");
-            let git = match message.filter(|message| !message.trim().is_empty()) {
-                Some(message) => git.args(["-a", "--cleanup=whitespace", "-F", "-"]).stdin(message),
+            let git = match message {
+                Some(message) => git
+                    .args([if sign { "-s" } else { "-a" }, "--cleanup=whitespace", "-F", "-"])
+                    .stdin(message),
                 None => git,
             };
-            git.args(["--", name, &target]).run()?;
+            git.args(["--", name, &target]).run().map_err(|error| {
+                if sign && error.message.contains("unable to sign") {
+                    return error.with_hint(
+                        "No usable signing key. Set user.signingkey, and gpg.format for an SSH key, then retry.",
+                    );
+                }
+                error
+            })?;
             Ok(())
         })
     }
@@ -418,6 +437,39 @@ mod tests {
         }
         assert!(repo.repo.create_branch("ok", Some("--orphan"), false).is_err());
         assert!(repo.repo.switch("--detach").is_err());
+    }
+
+    #[test]
+    fn signs_tags_on_request() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let sign = |name: &str, message| repo.repo.create_tag_with(name, "HEAD", message, true);
+        assert_eq!(sign("v1", None).unwrap_err().code, ErrorCode::InvalidArgument);
+        let key = repo.sibling("key");
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            // Without the tool there is nothing to sign with
+            return;
+        }
+        repo.git(&["config", "gpg.format", "ssh"]);
+        repo.git(&[
+            "config",
+            "user.signingkey",
+            &repo.sibling("missing").to_string_lossy(),
+        ]);
+        assert!(sign("v1", Some("one")).is_err());
+        assert!(repo.repo.resolve("v1").is_err(), "nothing is left behind");
+        repo.git(&["config", "user.signingkey", &key.to_string_lossy()]);
+        sign("v1", Some("第一版")).unwrap();
+        assert!(
+            repo.git(&["cat-file", "tag", "v1"])
+                .contains("BEGIN SSH SIGNATURE")
+        );
+        repo.repo.create_tag("v2", "HEAD", Some("plain")).unwrap();
+        assert!(!repo.git(&["cat-file", "tag", "v2"]).contains("SIGNATURE"));
     }
 
     #[test]

@@ -316,17 +316,18 @@ impl DiffPane {
             return;
         };
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
-        let (op, repo) = match action {
-            Partial::Stage => (Op::quiet("stage.lines"), &self.repo),
-            Partial::Unstage => (Op::quiet("unstage.lines"), &self.repo),
-            Partial::Discard => (Op::new("discard.lines"), &self.repo),
+        let (op, edit) = match action {
+            Partial::Stage => (Op::quiet("stage.lines"), LineEdit::Stage),
+            Partial::Unstage => (Op::quiet("unstage.lines"), LineEdit::Unstage),
+            Partial::Discard => (Op::new("discard.lines"), LineEdit::Discard),
+            Partial::Stash => {
+                commands::run(&self.repo, Op::new("stash.lines"), cx, move |repo| {
+                    repo.stash_lines(&path, &selection, &seen.file.hunks, None)
+                });
+                return;
+            }
         };
-        let edit = match action {
-            Partial::Stage => LineEdit::Stage,
-            Partial::Unstage => LineEdit::Unstage,
-            Partial::Discard => LineEdit::Discard,
-        };
-        commands::run(repo, op, cx, move |repo| {
+        commands::run(&self.repo, op, cx, move |repo| {
             repo.edit_seen_lines(edit, &path, &selection, &seen.file.hunks)
         });
     }
@@ -611,6 +612,7 @@ impl DiffPane {
                 ))
             } else {
                 menu.item(own_item(t!("app.diff.stage_lines"), &check, run(Partial::Stage)))
+                    .item(own_item(t!("repo.stash.lines"), &check, run(Partial::Stash)))
                     .item(own_item(
                         t!("app.diff.discard_lines"),
                         &check,
@@ -813,6 +815,7 @@ impl DiffPane {
                             menu.item(item(t!("app.diff.unstage_hunk"), Partial::Unstage))
                         } else {
                             menu.item(item(t!("app.diff.stage_hunk"), Partial::Stage))
+                                .item(item(t!("repo.stash.hunk"), Partial::Stash))
                                 .item(item(t!("app.diff.discard_hunk"), Partial::Discard).danger())
                         }
                     })
@@ -869,6 +872,7 @@ enum Partial {
     Stage,
     Unstage,
     Discard,
+    Stash,
 }
 
 fn lines(content: &PreparedDiff) -> impl Iterator<Item = &DiffLine> {

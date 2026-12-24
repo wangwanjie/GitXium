@@ -18,7 +18,7 @@ use gitxium_core::{
     handover::{Check, CheckResult, Statement},
     integrate::MergeMode,
     model::{Actor, DiffOptions},
-    remote::{PullMode, PushOptions},
+    remote::{FetchOptions, PullMode, PullOptions, PushOptions},
     runner::Cancel,
 };
 use rmcp::{
@@ -1144,12 +1144,20 @@ impl Server {
     ) -> CallToolResponse {
         let ask = ask("sync_remote", &p, gate(p.dry_run, p.confirm));
         let operation = match p.action {
-            SyncAction::Fetch => Operation::Fetch { remote: p.remote },
+            SyncAction::Fetch => Operation::Fetch {
+                options: FetchOptions {
+                    remote: p.remote,
+                    ..FetchOptions::default()
+                },
+            },
             SyncAction::Pull => Operation::Pull {
-                mode: match p.strategy {
-                    PullStrategy::FastForward => PullMode::FastForward,
-                    PullStrategy::Merge => PullMode::Merge,
-                    PullStrategy::Rebase => PullMode::Rebase,
+                options: PullOptions {
+                    mode: match p.strategy {
+                        PullStrategy::FastForward => PullMode::FastForward,
+                        PullStrategy::Merge => PullMode::Merge,
+                        PullStrategy::Rebase => PullMode::Rebase,
+                    },
+                    ..PullOptions::default()
                 },
             },
             SyncAction::Push => Operation::Push {
@@ -1160,6 +1168,7 @@ impl Server {
                     tags: p.tags,
                     tags_only: p.tags_only,
                     tag: p.tag,
+                    ..PushOptions::default()
                 },
             },
         };

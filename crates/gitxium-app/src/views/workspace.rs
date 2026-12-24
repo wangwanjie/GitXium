@@ -32,6 +32,7 @@ use super::{
     commit_box::CommitBox,
     common,
     compare::{self, CompareEvent, CompareView},
+    flow_banner,
     history::{HistoryEvent, HistoryView},
     journal::{JournalEvent, JournalView},
     luggage::{Luggage, TabView},
@@ -559,6 +560,12 @@ impl Workspace {
         }
     }
 
+    /// Opens a repository inside this one, such as a submodule, in a tab of its own.
+    pub fn open_folder(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = Target::outside(Object::Project(self.state.read(cx).path().join(path)));
+        perform(&registry::OPEN_PROJECT, Some(target), window, cx);
+    }
+
     /// Opens the preview of what is selected, or closes it.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() {
@@ -984,6 +991,7 @@ impl Render for Workspace {
             .child(toolbar::toolbar(&self.state, steps, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
             .children(sequence::panel(&self.state, cx))
+            .children(flow_banner::panel(&self.state, cx))
             .children(sync_status::banner(&self.state, cx))
             .children(compare_bar.flatten())
             .child(div().flex_1().min_h_0().child(body))

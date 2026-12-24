@@ -1,0 +1,466 @@
+//! A form for commands with several options: text, one of a few, switches, and lists to tick. The labels say what each
+//! option does, because none of them should need a look into Git's manual.
+
+use std::rc::Rc;
+
+use gitxium_i18n::t;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        radio::Radio,
+        scroll::ScrollableElement as _,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    rems,
+};
+
+/// An entry of a list to tick.
+#[derive(Debug, Clone, Default)]
+pub struct Check {
+    pub label: String,
+    /// Smaller, below the label.
+    pub detail: String,
+    pub checked: bool,
+    /// Why it cannot be ticked.
+    pub blocked: Option<String>,
+}
+
+pub enum Part {
+    /// Explains what follows.
+    Note(String),
+    Text {
+        label: String,
+        value: String,
+        placeholder: String,
+        required: bool,
+    },
+    /// Exactly one of these, each with what it does.
+    Choice {
+        label: String,
+        options: Vec<(String, String)>,
+        selected: usize,
+    },
+    Toggle {
+        label: String,
+        hint: String,
+        checked: bool,
+    },
+    Checks {
+        label: String,
+        items: Vec<Check>,
+        /// Nothing can be submitted without at least one tick.
+        required: bool,
+    },
+}
+
+impl Part {
+    pub fn text(label: String, value: impl Into<String>, placeholder: impl Into<String>) -> Self {
+        Self::Text {
+            label,
+            value: value.into(),
+            placeholder: placeholder.into(),
+            required: true,
+        }
+    }
+
+    pub fn optional_text(label: String, value: impl Into<String>, placeholder: impl Into<String>) -> Self {
+        Self::Text {
+            label,
+            value: value.into(),
+            placeholder: placeholder.into(),
+            required: false,
+        }
+    }
+
+    pub fn toggle(label: String, hint: String, checked: bool) -> Self {
+        Self::Toggle { label, hint, checked }
+    }
+}
+
+pub struct Sheet {
+    pub title: String,
+    pub parts: Vec<Part>,
+    pub submit: String,
+    /// Styled as something that takes away.
+    pub danger: bool,
+}
+
+/// What was entered, by the position of the part.
+#[derive(Debug, Clone, Default)]
+pub struct Entered(Vec<Value>);
+
+#[derive(Debug, Clone)]
+enum Value {
+    Nothing,
+    Text(String),
+    Choice(usize),
+    Toggle(bool),
+    Checks(Vec<usize>),
+}
+
+impl Entered {
+    pub fn text(&self, ix: usize) -> &str {
+        match self.0.get(ix) {
+            Some(Value::Text(text)) => text,
+            _ => "",
+        }
+    }
+
+    /// `None` when it was left empty.
+    pub fn given(&self, ix: usize) -> Option<String> {
+        Some(self.text(ix).to_owned()).filter(|text| !text.is_empty())
+    }
+
+    pub fn choice(&self, ix: usize) -> usize {
+        match self.0.get(ix) {
+            Some(Value::Choice(choice)) => *choice,
+            _ => 0,
+        }
+    }
+
+    pub fn toggle(&self, ix: usize) -> bool {
+        matches!(self.0.get(ix), Some(Value::Toggle(true)))
+    }
+
+    /// Positions of the ticked entries.
+    pub fn checks(&self, ix: usize) -> &[usize] {
+        match self.0.get(ix) {
+            Some(Value::Checks(checks)) => checks,
+            _ => &[],
+        }
+    }
+}
+
+type Submit = Rc<dyn Fn(Entered, &mut Window, &mut App)>;
+
+struct Form {
+    parts: Vec<Part>,
+    inputs: Vec<Option<Entity<InputState>>>,
+    submit_label: SharedString,
+    danger: bool,
+    submit: Submit,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Form {
+    fn is_complete(&self, cx: &App) -> bool {
+        self.parts
+            .iter()
+            .zip(&self.inputs)
+            .all(|(part, input)| match part {
+                Part::Text { required: true, .. } => input
+                    .as_ref()
+                    .is_some_and(|input| !input.read(cx).value().trim().is_empty()),
+                Part::Checks {
+                    items,
+                    required: true,
+                    ..
+                } => items.iter().any(|item| item.checked),
+                _ => true,
+            })
+    }
+
+    fn entered(&self, cx: &App) -> Entered {
+        let values = self
+            .parts
+            .iter()
+            .zip(&self.inputs)
+            .map(|(part, input)| match part {
+                Part::Note(_) => Value::Nothing,
+                Part::Text { .. } => Value::Text(
+                    input
+                        .as_ref()
+                        .map_or_else(String::new, |input| input.read(cx).value().trim().to_owned()),
+                ),
+                Part::Choice { selected, .. } => Value::Choice(*selected),
+                Part::Toggle { checked, .. } => Value::Toggle(*checked),
+                Part::Checks { items, .. } => {
+                    let ticked = items.iter().enumerate().filter(|(_, item)| item.checked);
+                    Value::Checks(ticked.map(|(ix, _)| ix).collect())
+                }
+            });
+        Entered(values.collect())
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_complete(cx) {
+            return;
+        }
+        let (entered, submit) = (self.entered(cx), self.submit.clone());
+        // Closing first lets the handler open a follow-up dialog on top
+        window.defer(cx, move |window, cx| {
+            window.close_dialog(cx);
+            submit(entered, window, cx);
+        });
+    }
+
+    fn render_part(&self, ix: usize, part: &Part, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let hint = |text: &str| div().text_xs().text_color(muted).child(text.to_owned());
+        match part {
+            Part::Note(text) => div()
+                .text_sm()
+                .text_color(muted)
+                .child(text.clone())
+                .into_any_element(),
+            Part::Text { label, .. } => v_flex()
+                .gap_1()
+                .child(div().text_sm().child(label.clone()))
+                .children(
+                    self.inputs[ix]
+                        .as_ref()
+                        .map(|input| Input::new(input).id(("sheet-text", ix)).aria_label(label.clone())),
+                )
+                .into_any_element(),
+            Part::Choice {
+                label,
+                options,
+                selected,
+            } => v_flex()
+                .gap_1()
+                .child(div().text_sm().child(label.clone()))
+                .children(options.iter().enumerate().map(|(option, (name, text))| {
+                    v_flex()
+                        .child(
+                            Radio::new(SharedString::from(format!("sheet-choice:{ix}:{option}")))
+                                .label(name.clone())
+                                .checked(option == *selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(Part::Choice { selected, .. }) = this.parts.get_mut(ix) {
+                                        *selected = option;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .when(!text.is_empty(), |this| {
+                            this.child(div().pl_6().child(hint(text)))
+                        })
+                }))
+                .into_any_element(),
+            Part::Toggle {
+                label,
+                hint: text,
+                checked,
+            } => v_flex()
+                .child(
+                    Checkbox::new(("sheet-toggle", ix))
+                        .label(label.clone())
+                        .checked(*checked)
+                        .on_click(cx.listener(move |this, now: &bool, _, cx| {
+                            if let Some(Part::Toggle { checked, .. }) = this.parts.get_mut(ix) {
+                                *checked = *now;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .when(!text.is_empty(), |this| {
+                    this.child(div().pl_6().child(hint(text)))
+                })
+                .into_any_element(),
+            Part::Checks { label, items, .. } => self.render_checks(ix, label, items, cx),
+        }
+    }
+
+    fn render_checks(&self, ix: usize, label: &str, items: &[Check], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius);
+        let free = items.iter().filter(|item| item.blocked.is_none());
+        let all = free.clone().all(|item| item.checked);
+        let count = items.iter().filter(|item| item.checked).count();
+        let several = free.count() > 1;
+        let rows: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(row, item)| {
+                let detail = match &item.blocked {
+                    Some(reason) => reason.clone(),
+                    None => item.detail.clone(),
+                };
+                v_flex()
+                    .child(
+                        Checkbox::new(SharedString::from(format!("sheet-check:{}", item.label)))
+                            .label(item.label.clone())
+                            .checked(item.checked)
+                            .disabled(item.blocked.is_some())
+                            .on_click(cx.listener(move |this, now: &bool, _, cx| {
+                                this.tick(ix, |place, item| {
+                                    if place == row {
+                                        item.checked = *now;
+                                    }
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .when(!detail.is_empty(), |this| {
+                        this.child(div().pl_6().text_xs().text_color(muted).child(detail))
+                    })
+            })
+            .collect();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().child(label.to_owned()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{count} / {}", items.len())),
+                    )
+                    .when(several, |this| {
+                        this.child(
+                            Button::new(("sheet-all", ix))
+                                .xsmall()
+                                .ghost()
+                                .label(if all {
+                                    t!("repo.sheet.none")
+                                } else {
+                                    t!("repo.sheet.all")
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tick(ix, |_, item| item.checked = !all);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .max_h(rems(18.))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .overflow_y_scrollbar()
+                    .child(v_flex().p_2().gap_2().children(rows)),
+            )
+            .into_any_element()
+    }
+
+    /// Changes entries of a list, except those that cannot be ticked.
+    fn tick(&mut self, ix: usize, mut change: impl FnMut(usize, &mut Check)) {
+        if let Some(Part::Checks { items, .. }) = self.parts.get_mut(ix) {
+            for (place, item) in items.iter_mut().enumerate() {
+                if item.blocked.is_none() {
+                    change(place, item);
+                }
+            }
+        }
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let complete = self.is_complete(cx);
+        let parts: Vec<_> = self
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(ix, part)| self.render_part(ix, part, cx))
+            .collect();
+        let submit = Button::new("sheet-submit")
+            .label(self.submit_label.clone())
+            .disabled(!complete)
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        v_flex()
+            .id("sheet")
+            .test_support()
+            .gap_3()
+            .child(
+                div()
+                    .max_h(rems(34.))
+                    .overflow_y_scrollbar()
+                    .child(v_flex().gap_3().children(parts)),
+            )
+            .child(
+                h_flex()
+                    .pt_1()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("sheet-cancel")
+                            .label(t!("app.common.cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(if self.danger {
+                        submit.danger()
+                    } else {
+                        submit.primary()
+                    }),
+            )
+    }
+}
+
+/// The dots of a command promise a dialog; on the dialog itself they mean nothing.
+pub fn without_dots(text: String) -> String {
+    text.trim_end_matches('…').to_owned()
+}
+
+/// Opens the form; `on_submit` runs after it has closed.
+pub fn open(
+    sheet: Sheet,
+    window: &mut Window,
+    cx: &mut App,
+    on_submit: impl Fn(Entered, &mut Window, &mut App) + 'static,
+) {
+    let title: SharedString = crate::windows::question_title(without_dots(sheet.title), window, cx).into();
+    let form = cx.new(|cx| {
+        let mut subscriptions = vec![];
+        let inputs = sheet
+            .parts
+            .iter()
+            .map(|part| {
+                let Part::Text {
+                    value, placeholder, ..
+                } = part
+                else {
+                    return None;
+                };
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder.clone())
+                        .default_value(value.clone())
+                });
+                subscriptions.push(cx.subscribe_in(
+                    &input,
+                    window,
+                    |this: &mut Form, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => this.submit(window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    },
+                ));
+                Some(input)
+            })
+            .collect();
+        Form {
+            parts: sheet.parts,
+            inputs,
+            submit_label: without_dots(sheet.submit).into(),
+            danger: sheet.danger,
+            submit: Rc::new(on_submit),
+            _subscriptions: subscriptions,
+        }
+    });
+    let first = form.read(cx).inputs.iter().flatten().next().cloned();
+    let focus_once = std::cell::Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if focus_once.replace(false)
+            && let Some(input) = &first
+        {
+            input.focus_handle(cx).focus(window, cx);
+        }
+        dialog
+            .w(rems(34.).to_pixels(window.rem_size()))
+            .title(title.clone())
+            .child(form.clone())
+    });
+}

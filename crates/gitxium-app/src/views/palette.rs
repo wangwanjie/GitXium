@@ -182,6 +182,10 @@ impl Palette {
                 let worktrees = state.worktrees.value.clone().unwrap_or_default();
                 Source::Few(worktrees.iter().cloned().map(Object::Worktree).collect())
             }
+            Some(Kind::Submodule) => {
+                let modules = state.submodules.value.clone().unwrap_or_default();
+                Source::Few(modules.iter().cloned().map(Object::Submodule).collect())
+            }
             _ => return,
         };
         let asking = self.asking.is_some();
@@ -509,6 +513,7 @@ impl Render for Palette {
             Some(Kind::Remote) => t!("app.palette.pick_remote"),
             Some(Kind::Stash) => t!("app.palette.pick_stash"),
             Some(Kind::Worktree) => t!("app.palette.pick_worktree"),
+            Some(Kind::Submodule) => t!("repo.palette.pick_submodule"),
             _ => t!("app.palette.placeholder"),
         };
         let count = self.results.more;

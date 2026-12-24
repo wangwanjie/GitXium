@@ -343,7 +343,7 @@ fn read_stashes(repo: &Repository) -> Result<Vec<Stashed>> {
 }
 
 /// Reads whole objects through one `cat-file --batch`; missing ones are skipped.
-pub(super) fn read_objects(repo: &Repository, ids: &[Oid]) -> Result<HashMap<Oid, Raw>> {
+pub(crate) fn read_objects(repo: &Repository, ids: &[Oid]) -> Result<HashMap<Oid, Raw>> {
     let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
     let data = repo
         .git()

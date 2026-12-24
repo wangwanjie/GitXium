@@ -37,6 +37,7 @@ pub(crate) use self::{
     raw::{Raw, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::{copy_index, unsaveable},
+    state::read_objects,
     steps::worked_in,
 };
 use crate::{

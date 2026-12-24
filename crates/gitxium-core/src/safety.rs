@@ -1,11 +1,14 @@
 //! Pre-commit checks: secrets, large files and build output committed by mistake.
 
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use regex::{Regex, RegexSet};
 use serde::Serialize;
 
-use crate::{error::Result, index::LITERAL, journal::Raw, repo::Repository};
+use crate::{error::Result, index::LITERAL, journal, repo::Repository};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +18,8 @@ pub enum FindingKind {
     /// Content that usually should not be committed, such as `node_modules`, `target` or `.env`.
     Unwanted,
     ConflictMarker,
+    /// Binary files that were too much to look into. Nothing is known about them, which is not the same as "clean".
+    Unchecked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -311,10 +316,76 @@ pub fn file_note(root: &std::path::Path, path: &str) -> Option<FindingKind> {
 }
 
 /// A file with staged changes.
+#[derive(Clone)]
 struct Staged {
     path: String,
     oid: String,
+    /// The content before; all zeros for a new file.
+    old: String,
     added: bool,
+}
+
+/// Git looks at as many bytes to tell text from binary content.
+const SAMPLE: usize = 8000;
+
+fn is_binary(content: &[u8]) -> bool {
+    content[..content.len().min(SAMPLE)].contains(&0)
+}
+
+/// Content that people read as text although it has zero bytes: UTF-16, or ordinary text with a stray zero.
+fn text_with_zeros(content: &[u8]) -> Option<String> {
+    let sample = &content[..content.len().min(SAMPLE)];
+    let zeros = |offset: usize| {
+        sample
+            .iter()
+            .skip(offset)
+            .step_by(2)
+            .filter(|byte| **byte == 0)
+            .count()
+    };
+    let half = sample.len() / 2;
+    // Latin text has a zero in every other byte
+    let little = sample.starts_with(&[0xff, 0xfe]) || zeros(1) * 3 > half && zeros(0) * 20 < half;
+    let big = sample.starts_with(&[0xfe, 0xff]) || zeros(0) * 3 > half && zeros(1) * 20 < half;
+    if little || big {
+        let units: Vec<u16> = content
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                if little {
+                    u16::from_le_bytes(*pair)
+                } else {
+                    u16::from_be_bytes(*pair)
+                }
+            })
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    let odd = sample
+        .iter()
+        .filter(|byte| **byte < 0x20 && !matches!(**byte, b'\t' | b'\n' | b'\r'))
+        .count();
+    let is_text =
+        odd * 50 <= sample.len().max(50) && std::str::from_utf8(&content[..sample.len().min(64)]).is_ok();
+    is_text.then(|| String::from_utf8_lossy(content).replace('\0', " "))
+}
+
+/// Scans the lines that were not there before.
+fn scan_new_lines(file: &Staged, text: &str, old: Option<&str>) -> Vec<Finding> {
+    let known: HashSet<&str> = old.map(|old| old.lines().collect()).unwrap_or_default();
+    let files = std::slice::from_ref(file);
+    let mut scanner = Scanner::new(files);
+    scanner.file = 1;
+    for (number, line) in (1..).zip(text.lines()) {
+        if known.contains(line) {
+            scanner.key_header = None;
+            continue;
+        }
+        scanner.line = number;
+        scanner.added(line.trim_end());
+    }
+    scanner.findings
 }
 
 /// Reads the added lines of a patch.
@@ -327,9 +398,23 @@ struct Scanner<'a> {
     in_hunk: bool,
     /// Line of a private key header that still needs key material below it.
     key_header: Option<u32>,
+    /// Files Git does not show as text.
+    binary: Vec<usize>,
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
+    fn new(files: &'a [Staged]) -> Self {
+        Self {
+            files,
+            findings: vec![],
+            file: 0,
+            line: 0,
+            in_hunk: false,
+            key_header: None,
+            binary: vec![],
+        }
+    }
+
     fn report(&mut self, kind: FindingKind, line: u32, rule: &str, excerpt: String) {
         let Some(file) = self.file.checked_sub(1).and_then(|index| self.files.get(index)) else {
             return;
@@ -358,6 +443,8 @@ impl Scanner<'_> {
                 .nth(2)
                 .and_then(|range| range.trim_start_matches('+').split(',').next()?.parse().ok())
                 .unwrap_or(1);
+        } else if !self.in_hunk && line.starts_with(b"Binary files ") {
+            self.binary.extend(self.file.checked_sub(1));
         } else if self.in_hunk && line.first() == Some(&b'+') {
             let text = String::from_utf8_lossy(&line[1..]);
             self.added(text.trim_end());
@@ -435,12 +522,13 @@ impl Repository {
         while let (Some(head), Some(path)) = (records.next(), records.next()) {
             let head = String::from_utf8_lossy(head);
             let fields: Vec<&str> = head.split(' ').collect();
-            let [_, _, _, oid, status] = fields[..] else {
+            let [_, _, old, oid, status] = fields[..] else {
                 continue;
             };
             files.push(Staged {
                 path: String::from_utf8_lossy(path).into_owned(),
                 oid: oid.to_owned(),
+                old: old.to_owned(),
                 added: status == "A",
             });
         }
@@ -448,14 +536,7 @@ impl Repository {
             return Ok(vec![]);
         }
         let mut findings = self.check_files(&files)?;
-        let mut scanner = Scanner {
-            files: &files,
-            findings: vec![],
-            file: 0,
-            line: 0,
-            in_hunk: false,
-            key_header: None,
-        };
+        let mut scanner = Scanner::new(&files);
         diff()
             .args(["-p", "-U0", "--submodule=short"])
             .stream(b'\n', |line| {
@@ -463,69 +544,139 @@ impl Repository {
                 true
             })?;
         let mut found = scanner.findings;
-        let hidden = self.text_called_binary(files)?;
-        if !hidden.is_empty() {
-            let mut scanner = Scanner {
-                files: &hidden,
-                findings: vec![],
-                file: 0,
-                line: 0,
-                in_hunk: false,
-                key_header: None,
-            };
-            let paths: Vec<Raw> = hidden.iter().map(|file| Raw::from(file.path.as_str())).collect();
-            self.git()
-                .args([LITERAL, "diff", "--cached", "--no-renames", "--no-ext-diff"])
-                .args(["--no-textconv", "--diff-filter=AM", "--ignore-submodules=all"])
-                .args(["-p", "-U0", "--submodule=short", "--text", "--"])
-                .args(paths.iter().map(Raw::text))
-                .stream(b'\n', |line| {
-                    scanner.feed(line);
-                    true
-                })?;
-            found.extend(scanner.findings);
-        }
+        let binary: Vec<Staged> = scanner
+            .binary
+            .iter()
+            .filter_map(|ix| files.get(*ix).cloned())
+            .collect();
+        found.extend(self.check_binary(binary)?);
         findings.splice(0..0, found);
         Ok(findings)
     }
 
-    /// Files that are text, although attributes such as `-diff` make Git treat them as binary. A repository can bring
-    /// such attributes along, so they must not decide what gets checked.
-    fn text_called_binary(&self, files: Vec<Staged>) -> Result<Vec<Staged>> {
-        /// Git looks at as many bytes to tell text from binary content.
-        const SAMPLE: usize = 8000;
-        let input: String = files.iter().map(|file| format!("{}\0", file.path)).collect();
-        let output = self
-            .git()
-            .args(["check-attr", "--cached", "-z", "--stdin", "diff"])
-            .stdin(input)
-            .run()?
-            .text();
-        // `path NUL diff NUL value NUL`; without a value Git looks at the content, which is right for real binaries
-        let fields: Vec<&str> = output.split('\0').collect();
-        let binary: HashSet<&str> = fields
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|record| record[2] == "unset")
-            .map(|record| record[0])
-            .collect();
+    /// Looks into files that Git does not show: text that attributes such as `-diff` declare to be binary, and text
+    /// with zero bytes, such as UTF-16. A repository can bring such attributes along, so they must not decide what
+    /// gets checked.
+    fn check_binary(&self, files: Vec<Staged>) -> Result<Vec<Finding>> {
+        /// Read in one go; thousands of pictures must not take the memory or the time of a commit.
+        const BUDGET: u64 = 256 << 20;
+        const AT_ONCE: u64 = 32 << 20;
+        /// Paths go onto the command line, which has a limit.
+        const PATHS: usize = 200;
+        if files.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut findings = vec![];
+        let mut sized: Vec<(u64, Staged)> = self.sizes(&files)?.into_iter().zip(files).collect();
+        // Small ones first: text is small, and more files get looked at
+        sized.sort_by_key(|(size, _)| *size);
+        let (small, large): (Vec<_>, Vec<_>) = sized.into_iter().partition(|(size, _)| *size <= LARGE_FILE);
         let mut hidden = vec![];
-        for file in files {
-            if !binary.contains(file.path.as_str()) || self.object_bytes(&file.oid)? > LARGE_FILE {
+        let mut unchecked = 0;
+        let mut total = 0;
+        let mut group: Vec<Staged> = vec![];
+        let mut group_size = 0;
+        let mut groups = vec![];
+        for (size, file) in small {
+            total += size;
+            if total > BUDGET {
+                unchecked += 1;
+                findings.extend((unchecked == 1).then(|| Finding {
+                    kind: FindingKind::Unchecked,
+                    path: file.path.clone(),
+                    line: None,
+                    rule: "too_many_binary_files".into(),
+                    excerpt: String::new(),
+                }));
                 continue;
             }
-            let content = self.git().args(["cat-file", "blob", &file.oid]).run()?.stdout;
-            if !content[..content.len().min(SAMPLE)].contains(&0) {
+            if group_size + size > AT_ONCE {
+                groups.push(std::mem::take(&mut group));
+                group_size = 0;
+            }
+            group_size += size;
+            group.push(file);
+        }
+        groups.push(group);
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            let ids: Vec<String> = group.iter().map(|file| file.oid.clone()).collect();
+            let contents = journal::read_objects(self, &ids)?;
+            let mut wide = vec![];
+            for file in group {
+                let Some(content) = contents.get(&file.oid) else {
+                    continue;
+                };
+                if !is_binary(&content.0) {
+                    hidden.push(file);
+                } else if let Some(text) = text_with_zeros(&content.0) {
+                    wide.push((file, text));
+                }
+            }
+            let before: Vec<String> = wide
+                .iter()
+                .filter(|(file, _)| !file.added)
+                .map(|(file, _)| file.old.clone())
+                .collect();
+            let before = if before.is_empty() {
+                HashMap::new()
+            } else {
+                journal::read_objects(self, &before)?
+            };
+            for (file, text) in wide {
+                let old = before.get(&file.old).and_then(|old| text_with_zeros(&old.0));
+                findings.extend(scan_new_lines(&file, &text, old.as_deref()));
+            }
+        }
+        for (_, file) in large {
+            if !self.starts_binary(&file.oid)? {
                 hidden.push(file);
             }
         }
-        Ok(hidden)
+        for files in hidden.chunks(PATHS) {
+            // In the order in which Git lists them
+            let mut files = files.to_vec();
+            files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+            let mut scanner = Scanner::new(&files);
+            self.git()
+                .args([LITERAL, "diff", "--cached", "--no-renames", "--no-ext-diff"])
+                .args(["--no-textconv", "--diff-filter=AM", "--ignore-submodules=all"])
+                .args(["-p", "-U0", "--submodule=short", "--text", "--"])
+                .args(files.iter().map(|file| &file.path))
+                .stream(b'\n', |line| {
+                    scanner.feed(line);
+                    true
+                })?;
+            findings.extend(scanner.findings);
+        }
+        if let Some(finding) = findings
+            .iter_mut()
+            .find(|finding| finding.kind == FindingKind::Unchecked)
+        {
+            finding.excerpt = unchecked.to_string();
+        }
+        Ok(findings)
     }
 
-    fn object_bytes(&self, id: &str) -> Result<u64> {
-        let size = self.git().args(["cat-file", "-s", id]).run()?.line();
-        Ok(size.parse().unwrap_or(u64::MAX))
+    fn sizes(&self, files: &[Staged]) -> Result<Vec<u64>> {
+        let ids: String = files.iter().map(|file| format!("{}\n", file.oid)).collect();
+        let sizes = self
+            .git()
+            .args(["cat-file", "--batch-check=%(objectsize)"])
+            .stdin(ids)
+            .run()?
+            .text();
+        Ok(sizes.lines().map(|size| size.parse().unwrap_or(0)).collect())
+    }
+
+    /// Like `is_binary`, without reading a large object as a whole.
+    fn starts_binary(&self, id: &str) -> Result<bool> {
+        let mut start = vec![];
+        self.git().args(["cat-file", "blob", id]).stream(b'\n', |line| {
+            start.extend_from_slice(&line[..line.len().min(SAMPLE)]);
+            start.push(b'\n');
+            start.len() < SAMPLE
+        })?;
+        Ok(is_binary(&start))
     }
 
     /// Checks names and sizes.
@@ -546,15 +697,7 @@ impl Repository {
                 });
             }
         }
-        let ids: String = files.iter().map(|file| format!("{}\n", file.oid)).collect();
-        let sizes = self
-            .git()
-            .args(["cat-file", "--batch-check=%(objectsize)"])
-            .stdin(ids)
-            .run()?
-            .text();
-        for (file, size) in files.iter().zip(sizes.lines()) {
-            let size: u64 = size.parse().unwrap_or(0);
+        for (file, size) in files.iter().zip(self.sizes(files)?) {
             if size > LARGE_FILE {
                 findings.push(Finding {
                     kind: FindingKind::LargeFile,
@@ -785,5 +928,74 @@ mod tests {
             .collect();
         found.sort_unstable();
         assert_eq!(found, [("lock.json", Some(2)), ("plain.txt", Some(1))]);
+    }
+
+    #[test]
+    fn text_with_zero_bytes_is_read_and_real_binaries_are_not() {
+        let repo = TestRepo::new();
+        let key = |seed: usize| format!("AKIA{}", &noise(16 + seed, UPPER)[seed..]);
+        let wide = |text: &str, little: bool, mark: bool| -> Vec<u8> {
+            let units = mark.then_some(0xfeff).into_iter().chain(text.encode_utf16());
+            units
+                .flat_map(|unit| {
+                    if little {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    }
+                })
+                .collect()
+        };
+        let old = format!("key {}\r\n", key(0));
+        repo.write("changed.txt", wide(&old, true, true));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "one"]);
+        repo.write(
+            "changed.txt",
+            wide(&format!("{old}second {}\r\n", key(1)), true, true),
+        );
+        repo.write(
+            "big.reg",
+            wide(&format!("a line of text\nkey {}\n", key(2)), false, false),
+        );
+        repo.write("stray.txt", format!("some text\0 here\nkey {}\n", key(3)));
+        let mut picture = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3, 0xff, 0xfe];
+        picture.extend((0..4000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761)).to_le_bytes()));
+        picture.extend(format!("\nkey {}\n", key(4)).bytes());
+        repo.write("picture.png", picture);
+        repo.git(&["add", "-A"]);
+        let findings = repo.repo.check_staged().unwrap();
+        let mut found: Vec<_> = findings
+            .iter()
+            .map(|finding| (finding.path.as_str(), finding.line))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                ("big.reg", Some(2)),
+                ("changed.txt", Some(2)),
+                ("stray.txt", Some(2))
+            ]
+        );
+    }
+
+    #[test]
+    fn large_text_that_attributes_hide_is_still_scanned() {
+        let repo = TestRepo::new();
+        let key = format!("AKIA{}", noise(16, UPPER));
+        repo.write(".gitattributes", "*.lock -diff\n");
+        let mut text = "an ordinary line of a lock file\n".repeat((LARGE_FILE / 32 + 1) as usize);
+        text.push_str(&format!("key {key}\n"));
+        repo.write("huge.lock", text);
+        repo.git(&["add", "-A"]);
+        let kinds: Vec<_> = repo
+            .repo
+            .check_staged()
+            .unwrap()
+            .iter()
+            .map(|finding| finding.kind)
+            .collect();
+        assert_eq!(kinds, [FindingKind::Secret, FindingKind::LargeFile]);
     }
 }

@@ -1166,6 +1166,7 @@
   "app.safety.secret": "可能包含密碼或金鑰",
   "app.safety.title": "提交前請確認 {count} 個問題",
   "app.safety.unchecked": "提交前檢查沒有完成",
+  "app.safety.unchecked_files": "二進位檔案太多，沒能逐一檢查是否含有密碼；從這個檔案起更大的都未檢查",
   "app.safety.unchecked_note": "未能檢查這次提交裡是否有密碼、金鑰或過大的檔案。可以返回後重試，也可以確認內容無誤後仍然提交。",
   "app.safety.unwanted": "這類檔案通常不應該提交",
   "app.saved.left": "另有 {count} 個未儲存。",

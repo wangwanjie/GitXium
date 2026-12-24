@@ -805,6 +805,7 @@ fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
         FindingKind::LargeFile => t!("app.safety.large_file"),
         FindingKind::Unwanted => t!("app.safety.unwanted"),
         FindingKind::ConflictMarker => t!("app.safety.conflict_marker"),
+        FindingKind::Unchecked => t!("app.safety.unchecked_files"),
     };
     div()
         .max_h(rems(18.))

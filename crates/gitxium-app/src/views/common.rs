@@ -137,13 +137,18 @@ pub fn error(
         .into_any_element()
 }
 
+/// Background of the selected row. The theme's own list color is limited to a faint tint.
+pub fn selection(cx: &App) -> Hsla {
+    cx.theme().sidebar_accent
+}
+
 /// Color of a change kind; the letter next to it carries the same meaning.
 pub fn change_color(kind: ChangeKind, cx: &App) -> Hsla {
-    let status = &cx.theme().highlight_theme.style.status;
+    let theme = cx.theme();
     match kind {
-        ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Copied => status.created(cx),
-        ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::TypeChanged => status.modified(cx),
-        ChangeKind::Deleted | ChangeKind::Conflicted => status.deleted(cx),
+        ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Copied => theme.success,
+        ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::TypeChanged => theme.warning,
+        ChangeKind::Deleted | ChangeKind::Conflicted => theme.danger,
     }
 }
 
@@ -166,25 +171,17 @@ pub fn line_counts(change: &FileChange, cx: &App) -> impl IntoElement {
 }
 
 pub fn counts(additions: u32, deletions: u32, cx: &App) -> impl IntoElement {
-    let status = &cx.theme().highlight_theme.style.status;
+    let theme = cx.theme();
     h_flex()
         .flex_none()
         .gap_1()
         .text_xs()
         .font_family(cx.theme().mono_font_family.clone())
         .when(additions > 0, |this| {
-            this.child(
-                div()
-                    .text_color(status.created(cx))
-                    .child(format!("+{additions}")),
-            )
+            this.child(div().text_color(theme.success).child(format!("+{additions}")))
         })
         .when(deletions > 0, |this| {
-            this.child(
-                div()
-                    .text_color(status.deleted(cx))
-                    .child(format!("−{deletions}")),
-            )
+            this.child(div().text_color(theme.danger).child(format!("−{deletions}")))
         })
 }
 

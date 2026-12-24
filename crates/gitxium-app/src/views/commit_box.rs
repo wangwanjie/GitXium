@@ -18,6 +18,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
+        notification::Notification,
         scroll::ScrollableElement as _,
         v_flex,
     },
@@ -27,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    actions::OpenSettings,
     ai,
     dialogs::{self, Field, Prompt, prompt},
     icons::IconName,
@@ -266,6 +268,13 @@ impl CommitBox {
             cx.notify();
             return;
         }
+        let ai_settings = settings(cx).ai.clone();
+        if !ai::is_ready(&ai_settings) {
+            // Nothing is sent anywhere until the user has chosen a service
+            window.push_notification(Notification::info(t!("app.ai.off_note")), cx);
+            window.dispatch_action(Box::new(OpenSettings), cx);
+            return;
+        }
         let cancel = Cancel::new();
         let (repo, stop, scope) = (
             self.repo.read(cx).repo.clone(),
@@ -276,7 +285,7 @@ impl CommitBox {
             let draft = cx
                 .background_spawn(async move {
                     prepare_index(&repo, &scope)?;
-                    ai::draft_message(&repo, &stop)
+                    ai::draft_message(&ai_settings, &repo, &stop)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {

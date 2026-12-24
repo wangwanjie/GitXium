@@ -30,6 +30,7 @@ pub struct Field {
     value: String,
     placeholder: String,
     optional: bool,
+    secret: bool,
 }
 
 impl Field {
@@ -39,6 +40,7 @@ impl Field {
             value: String::new(),
             placeholder: String::new(),
             optional: false,
+            secret: false,
         }
     }
 
@@ -49,6 +51,12 @@ impl Field {
 
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Hides what is typed.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
         self
     }
 
@@ -199,6 +207,7 @@ pub fn prompt(
                     InputState::new(window, cx)
                         .placeholder(field.placeholder)
                         .default_value(field.value)
+                        .masked(field.secret)
                 });
                 subscriptions.push(cx.subscribe_in(
                     &input,

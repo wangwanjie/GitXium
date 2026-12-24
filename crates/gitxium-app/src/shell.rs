@@ -7,7 +7,7 @@ use gitxium_i18n::{action_name, t};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -392,6 +392,7 @@ impl Shell {
         };
         h_flex()
             .id(("tab", ix))
+            .test_support()
             .role(gpui_kit::Role::Tab)
             .aria_label(tab.name())
             .aria_selected(active)
@@ -600,6 +601,7 @@ impl Render for Shell {
         let content = self.render_content(window, cx);
         let root = v_flex()
             .id("shell")
+            .test_support()
             .size_full()
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)

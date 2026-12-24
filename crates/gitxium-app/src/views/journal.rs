@@ -7,7 +7,7 @@ use gitxium_i18n::{action_name, t};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, UniformListScrollHandle, Window,
+    Render, SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -132,6 +132,7 @@ fn render_entry(
     };
     h_flex()
         .id(SharedString::from(format!("journal:{}", entry.id)))
+        .test_support()
         .role(gpui_kit::Role::ListItem)
         .aria_label(format!("{} {}", action_name(&entry.action), entry.target))
         .h(rems(3.4))
@@ -234,6 +235,7 @@ impl Render for JournalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("journal-view")
+            .test_support()
             .size_full()
             .track_focus(&self.focus)
             .bg(cx.theme().background)

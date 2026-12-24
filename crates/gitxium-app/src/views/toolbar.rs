@@ -7,7 +7,7 @@ use gitxium_core::{
 use gitxium_i18n::{action_name, t, translate};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _, DropdownButton},
@@ -252,6 +252,7 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
     Some(
         h_flex()
             .id("ongoing")
+            .test_support()
             .role(gpui_kit::Role::Status)
             .flex_none()
             .px_3()

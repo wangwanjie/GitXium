@@ -5,12 +5,15 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use gitxium_core::model::RefKind;
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, AppContext as _, Entity, Focusable as _, ParentElement as _, Styled as _, Window,
+    Action, App, AppContext as _, Entity, Focusable as _, KeyContext, ParentElement as _, SharedString,
+    Styled as _, Window,
     component::{
-        ActiveTheme as _, WindowExt as _,
+        ActiveTheme as _, Icon, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
+        h_flex,
+        kbd::Kbd,
     },
-    rems,
+    div, rems,
 };
 
 use crate::{actions::*, commands, icons::IconName, settings::settings, state::RepoState};
@@ -138,13 +141,29 @@ fn repository() -> Vec<Entry> {
     ]
 }
 
-fn command_items(entries: Vec<Entry>) -> impl Iterator<Item = CommandItem> {
-    entries.into_iter().map(|entry| {
+fn command_items(entries: &[Entry]) -> impl Iterator<Item = CommandItem> {
+    entries.iter().map(|entry| {
+        let (label, icon) = (SharedString::from(entry.label.clone()), entry.icon.clone());
+        let action = entry.action.boxed_clone();
+        // The palette is a dialog outside the shell, so the shortcut must be looked up in the shell's context
         CommandItem::new()
-            .label(entry.label)
-            .icon(entry.icon)
+            .label(entry.label.clone())
             .keywords(entry.keywords.split(' '))
-            .action(entry.action)
+            .child(move |window, cx| {
+                let binding = KeyContext::parse(APP_CONTEXT).ok().and_then(|context| {
+                    window.highest_precedence_binding_for_action_in_context(&*action, context)
+                });
+                let key = binding.and_then(|binding| {
+                    let key = binding.keystrokes().first()?;
+                    Some(Kbd::new(key.inner().clone()))
+                });
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(Icon::new(icon.clone()).text_color(cx.theme().muted_foreground))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .children(key)
+            })
     })
 }
 
@@ -172,10 +191,15 @@ pub fn open(
         .unwrap_or_default();
     let recent: Rc<[_]> = settings(cx).recent.clone().into();
     let open_path = Rc::new(open_path);
+    let commands: Rc<[Vec<Entry>]> = if repo.is_some() {
+        Rc::new([repository(), general()])
+    } else {
+        Rc::new([general()])
+    };
     let focus_once = Rc::new(Cell::new(true));
     window.open_dialog(cx, move |dialog, window, _| {
         let (state, repo, branches, recent) = (state.clone(), repo.clone(), branches.clone(), recent.clone());
-        let (open_path, focus_once) = (open_path.clone(), focus_once.clone());
+        let (open_path, focus_once, commands) = (open_path.clone(), focus_once.clone(), commands.clone());
         dialog
             .close_button(false)
             .p_0()
@@ -187,7 +211,7 @@ pub fn open(
                         state.read(cx).focus_handle(cx).focus(window, cx);
                     });
                 }
-                let first_section = if repo.is_some() { 2 } else { 1 };
+                let first_section = commands.len();
                 let (branch_section, recent_section) = if branches.is_empty() {
                     (usize::MAX, first_section)
                 } else {
@@ -198,18 +222,14 @@ pub fn open(
                     .rounded(cx.theme().radius_lg)
                     .placeholder(t!("app.palette.placeholder"))
                     .max_h(rems(24.));
-                if repo.is_some() {
-                    command = command.group(
-                        CommandGroup::new()
-                            .label(t!("app.palette.repository"))
-                            .items(command_items(repository())),
-                    );
+                for (ix, entries) in commands.iter().enumerate() {
+                    let label = if ix + 1 == commands.len() {
+                        t!("app.palette.general")
+                    } else {
+                        t!("app.palette.repository")
+                    };
+                    command = command.group(CommandGroup::new().label(label).items(command_items(entries)));
                 }
-                command = command.group(
-                    CommandGroup::new()
-                        .label(t!("app.palette.general"))
-                        .items(command_items(general())),
-                );
                 if !branches.is_empty() {
                     command = command.group(
                         CommandGroup::new().label(t!("app.palette.branches")).items(
@@ -228,17 +248,18 @@ pub fn open(
                         ));
                 }
                 let (repo, branches, recent) = (repo.clone(), branches.clone(), recent.clone());
-                let open_path = open_path.clone();
+                let (open_path, entries) = (open_path.clone(), commands.clone());
                 content.child(command.on_confirm(move |index, window, cx| {
-                    // Commands have dispatched their own action by now, and some opened a dialog on
-                    // top, so only the entries below still need the palette closed first
-                    if index.section == branch_section {
-                        window.close_dialog(cx);
+                    window.close_dialog(cx);
+                    if let Some(entry) = entries.get(index.section).and_then(|group| group.get(index.row)) {
+                        // Closing gives the focus back to the shell, which has to receive the action
+                        let action = entry.action.boxed_clone();
+                        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+                    } else if index.section == branch_section {
                         if let (Some(repo), Some(name)) = (&repo, branches.get(index.row)) {
                             commands::switch_to(repo, name.clone(), cx);
                         }
                     } else if index.section == recent_section {
-                        window.close_dialog(cx);
                         if let Some(recent) = recent.get(index.row) {
                             open_path(recent.path.clone(), window, cx);
                         }

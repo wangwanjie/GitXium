@@ -7,7 +7,8 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, Modifiers, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle,
+    Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::Button,
@@ -353,7 +354,7 @@ impl ChangesView {
         let key = (group, file.path.clone());
         let selected = self.selected.contains(&key);
         let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, theme.list_active);
+        let (hover, active) = (theme.list_hover, common::selection(cx));
         let owner = cx.entity().downgrade();
         let path = file.path.clone();
         let toggle_paths: Vec<String> = file.old_path.iter().chain([&file.path]).cloned().collect();
@@ -365,6 +366,7 @@ impl ChangesView {
         };
         h_flex()
             .id(SharedString::from(format!("{group_name}:{path}")))
+            .test_support()
             .role(gpui_kit::Role::ListItem)
             .aria_label(path.clone())
             .aria_selected(selected)
@@ -485,6 +487,7 @@ impl Render for ChangesView {
                             .child(
                                 div()
                                     .id("changes-list")
+                                    .test_support()
                                     .relative()
                                     .flex_1()
                                     .min_h_0()

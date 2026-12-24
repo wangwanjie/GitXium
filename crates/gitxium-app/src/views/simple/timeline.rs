@@ -10,7 +10,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -216,6 +216,7 @@ impl TimelineView {
             .child(
                 h_flex()
                     .id(("version", ix))
+                    .test_support()
                     .role(gpui_kit::Role::ListItem)
                     .aria_label(commit.subject.clone())
                     .size_full()
@@ -437,6 +438,7 @@ impl Render for TimelineView {
         };
         div()
             .id("timeline")
+            .test_support()
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {

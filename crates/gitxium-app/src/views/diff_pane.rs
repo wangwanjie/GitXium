@@ -372,7 +372,7 @@ impl DiffPane {
                 .gap_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .bg(cx.theme().list_active)
+                .bg(common::selection(cx))
                 .text_sm()
                 .child(
                     div()

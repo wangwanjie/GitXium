@@ -1,20 +1,25 @@
 //! Settings: language, mode, appearance and themes. Every change applies at once.
 
+use gitxium_core::ai::Provider;
 use gitxium_i18n::{Language, t};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window,
     component::{
-        ActiveTheme as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, WindowExt as _,
         button::Button,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
-    div, rems,
+    div,
+    prelude::FluentBuilder as _,
+    rems,
 };
 
 use crate::{
+    ai,
+    dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Settings, settings, update_settings},
     themes,
 };
@@ -87,6 +92,95 @@ fn theme_choices(dark: bool, current: &str, cx: &App) -> Vec<Choice> {
             }),
         })
         .collect()
+}
+
+/// "Off" and the four providers. Choosing one is the consent to send changes there.
+fn ai_choices(current: &Settings) -> Vec<Choice> {
+    let off = Choice {
+        label: t!("app.ai.off").into(),
+        selected: !ai::is_ready(&current.ai),
+        apply: Box::new(|settings| settings.ai.enabled = false),
+    };
+    let providers = [
+        Provider::ClaudeCode,
+        Provider::Codex,
+        Provider::Anthropic,
+        Provider::OpenAiCompatible,
+    ];
+    let known = providers.into_iter().map(|provider| Choice {
+        label: ai::provider_name(provider).into(),
+        selected: current.ai.enabled && current.ai.provider == Some(provider),
+        apply: Box::new(move |settings| {
+            if settings.ai.provider != Some(provider) {
+                // An address or model of one service means nothing to another
+                settings.ai.base_url = None;
+                settings.ai.model = None;
+            }
+            settings.ai.provider = Some(provider);
+            settings.ai.enabled = true;
+        }),
+    });
+    std::iter::once(off).chain(known).collect()
+}
+
+/// Model, address and key of the chosen provider. The key goes to the system keychain.
+fn configure_ai(window: &mut Window, cx: &mut App) {
+    let current = settings(cx).ai.clone();
+    let Some(provider) = current.provider else {
+        return;
+    };
+    let api = provider.needs_key();
+    let mut fields = vec![
+        Field::new(t!("app.ai.model"))
+            .value(current.model.unwrap_or_default())
+            .optional(),
+    ];
+    if api {
+        fields.push(
+            Field::new(t!("app.ai.base_url"))
+                .value(current.base_url.unwrap_or_default())
+                .placeholder("https://")
+                .optional(),
+        );
+        fields.push(
+            Field::new(t!("app.ai.key"))
+                .placeholder(t!("app.ai.key_hint"))
+                .secret()
+                .optional(),
+        );
+    }
+    prompt(
+        Prompt {
+            title: t!("app.ai.setup_title", name = ai::provider_name(provider)),
+            note: None,
+            fields,
+            toggles: Vec::new(),
+            submit: t!("app.common.save"),
+        },
+        window,
+        cx,
+        |answers, window, cx| {
+            let model = answers.optional(0).map(str::to_owned);
+            let base_url = answers.optional(1).map(str::to_owned);
+            update_settings(cx, |settings| {
+                settings.ai.model = model;
+                settings.ai.base_url = base_url;
+            });
+            let Some(key) = answers.optional(2).map(str::to_owned) else {
+                return;
+            };
+            let settings = settings(cx).ai.clone();
+            // The system may ask the user for permission, so this must not block the window
+            let stored = cx.background_spawn(async move { ai::store_key(&settings, &key) });
+            window
+                .spawn(cx, async move |cx| {
+                    if let Err(error) = stored.await {
+                        let _ = cx.update(|window, cx| dialogs::show_error(error, window, cx));
+                    }
+                })
+                .detach();
+        },
+    );
 }
 
 fn row(id: &'static str, title: String, hint: String, choices: Vec<Choice>, cx: &App) -> AnyElement {
@@ -184,6 +278,23 @@ impl Render for SettingsForm {
                 theme_choices(true, &current.dark_theme, cx),
                 cx,
             ))
+            .child(row(
+                "setting-ai",
+                t!("app.ai.title"),
+                t!("app.ai.hint"),
+                ai_choices(&current),
+                cx,
+            ))
+            .when(ai::is_ready(&current.ai), |this| {
+                this.child(
+                    h_flex().pt_2().justify_end().child(
+                        Button::new("configure-ai")
+                            .small()
+                            .label(t!("app.ai.configure"))
+                            .on_click(|_, window, cx| configure_ai(window, cx)),
+                    ),
+                )
+            })
             .child(
                 div()
                     .pt_3()

@@ -7,7 +7,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window,
+    Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -231,11 +231,12 @@ impl SimpleChanges {
         };
         let selected = self.current.as_ref() == Some(&file.path);
         let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, theme.list_active);
+        let (hover, active) = (theme.list_hover, common::selection(cx));
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
         h_flex()
             .id(SharedString::from(format!("change:{path}")))
+            .test_support()
             .role(gpui_kit::Role::ListItem)
             .aria_label(path.clone())
             .aria_selected(selected)
@@ -359,6 +360,7 @@ impl Render for SimpleChanges {
                             .child(
                                 div()
                                     .id("simple-list")
+                                    .test_support()
                                     .relative()
                                     .flex_1()
                                     .min_h_0()

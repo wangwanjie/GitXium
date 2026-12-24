@@ -8,7 +8,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, UniformListScrollHandle, Window,
+    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
@@ -658,6 +658,7 @@ impl Render for HistoryView {
                 .child(
                     div()
                         .id("history-list")
+                        .test_support()
                         .relative()
                         .flex_1()
                         .min_h_0()
@@ -671,6 +672,7 @@ impl Render for HistoryView {
         let detail_width = settings(cx).detail_width;
         div()
             .id("history-view")
+            .test_support()
             .size_full()
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)

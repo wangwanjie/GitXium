@@ -47,25 +47,36 @@ gpui_kit::actions!(
 pub const LIST_CONTEXT: &str = "GitXiumList";
 pub const APP_CONTEXT: &str = "GitXium";
 
+/// Command on macOS, Ctrl elsewhere.
+macro_rules! primary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 pub fn init(cx: &mut App) {
     let app = Some(APP_CONTEXT);
     let list = Some(LIST_CONTEXT);
-    // `secondary` is Command on macOS and Ctrl elsewhere
+    // `KeyBinding::new` only accepts explicit modifiers
     cx.bind_keys([
-        KeyBinding::new("secondary-k", CommandPalette, app),
-        KeyBinding::new("secondary-1", ShowChanges, app),
-        KeyBinding::new("secondary-2", ShowHistory, app),
-        KeyBinding::new("secondary-3", ShowJournal, app),
-        KeyBinding::new("secondary-f", Search, app),
-        KeyBinding::new("secondary-enter", Commit, app),
-        KeyBinding::new("secondary-z", UndoOperation, app),
-        KeyBinding::new("secondary-shift-z", RedoOperation, app),
-        KeyBinding::new("secondary-r", Refresh, app),
-        KeyBinding::new("secondary-t", OpenRepository, app),
-        KeyBinding::new("secondary-w", CloseTab, app),
+        KeyBinding::new(primary!("k"), CommandPalette, app),
+        KeyBinding::new(primary!("1"), ShowChanges, app),
+        KeyBinding::new(primary!("2"), ShowHistory, app),
+        KeyBinding::new(primary!("3"), ShowJournal, app),
+        KeyBinding::new(primary!("f"), Search, app),
+        KeyBinding::new(primary!("enter"), Commit, app),
+        KeyBinding::new(primary!("z"), UndoOperation, app),
+        KeyBinding::new(primary!("shift-z"), RedoOperation, app),
+        KeyBinding::new(primary!("r"), Refresh, app),
+        KeyBinding::new(primary!("t"), OpenRepository, app),
+        KeyBinding::new(primary!("w"), CloseTab, app),
         KeyBinding::new("ctrl-tab", NextTab, app),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, app),
-        KeyBinding::new("secondary-,", OpenSettings, app),
+        KeyBinding::new(primary!(","), OpenSettings, app),
         KeyBinding::new("escape", Dismiss, app),
         KeyBinding::new("j", SelectNext, list),
         KeyBinding::new("down", SelectNext, list),
@@ -73,7 +84,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", SelectPrevious, list),
         KeyBinding::new("space", ToggleStage, list),
         KeyBinding::new("enter", Activate, list),
-        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new(primary!("q"), Quit, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     set_menus(cx);

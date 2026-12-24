@@ -7,7 +7,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, EventEmitter, ExternalPaths, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, Window,
+    Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::Button, h_flex, progress::Progress,
         scroll::ScrollableElement as _, v_flex,
@@ -175,6 +175,7 @@ impl Home {
         let (path, forget) = (recent.path.clone(), recent.path.clone());
         h_flex()
             .id(("recent", ix))
+            .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(recent.name())
             .px_3()
@@ -282,6 +283,7 @@ fn card(
     let theme = cx.theme();
     v_flex()
         .id(id)
+        .test_support()
         .role(gpui_kit::Role::Button)
         .aria_label(title.clone())
         .flex_1()

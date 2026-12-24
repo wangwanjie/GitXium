@@ -6,13 +6,14 @@ use gitxium_core::model::CommitDetail;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, UniformListScrollHandle, Window,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
-        scroll::{ScrollableElement as _, Scrollbar},
+        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -253,6 +254,7 @@ impl CommitDetailView {
                                         .selected(open.as_ref() == Some(&file.path))
                                         .accessibility_label(file.path.clone())
                                         .h(rems(1.87))
+                                        .w_full()
                                         .px_4()
                                         .text_sm()
                                         .child(
@@ -308,9 +310,11 @@ impl Render for CommitDetailView {
                 .size_full()
                 .child(
                     div()
+                        .id("commit-message")
+                        .flex_none()
                         .max_h(gpui_kit::relative(0.5))
                         .min_h_0()
-                        .overflow_y_scrollbar()
+                        .overflow_y_scroll()
                         .child(self.render_message(&detail, cx)),
                 )
                 .child(self.render_files(&detail, cx))

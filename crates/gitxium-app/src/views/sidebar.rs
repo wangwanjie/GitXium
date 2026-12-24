@@ -10,7 +10,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -215,10 +215,12 @@ impl Sidebar {
         let repo = self.repo.clone();
         h_flex()
             .id(SharedString::from(format!("section:{section:?}")))
+            .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(section.title())
             .aria_expanded(open)
             .h(rems(1.87))
+            .w_full()
             .mt_1()
             .px_2()
             .gap_1()
@@ -368,7 +370,13 @@ impl Sidebar {
                 .xsmall()
                 .text_color(cx.theme().muted_foreground),
         )
-        .child(div().flex_1().min_w_0().truncate().child(stash.message.clone()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(stash_title(&stash.message)),
+        )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, _| {
             let item = |label: String, run: fn(&Entity<RepoState>, &Stash, &mut App)| {
@@ -454,10 +462,11 @@ fn row_base(
     label: impl Into<SharedString>,
     selected: bool,
     cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let theme = cx.theme();
     h_flex()
         .id(id)
+        .test_support()
         .role(gpui_kit::Role::ListItem)
         .aria_label(label.into())
         .aria_selected(selected)
@@ -589,5 +598,13 @@ impl Render for Sidebar {
                 .track_scroll(&self.scroll),
             )
             .child(Scrollbar::vertical(&self.scroll))
+    }
+}
+
+/// Git prefixes messages with "On main: ", which only repeats what the tooltip shows.
+fn stash_title(message: &str) -> String {
+    match message.split_once(": ") {
+        Some((prefix, rest)) if prefix.starts_with("On ") => rest.to_owned(),
+        _ => message.to_owned(),
     }
 }

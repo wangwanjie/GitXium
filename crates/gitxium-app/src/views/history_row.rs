@@ -4,7 +4,7 @@ use gitxium_core::{commit::ResetMode, integrate::MergeMode};
 use gitxium_i18n::t;
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, h_flex,
         menu::{PopupMenu, PopupMenuItem},
@@ -27,11 +27,12 @@ pub fn render_row(
     refs: &RefIndex,
     selected: bool,
     cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let theme = cx.theme();
     let names: Vec<&str> = refs.at(&item.commit.id).map(|info| info.name.as_str()).collect();
     h_flex()
         .id(SharedString::from(item.commit.id.clone()))
+        .test_support()
         .role(gpui_kit::Role::ListItem)
         .aria_label(format!(
             "{} {} {}",
@@ -45,7 +46,7 @@ pub fn render_row(
         .px_2()
         .gap_2()
         .text_sm()
-        .when(selected, |this| this.bg(theme.list_active))
+        .when(selected, |this| this.bg(common::selection(cx)))
         .when(!selected, |this| this.hover(|this| this.bg(theme.list_hover)))
 }
 

@@ -8,6 +8,7 @@ use std::{
     },
 };
 
+use gitxium_core::ai::AiSettings;
 use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,7 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub detail_width: f32,
     pub files_width: f32,
+    pub ai: AiSettings,
     pub recent: Vec<RecentRepo>,
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
@@ -74,6 +76,7 @@ impl Default for Settings {
             sidebar_width: 220.,
             detail_width: 380.,
             files_width: 320.,
+            ai: AiSettings::default(),
             recent: Vec::new(),
             open_tabs: Vec::new(),
             active_tab: 0,

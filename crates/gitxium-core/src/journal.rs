@@ -36,7 +36,7 @@ pub(crate) use self::{
     outline::{Outline, fingerprint, stamp},
     raw::{Raw, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
-    shadow::unsaveable,
+    shadow::{copy_index, unsaveable},
     steps::worked_in,
 };
 use crate::{

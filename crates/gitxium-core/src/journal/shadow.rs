@@ -30,6 +30,22 @@ pub(super) struct Shadow<'a> {
     overrides: Vec<String>,
 }
 
+/// Copies an index together with its time; `false` when there is none yet. Git compares that time with the times of
+/// files to notice edits made right after the index was written. A copy with a newer time would hide them.
+pub(crate) fn copy_index(source: &Path, target: &Path) -> Result<bool> {
+    let modified = match fs::metadata(source) {
+        Ok(metadata) => metadata.modified()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    fs::copy(source, target)?;
+    fs::File::options()
+        .write(true)
+        .open(target)?
+        .set_modified(modified)?;
+    Ok(true)
+}
+
 impl<'a> Shadow<'a> {
     pub fn open(repo: &'a Repository) -> Result<Self> {
         let dir = repo.git_dir().join("gitxium").join("shadow");
@@ -187,16 +203,9 @@ impl<'a> Shadow<'a> {
     /// Copies the user's index so the first snapshot does not read every file, then drops the entries whose blob is
     /// not what is on disk.
     fn seed(&self, source: &Path, entries: &[IndexEntry]) -> Result<()> {
-        let Ok(metadata) = fs::metadata(source) else {
+        if !copy_index(source, &self.index())? {
             return Ok(());
-        };
-        let target = self.index();
-        fs::copy(source, &target)?;
-        // Git compares this time with file times to detect edits made right after the index was written
-        fs::File::options()
-            .write(true)
-            .open(&target)?
-            .set_modified(metadata.modified()?)?;
+        }
         let mut drop: Vec<Raw> = vec![];
         let mut kept: Vec<&IndexEntry> = vec![];
         for entry in entries {

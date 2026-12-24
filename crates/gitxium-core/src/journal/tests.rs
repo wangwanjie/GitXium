@@ -70,7 +70,12 @@ fn fingerprint(repo: &Repository) -> Fingerprint {
         &[
             "for-each-ref",
             "--format=%(refname) %(objectname) %(symref)",
-            "--exclude=refs/gitxium",
+            // Naming what counts: `--exclude` loses other refs with reftable before Git 2.48
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+            "refs/stash",
+            "refs/notes",
         ],
     );
     ask("stash", &["stash", "list", "--format=%H %gs"]);

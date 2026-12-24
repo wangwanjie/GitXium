@@ -12,7 +12,7 @@ use crate::{
     commit::CommitOptions,
     error::{ErrorCode, GitError, Result},
     index::{FROM_STDIN, LITERAL, clean_paths, covers},
-    journal::{Raw, nul_joined, nul_split},
+    journal::{self, Raw, nul_joined, nul_split},
     model::{DiffSource, FileChange, Oid, Ongoing},
     repo::Repository,
     runner::{Cancel, Git},
@@ -286,13 +286,8 @@ impl Repository {
             dir: tempfile::Builder::new().prefix("gitxium-").tempdir()?,
             detached,
         };
-        // Git replaces the index by renaming, so a copy is always complete
-        match fs::copy(self.git_dir().join("index"), overlay.index()) {
-            Ok(_) => {}
-            // Nothing has been staged yet
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        // Git replaces the index by renaming, so a copy is always complete. Before the first staging there is none
+        journal::copy_index(&self.git_dir().join("index"), &overlay.index())?;
         if detached {
             let info = overlay.objects().join("info");
             fs::create_dir_all(&info)?;
@@ -660,5 +655,26 @@ mod tests {
             repo.git(&["show", "--format=", "--name-only", "--no-renames", "HEAD"]),
             "b"
         );
+    }
+
+    #[test]
+    fn an_edit_right_after_staging_is_not_overlooked() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        let file = repo.path().join("a");
+        let index = repo.path().join(".git/index");
+        // Same size and same time as when it was staged, which file systems with coarse clocks produce by themselves
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let set = |path: &std::path::Path| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        set(&file);
+        repo.git(&["update-index", "--refresh"]);
+        repo.write("a", "2\n");
+        set(&file);
+        set(&index);
+        let candidate = preview(&repo, &paths(&["a"]));
+        assert_eq!(names(&candidate.info.files), ["a"]);
     }
 }

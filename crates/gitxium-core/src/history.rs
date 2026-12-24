@@ -13,7 +13,7 @@ use std::{
 use crate::{
     content::{ContentSource, is_missing_object},
     diff::{UNCOUNTED, check_path, lossy, parse_changes, parse_entries},
-    error::{ErrorCode, GitError, Result},
+    error::{ErrorCode, GitError, Result, was_repacked},
     model::{CommitDetail, DiffSource, FileChange, Oid, Signature},
     repo::{Repository, check_revision},
     runner::{Cancel, Git},
@@ -76,15 +76,21 @@ impl Repository {
         let mut reader = CommitReader::default();
         if query.path.is_some() {
             let git = self.log_command(query, &[], query.limit)?.cancel(cancel);
-            return self.empty_when_unborn(query, reader.read(git, FIRST_BATCH, on_batch));
+            let result = unless_seen(on_batch, |on_batch| {
+                reader.read(git.clone(), FIRST_BATCH, on_batch)
+            });
+            return self.empty_when_unborn(query, result);
         }
 
         let first = limit.min(FIRST_BATCH);
         let mut prefix = vec![];
         let git = self.log_command(query, &[], Some(first))?.cancel(cancel);
-        let result = reader.read(git, first, &mut |batch| {
-            prefix.extend(batch);
-            true
+        let result = unless_seen(&mut |_| true, |_| {
+            prefix.clear();
+            reader.read(git.clone(), first, &mut |batch| {
+                prefix.extend(batch);
+                true
+            })
         });
         self.empty_when_unborn(query, result)?;
         if prefix.is_empty() {
@@ -107,10 +113,12 @@ impl Repository {
             .log_command(query, &["--topo-order"], None)?
             .env("GIT_FLUSH", "0")
             .cancel(cancel);
-        reader.left = limit - shown.len();
-        reader.skip = shown;
         let size = if ordered { BATCH } else { FIRST_BATCH };
-        reader.read(git, size, on_batch)
+        unless_seen(on_batch, |on_batch| {
+            reader.left = limit - shown.len();
+            reader.skip.clone_from(&shown);
+            reader.read(git.clone(), size, on_batch)
+        })
     }
 
     /// Full commit information and its files, relative to the first parent.
@@ -260,6 +268,22 @@ impl Repository {
     }
 }
 
+/// Reads a second time when a repack in the background got in the way, provided nothing was passed on yet.
+fn unless_seen(
+    on_batch: &mut dyn FnMut(Vec<Commit>) -> bool,
+    mut read: impl FnMut(&mut dyn FnMut(Vec<Commit>) -> bool) -> Result<()>,
+) -> Result<()> {
+    let mut seen = false;
+    let result = read(&mut |batch| {
+        seen = true;
+        on_batch(batch)
+    });
+    match result {
+        Err(error) if !seen && was_repacked(&error.message) => read(on_batch),
+        result => result,
+    }
+}
+
 /// Parents must come after all their children.
 fn is_topological(commits: &[Commit]) -> bool {
     let mut seen = HashSet::new();
@@ -313,8 +337,8 @@ impl CommitReader {
         let mut time = 0;
         let mut author: Arc<str> = Arc::from("");
         let mut email = author.clone();
-        // Four NUL-terminated fields per commit
-        git.stream(0, |record| {
+        // Four NUL-terminated fields per commit. The caller knows whether this may be repeated
+        git.once().stream(0, |record| {
             match field {
                 0 => {
                     let head = String::from_utf8_lossy(record);

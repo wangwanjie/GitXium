@@ -177,6 +177,32 @@ impl GitError {
     }
 }
 
+/// Whether git failed because an object it was about to read had just been moved to another pack, as happens when it
+/// repacks in the background. Asking again finds the new place. Real damage reads the same, and fails again.
+pub(crate) fn was_repacked(output: &str) -> bool {
+    let text = output.to_ascii_lowercase();
+    // A partial clone lacks objects on purpose
+    if text.contains("promisor") {
+        return false;
+    }
+    // The same words also begin messages about passwords and connections
+    let names_object = |start: &str| {
+        text.match_indices(start).any(|(at, _)| {
+            let id = text[at + start.len()..].bytes().take_while(u8::is_ascii_hexdigit);
+            id.count() >= 40
+        })
+    };
+    text.contains("failed to traverse parents of commit")
+        || [
+            "could not read ",
+            "unable to read ",
+            "unable to read tree ",
+            "failed to read object ",
+        ]
+        .into_iter()
+        .any(names_object)
+}
+
 impl From<std::io::Error> for GitError {
     fn from(error: std::io::Error) -> Self {
         Self::new(ErrorCode::Io, error.to_string())
@@ -212,6 +238,26 @@ pub fn redact(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_a_repack() {
+        let id = "1234567890123456789012345678901234567890";
+        for text in [
+            format!("error: Could not read {id}"),
+            format!("fatal: Failed to traverse parents of commit {id}"),
+            format!("fatal: unable to read tree {id}"),
+        ] {
+            assert!(was_repacked(&text), "{text}");
+        }
+        for text in [
+            "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+            "fatal: Could not read from remote repository.",
+            "fatal: ambiguous argument 'x': unknown revision",
+            &format!("error: Could not read {id}\nfatal: could not fetch {id} from promisor remote"),
+        ] {
+            assert!(!was_repacked(text), "{text}");
+        }
+    }
 
     #[test]
     fn redacts_credentials_everywhere() {

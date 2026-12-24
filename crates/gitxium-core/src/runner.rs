@@ -1,6 +1,7 @@
 //! The only entry point for git subprocesses: environment, input, cancellation, streaming and error classification.
 
 use std::{
+    cell::Cell,
     ffi::{OsStr, OsString},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -13,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use crate::error::{ErrorCode, GitError, Result};
+use crate::error::{ErrorCode, GitError, Result, was_repacked};
 
 /// Cancellation flag shared across threads.
 #[derive(Debug, Clone, Default)]
@@ -59,6 +60,7 @@ pub struct Git {
     envs: Vec<(OsString, OsString)>,
     stdin: Option<Vec<u8>>,
     writes: bool,
+    once: bool,
     cancel: Option<Cancel>,
 }
 
@@ -79,6 +81,7 @@ impl Git {
             envs: vec![],
             stdin: None,
             writes: false,
+            once: false,
             cancel: None,
         }
     }
@@ -113,6 +116,18 @@ impl Git {
     pub fn writes(mut self) -> Self {
         self.writes = true;
         self
+    }
+
+    /// For callers that repeat a failed read themselves, see `may_repeat`.
+    pub(crate) fn once(mut self) -> Self {
+        self.once = true;
+        self
+    }
+
+    /// A read that met a repack in the background is repeated once, as long as nobody has seen any of its output.
+    /// Writes never are: they may have done a part.
+    fn may_repeat(&self, code: i32, stderr: &[u8]) -> bool {
+        code != 0 && !self.writes && !self.once && was_repacked(&String::from_utf8_lossy(stderr))
     }
 
     pub fn cancel(mut self, cancel: &Cancel) -> Self {
@@ -179,6 +194,8 @@ impl Git {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(any(test, feature = "testing"))]
+        trace::note(self);
         command.spawn().map_err(|error| {
             // A missing directory also reports NotFound; distinguish it from git not being installed
             if let Some(dir) = self.dir.as_ref().filter(|dir| !dir.is_dir()) {
@@ -197,12 +214,19 @@ impl Git {
 
     /// Runs and returns the result; a non-zero exit code is not an error.
     pub fn output(self) -> Result<Output> {
-        let mut stdout = Vec::new();
-        let (code, stderr) = self.drive(|reader| {
-            reader.read_to_end(&mut stdout)?;
-            Ok(())
-        })?;
-        Ok(Output { code, stdout, stderr })
+        let attempt = || -> Result<Output> {
+            let mut stdout = Vec::new();
+            let (code, stderr) = self.drive(|reader| {
+                reader.read_to_end(&mut stdout)?;
+                Ok(())
+            })?;
+            Ok(Output { code, stdout, stderr })
+        };
+        let output = attempt()?;
+        if self.may_repeat(output.code, &output.stderr) {
+            return attempt();
+        }
+        Ok(output)
     }
 
     /// Runs and requires success.
@@ -222,23 +246,32 @@ impl Git {
     /// Streams records separated by `delimiter`; returning `false` from the callback stops early and counts as success.
     pub fn stream(self, delimiter: u8, mut on_record: impl FnMut(&[u8]) -> bool) -> Result<()> {
         let describe = self.describe();
+        let started = Cell::new(false);
         let mut stopped = false;
-        let (code, stderr) = self.drive(|reader| {
-            let mut record = Vec::new();
-            loop {
-                record.clear();
-                if reader.read_until(delimiter, &mut record)? == 0 {
-                    return Ok(());
+        let mut attempt = || {
+            self.drive(|reader| {
+                let mut record = Vec::new();
+                loop {
+                    record.clear();
+                    if reader.read_until(delimiter, &mut record)? == 0 {
+                        return Ok(());
+                    }
+                    started.set(true);
+                    if record.last() == Some(&delimiter) {
+                        record.pop();
+                    }
+                    if !on_record(&record) {
+                        stopped = true;
+                        return Ok(());
+                    }
                 }
-                if record.last() == Some(&delimiter) {
-                    record.pop();
-                }
-                if !on_record(&record) {
-                    stopped = true;
-                    return Ok(());
-                }
-            }
-        })?;
+            })
+        };
+        let (mut code, mut stderr) = attempt()?;
+        // A record that was passed on cannot be taken back
+        if !started.get() && self.may_repeat(code, &stderr) {
+            (code, stderr) = attempt()?;
+        }
         if code != 0 && !stopped {
             return Err(GitError::from_output(
                 &describe,
@@ -252,10 +285,17 @@ impl Git {
     pub fn read_prefix(self, limit: u64) -> Result<(Vec<u8>, bool)> {
         let describe = self.describe();
         let mut data = Vec::new();
-        let (code, stderr) = self.drive(|reader| {
-            reader.take(limit + 1).read_to_end(&mut data)?;
-            Ok(())
-        })?;
+        let mut attempt = || {
+            self.drive(|reader| {
+                data.clear();
+                reader.take(limit + 1).read_to_end(&mut data)?;
+                Ok(())
+            })
+        };
+        let (mut code, mut stderr) = attempt()?;
+        if self.may_repeat(code, &stderr) {
+            (code, stderr) = attempt()?;
+        }
         let truncated = data.len() as u64 > limit;
         // Git fails to write the rest once enough was read
         if code != 0 && !truncated {
@@ -273,7 +313,17 @@ impl Git {
     /// Copies the output without holding it in memory.
     pub fn copy_to(self, target: &mut dyn Write) -> Result<()> {
         let describe = self.describe();
-        let (code, stderr) = self.drive(|reader| std::io::copy(reader, target).map(drop))?;
+        let copied = Cell::new(0);
+        let mut attempt = || {
+            self.drive(|reader| {
+                copied.set(copied.get() + std::io::copy(reader, target)?);
+                Ok(())
+            })
+        };
+        let (mut code, mut stderr) = attempt()?;
+        if copied.get() == 0 && self.may_repeat(code, &stderr) {
+            (code, stderr) = attempt()?;
+        }
         if code != 0 {
             return Err(GitError::from_output(
                 &describe,
@@ -337,7 +387,7 @@ impl Git {
     }
 
     fn drive(
-        self,
+        &self,
         read: impl FnOnce(&mut BufReader<std::process::ChildStdout>) -> std::io::Result<()>,
     ) -> Result<(i32, Vec<u8>)> {
         let mut child = self.spawn()?;
@@ -363,6 +413,48 @@ impl Git {
         check_cancelled(&self.cancel)?;
         read_result?;
         Ok((code, stderr))
+    }
+}
+
+/// Lists the processes started for one repository, for tests that limit their number.
+#[cfg(any(test, feature = "testing"))]
+pub mod trace {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Mutex, MutexGuard, PoisonError},
+    };
+
+    use super::Git;
+
+    static WATCHED: Mutex<Vec<(PathBuf, Vec<String>)>> = Mutex::new(Vec::new());
+
+    fn watched() -> MutexGuard<'static, Vec<(PathBuf, Vec<String>)>> {
+        WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn note(git: &Git) {
+        let Some(dir) = &git.dir else {
+            return;
+        };
+        for (root, commands) in watched().iter_mut() {
+            if dir.starts_with(&root) {
+                commands.push(git.describe());
+            }
+        }
+    }
+
+    /// Runs `work` and returns the commands started at or below `root` meanwhile, by any thread. Tests run side by
+    /// side in one process, so everything outside `root` is left out.
+    pub fn during<T>(root: &Path, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+        watched().push((root.to_owned(), vec![]));
+        let result = work();
+        let mut watched = watched();
+        let commands = watched
+            .iter()
+            .position(|(path, _)| path == root)
+            .map(|ix| watched.remove(ix).1)
+            .unwrap_or_default();
+        (result, commands)
     }
 }
 
@@ -557,5 +649,203 @@ mod tests {
         assert_eq!(parse_version("2.30.0.windows.1"), Some((2, 30)));
         assert_eq!(parse_version("next"), None);
         assert!(check_git().is_ok());
+    }
+
+    /// Runs the ignored test of this name in a process of its own, where a script stands in for git: it is the first
+    /// one in PATH, and the runner looks the program up only once.
+    #[cfg(unix)]
+    fn with_unreliable_git(name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("git");
+        let real = git_program().to_string_lossy();
+        // The first call that contains the text in `fail` prints as many bytes as `after` says, then fails
+        let text = format!(
+            r#"#!/bin/sh
+here="{here}"
+real="{real}"
+if [ -f "${{here}}/fail" ]; then
+    case "$*" in
+        *"$(cat "${{here}}/fail")"*)
+            echo x >> "${{here}}/calls"
+            if [ "$(wc -l < "${{here}}/calls")" -le "$(cat "${{here}}/times")" ]; then
+                "${{real}}" "$@" 2> /dev/null | head -c "$(cat "${{here}}/after")"
+                echo "error: Could not read 1234567890123456789012345678901234567890" >&2
+                echo "fatal: Failed to traverse parents of commit 1234567890123456789012345678901234567890" >&2
+                exit 128
+            fi
+            ;;
+    esac
+fi
+exec "${{real}}" "$@"
+"#,
+            here = dir.path().display(),
+            real = if real.contains('/') {
+                real.into_owned()
+            } else {
+                which(&real)
+            },
+        );
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&path));
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", &format!("runner::tests::{name}")])
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("UNRELIABLE_GIT", dir.path())
+            .env_remove("GITXIUM_GIT")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    #[cfg(unix)]
+    fn which(name: &str) -> String {
+        let dirs = std::env::var_os("PATH").unwrap();
+        let found = std::env::split_paths(&dirs)
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file());
+        found.unwrap().to_string_lossy().into_owned()
+    }
+
+    /// Makes the next `times` commands that contain `text` fail after `after` bytes; returns the number of calls.
+    #[cfg(unix)]
+    fn failing<T>(text: &str, times: usize, after: usize, work: impl FnOnce() -> T) -> (T, usize) {
+        let dir = PathBuf::from(std::env::var_os("UNRELIABLE_GIT").unwrap());
+        let _ = std::fs::remove_file(dir.join("calls"));
+        std::fs::write(dir.join("times"), times.to_string()).unwrap();
+        std::fs::write(dir.join("after"), after.to_string()).unwrap();
+        std::fs::write(dir.join("fail"), text).unwrap();
+        let result = work();
+        std::fs::remove_file(dir.join("fail")).unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        (result, calls.lines().count())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeats_a_read_that_met_a_repack() {
+        with_unreliable_git("unreliable_reads");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs the git of the test above"]
+    fn unreliable_reads() {
+        let repo = crate::testing::TestRepo::new();
+        repo.commit("a", "text\n", "one");
+        let git = |args: &[&str]| repo.repo.git().args(args);
+        let (result, calls) = failing("rev-parse", 1, 0, || git(&["rev-parse", "HEAD"]).run());
+        assert_eq!((result.unwrap().line().len(), calls), (40, 2));
+        // What the first attempt printed must not be mixed in
+        let (result, calls) = failing("cat-file", 1, 3, || git(&["cat-file", "blob", "HEAD:a"]).run());
+        assert_eq!((result.unwrap().text(), calls), ("text\n".to_owned(), 2));
+        let (result, calls) = failing("cat-file", 1, 3, || {
+            git(&["cat-file", "blob", "HEAD:a"]).read_prefix(9)
+        });
+        assert_eq!((result.unwrap(), calls), ((b"text\n".to_vec(), false), 2));
+        // Real damage fails again, and only once more
+        let (result, calls) = failing("rev-parse", 9, 0, || git(&["rev-parse", "HEAD"]).run());
+        assert!(result.unwrap_err().message.contains("Could not read"));
+        assert_eq!(calls, 2);
+        // Another kind of failure is an answer
+        let (result, calls) = failing("rev-parse", 0, 0, || {
+            git(&["rev-parse", "--verify", "none"]).run()
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+        // A write may have done a part
+        let tag = || git(&["tag", "x"]).writes().run();
+        let (result, calls) = failing("tag", 1, 0, tag);
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+        // Records that were passed on cannot be taken back
+        let mut seen = vec![];
+        let list = |seen: &mut Vec<String>| {
+            git(&["cat-file", "blob", "HEAD:a"]).stream(b'e', |record| {
+                seen.push(String::from_utf8_lossy(record).into_owned());
+                true
+            })
+        };
+        let (result, calls) = failing("cat-file", 1, 2, || list(&mut seen));
+        assert!(result.is_err());
+        assert_eq!((seen.len(), calls), (1, 1));
+        seen.clear();
+        let (result, calls) = failing("cat-file", 1, 0, || list(&mut seen));
+        result.unwrap();
+        assert_eq!((seen.len(), calls), (2, 2));
+        let mut copy = vec![];
+        let (result, calls) = failing("cat-file", 1, 2, || {
+            git(&["cat-file", "blob", "HEAD:a"]).copy_to(&mut copy)
+        });
+        assert!(result.is_err());
+        assert_eq!((copy.len(), calls), (2, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeats_reading_history_that_nobody_has_seen() {
+        with_unreliable_git("unreliable_history");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs the git of the test above"]
+    fn unreliable_history() {
+        use crate::history::HistoryQuery;
+
+        /// More than two batches, so that some are out before the reading fails
+        const COUNT: usize = 20_000;
+
+        let repo = crate::testing::TestRepo::new();
+        let mut input = String::new();
+        for ix in 0..COUNT {
+            input.push_str(&format!(
+                "commit refs/heads/main\ncommitter n <n@example.com> {} +0000\ndata 1\nx\n",
+                1_700_000_000 + ix
+            ));
+        }
+        let import = repo.repo.git().writes().args(["fast-import", "--quiet"]);
+        import.stdin(input).run().unwrap();
+        let read = |path: Option<&str>| {
+            let query = HistoryQuery {
+                path: path.map(str::to_owned),
+                ..HistoryQuery::default()
+            };
+            let mut ids = vec![];
+            let result = repo.repo.history(&query, &Cancel::new(), &mut |batch| {
+                ids.extend(batch.into_iter().map(|commit| commit.id));
+                true
+            });
+            let count = ids.len();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), count, "a commit was delivered twice");
+            (result, count)
+        };
+        // Before the first commit, and after some that were only collected
+        for after in [0, 1000] {
+            let ((result, count), calls) = failing(" log ", 1, after, || read(None));
+            result.unwrap();
+            // The first screen is read twice, then the rest
+            assert_eq!((count, calls), (COUNT, 3), "after {after}");
+        }
+        // The rest starts with what is on screen already; until something new was delivered it can be repeated
+        for after in [0, 1000] {
+            let ((result, count), calls) = failing("--topo-order", 1, after, || read(None));
+            result.unwrap();
+            assert_eq!((count, calls), (COUNT, 2), "after {after}");
+        }
+        let ((result, count), calls) = failing("--topo-order", 1, 1_200_000, || read(None));
+        assert!(result.is_err());
+        assert!(count > 0 && count < COUNT);
+        assert_eq!(calls, 1);
+        // Permanent damage is reported
+        let ((result, count), calls) = failing(" log ", 9, 0, || read(None));
+        assert!(result.is_err());
+        assert_eq!((count, calls), (0, 2));
     }
 }

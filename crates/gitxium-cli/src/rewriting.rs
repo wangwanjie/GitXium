@@ -342,7 +342,11 @@ pub fn tag(
     repo.check_ref_name("refs/tags/", &name)?;
     let refs = repo.refs()?;
     // Git prefers a tag to a branch, so the plain name of the branch would mean something else from then on
-    for (kind, what) in [(RefKind::Tag, "tag"), (RefKind::LocalBranch, "branch")] {
+    for (kind, what) in [
+        (RefKind::Tag, "tag"),
+        (RefKind::LocalBranch, "branch"),
+        (RefKind::RemoteBranch, "remote branch"),
+    ] {
         if refs.iter().any(|info| info.kind == kind && info.name == name) {
             return Err(GitError::new(
                 ErrorCode::AlreadyExists,

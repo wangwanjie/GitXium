@@ -855,6 +855,26 @@ fn a_push_that_arrived_in_part_says_so() {
 
 #[cfg(unix)]
 #[test]
+fn a_push_that_broke_between_two_addresses_is_not_called_unsent() {
+    let t = seeded();
+    let origin = t.add_origin();
+    let second = t.sibling("second.git");
+    let place = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    t.git(&["clone", "-q", "--bare", &place(&origin), &place(&second)]);
+    for path in [&origin, &second] {
+        t.git(&["remote", "set-url", "--add", "--push", "origin", &place(path)]);
+    }
+    t.commit("a.txt", "2\n", "second");
+    remote_hook(&second, "pre-receive", "kill -9 $PPID");
+    let mut client = Client::start(t.path(), &[]);
+    let push = json!({ "action": "push", "confirm": true, "request_id": "p" });
+    client.fails("sync_remote", push.clone(), "outcome_unknown");
+    let error = client.fails("sync_remote", push, "network");
+    assert_eq!(error["outcome"], "partly_sent", "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn the_next_push_first_asks_about_an_open_one() {
     let t = seeded();
     let origin = t.add_origin();

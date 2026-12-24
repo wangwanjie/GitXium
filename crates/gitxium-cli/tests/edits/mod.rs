@@ -400,6 +400,8 @@ fn a_tag_is_new_and_stays_local() {
         with(call, json!({ "dry_run": true })),
         "already_exists",
     );
+    // A plain "origin/main" has to go on meaning the remote branch
+    client.fails("create_tag", json!({ "name": "origin/main" }), "already_exists");
     client.ok("undo_operation", json!({ "action": "undo" }));
     assert_eq!(t.git(&["tag"]), "");
 

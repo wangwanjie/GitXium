@@ -282,6 +282,10 @@ impl Repository {
                     .iter()
                     .filter(|update| update.source.starts_with("refs/heads/"))
                 {
+                    if let Some(expected) = self.replaceable(&plan, update)? {
+                        git = git.arg(format!("--force-with-lease={}:{expected}", update.destination));
+                        continue;
+                    }
                     // The second option also refuses when a background fetch has seen commits this branch never contained
                     git = git
                         .arg(format!("--force-with-lease={}", update.destination))
@@ -326,6 +330,58 @@ impl Repository {
                 error
             })
         })
+    }
+
+    /// What a forced push may replace at each of several addresses; `None` leaves it to git, which is right for one.
+    ///
+    /// Git compares with the remote-tracking branch and moves it as soon as the first address has accepted, so every
+    /// further address would be refused. A named value does not move, but git then no longer checks that the branch
+    /// contained it once.
+    fn replaceable(&self, plan: &PushPlan, update: &PushUpdate) -> Result<Option<String>> {
+        if plan.urls.len() < 2 {
+            return Ok(None);
+        }
+        let known = if update.previous.as_ref() == Some(&update.object) {
+            // The first address has it from an earlier attempt
+            match self.left_behind(&plan.remote, &update.destination) {
+                // Empty means that nothing may be there
+                Some(earlier) => earlier.previous.unwrap_or_default(),
+                None => return Ok(None),
+            }
+        } else {
+            match &update.previous {
+                Some(previous) => previous.clone(),
+                None => return Ok(None),
+            }
+        };
+        if !known.is_empty() && !self.has_contained(&update.source, &known)? {
+            return Err(GitError::new(
+                ErrorCode::NonFastForward,
+                format!("{} has commits this branch never contained", plan.remote),
+            )
+            .with_hint("The remote has commits you have not merged yet. Pull first."));
+        }
+        Ok(Some(known))
+    }
+
+    /// Whether the branch contains the commit or did so at some time.
+    fn has_contained(&self, branch: &str, commit: &str) -> Result<bool> {
+        let past = self
+            .git()
+            .args(["log", "-g", "--no-show-signature", "--format=^%H", branch, "--"])
+            .output()?;
+        // Without a log of the branch only its present counts
+        let past = if past.code == 0 {
+            past.text()
+        } else {
+            String::new()
+        };
+        let output = self
+            .git()
+            .args(["rev-list", "--count", "--stdin"])
+            .stdin(format!("{commit}\n^{branch}\n{past}"))
+            .run()?;
+        Ok(output.line() == "0")
     }
 
     /// The refs to send, and how the journal names them.

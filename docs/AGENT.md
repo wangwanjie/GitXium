@@ -220,8 +220,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | --- | --- |
 | 成功，带 `verified: "remote"` | 连接断了，但远端已有全部内容 |
 | `not_sent` | 远端明确拒绝或没有收到，错误码是具体原因，可以处理后重试 |
-| `partly_sent` | 多个引用只到了一部分，`remote_state` 逐个列出 |
-| `unknown`（错误码 `outcome_unknown`） | 无法判断。用同一个 `request_id` 重试只核对远端，不发送：已到达就返回成功；没有到达就返回 `network` 和 `not_sent`，此时重新预演并换新的 `request_id`；仍问不到就保持未知 |
+| `partly_sent` | 多个引用或多个推送地址只到了一部分，`remote_state` 逐个列出。已到达的部分是公开的，不要再改写 |
+| `unknown`（错误码 `outcome_unknown`） | 无法判断。用同一个 `request_id` 重试只核对远端，不发送：已到达就返回成功；没有到达就返回 `network` 和 `not_sent`，只到了一部分则是 `partly_sent`，此时重新预演并换新的 `request_id`；仍问不到就保持未知 |
 
 结果未知的推送由 core 统一记录，桌面和 Agent 看到同一份：`repo_status` 的 `pending_pushes` 列出它们，任何一方核对后都会消失。只要还有未知的推送，再次推送到同一个远端时会先核对它，问不到远端就不发送。删除远端分支不在这份记录里，只能靠 `request_id` 核对。
 

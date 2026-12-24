@@ -717,31 +717,41 @@ fn recheck(
     details["remote_checked"] = json!(looked.is_ok());
     let arrived = looked.map(|(arrived, found)| {
         details["remote_state"] = found;
-        arrived == Arrived::All
+        arrived
     });
     let arrived = match (arrived, check) {
         // Also recognizes a push somebody else has continued from
-        (Ok(_), RemoteCheck::Push(push)) => {
-            limited(|cancel| settle_open(repo, push, cancel)).map(|outcome| outcome == PushOutcome::Arrived)
+        (Ok(seen), RemoteCheck::Push(push)) => {
+            limited(|cancel| settle_open(repo, push, cancel)).map(|outcome| match outcome {
+                PushOutcome::Arrived => Arrived::All,
+                PushOutcome::NotArrived => seen,
+            })
         }
         (arrived, _) => arrived,
     };
     match arrived {
-        Ok(true) => {
+        Ok(Arrived::All) => {
             let mut data = confirmed(action, entry, details);
             let _ = claim.done(&data);
             data["replayed"] = json!(true);
             Ok(data)
         }
-        Ok(false) => {
-            details["outcome"] = json!("not_sent");
+        Ok(arrived) => {
+            let (outcome, message) = match arrived {
+                Arrived::Some => (
+                    "partly_sent",
+                    "the connection broke, and only a part of it is on the remote",
+                ),
+                _ => (
+                    "not_sent",
+                    "the connection broke, and the remote does not have the change",
+                ),
+            };
+            details["outcome"] = json!(outcome);
             let _ = claim.failed(&output::code_name(ErrorCode::Network), Some(entry));
             Err(Failure {
-                error: GitError::new(
-                    ErrorCode::Network,
-                    "the connection broke, and the remote does not have the change",
-                )
-                .with_hint("Nothing was sent again. Preview it, then use a new request_id."),
+                error: GitError::new(ErrorCode::Network, message)
+                    .with_hint("Nothing was sent again. Preview it, then use a new request_id."),
                 preview: None,
                 details: Box::new(details),
             })

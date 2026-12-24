@@ -259,18 +259,15 @@ impl Repository {
         let (Some(remote), Some(target)) = (&plan.remote, &plan.target) else {
             return Ok(());
         };
-        let destination = target
-            .strip_prefix(&format!("{remote}/"))
-            .map(|name| format!("refs/heads/{name}"));
-        let incomplete = self.incomplete_pushes();
-        let Some(update) = incomplete
-            .iter()
-            .filter(|push| push.remote == *remote)
-            .flat_map(|push| &push.updates)
-            .find(|update| Some(&update.destination) == destination.as_ref())
-        else {
+        let Some(name) = target.strip_prefix(&format!("{remote}/")) else {
             return Ok(());
         };
+        let Some(update) = self.left_behind(remote, &format!("refs/heads/{name}")) else {
+            return Ok(());
+        };
+        if update.previous == plan.head {
+            return Ok(());
+        }
         let mut push = self.push_plan(&upload(plan))?;
         let known = update.previous.as_ref().filter(|id| self.resolve(id).is_ok());
         let range = known.map_or_else(|| "HEAD".to_owned(), |id| format!("{id}..HEAD"));
@@ -389,6 +386,17 @@ impl Repository {
                 self.forget_incomplete(remote, std::slice::from_ref(update))?;
                 return self.track(plan.branch.as_deref(), push.sets_upstream, plan.target.as_deref());
             }
+            if let Some(previous) = &update.previous
+                && plan.target_id == plan.head
+                && self.resolve(previous).is_ok()
+                && !self.is_ancestor(previous, "HEAD")?
+            {
+                return Err(GitError::new(
+                    ErrorCode::NonFastForward,
+                    format!("another address of {remote} still has the version that was replaced"),
+                )
+                .with_hint("Push with force again: that replaces only what was there before."));
+            }
             // Only comparable when it goes exactly to where the remote-tracking branch comes from. Otherwise git itself
             // refuses to replace anything.
             if update.previous != plan.target_id && self.pushes_where_it_fetches(remote)? {
@@ -471,15 +479,35 @@ impl Repository {
 
     fn note_incomplete(&self, push: &PendingPush) -> Result<()> {
         let mut incomplete = self.incomplete_pushes();
-        // The oldest one knows best what the remaining addresses had before
-        if incomplete
-            .iter()
-            .any(|other| other.remote == push.remote && other.is_covered_by(&push.updates))
-        {
+        let before = incomplete.len();
+        // One by one, because what is sent next need not be the same set. Tags have no state here that could hide them.
+        for update in push.updates.iter().filter(|update| {
+            update.destination.starts_with("refs/heads/") && update.previous.as_ref() != Some(&update.object)
+        }) {
+            // The oldest one knows best what the remaining addresses had before
+            if !incomplete
+                .iter()
+                .any(|other| other.remote == push.remote && other.is_covered_by(std::slice::from_ref(update)))
+            {
+                incomplete.push(PendingPush {
+                    updates: vec![update.clone()],
+                    ..push.clone()
+                });
+            }
+        }
+        if incomplete.len() == before {
             return Ok(());
         }
-        incomplete.push(push.clone());
         self.store(INCOMPLETE_FILE, &incomplete)
+    }
+
+    /// What an address had before a push to this branch reached only some of them.
+    pub(crate) fn left_behind(&self, remote: &str, destination: &str) -> Option<PushUpdate> {
+        self.incomplete_pushes()
+            .into_iter()
+            .filter(|push| push.remote == remote)
+            .flat_map(|push| push.updates)
+            .find(|update| update.destination == destination)
     }
 
     /// Pushes that perhaps only some addresses of their remote received.
@@ -1172,6 +1200,80 @@ mod tests {
             ]);
         }
         (origin, second)
+    }
+
+    #[test]
+    fn a_refused_tag_does_not_keep_the_branch_open() {
+        let repo = TestRepo::new();
+        let old = repo.commit("a", "a", "one");
+        let (origin, second) = with_second_address(&repo);
+        for place in [&origin, &second] {
+            at(place, &["tag", "v1", &old]);
+        }
+        let mine = repo.commit("mine", "1", "mine");
+        repo.git(&["tag", "v1"]);
+        let options = PushOptions {
+            tags: true,
+            ..PushOptions::default()
+        };
+        let error = repo.repo.push(&options, &Cancel::new(), &mut |_| {}).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert_eq!(at(&second, &["rev-parse", "main"]), mine);
+        let left = plan(&repo);
+        if left.state != SyncState::UpToDate {
+            push(&repo, &left).unwrap();
+        }
+        assert_eq!(plan(&repo).state, SyncState::UpToDate);
+    }
+
+    #[test]
+    fn a_forced_push_reaches_every_address() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let (origin, second) = with_second_address(&repo);
+        repo.commit("mine", "1", "mine");
+        push(&repo, &plan(&repo)).unwrap();
+        let amend = |text: &str| {
+            repo.git(&["commit", "-q", "--amend", "-m", text]);
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        let force = || {
+            let options = PushOptions {
+                force: true,
+                ..PushOptions::default()
+            };
+            repo.repo.push(&options, &Cancel::new(), &mut |_| {})
+        };
+        let better = amend("better");
+        force().unwrap();
+        assert_eq!(at(&second, &["rev-parse", "main"]), better);
+
+        // The second one misses a rewrite and gets it later, but only by force
+        let away = second.with_extension("away");
+        fs::rename(&second, &away).unwrap();
+        let best = amend("best");
+        force().unwrap_err();
+        fs::rename(&away, &second).unwrap();
+        assert_eq!(at(&origin, &["rev-parse", "main"]), best);
+        let error = push(&repo, &plan(&repo)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NonFastForward);
+        force().unwrap();
+        assert_eq!(at(&second, &["rev-parse", "main"]), best);
+        assert_eq!(plan(&repo).state, SyncState::UpToDate);
+
+        // Work of others is not replaced, even when a fetch has seen it
+        for place in [&origin, &second] {
+            let theirs = at(
+                place,
+                &["commit-tree", "-p", "main", "-m", "theirs", "main^{tree}"],
+            );
+            at(place, &["update-ref", "refs/heads/main", &theirs]);
+        }
+        amend("mine alone");
+        assert_eq!(force().unwrap_err().code, ErrorCode::NonFastForward);
+        repo.git(&["fetch", "-q"]);
+        assert_eq!(force().unwrap_err().code, ErrorCode::NonFastForward);
+        assert_eq!(at(&second, &["log", "-1", "--format=%s", "main"]), "theirs");
     }
 
     #[test]

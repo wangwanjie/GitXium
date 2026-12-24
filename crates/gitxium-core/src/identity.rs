@@ -102,6 +102,25 @@ impl Repository {
                 "this repository has no author of its own",
             ));
         }
+        // Checked before anything goes: half of one author and half of the other would be the worst result
+        let count = |options: &[&str], own: fn(&str) -> bool| -> Result<usize> {
+            let output = self
+                .git()
+                .args(["config", "--null", "--show-scope"])
+                .args(options)
+                .args(["--get-regexp", r"^(user|author)\.(name|email)$"])
+                .output()?;
+            let text = output.text();
+            Ok(text.split('\0').step_by(2).filter(|scope| own(scope)).count())
+        };
+        let own = |scope: &str| matches!(scope, "local" | "worktree");
+        if count(&[], own)? > count(&["--local", "--no-includes"], own)? {
+            return Err(GitError::new(
+                ErrorCode::InvalidArgument,
+                "the author is set for this worktree only, or in a file the configuration includes",
+            )
+            .with_hint("Nothing was changed. Remove it there; `git config --show-origin --get-regexp user` tells where it is."));
+        }
         self.mutate("identity.clear", "", |git| {
             for key in ["user.name", "user.email", "author.name", "author.email"] {
                 let output = git
@@ -115,15 +134,6 @@ impl Repository {
                         &String::from_utf8_lossy(&output.stderr),
                     ));
                 }
-            }
-            if self.identity_info()?.is_own() {
-                return Err(GitError::new(
-                    ErrorCode::InvalidArgument,
-                    "the author is set for this worktree only, or in a file the configuration includes",
-                )
-                .with_hint(
-                    "Remove it there; `git config --show-origin --get user.name` tells where it is.",
-                ));
             }
             Ok(())
         })
@@ -274,7 +284,10 @@ mod tests {
 
         repo.git(&["config", "extensions.worktreeConfig", "true"]);
         repo.git(&["config", "--worktree", "user.name", "Only here"]);
+        repo.git(&["config", "user.email", "me@work.example"]);
         assert!(repo.repo.clear_identity().is_err());
+        // Nothing is half gone
+        assert_eq!(repo.git(&["config", "--local", "user.email"]), "me@work.example");
         assert!(repo.repo.identity_info().unwrap().is_own());
     }
 }

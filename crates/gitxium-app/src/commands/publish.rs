@@ -42,23 +42,6 @@ pub(super) fn with_push_remote(
     );
 }
 
-/// Pushes the current branch.
-pub fn push(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
-        add_remote(repo, false, window, cx);
-        return;
-    }
-    with_push_remote(repo, window, cx, |repo, remote, _, cx| {
-        let options = PushOptions {
-            remote,
-            ..PushOptions::default()
-        };
-        run_network(repo, "push", cx, move |repo, cancel, progress| {
-            repo.push(&options, cancel, progress)
-        });
-    });
-}
-
 /// Replaces the remote branch, after showing what is lost there.
 pub fn force_push(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     with_push_remote(repo, window, cx, |repo, remote, window, cx| {

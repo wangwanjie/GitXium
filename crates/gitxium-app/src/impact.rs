@@ -32,9 +32,26 @@ pub struct Question {
     pub danger: bool,
     /// Ruled out; the facts say why.
     pub blocked: bool,
+    /// Enter confirms. Only for questions where nothing is taken away.
+    pub focus_confirm: bool,
+    /// A second way to go on, with its label.
+    pub other: Option<(String, Run)>,
 }
 
-/// Asks with the focus on "cancel", so that a stray Enter never takes anything away.
+pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Closing first lets the handler open a follow-up dialog on top.
+fn close_and(run: Run) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+    move |_, window, cx| {
+        let run = run.clone();
+        window.defer(cx, move |window, cx| {
+            window.close_dialog(cx);
+            run(window, cx);
+        });
+    }
+}
+
+/// Asks with the focus on "cancel" unless told otherwise, so that a stray Enter never takes anything away.
 pub fn ask(
     question: Question,
     window: &mut Window,
@@ -47,6 +64,8 @@ pub fn ask(
         confirm,
         danger,
         blocked,
+        focus_confirm,
+        other,
     } = question;
     let (title, confirm): (SharedString, SharedString) = (title.into(), confirm.into());
     let facts: Rc<[(SharedString, SharedString)]> = facts
@@ -54,25 +73,27 @@ pub fn ask(
         .filter(|(_, lines)| !lines.is_empty())
         .map(|(label, lines)| (label.into(), lines.join("\n").into()))
         .collect();
-    let on_confirm = Rc::new(on_confirm);
+    let on_confirm: Run = Rc::new(on_confirm);
     let cancel_focus = cx.focus_handle().tab_stop(true);
+    let confirm_focus = cx.focus_handle().tab_stop(true);
     let focus_once = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus_once.replace(false) {
-            cancel_focus.focus(window, cx);
+            let first = if focus_confirm {
+                &confirm_focus
+            } else {
+                &cancel_focus
+            };
+            first.focus(window, cx);
         }
-        let on_confirm = on_confirm.clone();
         let ok = Button::new("ok")
+            .track_focus(&confirm_focus)
             .label(confirm.clone())
             .disabled(blocked)
-            .on_click(move |_, window, cx| {
-                let on_confirm = on_confirm.clone();
-                // Closing first lets the handler open a follow-up dialog on top
-                window.defer(cx, move |window, cx| {
-                    window.close_dialog(cx);
-                    on_confirm(window, cx);
-                });
-            });
+            .on_click(close_and(on_confirm.clone()));
+        let other = other
+            .clone()
+            .map(|(label, run)| Button::new("other").label(label).on_click(close_and(run)));
         dialog
             .w(rems(32.).to_pixels(window.rem_size()))
             .title(title.clone())
@@ -109,6 +130,7 @@ pub fn ask(
                                     .label(t!("app.common.cancel"))
                                     .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
+                            .children(other)
                             .child(if danger { ok.danger() } else { ok.primary() }),
                     )
                     .into_any_element(),
@@ -257,6 +279,8 @@ pub fn question(impact: &Impact, cx: &App) -> Question {
         confirm,
         danger: true,
         blocked: impact.blocked_by().is_some(),
+        focus_confirm: false,
+        other: None,
     }
 }
 

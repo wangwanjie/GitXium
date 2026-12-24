@@ -16,6 +16,7 @@ use gitxium_core::{
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
+    sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
 use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
@@ -137,6 +138,8 @@ pub struct RepoState {
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
+    /// Where the branch stands towards its remote, as of the last check.
+    pub sync: Load<Arc<SyncPlan>>,
     pub history: Load<CommitList>,
     pub running: Vec<Running>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -163,6 +166,7 @@ impl RepoState {
             stashes: Load::default(),
             worktrees: Load::default(),
             journal: Load::default(),
+            sync: Load::default(),
             history: Load::default(),
             running: Vec::new(),
             history_needed: 0,
@@ -249,6 +253,12 @@ impl RepoState {
             self.load(
                 |this| &mut this.remotes,
                 |repo| repo.remotes().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.sync,
+                |repo| repo.sync_plan(None).map(Arc::new),
                 |_, _| {},
                 cx,
             );

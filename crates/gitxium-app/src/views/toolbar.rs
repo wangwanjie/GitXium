@@ -22,7 +22,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{common, journal};
+use super::{common, journal, sync_status};
 use crate::{
     actions::{StashChanges, Sync},
     commands, format,
@@ -34,41 +34,6 @@ use crate::{
 
 /// More branches than this are reached through the command palette, which can search.
 const MAX_MENU_BRANCHES: usize = 20;
-
-/// What the sync button would do, in plain words.
-pub fn sync_label(state: &RepoState, simple: bool) -> String {
-    if state.is_busy() {
-        return t!("app.sync.running");
-    }
-    let Some(status) = state.status() else {
-        return t!("app.command.sync");
-    };
-    let no_remote = state
-        .remotes
-        .value
-        .as_ref()
-        .is_some_and(|remotes| remotes.is_empty());
-    if no_remote {
-        return t!("app.sync.connect");
-    }
-    if status.upstream.is_none() {
-        return t!("app.sync.publish");
-    }
-    if !simple {
-        return match (status.ahead, status.behind) {
-            (0, 0) => t!("app.command.sync"),
-            (ahead, 0) => format!("{} ↑{ahead}", t!("app.command.sync")),
-            (0, behind) => format!("{} ↓{behind}", t!("app.command.sync")),
-            (ahead, behind) => format!("{} ↑{ahead} ↓{behind}", t!("app.command.sync")),
-        };
-    }
-    match (status.ahead, status.behind) {
-        (0, 0) => t!("app.sync.up_to_date"),
-        (ahead, 0) => t!("app.sync.ahead", count = ahead),
-        (0, behind) => t!("app.sync.behind", count = behind),
-        (ahead, behind) => t!("app.sync.diverged", ahead = ahead, behind = behind),
-    }
-}
 
 /// The checked-out branch, or the commit when HEAD is detached.
 fn head_label(state: &RepoState) -> String {
@@ -167,7 +132,7 @@ pub fn toolbar(
         },
     );
     let can_redo = next_redo(entries.iter()).is_some();
-    let label = sync_label(state, simple);
+    let label = sync_status::button_label(state, simple);
     let has_changes = state.change_count() > 0;
     let (branch_repo, sync_repo) = (repo.clone(), repo.clone());
     let (undo_repo, redo_repo) = (repo.clone(), repo.clone());
@@ -392,6 +357,17 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
             )
         })
         .child(div().flex_1())
+        .when_some(sync_status::status(state), |this, text| {
+            this.child(
+                div()
+                    .id("sync-state")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .truncate()
+                    .child(text),
+            )
+        })
         .when_some(agent, |this, entry| {
             let text: SharedString = t!(
                 "app.status.agent",

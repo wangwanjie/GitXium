@@ -11,7 +11,7 @@ impl Ui {
     }
 
     /// Waits until no background work of a command is left.
-    async fn settle(&self, cx: &mut TestAppContext) {
+    pub(super) async fn settle(&self, cx: &mut TestAppContext) {
         let state = self.state(cx);
         self.wait(cx, |_, cx| state.read(cx).running.is_empty()).await;
     }
@@ -34,7 +34,7 @@ impl Ui {
         })
     }
 
-    fn is_focused(&self, cx: &mut TestAppContext, name: &str) -> bool {
+    pub(super) fn is_focused(&self, cx: &mut TestAppContext, name: &str) -> bool {
         let name = id(name.to_owned());
         self.act(cx, |window, _| {
             window

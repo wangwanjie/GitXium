@@ -34,6 +34,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::Io => 19,
         ErrorCode::GitNotFound => 20,
         ErrorCode::StalePlan => 21,
+        ErrorCode::OutcomeUnknown => 22,
     }
 }
 

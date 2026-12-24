@@ -120,7 +120,7 @@ fn file(repo: &Repository) -> PathBuf {
 }
 
 /// Serializes writers across processes; the operating system releases the lock if one of them crashes.
-fn lock(repo: &Repository) -> Result<fs::File> {
+pub(crate) fn lock(repo: &Repository) -> Result<fs::File> {
     fs::create_dir_all(folder(repo))?;
     let file = fs::File::options()
         .create(true)

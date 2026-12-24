@@ -26,7 +26,7 @@ use super::{
     rescue::{RescueEvent, RescueView, Section},
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
-    toolbar,
+    sync_status, toolbar,
 };
 use crate::{
     actions::*,
@@ -522,6 +522,7 @@ impl Render for Workspace {
             .size_full()
             .child(toolbar::toolbar(&self.state, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
+            .children(sync_status::banner(&self.state, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(toolbar::status_bar(&self.state, cx))
     }

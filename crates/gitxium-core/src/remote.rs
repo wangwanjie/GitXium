@@ -278,7 +278,9 @@ impl Repository {
         let git = self
             .keep_snapshots(git)?
             .args(["fetch", "--prune", "--progress", "--", remote]);
-        run_network(git, cancel, on_progress)
+        run_network(git, cancel, on_progress)?;
+        self.note_check(remote);
+        Ok(())
     }
 
     /// The remotes `git fetch --all` would contact.
@@ -339,10 +341,7 @@ impl Repository {
         self.mutate("pull", &branch, |git| {
             // `.` means the branch tracks another local branch
             if remote != "." {
-                let git = self
-                    .keep_snapshots(git)?
-                    .args(["fetch", "--prune", "--progress", "--", &remote]);
-                run_network(git, cancel, on_progress)?;
+                self.fetch_one(git, &remote, cancel, on_progress)?;
             }
             let output = self
                 .git()

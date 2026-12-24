@@ -105,6 +105,7 @@ fn every_error_code_has_a_title_and_a_hint() {
         Io,
         CommandFailed,
         StalePlan,
+        OutcomeUnknown,
     ];
     let english = entries(Language::En);
     for code in codes {
@@ -113,7 +114,7 @@ fn every_error_code_has_a_title_and_a_hint() {
             GitNotFound | NotARepository | InvalidArgument | NotFound | AlreadyExists | DirtyWorktree
             | Conflict | NothingToCommit | IdentityMissing | AuthFailed | Network | NonFastForward
             | NoUpstream | HookFailed | Locked | Cancelled | ConfirmationRequired | SecretDetected | Io
-            | CommandFailed | StalePlan => {}
+            | CommandFailed | StalePlan | OutcomeUnknown => {}
         }
         let name = serde_json::to_value(code).unwrap();
         let name = name.as_str().unwrap();

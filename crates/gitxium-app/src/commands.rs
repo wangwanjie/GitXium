@@ -3,6 +3,7 @@
 
 mod publish;
 mod refs;
+mod rescue;
 
 use std::path::PathBuf;
 
@@ -24,6 +25,7 @@ use crate::{
 
 pub use publish::*;
 pub use refs::*;
+pub use rescue::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(

@@ -23,6 +23,7 @@ use super::{
     changes::{ChangesEvent, ChangesView},
     history::HistoryView,
     journal::JournalView,
+    rescue::RescueView,
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
     toolbar,
@@ -64,6 +65,7 @@ pub struct Workspace {
     professional: Option<Professional>,
     simple: Option<Simple>,
     journal: Entity<JournalView>,
+    rescue: Entity<RescueView>,
     file_page: Option<(String, FilePage)>,
     _file_subscriptions: Vec<Subscription>,
 }
@@ -80,12 +82,14 @@ impl Workspace {
         })
         .detach();
         let journal = cx.new(|cx| JournalView::new(state.clone(), cx));
+        let rescue = cx.new(|cx| RescueView::new(state.clone(), cx));
         let mut this = Self {
             state,
             page: Page::Changes,
             professional: None,
             simple: None,
             journal,
+            rescue,
             file_page: None,
             _file_subscriptions: Vec::new(),
         };
@@ -156,6 +160,8 @@ impl Workspace {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.close_file_page();
+        self.rescue
+            .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -169,6 +175,8 @@ impl Workspace {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if self.page == Page::Journal {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
+        } else if self.page == Page::Rescue {
+            self.rescue.update(cx, |rescue, cx| rescue.focus(window, cx));
         } else if settings(cx).simple {
             if let Some(simple) = &self.simple {
                 match self.page {
@@ -224,6 +232,8 @@ impl Workspace {
         if self.close_file_page() {
             self.focus(window, cx);
             cx.notify();
+        } else if self.page == Page::Rescue {
+            self.show(Page::Journal, window, cx);
         }
     }
 
@@ -349,6 +359,11 @@ impl Workspace {
             window,
             cx
         ));
+        let element = view!(element, ShowRescue, |this, window, cx| this.show(
+            Page::Rescue,
+            window,
+            cx
+        ));
         let element = view!(element, Search, |this, window, cx| this.search(window, cx));
         let element = view!(element, Commit, |this, window, cx| this.commit(window, cx));
         view!(element, Dismiss, |this, window, cx| this.dismiss(window, cx))
@@ -394,6 +409,7 @@ impl Workspace {
             Page::Changes => simple.changes.clone().into_any_element(),
             Page::History => simple.timeline.clone().into_any_element(),
             Page::Journal => self.journal.clone().into_any_element(),
+            Page::Rescue => self.rescue.clone().into_any_element(),
         }
     }
 
@@ -403,6 +419,7 @@ impl Workspace {
             (None, Page::Changes) => views.changes.clone().into_any_element(),
             (None, Page::History) => views.history.clone().into_any_element(),
             (None, Page::Journal) => self.journal.clone().into_any_element(),
+            (None, Page::Rescue) => self.rescue.clone().into_any_element(),
         };
         h_resizable("workspace-split")
             .on_resize(|state, _, cx| {
@@ -422,10 +439,14 @@ impl Workspace {
 
     fn render_simple_nav(&self, cx: &mut Context<Self>) -> AnyElement {
         let pages = [Page::Changes, Page::History, Page::Journal];
+        let shown = match self.page {
+            Page::Rescue => Page::Journal,
+            page => page,
+        };
         TabBar::new("simple-pages")
             .segmented()
             .small()
-            .selected_index(pages.iter().position(|page| *page == self.page).unwrap_or(0))
+            .selected_index(pages.iter().position(|page| *page == shown).unwrap_or(0))
             .child(Tab::new().label(t!("app.simple.changes")))
             .child(Tab::new().label(t!("app.simple.timeline")))
             .child(Tab::new().label(t!("app.nav.journal")))

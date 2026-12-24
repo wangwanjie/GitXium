@@ -5,6 +5,7 @@
 //! `refs/gitxium/snapshots`, invisible to pushes, and `journal.jsonl` lists the operations.
 
 mod apply;
+mod inspect;
 mod raw;
 mod shadow;
 mod state;
@@ -27,6 +28,7 @@ use self::{
     state::{Snapshot, State},
 };
 pub(crate) use self::{
+    inspect::traces,
     raw::{Raw, nul_joined, nul_split},
     shadow::unsaveable,
 };

@@ -37,6 +37,9 @@ macro_rules! primary {
     };
 }
 
+// Below the macro, which it uses
+mod rescue;
+
 struct Ui {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,

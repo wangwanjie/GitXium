@@ -16,6 +16,7 @@ pub mod publish;
 pub mod refs;
 pub mod remote;
 pub mod repo;
+pub mod rescue;
 pub mod runner;
 pub mod safety;
 pub mod stash;

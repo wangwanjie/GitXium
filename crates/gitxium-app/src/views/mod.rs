@@ -13,6 +13,7 @@ pub mod history_row;
 pub mod home;
 pub mod journal;
 pub mod palette;
+pub mod rescue;
 pub mod settings_dialog;
 pub mod sidebar;
 pub mod simple;

@@ -6,7 +6,7 @@ use super::uncommitted;
 use crate::{
     error::{ErrorCode, GitError, Result},
     index::clean_paths,
-    model::{DiffOptions, DiffSource, Oid},
+    model::{DiffOptions, DiffSource, Hunk, Oid},
     patch::PatchCheck,
     repo::Repository,
 };
@@ -33,6 +33,8 @@ pub struct Piece {
     pub old_path: Option<String>,
     /// Indices into `file_diff` with default options; `None` takes the whole file.
     pub hunks: Option<Vec<usize>>,
+    /// The blocks that were on screen when some were chosen; anything else is refused.
+    pub seen: Vec<Hunk>,
 }
 
 /// Parts of a task and whether they fit here. Nothing has been changed yet.
@@ -126,6 +128,13 @@ impl Repository {
                         "Take the commit that changes it instead; a submodule has no content of its own here.",
                     ),
                 );
+            }
+            if let Some(hunks) = &piece.hunks
+                && hunks.iter().any(|ix| file.hunks.get(*ix) != piece.seen.get(*ix))
+            {
+                return Err(GitError::stale("the blocks of this file").with_hint(
+                    "Nothing was changed. Refresh the task; for a renamed file, take the whole file.",
+                ));
             }
             let whole = repo
                 .diff_command(&source, &["-p", "--binary", "--full-index", "-U3"], &paths)?

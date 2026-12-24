@@ -403,10 +403,13 @@ impl Repository {
             .iter()
             .map(|update| update.destination.as_str())
             .collect::<Vec<_>>();
-        let present = self.remote_refs(&pending.remote, &names, cancel)?;
+        let everywhere = self.remote_refs_everywhere(&pending.remote, &names, cancel)?;
         let mut arrived = true;
         let mut fetched = false;
-        for update in &pending.updates {
+        let expected = everywhere
+            .iter()
+            .flat_map(|present| pending.updates.iter().map(move |update| (present, update)));
+        for (present, update) in expected {
             match present.get(&update.destination) {
                 Some(id) if *id == update.object => {}
                 None => arrived = false,
@@ -957,5 +960,40 @@ mod tests {
         // The failed attempt does not count as a check
         assert_eq!(after.checked_at, checked.checked_at);
         assert_eq!((after.state, after.outgoing.count), (SyncState::Ahead, 1));
+    }
+
+    #[test]
+    fn a_push_that_only_one_address_got_has_not_arrived() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        let origin = repo.add_origin();
+        let second = repo.sibling("second.git");
+        repo.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            &origin.to_string_lossy(),
+            &second.to_string_lossy(),
+        ]);
+        for place in [&origin, &second] {
+            repo.git(&[
+                "remote",
+                "set-url",
+                "--add",
+                "--push",
+                "origin",
+                &place.to_string_lossy(),
+            ]);
+        }
+        let old = repo.git(&["rev-parse", "HEAD"]);
+        let new = repo.commit("a", "2", "two");
+        // Someone else's push reached the first address only
+        repo.git(&["push", "-q", &origin.to_string_lossy(), "main"]);
+        let names = ["refs/heads/main"];
+        let there = repo
+            .repo
+            .remote_refs_everywhere("origin", &names, &Cancel::new())
+            .unwrap();
+        assert_eq!((&there[0][names[0]], &there[1][names[0]]), (&new, &old));
     }
 }

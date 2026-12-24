@@ -12,6 +12,8 @@ use crate::{
     runner::Git,
 };
 
+const NOT_COVERED: &str = "ignored, or part of another repository, so undo does not cover it";
+
 /// What goes into a patch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchSource {
@@ -125,25 +127,46 @@ impl Repository {
             }
         }
         // Snapshots have no ignored files, so undo could not bring back what the patch changes there
-        let output = self
-            .git()
-            .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])
-            .run()?;
-        let ignored: HashSet<String> = lossy(&output.stdout).split('\0').map(str::to_owned).collect();
+        let names = files.iter().map(|file| &file.path).chain(&sources);
+        let uncovered = self.outside_snapshots(names.map(String::as_str).collect())?;
         for file in &mut files {
-            if ignored.contains(&file.path) {
-                file.problem.get_or_insert_with(|| {
-                    format!("{}: the file is ignored, so undo does not cover it", file.path)
-                });
+            if uncovered.contains(&file.path) {
+                file.problem
+                    .get_or_insert_with(|| format!("{}: {NOT_COVERED}", file.path));
             }
         }
         problems.extend(
             sources
                 .into_iter()
-                .filter(|path| ignored.contains(path))
-                .map(|path| format!("{path}: the file is ignored, so undo does not cover it")),
+                .filter(|path| uncovered.contains(path))
+                .map(|path| format!("{path}: {NOT_COVERED}")),
         );
         Ok(PatchCheck { files, problems })
+    }
+
+    /// Which of these paths are ignored or belong to another repository inside this one.
+    fn outside_snapshots(&self, paths: Vec<&str>) -> Result<HashSet<String>> {
+        // By Git's own rules, which also know whether the disk tells `.env` from `.ENV`. Tracked files are not ignored
+        let output = self
+            .git()
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(paths.iter().map(|path| format!("{path}\0")).collect::<String>())
+            .output()?;
+        let mut found: HashSet<String> = lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for path in paths {
+            let mut folder = Path::new(path).parent();
+            while let Some(inside) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
+                if self.root().join(inside).join(".git").symlink_metadata().is_ok() {
+                    found.insert(path.to_owned());
+                }
+                folder = inside.parent();
+            }
+        }
+        Ok(found)
     }
 
     /// Applies a patch to the worktree, or to the worktree and the index. Nothing changes unless all of it fits.
@@ -317,5 +340,28 @@ mod tests {
         );
         assert!(repo.repo.apply_patch(&patch, false).is_err());
         assert_eq!(repo.read(".env"), "old\n");
+    }
+
+    #[test]
+    fn repositories_inside_and_new_ignored_files_are_out_of_reach() {
+        let repo = TestRepo::new();
+        repo.commit("n/f", "1\n", "one");
+        repo.commit("new.log", "1\n", "two");
+        repo.write("n/f", "2\n");
+        let nested = repo.repo.export_patch(&all(false)).unwrap();
+        let created = repo
+            .repo
+            .export_patch(&PatchSource::Commit { id: "HEAD".into() })
+            .unwrap();
+        repo.git(&["rm", "-q", "-r", "-f", "n", "new.log"]);
+        repo.commit(".gitignore", "*.log\n", "three");
+        Repository::init(repo.path().join("n")).unwrap();
+        repo.write("n/f", "1\n");
+        for patch in [&nested, &created] {
+            assert!(!repo.repo.check_patch(patch, false).unwrap().fits());
+            assert!(repo.repo.apply_patch(patch, false).is_err());
+        }
+        assert_eq!(repo.read("n/f"), "1\n");
+        assert!(!repo.path().join("new.log").exists());
     }
 }

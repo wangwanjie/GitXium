@@ -463,7 +463,7 @@ impl Repository {
                 true
             })?;
         let mut found = scanner.findings;
-        let hidden = self.text_called_binary(files, &diff().args(["--numstat", "-z"]).run()?.stdout)?;
+        let hidden = self.text_called_binary(files)?;
         if !hidden.is_empty() {
             let mut scanner = Scanner {
                 files: &hidden,
@@ -491,17 +491,28 @@ impl Repository {
 
     /// Files that are text, although attributes such as `-diff` make Git treat them as binary. A repository can bring
     /// such attributes along, so they must not decide what gets checked.
-    fn text_called_binary(&self, files: Vec<Staged>, numstat: &[u8]) -> Result<Vec<Staged>> {
+    fn text_called_binary(&self, files: Vec<Staged>) -> Result<Vec<Staged>> {
         /// Git looks at as many bytes to tell text from binary content.
         const SAMPLE: usize = 8000;
-        let binary: HashSet<String> = numstat
-            .split(|byte| *byte == 0)
-            .filter_map(|record| record.strip_prefix(b"-\t-\t"))
-            .map(|path| String::from_utf8_lossy(path).into_owned())
+        let input: String = files.iter().map(|file| format!("{}\0", file.path)).collect();
+        let output = self
+            .git()
+            .args(["check-attr", "--cached", "-z", "--stdin", "diff"])
+            .stdin(input)
+            .run()?
+            .text();
+        // `path NUL diff NUL value NUL`; without a value Git looks at the content, which is right for real binaries
+        let fields: Vec<&str> = output.split('\0').collect();
+        let binary: HashSet<&str> = fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|record| record[2] == "unset")
+            .map(|record| record[0])
             .collect();
         let mut hidden = vec![];
         for file in files {
-            if !binary.contains(&file.path) || self.object_bytes(&file.oid)? > LARGE_FILE {
+            if !binary.contains(file.path.as_str()) || self.object_bytes(&file.oid)? > LARGE_FILE {
                 continue;
             }
             let content = self.git().args(["cat-file", "blob", &file.oid]).run()?.stdout;

@@ -325,20 +325,53 @@ impl Repository {
                 )
                 .with_hint("Move or delete this file yourself, then retry."));
             }
-            self.refuse_folder_in_place(path)?;
+            // With a slash at the end it is an untracked repository, which nothing here touches
+            if !path.0.ends_with(b"/") && !self.is_submodule(path)? {
+                self.refuse_folder(path)?;
+            }
+            self.refuse_file_above(path)?;
+        }
+        Ok(())
+    }
+
+    /// Git also replaces a file or link that stands where the folder of a tracked file belongs.
+    fn refuse_file_above(&self, path: &Raw) -> Result<()> {
+        let mut name = path.0.strip_suffix(b"/").unwrap_or(&path.0);
+        while let Some(slash) = name.iter().rposition(|byte| *byte == b'/') {
+            name = &name[..slash];
+            let above = Raw::from(name);
+            let full = above.under(self.root());
+            let Ok(entry) = fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if entry.is_dir() {
+                return Ok(());
+            }
+            let ignored = self
+                .git()
+                .args(["check-ignore", "-q", "--no-index", "-z", "--stdin"])
+                .stdin(nul_joined([&above]))
+                .output()?;
+            if ignored.code == 0 || unsaveable(&full).is_some() {
+                return Err(GitError::new(
+                    ErrorCode::DirtyWorktree,
+                    format!(
+                        "{} stands where the folder of {} was, and it could not be brought back",
+                        above.text(),
+                        path.text()
+                    ),
+                )
+                .with_hint("Move this file away first; undo does not cover ignored files."));
+            }
         }
         Ok(())
     }
 
     /// Git replaces a folder that stands where a tracked file belongs, with everything inside. Snapshots have neither
     /// ignored files nor the history of a repository in there.
-    fn refuse_folder_in_place(&self, path: &Raw) -> Result<()> {
+    pub(crate) fn refuse_folder(&self, path: &Raw) -> Result<()> {
         let full = path.under(self.root());
-        // With a slash at the end it is an untracked repository, which nothing here touches
-        if path.0.ends_with(b"/") || !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
-            return Ok(());
-        }
-        if self.is_submodule(path)? {
+        if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
             return Ok(());
         }
         let output = self
@@ -442,6 +475,10 @@ impl Repository {
                             .arg(candidate.text())
                             .run()?;
                         ignored.extend(nul_split(&inside.stdout));
+                        // Nor does any snapshot have the history of a repository in there
+                        if find_repository(&candidate.under(self.root())).is_some() {
+                            ignored.push(candidate);
+                        }
                     }
                     break;
                 }
@@ -465,7 +502,10 @@ impl Repository {
         let ignored: Vec<String> = ignored.iter().take(5).map(Raw::text).collect();
         Err(GitError::new(
             ErrorCode::DirtyWorktree,
-            format!("ignored files would be overwritten: {}", ignored.join(", ")),
+            format!(
+                "ignored files or other repositories would be overwritten: {}",
+                ignored.join(", ")
+            ),
         )
         .with_hint("Move these files away first; they are not part of any version."))
     }
@@ -1127,5 +1167,41 @@ mod tests {
         // The second hunk is the first now; its old number belongs to the third
         assert_eq!(edit(LineEdit::Discard, 1).unwrap_err().code, ErrorCode::StalePlan);
         assert_eq!(repo.read("f"), text("A", "B", "C"));
+    }
+
+    #[test]
+    fn a_folder_after_a_staged_removal_is_not_thrown_away() {
+        for nested in [false, true] {
+            let repo = TestRepo::new();
+            repo.commit(".gitignore", "*.env\n", "one");
+            let head = repo.commit("d", "file\n", "two");
+            repo.git(&["rm", "-q", "d"]);
+            let kept = if nested {
+                Repository::init(repo.path().join("d")).unwrap();
+                "d/work"
+            } else {
+                "d/key.env"
+            };
+            repo.write(kept, "mine\n");
+            assert!(repo.repo.stash_push(None, true).is_err());
+            assert!(repo.repo.stash_push(None, false).is_err());
+            assert!(repo.repo.reset(&head, crate::commit::ResetMode::Hard).is_err());
+            assert!(repo.repo.restore_version(&head).is_err());
+            assert_eq!(repo.read(kept), "mine\n");
+        }
+    }
+
+    #[test]
+    fn an_ignored_file_in_place_of_a_folder_is_not_thrown_away() {
+        let repo = TestRepo::new();
+        repo.commit("a/b", "tracked\n", "one");
+        repo.commit(".gitignore", "/a\n", "two");
+        std::fs::remove_dir_all(repo.path().join("a")).unwrap();
+        repo.write("a", "mine\n");
+        assert!(repo.repo.discard(&["a/b".into()]).is_err());
+        assert!(repo.repo.discard(&[]).is_err());
+        assert!(repo.repo.stash_push(None, true).is_err());
+        assert!(repo.repo.reset("HEAD", crate::commit::ResetMode::Hard).is_err());
+        assert_eq!(repo.read("a"), "mine\n");
     }
 }

@@ -288,6 +288,11 @@ impl HandoverView {
         let Some(source) = source_of(task, part) else {
             return;
         };
+        let seen = if hunk.is_some() {
+            self.diff.read(cx).hunks()
+        } else {
+            Vec::new()
+        };
         let pieces: Vec<Piece> = paths
             .iter()
             .filter_map(|path| find(task, part, path))
@@ -295,6 +300,7 @@ impl HandoverView {
                 path: file.change.path.clone(),
                 old_path: file.change.old_path.clone(),
                 hunks: hunk.map(|hunk| vec![hunk]),
+                seen: seen.clone(),
             })
             .collect();
         commands::accept_pieces(&self.repo, task.summary.id.clone(), source, pieces, window, cx);
@@ -315,7 +321,7 @@ impl HandoverView {
             .map(|task| {
                 let theme = cx.theme();
                 let selected = self.selected.as_ref() == Some(&task.id);
-                let title = title(task);
+                let title = task.id.clone();
                 let id = task.id.clone();
                 let place = match (&task.folder, task.here) {
                     (_, true) => t!("app.handover.here"),
@@ -349,11 +355,13 @@ impl HandoverView {
                         v_flex()
                             .text_xs()
                             .text_color(theme.muted_foreground)
+                            .children(claimed_title(task).map(|title| div().truncate().child(title)))
                             .child(div().truncate().child(place))
                             .child(div().truncate().child(origin))
                             .children(
                                 task.reply
                                     .as_ref()
+                                    .filter(|_| task.decision_holds)
                                     .and_then(decision)
                                     .map(|decision| div().child(commands::decision_name(decision))),
                             ),
@@ -426,7 +434,8 @@ impl HandoverView {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(div().font_medium().child(title(summary)))
+                            .child(div().font_medium().child(summary.id.clone()))
+                            .children(claimed_title(summary).map(|title| quiet(title, cx)))
                             .children(
                                 place
                                     .into_iter()
@@ -761,11 +770,15 @@ fn source_of(task: &Task, part: Part) -> Option<TaskSource> {
     })
 }
 
-fn title(task: &TaskSummary) -> String {
-    match task.statement.as_ref().and_then(Note::statement) {
-        Some(statement) => format!("{} · {}", statement.title, task.id),
-        None => task.id.clone(),
-    }
+/// What the author calls the task. Never the heading itself: it could claim anything.
+fn claimed_title(task: &TaskSummary) -> Option<String> {
+    let note = task.statement.as_ref()?;
+    let title = &note.statement()?.title;
+    Some(t!(
+        "app.handover.says_title",
+        actor = actor_name(note.actor),
+        title = title
+    ))
 }
 
 fn decision(note: &Note) -> Option<Decision> {
@@ -793,12 +806,14 @@ fn rest(count: usize, shown: usize, cx: &App) -> Option<gpui_kit::Div> {
     (count > shown).then(|| quiet(t!("app.handover.more", count = count - shown), cx))
 }
 
-/// The latest statement and whatever the person wrote after it. Statements keep their own box, apart from what
+/// The latest notes of both sides. Statements keep their own box, apart from what
 /// GitXium found out itself.
 fn render_notes(task: &Task, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    /// Earlier answers matter next to a new statement, but not the whole past.
+    const NOTES: usize = 10;
     let latest = task.notes.iter().rposition(|note| note.statement().is_some());
-    let notes = &task.notes[latest.unwrap_or(0)..];
+    let notes = &task.notes[task.notes.len().saturating_sub(NOTES)..];
     let boxes = notes.iter().map(|note| {
         let mut lines = vec![];
         let heading = match &note.body {
@@ -864,6 +879,9 @@ fn render_notes(task: &Task, cx: &App) -> AnyElement {
                     .text_color(theme.warning)
                     .child(t!("app.handover.changed_since")),
             )
+        })
+        .when(latest.is_some() && task.changed_since.is_none(), |this| {
+            this.child(quiet(t!("app.handover.changed_unknown"), cx))
         })
         .into_any_element()
 }

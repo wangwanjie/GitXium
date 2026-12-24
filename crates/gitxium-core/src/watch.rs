@@ -267,6 +267,8 @@ fn classify_git_path(relative: &Path, change: &mut RepoChange) {
             ..,
         ]
         | ["logs", "refs", "stash"]
+        // A push whose result is unknown shows with the state of the branches
+        | ["gitxium", "pushes.json"]
         | ["worktrees", _]
         | ["worktrees", _, "HEAD"] => change.refs = true,
         [

@@ -124,7 +124,27 @@ impl Repository {
     }
 
     /// What these full ref names point to on the remote right now, asked with `ls-remote`. Missing ones are left out.
+    /// With several push addresses this is about the first one, like the remote-tracking branches.
     pub fn remote_refs(&self, remote: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
+        let place = self.push_places(remote)?.swap_remove(0);
+        self.refs_at(&place, names, cancel)
+    }
+
+    /// The same for every push address on its own: a push goes to all of them and can break off in between.
+    pub fn remote_refs_everywhere(
+        &self,
+        remote: &str,
+        names: &[&str],
+        cancel: &Cancel,
+    ) -> Result<Vec<HashMap<String, Oid>>> {
+        self.push_places(remote)?
+            .iter()
+            .map(|place| self.refs_at(place, names, cancel))
+            .collect()
+    }
+
+    /// Never empty.
+    fn push_places(&self, remote: &str) -> Result<Vec<String>> {
         self.check_remote(remote)?;
         let push_urls = self
             .git()
@@ -132,21 +152,19 @@ impl Repository {
             .run()?
             .text();
         let fetch_url = self.git().args(["remote", "get-url", "--", remote]).run()?.line();
-        let mut common: Option<HashMap<String, Oid>> = None;
-        for push_url in push_urls.lines() {
+        let places: Vec<String> = push_urls
+            .lines()
             // By name when possible, because settings such as a proxy belong to the name
-            let place = if push_url == fetch_url { remote } else { push_url };
-            let there = self.refs_at(place, names, cancel)?;
-            // A push goes to every address, so only what all of them have counts as being there
-            common = Some(match common {
-                None => there,
-                Some(mut common) => {
-                    common.retain(|name, id| there.get(name) == Some(id));
-                    common
-                }
-            });
+            .map(|url| if url == fetch_url { remote } else { url })
+            .map(str::to_owned)
+            .collect();
+        if places.is_empty() {
+            return Err(GitError::new(
+                ErrorCode::NotFound,
+                format!("{remote} has no address"),
+            ));
         }
-        Ok(common.unwrap_or_default())
+        Ok(places)
     }
 
     fn refs_at(&self, place: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
@@ -641,13 +659,20 @@ mod tests {
                 &place.to_string_lossy(),
             ]);
         }
-        let there = || {
-            repo.repo
-                .remote_refs("origin", &["refs/heads/main"], &Cancel::new())
-                .unwrap()
+        let counts = || -> Vec<usize> {
+            let there = repo
+                .repo
+                .remote_refs_everywhere("origin", &["refs/heads/main"], &Cancel::new());
+            there.unwrap().iter().map(HashMap::len).collect()
         };
-        assert!(there().is_empty());
+        assert_eq!(counts(), [1, 0]);
+        // The first address alone decides what a push would do, like the remote-tracking branch
+        let first = repo
+            .repo
+            .remote_refs("origin", &["refs/heads/main"], &Cancel::new())
+            .unwrap();
+        assert_eq!(first.len(), 1);
         repo.git(&["push", "-q", "origin", "main"]);
-        assert_eq!(there().len(), 1);
+        assert_eq!(counts(), [1, 1]);
     }
 }

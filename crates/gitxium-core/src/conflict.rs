@@ -12,6 +12,7 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     index::clean_paths,
     integrate::OngoingKind,
+    journal::Raw,
     model::{ConflictFile, ConflictPart},
     repo::Repository,
 };
@@ -307,6 +308,17 @@ impl Repository {
                 return Err(GitError::stale(format!("the conflicted file {path}")));
             }
             let [base, ours, theirs] = self.stages(path)?;
+            if matches!(resolution, Resolution::Content(_))
+                && [&base, &ours, &theirs]
+                    .into_iter()
+                    .flatten()
+                    .any(|stage| !stage.mode.starts_with("100"))
+            {
+                return Err(
+                    GitError::invalid(format!("{path} is a link or a submodule, not text"))
+                        .with_hint("Choose one of the two sides instead."),
+                );
+            }
             let chosen = match resolution {
                 Resolution::Ours => ours,
                 Resolution::Theirs => theirs,
@@ -338,6 +350,10 @@ impl Repository {
                 }
                 return Ok(());
             };
+            if mode != "160000" {
+                // For example a submodule on the other side, with work in it that no snapshot has
+                self.refuse_folder(&Raw::from(path))?;
+            }
             git.args(["update-index", "--add", "-z", "--index-info"])
                 .stdin(format!("{mode} {oid} 0\t{path}\0"))
                 .run()?;
@@ -556,5 +572,35 @@ mod tests {
         repo.repo.continue_ongoing().unwrap();
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
         assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Merge branch 'topic'");
+    }
+
+    #[test]
+    fn links_and_submodules_take_a_side_but_no_text() {
+        let repo = TestRepo::new();
+        let head = repo.commit("a", "1\n", "one");
+        let blob = repo.git(&["rev-parse", "HEAD:a"]);
+        let folder = Repository::init(repo.path().join("sub")).unwrap();
+        fs::write(folder.root().join("work"), "mine\n").unwrap();
+        let stages = format!("160000 {head} 1\tsub\0160000 {head} 2\tsub\0100644 {blob} 3\tsub\0");
+        repo.repo
+            .git()
+            .writes()
+            .args(["update-index", "-z", "--index-info"])
+            .stdin(stages)
+            .run()
+            .unwrap();
+        let text = Resolution::Content("text\n".into());
+        assert!(repo.repo.resolve_conflict_if("sub", &text, None).is_err());
+        // The other side is a file, which would take the place of the folder
+        assert!(
+            repo.repo
+                .resolve_conflict_if("sub", &Resolution::Theirs, None)
+                .is_err()
+        );
+        assert_eq!(repo.read("sub/work"), "mine\n");
+        repo.repo
+            .resolve_conflict_if("sub", &Resolution::Ours, None)
+            .unwrap();
+        assert_eq!(repo.read("sub/work"), "mine\n");
     }
 }

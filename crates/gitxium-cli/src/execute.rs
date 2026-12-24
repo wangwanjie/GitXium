@@ -475,19 +475,34 @@ fn look_at_remote(repo: &Repository, check: &RemoteCheck) -> Result<(Arrived, Va
         RemoteCheck::Deletion { remote, name } => (remote, vec![(name.as_str(), None)]),
     };
     let names: Vec<&str> = wanted.iter().map(|(name, _)| *name).collect();
-    let found = limited(|cancel| repo.remote_refs(remote, &names, cancel))?;
-    let count = wanted
-        .iter()
-        .filter(|(name, expected)| found.get(*name) == *expected)
-        .count();
+    let everywhere = limited(|cancel| repo.remote_refs_everywhere(remote, &names, cancel))?;
+    let matches = |(name, expected): &(&str, Option<&String>)| {
+        everywhere
+            .iter()
+            .filter(|found| found.get(*name) == *expected)
+            .count()
+    };
+    let everything = everywhere.iter().all(|found| {
+        wanted
+            .iter()
+            .all(|(name, expected)| found.get(*name) == *expected)
+    });
+    let anything = wanted.iter().any(|update| matches(update) > 0);
+    // Of several addresses, the one that differs is worth showing
+    let shown = |name: &str, expected: Option<&String>| {
+        let differs = everywhere.iter().find(|found| found.get(name) != expected);
+        differs.or(everywhere.first()).and_then(|found| found.get(name))
+    };
     let refs: Vec<Value> = wanted
         .iter()
         .take(50)
-        .map(|(name, expected)| json!({ "name": name, "expected": expected, "found": found.get(*name) }))
+        .map(
+            |(name, expected)| json!({ "name": name, "expected": expected, "found": shown(name, *expected) }),
+        )
         .collect();
-    let arrived = if count == wanted.len() {
+    let arrived = if everything {
         Arrived::All
-    } else if count > 0 {
+    } else if anything {
         Arrived::Some
     } else {
         Arrived::Nothing

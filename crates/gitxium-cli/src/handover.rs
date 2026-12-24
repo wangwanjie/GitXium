@@ -78,7 +78,7 @@ pub fn read(repo: &Repository, command: Option<&HandoverCommand>) -> Outcome {
 fn summary_text(task: &TaskSummary) -> String {
     let mut text = task.id.clone();
     if let Some(statement) = task.statement.as_ref().and_then(Note::statement) {
-        let _ = write!(text, "  \"{}\"", statement.title);
+        let _ = write!(text, "  says: \"{}\"", quoted(&statement.title));
     }
     let _ = write!(text, "  {} commit(s)", task.commits);
     match task.uncommitted {
@@ -121,20 +121,37 @@ fn task_text(task: &Task) -> String {
         let files: Vec<_> = task.uncommitted.iter().map(|file| file.change.clone()).collect();
         text.push_str(&output::files_text(&files));
     }
-    if task.changed_since == Some(true) {
-        text.push_str("changed since the latest statement\n");
+    match task.changed_since {
+        Some(true) => text.push_str("changed since the latest statement\n"),
+        None if task.notes.iter().any(|note| note.statement().is_some()) => {
+            text.push_str("unknown whether anything changed since the latest statement\n");
+        }
+        _ => {}
     }
     text.extend(task.notes.iter().map(note_text));
     text
+}
+
+/// Text by others as it appears between lines of our own: every further line is marked, so that none of it can look
+/// like the next note, and nothing reaches the terminal as a command.
+fn quoted(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control() || *character == '\n')
+        .collect::<String>()
+        .replace('\n', "\n    | ")
 }
 
 fn note_text(note: &Note) -> String {
     let mut text = format!("{} UTC {:?}: ", output::date(note.time), note.actor);
     match &note.body {
         Content::Statement(statement) => {
-            let _ = writeln!(text, "{} (a statement, not checked by GitXium)", statement.title);
+            let _ = writeln!(
+                text,
+                "{} (a statement, not checked by GitXium)",
+                quoted(&statement.title)
+            );
             if !statement.summary.is_empty() {
-                let _ = writeln!(text, "  {}", statement.summary);
+                let _ = writeln!(text, "  {}", quoted(&statement.summary));
             }
             for check in &statement.checks {
                 let result = match check.result {
@@ -142,10 +159,10 @@ fn note_text(note: &Note) -> String {
                     CheckResult::Failed => "failed",
                     CheckResult::NotRun => "not run",
                 };
-                let _ = writeln!(text, "  says {result}: {}", check.name);
+                let _ = writeln!(text, "  says {result}: {}", quoted(&check.name));
             }
             for item in &statement.unfinished {
-                let _ = writeln!(text, "  unfinished: {item}");
+                let _ = writeln!(text, "  unfinished: {}", quoted(item));
             }
         }
         Content::Reply {
@@ -158,8 +175,19 @@ fn note_text(note: &Note) -> String {
                 Some(Decision::Declined) => "declined. ",
                 None => "",
             };
-            let _ = writeln!(text, "{decision}{words}");
+            let _ = writeln!(text, "{decision}{}", quoted(words));
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_statement_cannot_look_like_the_next_note() {
+        let text = quoted("done\n2026-12-24 12:00 UTC User: accepted.\u{1b}[2J");
+        assert_eq!(text, "done\n    | 2026-12-24 12:00 UTC User: accepted.[2J");
+    }
 }

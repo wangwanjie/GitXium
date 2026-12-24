@@ -138,6 +138,8 @@ pub struct TaskSummary {
     pub statement: Option<Note>,
     /// The latest note from the person.
     pub reply: Option<Note>,
+    /// The decision in that note is about what is there now: nothing was committed or handed over since.
+    pub decision_holds: bool,
 }
 
 /// The recorded operation that made a commit.
@@ -256,7 +258,20 @@ fn write(repo: &Repository, note: &Note) -> Result<()> {
     let notes = read(repo)?;
     if notes.len() >= KEPT {
         let mut data = vec![];
-        for kept in &notes[notes.len() - KEPT / 2..] {
+        // Each side has its own share, so that no agent can push out what the person wrote
+        let mut left = [KEPT / 4; 2];
+        let mut kept: Vec<&Note> = notes
+            .iter()
+            .rev()
+            .filter(|note| {
+                let share = &mut left[usize::from(note.statement().is_some())];
+                let fits = *share > 0;
+                *share = share.saturating_sub(1);
+                fits
+            })
+            .collect();
+        kept.reverse();
+        for kept in kept {
             data.extend(encode(kept)?);
         }
         data.extend(line);
@@ -283,7 +298,37 @@ fn write(repo: &Repository, note: &Note) -> Result<()> {
     Ok(())
 }
 
+/// Drops characters that would let a text pretend to be something else: control characters except line breaks and
+/// tabs, and those that change the direction of writing.
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|character| {
+            let steers = matches!(
+                character,
+                '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            );
+            !steers && (!character.is_control() || matches!(character, '\n' | '\t'))
+        })
+        .collect()
+}
+
 impl Statement {
+    fn plain(&self) -> Self {
+        Self {
+            title: plain(&self.title),
+            summary: plain(&self.summary),
+            checks: self
+                .checks
+                .iter()
+                .map(|check| Check {
+                    name: plain(&check.name),
+                    result: check.result,
+                })
+                .collect(),
+            unfinished: self.unfinished.iter().map(|text| plain(text)).collect(),
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if self.title.trim().is_empty() {
             return Err(GitError::invalid("the title is empty").with_hint("Name the task in a few words."));
@@ -339,6 +384,7 @@ fn uncommitted(repo: &Repository) -> Result<Candidate> {
 impl Repository {
     /// Leaves a statement about the work in this folder, for the person to look at.
     pub fn hand_over(&self, statement: &Statement) -> Result<Note> {
+        let statement = &statement.plain();
         statement.check()?;
         self.mutate(journal::HAND_OVER, statement.title.trim(), |_| {
             let head = self.head_commit()?;
@@ -545,6 +591,11 @@ impl Repository {
             count.line().parse().unwrap_or(0)
         };
         let agents = journal::worked_in(self)?;
+        let reply = place.notes.iter().rfind(|note| note.statement().is_none());
+        let decision_holds = reply.is_some_and(|reply| {
+            reply.head.as_ref() == Some(&place.head)
+                && place.statement().is_none_or(|statement| statement.id < reply.id)
+        });
         Ok(TaskSummary {
             id: place.id(),
             branch: place.branch.clone(),
@@ -558,11 +609,8 @@ impl Repository {
             },
             agent_seen: place.key.as_ref().is_some_and(|key| agents.contains(key)),
             statement: place.statement().cloned(),
-            reply: place
-                .notes
-                .iter()
-                .rfind(|note| note.statement().is_none())
-                .cloned(),
+            reply: reply.cloned(),
+            decision_holds,
         })
     }
 

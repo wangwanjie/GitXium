@@ -96,6 +96,12 @@ impl Repository {
         let paths = clean_paths(&options.paths)?;
         self.mutate("stash.push", message.unwrap_or_default(), |git| {
             self.refuse_unsaveable_changes()?;
+            // Files whose removal is staged come back as well, unless the index stays
+            if !options.keep_index
+                && let Some(head) = self.head_commit()?
+            {
+                self.guard_ignored(&head)?;
+            }
             let nothing = || {
                 GitError::new(ErrorCode::NothingToCommit, "there are no changes to stash")
                     .with_hint("Include untracked files if only new files exist.")

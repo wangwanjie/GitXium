@@ -6,7 +6,7 @@ use gitxium_core::{
     Repository,
     content::is_missing_object,
     index::LineEdit,
-    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
+    model::{DiffLine, DiffOptions, DiffSource, Hunk, LineKind, LineSelection},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -183,6 +183,12 @@ impl DiffPane {
             self.target = None;
             self.show(Some(target), cx);
         }
+    }
+
+    /// The blocks on screen.
+    pub fn hunks(&self) -> Vec<Hunk> {
+        let content = self.content.value.as_ref();
+        content.map_or_else(Vec::new, |content| content.file.hunks.clone())
     }
 
     /// Whether what is on screen may be replaced any moment.

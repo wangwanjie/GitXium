@@ -36,6 +36,7 @@ fn whole(path: &str) -> Piece {
         path: path.into(),
         old_path: None,
         hunks: None,
+        seen: vec![],
     }
 }
 
@@ -250,10 +251,29 @@ fn blocks_and_files_arrive_next_to_a_draft_and_are_undone_as_one_step() {
 
     let task = repo.repo.task("task").unwrap();
     let source = committed(&task);
+    let base = task.base.as_ref().unwrap().id.clone();
+    let shown = DiffSource::Range {
+        from: base,
+        to: task.summary.head.clone(),
+        three_dot: false,
+    };
+    let seen = repo
+        .repo
+        .file_diff(&shown, "file", crate::model::DiffOptions::default())
+        .unwrap()
+        .hunks;
     let block = Piece {
         hunks: Some(vec![1]),
+        seen: seen.clone(),
         ..whole("file")
     };
+    // Another block on screen than the one with this number
+    let other = Piece {
+        seen: seen.into_iter().rev().collect(),
+        ..block.clone()
+    };
+    let error = repo.repo.inspect_acceptance(&source, &[other]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StalePlan);
     let plan = repo.repo.inspect_acceptance(&source, &[block]).unwrap();
     assert!(plan.check.fits(), "{:?}", plan.check);
     repo.repo.accept_pieces(&plan).unwrap();
@@ -412,4 +432,36 @@ fn an_interrupted_step_is_shown_as_such() {
         "nothing proves that this step got that far"
     );
     assert_eq!(task.steps.steps.len(), 2);
+}
+
+#[test]
+fn statements_cannot_pretend_and_old_decisions_do_not_cover_new_work() {
+    let repo = TestRepo::new();
+    repo.commit("file", "1\n", "base");
+    let work = agent(&repo, "task");
+    let first = commit(&work, "file", "2\n", "first");
+    let say = |title: &str| {
+        work.hand_over(&Statement {
+            title: title.into(),
+            summary: String::new(),
+            checks: vec![],
+            unfinished: vec![],
+        })
+        .unwrap()
+    };
+    let note = say("ok\u{202e}\u{1b}[2Jdone");
+    assert_eq!(note.statement().unwrap().title, "ok[2Jdone");
+    repo.repo
+        .reply_to_task("task", Some(Decision::Accepted), "")
+        .unwrap();
+    let summary = || repo.repo.task("task").unwrap().summary;
+    assert!(summary().decision_holds && summary().head == first);
+    commit(&work, "file", "3\n", "more");
+    assert!(!summary().decision_holds);
+    repo.repo
+        .reply_to_task("task", Some(Decision::Accepted), "")
+        .unwrap();
+    assert!(summary().decision_holds);
+    say("again");
+    assert!(!summary().decision_holds && summary().reply.is_some());
 }

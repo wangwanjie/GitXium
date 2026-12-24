@@ -365,8 +365,9 @@ fn is_sensitive_file(path: &str) -> bool {
         || name.starts_with(".env.")
         || name == ".npmrc"
         || name == ".netrc"
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+            .iter()
+            .any(|start| name.starts_with(start))
         || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".env"]
             .iter()
             .any(|end| name.ends_with(end))
@@ -465,8 +466,8 @@ fn redact_assignment(line: &str) -> String {
             })
             .unwrap_or(literal.len());
         let candidate = &literal[..end];
-        // Calls, variables and type names are code, not values
-        let code = !quoted && candidate.contains(['(', '$', '{', '<', '.', '[']);
+        // Calls and variables are code, not values. A dot is not enough: passwords have them, too
+        let code = !quoted && candidate.contains(['(', '{', '<', '[']) || candidate.starts_with('$');
         if candidate.len() < 6 || code {
             continue;
         }
@@ -492,6 +493,13 @@ fn diff_path(line: &str) -> Option<&str> {
         .map(|(_, path)| path.trim_end_matches('"'))
 }
 
+/// The name before a rename in such a line.
+fn old_path(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("diff --git ")?;
+    let (old, _) = rest.rsplit_once(" b/")?;
+    Some(old.trim_matches('"'))
+}
+
 /// Removes secrets, sensitive files and binary data, and caps the size at a line boundary.
 pub fn sanitize(text: &str, max_bytes: usize) -> String {
     let mut out = String::new();
@@ -501,7 +509,7 @@ pub fn sanitize(text: &str, max_bytes: usize) -> String {
         let mut replacement = None;
         if let Some(path) = diff_path(line) {
             in_key = false;
-            skipping = is_sensitive_file(path);
+            skipping = is_sensitive_file(path) || old_path(line).is_some_and(is_sensitive_file);
             if skipping {
                 replacement = Some(format!("{line}\n[content of a sensitive file omitted]"));
             }
@@ -1341,5 +1349,14 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
             .explain_changes("+x\n", "en", &cancel)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn dotted_passwords_and_renamed_secrets_stay_here() {
+        assert!(!sanitize("+password: abc.def123", 1000).contains("def123"));
+        assert!(sanitize("+password = read(file)", 1000).contains("read(file)"));
+        let renamed = "diff --git a/.env b/settings.txt\n+PLAIN=hello-there\n";
+        assert!(!sanitize(renamed, 1000).contains("hello-there"));
+        assert!(is_sensitive_file("keys/id_ecdsa"));
     }
 }

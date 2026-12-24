@@ -225,9 +225,16 @@ impl RepoState {
             })
         });
         self._watch_task = cx.spawn(async move |this, cx| {
-            if let Ok(watcher) = start.await {
-                let _ = this.update(cx, |this, _| this._watcher = Some(watcher));
-            }
+            let started = start.await;
+            let _ = this.update(cx, |this, cx| match started {
+                Ok(watcher) => this._watcher = Some(watcher),
+                // The window would otherwise go out of date without a word
+                Err(error) => cx.emit(RepoEvent::Finished(Completion {
+                    op: Op::quiet("app.watch.name"),
+                    error: Some(error),
+                    entry: None,
+                })),
+            });
             while let Some(change) = receiver.next().await {
                 if this.update(cx, |this, cx| this.refresh(change, cx)).is_err() {
                     return;

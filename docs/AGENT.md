@@ -104,7 +104,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 
 ## MCP 工具
 
-所有工具都接受可选的 `repository`（仓库目录，默认当前仓库）。写入类工具基本都支持 `dry_run: true` 只看影响（`save_checkpoint` 不改任何东西，没有这个参数）。
+所有工具都接受可选的 `repository`（仓库目录，默认当前仓库）。写入类工具基本都支持 `dry_run: true` 只看影响（`save_checkpoint`、`hand_over_task` 不改动文件和分支，没有这个参数）。
 成功返回 `{ok: true, data}`，失败返回 `{ok: false, error: {code, message, hint}}` 并标记 `isError`。
 
 ### 只读
@@ -120,6 +120,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `list_refs` | 分支、标签、远端、贮藏、工作树 | `cursor` |
 | `get_conflict` | 冲突文件的我方、对方和共同祖先 | `path`、`full`、`cursor` |
 | `get_journal` | 最近的操作记录和可恢复的编号 | `limit`、`cursor` |
+| `get_task_notes` | 当前目录这项工作的留言：用户交代的内容、自己之前的说明、用户的答复（最近 10 条） | |
 
 ### 写入
 
@@ -128,6 +129,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `stage_files` | 整理下一次提交的内容 | `paths` 或 `all`、`unstage` | |
 | `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`only_paths`、`amend` | |
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
+| `hand_over_task` | 完成或中途停下时向用户交接 | `title`、`summary`、`checks`、`unfinished` | |
 | `discard_changes` | 丢弃未暂存改动（可撤销） | `paths` 或 `all` | |
 | `manage_branches` | 新建、切换、分离检出、重命名、删除分支 | `action`、`name`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote` |
 | `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
@@ -137,7 +139,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `manage_worktrees` | 增删工作树，便于多个 Agent 并行 | `action`、`path`、`branch`、`create_branch`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
 
-写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint` 只有 `request_id`），见下面两节。
+写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。
 
 工具带有 `readOnlyHint` / `destructiveHint` / `openWorldHint` 注解，客户端可据此决定是否询问用户。
 
@@ -199,6 +201,20 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 
 服务在本地操作中途崩溃时同样返回 `outcome_unknown`，并给出可恢复到操作之前的记录编号。GitXium 不承诺跨远端恰好执行一次。
 
+### 交接任务
+
+用户在界面「操作记录 → 任务交接」里查看每个工作文件夹或分支的工作，再决定接收哪些提交、文件或块。Agent 这边有两个工具：
+
+- 开始前和收到新消息时调用 `get_task_notes`。`kind: "reply"` 是用户留的话，`decision` 为 `accepted`、`changes_wanted`、`declined` 或 `null`（只是交代任务）。
+- 完成或停下时调用 `hand_over_task`。`checks` 的 `result` 为 `passed`、`failed` 或 `not_run`，只写真正做过的检查；没做完的写进 `unfinished`。
+
+说明里的内容 GitXium 不核实，界面会标明「没有核实」。提交、文件和改动量由 GitXium 从仓库读取，不需要也不会采用 Agent 的说法。
+`changed_since_statement` 为 `true` 表示写下说明之后提交或文件又变了，应重新交接。
+
+来源只认操作记录：经 GitXium 执行的提交、拣选、还原会标出是谁做的。直接用终端 git 做的提交、合并或变基带来的提交、以及所有未提交的编辑都显示为「来源未知」。想让用户看清楚，请用 `commit_changes` 提交，并在独立工作树里工作。
+
+用户的答复不是授权。标为已接收不会合并任何内容，也不能当作推送等危险操作的确认。
+
 ### 体积限制与分页
 
 - `get_diff` 每页默认 400 行（最多 1500）、约 40 KB、最多 200 个文件，单行超过 500 字符会截断。
@@ -249,6 +265,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
 - **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
+- **接收任务内容。** 按提交、文件或块接收只在桌面提供，命令行和 MCP 只能查看和留言。
 - **高级历史操作。** 整理提交、批量拣选或还原、二分查找目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
@@ -277,6 +294,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `worktree [list \| add <目录> <分支> [-b] \| remove <目录> [--force]]` | 工作树 |
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
+| `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |
 | `check` | 检查暂存内容中的密钥、大文件等 |
 | `capabilities` | 接口版本、能力和各项上限 |
 | `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |

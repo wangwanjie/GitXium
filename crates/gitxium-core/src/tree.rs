@@ -130,7 +130,7 @@ impl Repository {
     }
 
     /// The folder to export into. Writing into the repository would go around snapshots and undo.
-    fn export_folder(&self, target: &Path) -> Result<PathBuf> {
+    pub(crate) fn export_folder(&self, target: &Path) -> Result<PathBuf> {
         let folder = target
             .parent()
             .filter(|_| target.is_absolute() && target.file_name().is_some())

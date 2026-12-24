@@ -183,6 +183,9 @@ impl From<std::io::Error> for GitError {
     }
 }
 
+/// Stands for a name and password in an address.
+pub(crate) const HIDDEN_LOGIN: &str = "***";
+
 /// Removes user names and passwords from URLs so logs and the UI never leak credentials.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -195,7 +198,7 @@ pub fn redact(text: &str) -> String {
             .unwrap_or(tail.len());
         match tail[..end].rfind('@') {
             Some(at) => {
-                out.push_str("***");
+                out.push_str(HIDDEN_LOGIN);
                 out.push_str(&tail[at..end]);
             }
             None => out.push_str(&tail[..end]),

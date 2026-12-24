@@ -31,8 +31,7 @@ pub fn export_patch(repo: &Entity<RepoState>, source: PatchSource, name: &str, _
         };
         let written = cx
             .background_spawn(async move {
-                let patch = core.export_patch(&source)?;
-                std::fs::write(&path, patch)?;
+                core.save_patch(&source, &path)?;
                 Ok::<_, gitxium_core::GitError>(path)
             })
             .await;
@@ -122,12 +121,13 @@ fn confirm_patch(
     } else {
         t!("app.patch.does_not_fit", count = failing.max(1)).into()
     };
+    let title: SharedString = windows::question_title(t!("app.patch.title"), window, cx).into();
     window.open_alert_dialog(cx, move |alert, window, cx| {
         let (repo, patch) = (repo.clone(), patch.clone());
         let danger = cx.theme().danger;
         let alert = alert
             .width(rems(34.).to_pixels(window.rem_size()))
-            .title(t!("app.patch.title"))
+            .title(title.clone())
             .child(
                 v_flex().gap_3().text_sm().child(note.clone()).child(
                     v_flex()

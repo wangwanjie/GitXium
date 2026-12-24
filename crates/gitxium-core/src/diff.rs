@@ -187,7 +187,7 @@ impl Repository {
     }
 
     /// A `git diff` or `git show` for the source, immune to user configuration that changes the output format.
-    fn diff_command(&self, source: &DiffSource, args: &[&str], paths: &[&str]) -> Result<Git> {
+    pub(crate) fn diff_command(&self, source: &DiffSource, args: &[&str], paths: &[&str]) -> Result<Git> {
         let git = match source {
             DiffSource::Unstaged => {
                 // For conflicts, compare with our side instead of printing a combined diff

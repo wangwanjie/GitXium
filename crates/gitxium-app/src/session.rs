@@ -65,7 +65,7 @@ pub struct WindowSession {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Closed {
-    Tab(TabSession),
+    Tab(Box<TabSession>),
     Window(WindowSession),
 }
 
@@ -238,7 +238,7 @@ fn push_closed(store: &mut SessionStore, closed: Closed) {
 }
 
 pub fn remember_closed(tab: TabSession, cx: &mut App) {
-    push_closed(cx.global_mut::<SessionStore>(), Closed::Tab(tab));
+    push_closed(cx.global_mut::<SessionStore>(), Closed::Tab(Box::new(tab)));
     save_later(cx);
 }
 

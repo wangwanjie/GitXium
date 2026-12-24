@@ -18,7 +18,7 @@ use gpui_kit::{
     div, rems,
 };
 
-use crate::{commands::is_foreign, format, settings::settings, views::journal::actor_name};
+use crate::{commands::is_foreign, format, settings::settings, views::journal::actor_name, windows};
 
 /// Files, versions and steps listed before the rest is only counted.
 const MAX_LISTED: usize = 8;
@@ -67,6 +67,7 @@ pub fn ask(
         focus_confirm,
         other,
     } = question;
+    let title = windows::question_title(title, window, cx);
     let (title, confirm): (SharedString, SharedString) = (title.into(), confirm.into());
     let facts: Rc<[(SharedString, SharedString)]> = facts
         .into_iter()

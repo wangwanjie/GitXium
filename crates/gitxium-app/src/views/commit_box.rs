@@ -550,13 +550,14 @@ impl CommitBox {
     fn ask_before_commit(
         &self,
         checked: Checked,
-        title: impl Into<SharedString>,
+        title: impl Into<String>,
         cx: &mut Context<Self>,
         body: impl Fn(&App) -> AnyElement + 'static,
     ) {
         let owner = cx.entity().downgrade();
-        let title = title.into();
+        let title: String = title.into();
         windows::present(&self.repo, cx, move |window, cx| {
+            let title: SharedString = windows::question_title(title, window, cx).into();
             window.open_alert_dialog(cx, move |alert, window, cx| {
                 let (owner, checked) = (owner.clone(), checked.clone());
                 alert

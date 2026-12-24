@@ -598,11 +598,7 @@ fn ref_menu(
     } else {
         &registry::SWITCH
     };
-    let look = &[
-        &registry::PREVIEW_REF,
-        &registry::LOCATE_REF,
-        &registry::BROWSE_REF,
-    ];
+    let look = &[&registry::PREVIEW_REF, &registry::SHOW_REF, &registry::BROWSE_REF];
     let compare = [
         &registry::COMPARE_BASE_REF,
         &registry::COMPARE_REF,

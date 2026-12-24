@@ -68,9 +68,10 @@ impl Repository {
 
     /// Removes a worktree; fails when it has uncommitted changes and `force` is false.
     ///
-    /// The folder is moved into the git directory instead of being deleted, so undo restores it completely.
+    /// The folder is moved into the git directory instead of being deleted, so undo restores it completely. Where that
+    /// is impossible, on another disk for example, only `force` deletes it for good.
     pub fn remove_worktree(&self, path: &Path, force: bool) -> Result<()> {
-        self.take_away_worktree(path, force, true)
+        self.take_away_worktree(path, force, force)
     }
 
     /// `may_delete` allows deleting the folder for good when it cannot be moved.
@@ -116,7 +117,9 @@ impl Repository {
                 })?;
             if let Err(error) = journal::retire_worktree(self, &name, &real) {
                 if !may_delete {
-                    return Err(error);
+                    return Err(error.with_hint(
+                        "Nothing was removed. The folder cannot be kept for undo; forcing the removal deletes it for good.",
+                    ));
                 }
                 // Another disk or a file in use: fall back to deleting, which the journal records as final
                 git.args(["worktree", "remove", "--force", "--"])

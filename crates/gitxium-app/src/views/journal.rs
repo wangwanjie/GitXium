@@ -9,14 +9,16 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, ScrollStrategy, SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, ShowContextMenu},
         scroll::Scrollbar,
+        tab::{Tab, TabBar},
         tooltip::Tooltip,
         v_flex,
     },
@@ -28,6 +30,7 @@ use gpui_kit::{
 use super::{
     common,
     find::{self, FindBar, FindEvent, Finder},
+    handover::HandoverView,
     list::RowAnchor,
 };
 use crate::{
@@ -40,6 +43,41 @@ use crate::{
     state::RepoState,
 };
 
+/// Which entries are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    By(Actor),
+    /// Failed or interrupted.
+    Problems,
+}
+
+impl Filter {
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::By(Actor::User),
+        Self::By(Actor::Agent),
+        Self::By(Actor::Cli),
+        Self::Problems,
+    ];
+
+    fn title(self) -> String {
+        match self {
+            Self::All => t!("app.journal.filter.all"),
+            Self::By(actor) => actor_name(actor),
+            Self::Problems => t!("app.journal.filter.problems"),
+        }
+    }
+
+    fn has(self, entry: &JournalEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::By(actor) => entry.actor == actor,
+            Self::Problems => !entry.success,
+        }
+    }
+}
+
 pub struct JournalView {
     repo: Entity<RepoState>,
     focus: FocusHandle,
@@ -48,14 +86,37 @@ pub struct JournalView {
     marked: Option<String>,
     /// It still has to be scrolled to, because the list may not contain it yet.
     seek: bool,
+    filter: Filter,
+    tasks: Entity<HandoverView>,
+    shows_tasks: bool,
+    /// The page is on screen.
+    active: bool,
     anchor: RowAnchor,
     find: Finder,
 }
+
+/// The tab, and the task selected there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalPlace {
+    /// `None` for the list of operations.
+    task: Option<Option<String>>,
+}
+
+pub enum JournalEvent {
+    /// The other tab was opened; this was on screen before.
+    Moved(JournalPlace),
+}
+
+impl EventEmitter<JournalEvent> for JournalView {}
 
 impl JournalView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&repo, |_, _, cx| cx.notify()).detach();
         Self {
+            tasks: cx.new(|cx| HandoverView::new(repo.clone(), cx)),
+            filter: Filter::All,
+            shows_tasks: false,
+            active: false,
             repo,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -66,8 +127,95 @@ impl JournalView {
         }
     }
 
+    /// The tasks take many reads, so they are only kept current while they are on screen.
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        let shown = active && self.shows_tasks;
+        self.tasks.update(cx, |tasks, cx| tasks.set_active(shown, cx));
+    }
+
+    pub fn show_tasks(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.shows_tasks = show;
+        self.set_active(self.active, cx);
+        cx.notify();
+    }
+
+    /// What is on screen, to come back to it.
+    pub fn place(&self, cx: &App) -> JournalPlace {
+        JournalPlace {
+            task: self.shows_tasks.then(|| self.tasks.read(cx).selected()),
+        }
+    }
+
+    pub fn restore(&mut self, place: JournalPlace, cx: &mut Context<Self>) {
+        self.show_tasks(place.task.is_some(), cx);
+        if let Some(Some(id)) = place.task {
+            self.tasks.update(cx, |tasks, cx| tasks.select(Some(id), cx));
+        }
+    }
+
+    /// The listed entries, which row numbers refer to.
+    fn entries(&self, cx: &App) -> Option<Arc<Vec<JournalEntry>>> {
+        let entries = self.repo.read(cx).journal.value.as_ref()?;
+        let filter = self.filter;
+        if filter == Filter::All {
+            return Some(entries.clone());
+        }
+        let listed = entries.iter().filter(|entry| filter.has(entry));
+        Some(Arc::new(listed.cloned().collect()))
+    }
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("journal-tabs")
+            .segmented()
+            .small()
+            .selected_index(usize::from(self.shows_tasks))
+            .child(Tab::new().label(t!("app.handover.tab_steps")))
+            .child(Tab::new().label(t!("app.handover.tab_tasks")))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                if this.shows_tasks != (*ix == 1) {
+                    cx.emit(JournalEvent::Moved(this.place(cx)));
+                    this.show_tasks(*ix == 1, cx);
+                }
+            }))
+    }
+
+    fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("journal-filter")
+            .segmented()
+            .small()
+            .selected_index(
+                Filter::ALL
+                    .iter()
+                    .position(|filter| *filter == self.filter)
+                    .unwrap_or(0),
+            )
+            .children(Filter::ALL.map(|filter| Tab::new().label(filter.title())))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                if let Some(filter) = Filter::ALL.get(*ix) {
+                    this.set_filter(*filter, cx);
+                }
+            }))
+    }
+
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        // The matches are row numbers of the list that was shown
+        if let Some((bar, _)) = &self.find {
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn show_only(&mut self, actor: Actor, cx: &mut Context<Self>) {
+        self.set_filter(Filter::By(actor), cx);
+    }
+
     /// Marks an entry and brings it into view.
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.show_tasks(false, cx);
+        self.set_filter(Filter::All, cx);
         self.marked = Some(id.to_owned());
         self.seek = true;
         cx.notify();
@@ -75,13 +223,12 @@ impl JournalView {
 
     fn current(&self, cx: &App) -> Option<usize> {
         let marked = self.marked.as_ref()?;
-        let entries = self.repo.read(cx).journal.value.as_ref()?;
-        entries.iter().position(|entry| entry.id == *marked)
+        self.entries(cx)?.iter().position(|entry| entry.id == *marked)
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let entries = self.repo.read(cx).journal.value.as_ref();
-        if let Some(entry) = entries.and_then(|entries| entries.get(ix)) {
+        let entries = self.entries(cx);
+        if let Some(entry) = entries.as_ref().and_then(|entries| entries.get(ix)) {
             self.marked = Some(entry.id.clone());
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
@@ -97,8 +244,13 @@ impl JournalView {
         self.select(ix, cx);
     }
 
-    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns whether there is something to search. Of the tasks, only an open diff can be searched.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.shows_tasks {
+            return self.tasks.update(cx, |tasks, cx| tasks.search(window, cx));
+        }
         find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+        true
     }
 
     fn on_find(
@@ -110,7 +262,7 @@ impl JournalView {
     ) {
         match event {
             FindEvent::Query(query) => {
-                let Some(entries) = self.repo.read(cx).journal.value.clone() else {
+                let Some(entries) = self.entries(cx) else {
                     return;
                 };
                 let (query, from) = (query.clone(), self.current(cx).unwrap_or(0));
@@ -160,6 +312,19 @@ impl JournalView {
                 cx,
             );
         }
+        // Looked for in all of them: undo does not follow the filter
+        let next_undo = next_undo(entries.iter())
+            .filter(|entry| entry.undoable)
+            .map(|entry| entry.id.clone());
+        let entries = self.entries(cx).unwrap_or(entries);
+        if entries.is_empty() {
+            return common::empty(
+                IconName::Clock,
+                t!("app.journal.filter.none_title"),
+                t!("app.journal.filter.none_hint"),
+                cx,
+            );
+        }
         if self.seek
             && let Some(ix) = entries
                 .iter()
@@ -169,9 +334,6 @@ impl JournalView {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
         }
         let marked = self.marked.clone();
-        let next_undo = next_undo(entries.iter())
-            .filter(|entry| entry.undoable)
-            .map(|entry| entry.id.clone());
         let repo = self.repo.clone();
         let (view, anchor) = (cx.entity().downgrade(), self.anchor.clone());
         uniform_list("journal", entries.len(), move |range, _, cx| {
@@ -371,74 +533,94 @@ fn target(entry: &JournalEntry, cx: &App) -> String {
 impl Render for JournalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anchor.clear();
-        v_flex()
+        let tabs = self.render_tabs(cx).into_any_element();
+        let page = v_flex()
             .id("journal-view")
             .test_support()
             .size_full()
-            .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .px_4()
-                    .py_3()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("app.journal.intro")),
-                    )
-                    .child(
-                        Button::new("open-rescue")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ArchiveRestore)
-                            .label(t!("app.command.rescue"))
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowRescue), cx)),
-                    )
-                    .child(
-                        Button::new("checkpoint")
-                            .small()
-                            .icon(IconName::Save)
-                            .label(t!("app.command.checkpoint"))
-                            .on_click(|_, window, cx| {
-                                perform(&registry::CHECKPOINT, None, window, cx);
-                            }),
-                    ),
-            )
-            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
-            .child(
+            .bg(cx.theme().background);
+        if self.shows_tasks {
+            let bar = h_flex()
+                .flex_none()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(tabs);
+            return page.child(bar).child(
                 div()
-                    .id("journal-list")
-                    .test_support()
-                    .relative()
+                    .id("journal-tasks")
                     .flex_1()
                     .min_h_0()
-                    .key_context(LIST_CONTEXT)
                     .track_focus(&self.focus)
-                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
-                        // Away from a button in some row, which would keep Space and Enter
+                    .child(self.tasks.clone()),
+            );
+        }
+        page.child(
+            h_flex()
+                .flex_none()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(tabs)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("app.journal.intro")),
+                )
+                .child(
+                    Button::new("open-rescue")
+                        .small()
+                        .ghost()
+                        .icon(IconName::ArchiveRestore)
+                        .label(t!("app.command.rescue"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowRescue), cx)),
+                )
+                .child(
+                    Button::new("checkpoint")
+                        .small()
+                        .icon(IconName::Save)
+                        .label(t!("app.command.checkpoint"))
+                        .on_click(|_, window, cx| {
+                            perform(&registry::CHECKPOINT, None, window, cx);
+                        }),
+                ),
+        )
+        .child(h_flex().flex_none().px_4().py_2().child(self.render_filter(cx)))
+        .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
+        .child(
+            div()
+                .id("journal-list")
+                .test_support()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .key_context(LIST_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                    // Away from a button in some row, which would keep Space and Enter
+                    this.focus.focus(window, cx);
+                    this.step(true, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                    // Away from a button in some row, which would keep Space and Enter
+                    this.focus.focus(window, cx);
+                    this.step(false, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                    if let Some(ix) = this.current(cx) {
                         this.focus.focus(window, cx);
-                        this.step(true, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
-                        // Away from a button in some row, which would keep Space and Enter
-                        this.focus.focus(window, cx);
-                        this.step(false, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
-                        if let Some(ix) = this.current(cx) {
-                            this.focus.focus(window, cx);
-                            this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-                            this.anchor.open_menu(window, cx);
-                        }
-                    }))
-                    .child(self.render_list(window, cx))
-                    .child(Scrollbar::vertical(&self.scroll)),
-            )
+                        this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                        this.anchor.open_menu(window, cx);
+                    }
+                }))
+                .child(self.render_list(window, cx))
+                .child(Scrollbar::vertical(&self.scroll)),
+        )
     }
 }

@@ -140,6 +140,13 @@ impl CompareView {
             .any(|end| !matches!(end.side, CompareSide::Revision { .. }))
     }
 
+    /// Only the last commit, the index and the folder are involved: there is one history, so nothing ever parted.
+    fn is_one_history(&self) -> bool {
+        [&self.from, &self.to]
+            .iter()
+            .all(|end| !matches!(end.side, CompareSide::Revision { .. }))
+    }
+
     /// Another question or other sides: the old answer must not stay on screen under a new title.
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.content.clear();
@@ -377,25 +384,31 @@ impl CompareView {
                 .selected(self.mode == mode)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
-        let mut notes = vec![match self.mode {
-            CompareMode::Contents => t!("app.compare.contents_note"),
-            CompareMode::SinceBase => t!("app.compare.since_note", name = self.to.label),
-        }];
+        let one_history = self.is_one_history();
+        let mut notes = vec![];
+        if !one_history {
+            notes.push(match self.mode {
+                CompareMode::Contents => t!("app.compare.contents_note"),
+                CompareMode::SinceBase => t!("app.compare.since_note", name = self.to.label),
+            });
+        }
         if let Some(content) = &content {
-            notes.push(t!(
-                "app.compare.apart",
-                from = self.from.label,
-                left = content.only_from,
-                to = self.to.label,
-                right = content.only_to
-            ));
-            if self.is_local() {
-                notes.push(t!("app.compare.head"));
+            if !one_history {
+                notes.push(t!(
+                    "app.compare.apart",
+                    from = self.from.label,
+                    left = content.only_from,
+                    to = self.to.label,
+                    right = content.only_to
+                ));
+                if self.is_local() {
+                    notes.push(t!("app.compare.head"));
+                }
             }
             if let Some(base) = &content.base {
                 notes.push(t!("app.compare.ancestor", id = format::short_id(base)));
             }
-            if content.shallow {
+            if content.shallow && !one_history {
                 notes.push(t!("app.compare.shallow"));
             }
             if content.untracked > 0 {
@@ -435,16 +448,18 @@ impl CompareView {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(mode(
-                        "compare-contents",
-                        t!("app.compare.contents"),
-                        CompareMode::Contents,
-                    ))
-                    .child(mode(
-                        "compare-since",
-                        t!("app.compare.since", name = self.to.label),
-                        CompareMode::SinceBase,
-                    ))
+                    .when(!one_history, |this| {
+                        this.child(mode(
+                            "compare-contents",
+                            t!("app.compare.contents"),
+                            CompareMode::Contents,
+                        ))
+                        .child(mode(
+                            "compare-since",
+                            t!("app.compare.since", name = self.to.label),
+                            CompareMode::SinceBase,
+                        ))
+                    })
                     .child(div().flex_1())
                     .when_some(content, |this, content| {
                         this.child(
@@ -456,15 +471,17 @@ impl CompareView {
                         .child(common::counts(additions, deletions, cx))
                     }),
             )
-            .child(
-                div()
-                    .id("compare-notes")
-                    .test_support()
-                    .aria_label(notes.clone())
-                    .text_xs()
-                    .text_color(muted)
-                    .child(notes),
-            )
+            .when(!notes.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("compare-notes")
+                        .test_support()
+                        .aria_label(notes.clone())
+                        .text_xs()
+                        .text_color(muted)
+                        .child(notes),
+                )
+            })
             .into_any_element()
     }
 

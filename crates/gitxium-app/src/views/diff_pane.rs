@@ -1,9 +1,11 @@
 //! Diff of one file with staging by file, hunk and line.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gitxium_core::{
+    Repository,
     content::is_missing_object,
+    index::LineEdit,
     model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
 };
 use gitxium_i18n::t;
@@ -58,6 +60,18 @@ pub struct DiffTarget {
     pub path: String,
 }
 
+/// Takes over the block with this index.
+pub type TakeBlock = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// For a file that does not belong to the folder of the repository, or whose blocks go somewhere else.
+#[derive(Clone)]
+pub struct Elsewhere {
+    /// The worktree to read from; `None` reads from the repository itself.
+    pub folder: Option<PathBuf>,
+    /// `None` only shows the blocks.
+    pub take: Option<TakeBlock>,
+}
+
 pub struct DiffPane {
     repo: Entity<RepoState>,
     target: Option<DiffTarget>,
@@ -66,6 +80,7 @@ pub struct DiffPane {
     ignore_whitespace: bool,
     /// Simple mode shows the diff without staging and history commands.
     readonly: bool,
+    elsewhere: Option<Elsewhere>,
     /// Reports missing objects instead of downloading them.
     offline: bool,
     /// Keeps the keyboard here while there is no text to give it to.
@@ -103,6 +118,7 @@ impl DiffPane {
             diff,
             ignore_whitespace: false,
             readonly: false,
+            elsewhere: None,
             offline: false,
             focus: cx.focus_handle(),
             find: None,
@@ -156,6 +172,24 @@ impl DiffPane {
         cx.notify();
     }
 
+    /// Shows a file of another folder, whose blocks can be taken over.
+    pub fn show_elsewhere(&mut self, elsewhere: Elsewhere, target: DiffTarget, cx: &mut Context<Self>) {
+        let folder = self.elsewhere.as_ref().map(|elsewhere| &elsewhere.folder);
+        let same = folder == Some(&elsewhere.folder) && self.target.as_ref() == Some(&target);
+        self.elsewhere = Some(elsewhere);
+        if same {
+            self.reload(cx);
+        } else {
+            self.target = None;
+            self.show(Some(target), cx);
+        }
+    }
+
+    /// Whether what is on screen may be replaced any moment.
+    pub fn is_loading(&self) -> bool {
+        self.content.is_loading()
+    }
+
     /// Reads the same file again, keeping the scroll position. An unchanged diff is left alone.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -166,19 +200,26 @@ impl DiffPane {
             return;
         };
         let generation = self.content.begin();
-        let mut repo = self.repo.read(cx).repo.clone();
-        if self.offline {
-            repo = repo.offline();
-        }
+        let repo = self.repo.read(cx).repo.clone();
+        let offline = self.offline;
         let options = DiffOptions {
             ignore_whitespace: self.ignore_whitespace,
             max_lines: MAX_LINES,
             ..DiffOptions::default()
         };
         let shown = self.content.value.clone();
+        let folder = self
+            .elsewhere
+            .as_ref()
+            .and_then(|elsewhere| elsewhere.folder.clone());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    let repo = match folder {
+                        Some(folder) => Repository::open(folder)?,
+                        None => repo,
+                    };
+                    let repo = if offline { repo.offline() } else { repo };
                     let file = repo.file_diff(&target.source, &target.path, options)?;
                     match shown {
                         Some(shown) if shown.file == file => Ok(shown),
@@ -268,16 +309,23 @@ impl DiffPane {
             return;
         };
         let path = target.path.clone();
+        // Another action may still be waiting for the repository, so what is on screen goes along
+        let Some(seen) = self.content.value.clone() else {
+            return;
+        };
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         let (op, repo) = match action {
             Partial::Stage => (Op::quiet("stage.lines"), &self.repo),
             Partial::Unstage => (Op::quiet("unstage.lines"), &self.repo),
             Partial::Discard => (Op::new("discard.lines"), &self.repo),
         };
-        commands::run(repo, op, cx, move |repo| match action {
-            Partial::Stage => repo.stage_lines(&path, &selection),
-            Partial::Unstage => repo.unstage_lines(&path, &selection),
-            Partial::Discard => repo.discard_lines(&path, &selection),
+        let edit = match action {
+            Partial::Stage => LineEdit::Stage,
+            Partial::Unstage => LineEdit::Unstage,
+            Partial::Discard => LineEdit::Discard,
+        };
+        commands::run(repo, op, cx, move |repo| {
+            repo.edit_seen_lines(edit, &path, &selection, &seen.file.hunks)
         });
     }
 
@@ -346,6 +394,14 @@ impl DiffPane {
 
     /// The file on show, as an object for menus.
     pub fn file_target(&self) -> Option<Target> {
+        // Commands would look for the file in this folder
+        if self
+            .elsewhere
+            .as_ref()
+            .is_some_and(|elsewhere| elsewhere.folder.is_some())
+        {
+            return None;
+        }
         let source = match &self.target.as_ref()?.source {
             DiffSource::Unstaged | DiffSource::Local { commit: None, .. } => FileSource::Unstaged,
             DiffSource::Staged => FileSource::Staged,
@@ -681,9 +737,16 @@ impl DiffPane {
                     .clone()
                     .map(|(line, span)| DiffSpanHighlight::new(line, span)),
             );
-        let Some(staged) = self.is_staged().filter(|_| self.allows_partial()) else {
+        let take = self
+            .elsewhere
+            .as_ref()
+            .filter(|_| !self.ignore_whitespace && !content.file.truncated)
+            .and_then(|elsewhere| elsewhere.take.clone());
+        let staged = self.is_staged().filter(|_| self.allows_partial());
+        if staged.is_none() && take.is_none() {
             return diff.into_any_element();
-        };
+        }
+        let staged = staged.unwrap_or(false);
         if content.anchors.len() > MAX_MARKERS {
             return diff.into_any_element();
         }
@@ -698,7 +761,7 @@ impl DiffPane {
                     .iter()
                     .position(|position| position == marker.position())
                     .unwrap_or(0);
-                let owner = owner.clone();
+                let (owner, take) = (owner.clone(), take.clone());
                 Button::new(("hunk-actions", ix))
                     .ghost()
                     .xsmall()
@@ -707,6 +770,12 @@ impl DiffPane {
                     .accessibility_label(marker.label().clone())
                     .tooltip(marker.label().clone())
                     .dropdown_menu(move |menu, _, _| {
+                        if let Some(take) = take.clone() {
+                            return menu.item(
+                                PopupMenuItem::new(t!("app.handover.take_block"))
+                                    .on_click(move |_, window, cx| take(ix, window, cx)),
+                            );
+                        }
                         let item = |label: String, action: Partial| {
                             let owner = owner.clone();
                             PopupMenuItem::new(label).on_click(move |_, _, cx| {

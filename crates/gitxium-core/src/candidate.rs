@@ -165,6 +165,15 @@ impl Repository {
             CommitScope::Paths(paths) => (clean_paths(paths)?, false),
             CommitScope::IndexAndPaths(paths) => (clean_paths(paths)?, true),
         };
+        // Such a name is not the real one, so the file would silently stay behind
+        if let Some(path) = named.iter().find(|path| {
+            path.text().contains('\u{fffd}') && fs::symlink_metadata(path.under(self.root())).is_err()
+        }) {
+            return Err(
+                GitError::invalid(format!("the name of {} is not valid text", path.text()))
+                    .with_hint("Stage this file with git and commit what is staged, or rename it."),
+            );
+        }
         let status = self.status()?;
         if !status.conflicts.is_empty() {
             return Err(GitError::new(
@@ -631,5 +640,25 @@ mod tests {
         assert_eq!(done.changed_by_hooks, ["b.txt"]);
         assert_eq!(repo.git(&["show", "HEAD:b.txt"]), "formatted");
         assert_eq!(repo.git(&["status", "--porcelain"]), "MM a.txt\n?? c.txt");
+    }
+
+    #[test]
+    fn a_copy_does_not_bring_its_source_along() {
+        let repo = TestRepo::new();
+        let text = "a line of text\n".repeat(30);
+        repo.commit("a", &text, "one");
+        for key in ["diff.renames", "status.renames"] {
+            repo.git(&["config", key, "copies"]);
+        }
+        repo.write("b", &text);
+        repo.write("a", format!("{text}private\n"));
+        repo.git(&["add", "a", "b"]);
+        let scope = paths(&["b"]);
+        assert_eq!(names(&preview(&repo, &scope).info.left_out), ["a"]);
+        commit(&repo, &scope, "Only b");
+        assert_eq!(
+            repo.git(&["show", "--format=", "--name-only", "--no-renames", "HEAD"]),
+            "b"
+        );
     }
 }

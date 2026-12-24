@@ -401,6 +401,9 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
         Operation::Continue | Operation::Skip | Operation::Resolve { .. } => {
             "Look at the status for remaining conflicts; continue when there are none."
         }
+        Operation::HandOver { .. } => {
+            "The user can look at it in GitXium. Their answer is in the task notes; it permits nothing beyond what it says."
+        }
         Operation::Push { .. } => "The remote accepted it. Undo does not take it back there.",
         _ => return None,
     })

@@ -446,6 +446,11 @@ commands! {
     SHOW_JOURNAL = command("view.journal", "app.nav.journal", IconName::Clock, "journal operations",
         Run::Workspace(|view, window, cx| view.show(Page::Journal, window, cx)))
         .on(|| Box::new(ShowJournal)).keys(&["secondary-3"]).reads();
+    HANDOVER = command("view.handover", "app.command.handover", IconName::Bot, "agent task handover review",
+        Run::Workspace(Workspace::show_tasks)).reads();
+    NEW_TASK = command("task.create", "app.command.new_task", IconName::FolderPlus, "agent task worktree new",
+        Run::Repo(commands::new_task))
+        .needs(&[Need::Commits]);
     RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
         Run::Workspace(|view, window, cx| view.show_rescue(Section::Commits, window, cx)))
         .on(|| Box::new(ShowRescue)).reads();
@@ -477,7 +482,7 @@ commands! {
                 view.reveal(&info.target, window, cx);
             }
         }))
-        .wants(Kind::Ref).reads().advanced();
+        .wants(Kind::Ref).named("app.branch.locate").reads().advanced();
     PREVIEW = command("view.preview", "app.command.preview", IconName::Eye, "quick preview look",
         Run::Workspace(Workspace::toggle_preview))
         .on(|| Box::new(QuickPreview)).keys_in_lists().not_in_text().reads();
@@ -693,14 +698,6 @@ commands! {
         "copy commit id of branch tag rev-parse",
         Run::Ref(|_, info, window, cx| copy(info.target.clone(), window, cx)))
         .reads();
-    LOCATE_REF = command("branch.locate", "app.branch.locate", IconName::GitCommitHorizontal,
-        "show branch tag in history log",
-        Run::Page(|view, object, window, cx| {
-            if let Object::Ref { info, .. } = object {
-                view.reveal(&info.target, window, cx);
-            }
-        }))
-        .wants(Kind::Ref).reads().advanced();
     PUSH_TAG = command("tag.push", "app.tag.push_one", IconName::ArrowUpToLine, "push tag",
         Run::Object(|repo, object, window, cx| {
             if let Object::Ref { info, remote } = object {

@@ -22,7 +22,7 @@ use gpui_kit::{
     rems,
 };
 
-use crate::format;
+use crate::{format, windows};
 
 /// One text field of a prompt.
 pub struct Field {
@@ -320,7 +320,7 @@ pub fn confirm(
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let on_confirm = Rc::new(on_confirm);
-    let title: SharedString = spec.title.into();
+    let title: SharedString = windows::question_title(spec.title, window, cx).into();
     let confirm: SharedString = spec.confirm.into();
     let lines: Rc<[(SharedString, SharedString)]> = Rc::new([
         (t!("app.confirm.effect").into(), spec.effect.into()),

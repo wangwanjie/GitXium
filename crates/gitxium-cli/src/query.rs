@@ -671,6 +671,23 @@ pub fn commit_files(
     page::list(&key, page::values(files)?, id, cursor, limit.clamp(1, LIST_LIMIT))
 }
 
+/// Notes one reply holds; older ones are rarely of interest and can be long.
+const NOTES: usize = 10;
+
+/// The latest notes about the work in this folder.
+pub fn task_notes(repo: &Repository) -> Result<Value> {
+    let mut own = repo.own_notes()?;
+    let total = own.notes.len();
+    own.notes.drain(..total.saturating_sub(NOTES));
+    Ok(json!({
+        "branch": own.branch,
+        "total": total,
+        "omitted": total - own.notes.len(),
+        "notes": page::values(&own.notes)?,
+        "changed_since_statement": own.changed_since,
+    }))
+}
+
 pub fn journal_page(repo: &Repository, cursor: Option<&str>, limit: usize) -> Result<Value> {
     let entries = page::values(&repo.journal(usize::MAX)?)?;
     let key = Key::new("journal", repo.root(), ());

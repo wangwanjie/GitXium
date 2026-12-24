@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    error::{ErrorCode, GitError, Result, redact},
+    error::{ErrorCode, GitError, HIDDEN_LOGIN, Result, redact},
     integrate::explain_fast_forward,
     model::Remote,
     repo::Repository,
@@ -201,10 +201,34 @@ impl Repository {
     pub fn set_remote_url(&self, name: &str, url: &str) -> Result<()> {
         self.check_remote(name)?;
         check_url(url)?;
+        let url = &self.with_known_login(name, url)?;
         self.mutate("remote.set_url", name, |git| {
             git.args(["remote", "set-url", "--", name, url]).run()?;
             Ok(())
         })
+    }
+
+    /// Addresses are shown without their login. One that comes back that way keeps the login it had, but only for the
+    /// same host: nobody else may be sent the password.
+    fn with_known_login(&self, name: &str, url: &str) -> Result<String> {
+        let hidden = format!("://{HIDDEN_LOGIN}@");
+        let Some((scheme, rest)) = url.split_once(&hidden) else {
+            return Ok(url.to_owned());
+        };
+        let host = |rest: &str| rest.split('/').next().unwrap_or_default().to_owned();
+        let old = self.git().args(["remote", "get-url", "--", name]).run()?.line();
+        let known = old.split_once("://").and_then(|(old_scheme, old_rest)| {
+            let end = old_rest.find('/').unwrap_or(old_rest.len());
+            let (login, old_host) = old_rest[..end].rsplit_once('@')?;
+            (old_scheme == scheme && old_host == host(rest)).then(|| login.to_owned())
+        });
+        match known {
+            Some(login) => Ok(format!("{scheme}://{login}@{rest}")),
+            None => Err(
+                GitError::invalid(format!("the login for {} is not known", redact(url)))
+                    .with_hint("Replace *** by the login for this address, or leave it out."),
+            ),
+        }
     }
 
     /// Removes a remote.
@@ -809,5 +833,43 @@ mod tests {
             .fetch(Some("origin"), &Cancel::new(), &mut quiet)
             .unwrap();
         assert!(repo.repo.resolve("origin/temp").is_err());
+    }
+
+    #[test]
+    fn deleting_a_branch_publishes_nothing() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        let origin = repo.add_origin();
+        repo.git(&["push", "-q", "origin", "main:old"]);
+        repo.git(&["tag", "-a", "-m", "private", "private-note"]);
+        repo.git(&["config", "push.followTags", "true"]);
+        repo.repo.delete_remote_branch("origin", "old").unwrap();
+        let left = Git::at(&origin)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .run()
+            .unwrap()
+            .line();
+        assert_eq!(left, "refs/heads/main");
+    }
+
+    #[test]
+    fn a_changed_address_keeps_its_login_for_the_same_host_only() {
+        let repo = TestRepo::new();
+        repo.repo
+            .add_remote("r", "https://me:token@host.example/old.git")
+            .unwrap();
+        let url = || repo.git(&["remote", "get-url", "r"]);
+        repo.repo
+            .set_remote_url("r", "https://***@host.example/new.git")
+            .unwrap();
+        assert_eq!(url(), "https://me:token@host.example/new.git");
+        for other in [
+            "https://***@other.example/new.git",
+            "http://***@host.example/new.git",
+        ] {
+            let error = repo.repo.set_remote_url("r", other).unwrap_err();
+            assert!(!error.to_string().contains("token"));
+        }
+        assert_eq!(url(), "https://me:token@host.example/new.git");
     }
 }

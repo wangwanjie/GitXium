@@ -40,6 +40,8 @@ pub struct OpenWindow {
     pub handle: AnyWindowHandle,
     pub title: String,
     pub tabs: Vec<ShownTab>,
+    /// Tab name of the repository in front.
+    front: Option<String>,
     shell: WeakEntity<Shell>,
 }
 
@@ -76,12 +78,42 @@ pub fn register(shell: WeakEntity<Shell>, window: &Window, cx: &mut App) {
         handle,
         title: String::new(),
         tabs: Vec::new(),
+        front: None,
         shell,
     });
 }
 
 pub fn shell_of(id: WindowId, cx: &App) -> Option<Entity<Shell>> {
     all(cx).iter().find(|window| window.id() == id)?.shell.upgrade()
+}
+
+/// Not worth telling the other windows: it only names questions in this one.
+pub fn publish_front(id: WindowId, name: Option<String>, cx: &mut App) {
+    if all(cx)
+        .iter()
+        .any(|window| window.id() == id && window.front != name)
+        && let Some(window) = cx
+            .global_mut::<Windows>()
+            .0
+            .iter_mut()
+            .find(|window| window.id() == id)
+    {
+        window.front = name;
+    }
+}
+
+/// The title of a question about the repository in front, which it names when several are open.
+pub fn question_title(title: String, window: &Window, cx: &App) -> String {
+    let id = window.window_handle().window_id();
+    let several = all(cx).iter().map(|window| window.tabs.len()).sum::<usize>() > 1;
+    let front = all(cx)
+        .iter()
+        .find(|window| window.id() == id)
+        .and_then(|window| window.front.as_ref());
+    match front.filter(|_| several) {
+        Some(name) => format!("{name}: {title}"),
+        None => title,
+    }
 }
 
 /// Tells the other windows what this one shows. Only a real change notifies them.

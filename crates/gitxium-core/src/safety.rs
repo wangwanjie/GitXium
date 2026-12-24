@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::OnceLock};
 use regex::{Regex, RegexSet};
 use serde::Serialize;
 
-use crate::{error::Result, repo::Repository};
+use crate::{error::Result, index::LITERAL, journal::Raw, repo::Repository};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -462,8 +462,59 @@ impl Repository {
                 scanner.feed(line);
                 true
             })?;
-        findings.splice(0..0, scanner.findings);
+        let mut found = scanner.findings;
+        let hidden = self.text_called_binary(files, &diff().args(["--numstat", "-z"]).run()?.stdout)?;
+        if !hidden.is_empty() {
+            let mut scanner = Scanner {
+                files: &hidden,
+                findings: vec![],
+                file: 0,
+                line: 0,
+                in_hunk: false,
+                key_header: None,
+            };
+            let paths: Vec<Raw> = hidden.iter().map(|file| Raw::from(file.path.as_str())).collect();
+            self.git()
+                .args([LITERAL, "diff", "--cached", "--no-renames", "--no-ext-diff"])
+                .args(["--no-textconv", "--diff-filter=AM", "--ignore-submodules=all"])
+                .args(["-p", "-U0", "--submodule=short", "--text", "--"])
+                .args(paths.iter().map(Raw::text))
+                .stream(b'\n', |line| {
+                    scanner.feed(line);
+                    true
+                })?;
+            found.extend(scanner.findings);
+        }
+        findings.splice(0..0, found);
         Ok(findings)
+    }
+
+    /// Files that are text, although attributes such as `-diff` make Git treat them as binary. A repository can bring
+    /// such attributes along, so they must not decide what gets checked.
+    fn text_called_binary(&self, files: Vec<Staged>, numstat: &[u8]) -> Result<Vec<Staged>> {
+        /// Git looks at as many bytes to tell text from binary content.
+        const SAMPLE: usize = 8000;
+        let binary: HashSet<String> = numstat
+            .split(|byte| *byte == 0)
+            .filter_map(|record| record.strip_prefix(b"-\t-\t"))
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        let mut hidden = vec![];
+        for file in files {
+            if !binary.contains(&file.path) || self.object_bytes(&file.oid)? > LARGE_FILE {
+                continue;
+            }
+            let content = self.git().args(["cat-file", "blob", &file.oid]).run()?.stdout;
+            if !content[..content.len().min(SAMPLE)].contains(&0) {
+                hidden.push(file);
+            }
+        }
+        Ok(hidden)
+    }
+
+    fn object_bytes(&self, id: &str) -> Result<u64> {
+        let size = self.git().args(["cat-file", "-s", id]).run()?.line();
+        Ok(size.parse().unwrap_or(u64::MAX))
     }
 
     /// Checks names and sizes.
@@ -704,5 +755,24 @@ mod tests {
         repo.write("a.txt", "clean\n");
         repo.git(&["add", "-A"]);
         assert_eq!(repo.repo.check_staged().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn neither_attributes_nor_settings_hide_a_secret() {
+        let repo = TestRepo::new();
+        let key = format!("AKIA{}", noise(16, UPPER));
+        repo.write(".gitattributes", "*.json -diff\n");
+        repo.write("lock.json", format!("a\nkey {key}\n"));
+        repo.write("plain.txt", format!("key {key}\n"));
+        repo.write("real.bin", [0u8, 1, 2, 3]);
+        repo.git(&["config", "color.diff", "always"]);
+        repo.git(&["add", "-A"]);
+        let findings = repo.repo.check_staged().unwrap();
+        let mut found: Vec<_> = findings
+            .iter()
+            .map(|finding| (finding.path.as_str(), finding.line))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [("lock.json", Some(2)), ("plain.txt", Some(1))]);
     }
 }

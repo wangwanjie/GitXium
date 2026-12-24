@@ -45,6 +45,7 @@ mod commits;
 mod compare;
 mod conflicts;
 mod first_use;
+mod handover;
 mod keys;
 mod menus;
 mod navigation;

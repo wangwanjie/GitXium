@@ -19,6 +19,9 @@ impl Repository {
         let output = self
             .git()
             .args([
+                // A copy would otherwise name its source like a rename does, although the source stays as it is
+                "-c",
+                "status.renames=true",
                 "status",
                 "--porcelain=v2",
                 "--branch",

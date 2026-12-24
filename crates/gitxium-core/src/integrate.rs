@@ -774,4 +774,21 @@ mod tests {
             ErrorCode::DirtyWorktree
         );
     }
+
+    #[test]
+    fn a_rebase_leaves_other_branches_where_they_are() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        repo.git(&["branch", "onto"]);
+        repo.commit("b", "1", "two");
+        repo.git(&["switch", "-q", "-c", "topic"]);
+        repo.commit("c", "1", "three");
+        let main = repo.git(&["rev-parse", "main"]);
+        repo.git(&["switch", "-q", "onto"]);
+        repo.commit("d", "1", "elsewhere");
+        repo.git(&["switch", "-q", "topic"]);
+        repo.git(&["config", "rebase.updateRefs", "true"]);
+        repo.repo.rebase("onto").unwrap();
+        assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    }
 }

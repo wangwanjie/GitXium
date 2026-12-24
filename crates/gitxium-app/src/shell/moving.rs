@@ -55,6 +55,8 @@ impl Shell {
             })
             .collect();
         windows::publish_tabs(self.window, tabs, cx);
+        let front = self.active.and_then(|ix| self.tabs.get(ix));
+        windows::publish_front(self.window, front.map(|tab| self.tab_name(tab, cx)), cx);
         let title = self.title(cx);
         if windows::publish_title(self.window, &title, cx) {
             window.set_window_title(&title);

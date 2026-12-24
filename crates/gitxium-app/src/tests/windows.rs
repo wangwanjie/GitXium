@@ -193,6 +193,80 @@ async fn an_upload_question_waits_for_its_tab(cx: &mut TestAppContext) {
     assert_eq!(now, before);
 }
 
+/// Starts something in `a`, goes to `b` while it is being looked at, and expects the question back at `a`.
+async fn waits_for_its_repository(
+    cx: &mut TestAppContext,
+    a: &TestRepo,
+    start: impl FnOnce(&Entity<RepoState>, &mut Window, &mut App),
+) {
+    let b = changed_repo();
+    let ui = Ui::repo(cx, a, false).await;
+    ui.open_tab(cx, b.path()).await;
+    ui.press(cx, "ctrl-tab");
+    let state = ui.state(cx);
+    ui.wait(cx, |_, cx| {
+        let state = state.read(cx);
+        state.remotes.value.is_some() && state.worktrees.value.is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| {
+        start(&state, window, cx);
+        ui.shell.update(cx, |shell, cx| shell.step_tab(true, window, cx));
+    });
+    ui.wait_for(cx, "show-waiting").await;
+    assert!(!ui.has_dialog(cx), "the question opened over another repository");
+    ui.press(cx, "ctrl-tab");
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(ui.state(cx), state);
+    ui.click(cx, "ok");
+    ui.settle(cx).await;
+    assert!(b.repo.journal(5).unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_push_question_waits_for_its_repository(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    repo.add_origin();
+    repo.repo.create_tag("v1", "HEAD", None).unwrap();
+    waits_for_its_repository(cx, &repo, |state, window, cx| {
+        commands::push_tag(state, "v1".into(), "origin".into(), window, cx);
+    })
+    .await;
+    assert!(!repo.git(&["ls-remote", "origin", "refs/tags/v1"]).is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_worktree_removal_waits_for_its_repository(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let beside = repo.sibling("beside");
+    repo.git(&["worktree", "add", "-q", "-b", "topic", &beside.to_string_lossy()]);
+    waits_for_its_repository(cx, &repo, |state, window, cx| {
+        let worktrees = state.read(cx).worktrees.value.clone().unwrap();
+        let entry = worktrees.iter().find(|entry| !entry.is_main).unwrap().clone();
+        commands::remove_worktree(state, &entry, window, cx);
+    })
+    .await;
+    assert!(!beside.exists());
+}
+
+#[gpui_kit::test]
+async fn questions_name_their_repository_when_several_are_open(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let ui = Ui::repo(cx, &a, true).await;
+    let title = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            windows::question_title("Reset?".into(), window, cx)
+        })
+    };
+    assert_eq!(title(&ui, cx), "Reset?");
+    ui.open_tab(cx, b.path()).await;
+    // The folder above tells the two repositories of the same name apart
+    let folder = b.path().parent().unwrap().file_name().unwrap();
+    let expected = format!("仓库 repo — {}: Reset?", folder.to_string_lossy());
+    assert_eq!(title(&ui, cx), expected);
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 async fn a_worktree_opened_again_is_shown_where_it_is(cx: &mut TestAppContext) {

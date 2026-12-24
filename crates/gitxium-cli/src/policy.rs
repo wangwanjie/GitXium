@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 use crate::ops::{Operation, Preview};
 
 /// Tools that change something, for `--allow-tool`.
-pub const WRITE_TOOLS: [&str; 11] = [
+pub const WRITE_TOOLS: [&str; 12] = [
     "stage_files",
     "commit_changes",
     "discard_changes",
     "save_checkpoint",
+    "hand_over_task",
     "manage_branches",
     "sync_remote",
     "integrate_changes",

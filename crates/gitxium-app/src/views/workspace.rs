@@ -32,7 +32,7 @@ use super::{
     common,
     compare::{self, CompareEvent, CompareView},
     history::{HistoryEvent, HistoryView},
-    journal::JournalView,
+    journal::{JournalEvent, JournalView},
     luggage::{Luggage, TabView},
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
     rescue::{RescueEvent, RescueView, Section},
@@ -124,6 +124,12 @@ pub struct Workspace {
 
 impl EventEmitter<SelectionChanged> for Workspace {}
 
+fn nothing_to_find(window: &mut Window, cx: &mut App) {
+    struct NothingToFind;
+    let notice = Notification::info(t!("app.find.unavailable"));
+    window.push_notification(notice.id::<NothingToFind>(), cx);
+}
+
 impl Workspace {
     pub fn new(
         state: Entity<RepoState>,
@@ -152,6 +158,10 @@ impl Workspace {
         })
         .detach();
         let journal = cx.new(|cx| JournalView::new(state.clone(), cx));
+        cx.subscribe(&journal, |this, _, event: &JournalEvent, cx| match event {
+            JournalEvent::Moved(place) => this.left_journal(place.clone(), cx),
+        })
+        .detach();
         let rescue = cx.new(|cx| RescueView::new(state.clone(), cx));
         cx.subscribe_in(
             &rescue,
@@ -345,6 +355,8 @@ impl Workspace {
         self.preview = None;
         self.rescue
             .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
+        self.journal
+            .update(cx, |journal, cx| journal.set_active(page == Page::Journal, cx));
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -412,8 +424,23 @@ impl Workspace {
 
     /// Opens the journal at one entry.
     pub fn reveal_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Page::Journal, window, cx);
+        self.open_journal(false, window, cx);
         self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
+    }
+
+    /// Opens the tasks next to the journal.
+    pub fn show_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_journal(true, window, cx);
+    }
+
+    fn open_journal(&mut self, tasks: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Remembered before the tab changes, or going back would lead to the new one
+        self.leave(cx);
+        self.journal
+            .update(cx, |journal, cx| journal.show_tasks(tasks, cx));
+        self.set_page(Page::Journal, cx);
+        self.focus(window, cx);
+        cx.notify();
     }
 
     /// Ticks files in simple mode's list.
@@ -689,13 +716,11 @@ impl Workspace {
                 }
             }
             (None, Page::Journal) => {
-                self.journal.update(cx, |journal, cx| journal.search(window, cx));
+                if !self.journal.update(cx, |journal, cx| journal.search(window, cx)) {
+                    nothing_to_find(window, cx);
+                }
             }
-            (Some(FilePage::Blame(_)), _) | (None, Page::Rescue) => {
-                struct NothingToFind;
-                let notice = Notification::info(t!("app.find.unavailable"));
-                window.push_notification(notice.id::<NothingToFind>(), cx);
-            }
+            (Some(FilePage::Blame(_)), _) | (None, Page::Rescue) => nothing_to_find(window, cx),
         }
     }
 
@@ -728,6 +753,12 @@ impl Workspace {
                 .as_ref()
                 .map(|views| views.changes.read(cx).commit_box.clone())
         }
+    }
+
+    #[cfg(test)]
+    pub fn show_operations_of(&self, actor: gitxium_core::model::Actor, cx: &mut App) {
+        self.journal
+            .update(cx, |journal, cx| journal.show_only(actor, cx));
     }
 
     #[cfg(test)]

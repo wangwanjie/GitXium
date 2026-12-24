@@ -24,6 +24,7 @@ use crate::{
     args::{BranchCommand, Cli, Command, Paths, ResolveWith, StashCommand, WorktreeCommand},
     capabilities, conflicts,
     execute::{self, Call, Failure, Gate},
+    handover,
     ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
@@ -37,13 +38,13 @@ pub struct Reply {
     pub text: String,
 }
 
-type Outcome = std::result::Result<Reply, Failure>;
+pub type Outcome = std::result::Result<Reply, Failure>;
 
 fn to_value<T: Serialize>(data: &T) -> Result<Value> {
     serde_json::to_value(data).map_err(|error| GitError::new(ErrorCode::Io, error.to_string()))
 }
 
-fn reply<T: Serialize>(data: &T, text: String) -> Outcome {
+pub fn reply<T: Serialize>(data: &T, text: String) -> Outcome {
     Ok(Reply {
         data: to_value(data)?,
         text,
@@ -530,6 +531,10 @@ pub fn run(cli: &Cli) -> Outcome {
             })
         }
         Command::Checkpoint { name } => mutate(cli, &repo, Operation::Checkpoint { name: name.clone() }),
+        Command::Handover { command } => match handover::operation(command.as_ref()) {
+            Some(operation) => mutate(cli, &repo, operation),
+            None => handover::read(&repo, command.as_ref()),
+        },
         Command::Journal {
             restore: Some(id), ..
         } => mutate(cli, &repo, Operation::Restore { id: id.clone() }),

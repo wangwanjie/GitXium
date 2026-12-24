@@ -130,6 +130,15 @@ impl Git {
         let mut command = Command::new(git_program());
         // Print paths verbatim without octal escapes; disable paging and color so output is easy to parse
         command.args(["-c", "core.quotePath=false", "-c", "color.ui=false", "--no-pager"]);
+        // The user's settings must not widen what was asked for: colors that hide text from the checks, tags that travel
+        // along with a push, or other branches that move with a rebase
+        for setting in [
+            "color.diff=false",
+            "push.followTags=false",
+            "rebase.updateRefs=false",
+        ] {
+            command.args(["-c", setting]);
+        }
         // Never guess an identity from the machine: it would publish the account and host name in the history
         command.args(["-c", "user.useConfigOnly=true"]);
         command.args(&self.args);

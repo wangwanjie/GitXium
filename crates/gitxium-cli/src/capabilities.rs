@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{page::LIST_LIMIT, plan, policy::Policy, query, requests};
 
 /// Grows with every addition to the JSON interface. Fields and codes are only added.
-const INTERFACE: u32 = 2;
+const INTERFACE: u32 = 3;
 
 fn base(ttl: u64) -> Value {
     json!({
@@ -22,6 +22,7 @@ fn base(ttl: u64) -> Value {
             "request_ids": true,
             "resumable_reads": true,
             "undo": true,
+            "task_notes": true,
             "secret_check": ["commit"],
         },
         "limits": {

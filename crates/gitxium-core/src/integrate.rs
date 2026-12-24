@@ -37,6 +37,54 @@ pub struct RebaseStep {
     pub message: Option<String>,
 }
 
+/// One commit that comes out of an interactive rebase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combined {
+    /// The commits it is made of, oldest first. Never empty.
+    pub commits: Vec<Oid>,
+    /// `None` keeps the message of the first commit.
+    pub message: Option<String>,
+}
+
+/// Groups the steps into the commits they produce. A preview and the rebase itself share this, so that what is shown
+/// is what happens. Dropped commits are left out.
+pub fn combine(
+    steps: &[RebaseStep],
+    message_of: &mut dyn FnMut(&str) -> Result<String>,
+) -> Result<Vec<Combined>> {
+    let given = |step: &RebaseStep| step.message.clone().filter(|text| !text.trim().is_empty());
+    let mut groups: Vec<Combined> = vec![];
+    for step in steps {
+        let commit = step.commit.clone();
+        match (step.action, groups.last_mut()) {
+            (RebaseAction::Drop, _) => {}
+            (RebaseAction::Fixup, Some(group)) => group.commits.push(commit),
+            (RebaseAction::Squash, Some(group)) => {
+                let message = match given(step) {
+                    Some(text) => text,
+                    None => {
+                        let previous = match &group.message {
+                            Some(text) => text.clone(),
+                            None => message_of(&group.commits[0])?,
+                        };
+                        format!("{}\n\n{}", previous.trim_end(), message_of(&commit)?)
+                    }
+                };
+                group.message = Some(message);
+                group.commits.push(commit);
+            }
+            _ => groups.push(Combined {
+                message: given(step).filter(|_| step.action == RebaseAction::Reword),
+                commits: vec![commit],
+            }),
+        }
+    }
+    Ok(groups)
+}
+
+/// Runs right before the change, while no other writer of this process can interfere.
+pub(crate) type Recheck<'a> = &'a dyn Fn() -> Result<()>;
+
 /// The git command that owns the unfinished operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OngoingKind {
@@ -57,9 +105,14 @@ fn quiet(git: Git) -> Git {
 impl Repository {
     /// Merges into the current branch.
     pub fn merge(&self, revision: &str, mode: MergeMode) -> Result<()> {
+        self.merge_checked(revision, mode, &|| Ok(()))
+    }
+
+    pub(crate) fn merge_checked(&self, revision: &str, mode: MergeMode, recheck: Recheck) -> Result<()> {
         self.guard_ignored_merge(&self.resolve(revision)?)?;
         self.mutate("merge", revision, |git| {
             self.refuse_ongoing()?;
+            recheck()?;
             let git = quiet(git).args(["merge", "--no-edit", "--no-overwrite-ignore"]);
             // Explicit options, so `merge.ff` in the user's configuration cannot change the meaning
             let git = match mode {
@@ -75,9 +128,14 @@ impl Repository {
 
     /// Rebases the current branch onto `onto`.
     pub fn rebase(&self, onto: &str) -> Result<()> {
+        self.rebase_checked(onto, &|| Ok(()))
+    }
+
+    pub(crate) fn rebase_checked(&self, onto: &str, recheck: Recheck) -> Result<()> {
         self.guard_ignored(&self.resolve(onto)?)?;
         self.mutate("rebase", onto, |git| {
             self.refuse_ongoing()?;
+            recheck()?;
             quiet(git).args(["rebase", onto]).run()?;
             Ok(())
         })
@@ -87,11 +145,21 @@ impl Repository {
     ///
     /// Every commit after `base` must appear in `steps`, so nothing is dropped by accident.
     pub fn rebase_interactive(&self, base: &str, steps: &[RebaseStep]) -> Result<()> {
+        self.rebase_interactive_checked(base, steps, &|| Ok(()))
+    }
+
+    pub(crate) fn rebase_interactive_checked(
+        &self,
+        base: &str,
+        steps: &[RebaseStep],
+        recheck: Recheck,
+    ) -> Result<()> {
         let base_id = self.resolve(base)?;
         self.guard_ignored(&base_id)?;
         let steps = self.check_steps(&base_id, steps)?;
         self.mutate("rebase.interactive", base, |git| {
             self.refuse_ongoing()?;
+            recheck()?;
             let todo = self.build_todo(&steps)?;
             // The todo list travels as a git object, so no path ever needs quoting for the shell
             let blob = self
@@ -177,53 +245,19 @@ impl Repository {
     /// attach a message to the wrong commit.
     fn build_todo(&self, steps: &[RebaseStep]) -> Result<String> {
         let mut todo = String::new();
-        let mut index = 0;
-        while index < steps.len() {
-            let lead = &steps[index];
-            index += 1;
-            if lead.action == RebaseAction::Drop {
-                todo.push_str(&format!("drop {}\n", lead.commit));
-                continue;
-            }
-            let own = lead
-                .message
-                .clone()
-                .filter(|text| lead.action == RebaseAction::Reword && !text.trim().is_empty());
-            let mut message = own;
-            let mut followers = String::new();
-            while let Some(step) = steps.get(index) {
-                match step.action {
-                    RebaseAction::Fixup => {}
-                    RebaseAction::Squash => {
-                        message = Some(
-                            match step.message.as_ref().filter(|text| !text.trim().is_empty()) {
-                                Some(text) => text.clone(),
-                                None => {
-                                    let previous = match message {
-                                        Some(text) => text,
-                                        None => self.message_of(&lead.commit)?,
-                                    };
-                                    let added = self.message_of(&step.commit)?;
-                                    format!("{}\n\n{added}", previous.trim_end())
-                                }
-                            },
-                        );
-                    }
-                    RebaseAction::Drop => {
-                        followers.push_str(&format!("drop {}\n", step.commit));
-                        index += 1;
-                        continue;
-                    }
-                    RebaseAction::Pick | RebaseAction::Reword => break,
-                }
-                followers.push_str(&format!("fixup {}\n", step.commit));
-                index += 1;
-            }
-            let commit = match message {
-                Some(message) => self.with_message(&lead.commit, &message)?,
-                None => lead.commit.clone(),
+        for group in combine(steps, &mut |id| self.message_of(id))? {
+            let lead = &group.commits[0];
+            let commit = match group.message {
+                Some(message) => self.with_message(lead, &message)?,
+                None => lead.clone(),
             };
-            todo.push_str(&format!("pick {commit}\n{followers}"));
+            todo.push_str(&format!("pick {commit}\n"));
+            for follower in &group.commits[1..] {
+                todo.push_str(&format!("fixup {follower}\n"));
+            }
+        }
+        for step in steps.iter().filter(|step| step.action == RebaseAction::Drop) {
+            todo.push_str(&format!("drop {}\n", step.commit));
         }
         Ok(todo)
     }
@@ -276,15 +310,22 @@ impl Repository {
 
     /// Cherry-picks commits, oldest to newest.
     pub fn cherry_pick(&self, commits: &[String]) -> Result<()> {
-        self.replay("cherry_pick", commits, &["cherry-pick", "--allow-empty"])
+        self.replay(OngoingKind::CherryPick, commits, 1, &|| Ok(()))
     }
 
     /// Reverts commits; merge commits are reverted against their first parent.
     pub fn revert(&self, commits: &[String]) -> Result<()> {
-        self.replay("revert", commits, &["revert", "--no-edit"])
+        self.replay(OngoingKind::Revert, commits, 1, &|| Ok(()))
     }
 
-    fn replay(&self, action: &str, commits: &[String], command: &[&str]) -> Result<()> {
+    /// `mainline` is the parent that merge commits are compared with, counted from 1.
+    pub(crate) fn replay(
+        &self,
+        kind: OngoingKind,
+        commits: &[String],
+        mainline: usize,
+        recheck: Recheck,
+    ) -> Result<()> {
         if commits.is_empty() {
             return Err(GitError::invalid("no commits are selected"));
         }
@@ -292,10 +333,13 @@ impl Repository {
         for commit in commits {
             let id = self.resolve(commit)?;
             // Root commits have no parent; picking one brings in its whole tree
-            let parent = self.resolve(&format!("{id}^1")).ok();
-            match (action, parent) {
-                ("revert", Some(parent)) => self.guard_ignored_since(Some(&id), &parent)?,
-                ("revert", None) => {}
+            let parent = self
+                .resolve(&format!("{id}^{mainline}"))
+                .or_else(|_| self.resolve(&format!("{id}^1")))
+                .ok();
+            match (kind, parent) {
+                (OngoingKind::Revert, Some(parent)) => self.guard_ignored_since(Some(&id), &parent)?,
+                (OngoingKind::Revert, None) => {}
                 (_, parent) => self.guard_ignored_since(parent.as_deref(), &id)?,
             }
             ids.push(id);
@@ -304,12 +348,55 @@ impl Repository {
             [only] => self.subject(&ids[0]).unwrap_or_else(|_| only.clone()),
             _ => format!("{} +{}", self.subject(&ids[0])?, ids.len() - 1),
         };
-        self.mutate(action, &target, |git| {
+        self.mutate(kind.label(), &target, |git| {
             self.refuse_ongoing()?;
-            // Git ignores the mainline for commits with a single parent
-            quiet(git).args(command).args(["-m", "1"]).args(&ids).run()?;
+            recheck()?;
+            let result = quiet(git.clone())
+                .args(kind.replay_command())
+                // Git ignores mainline 1 for commits with a single parent
+                .args(["-m", &mainline.to_string()])
+                .args(&ids)
+                .run();
+            if result.is_err() && self.git_dir().join("sequencer").exists() && self.stopped_at()?.is_none() {
+                // Git gave up before it started a commit, for example because an untracked file is in the way. Its own
+                // `--continue` would leave that commit out without a word, so nothing is left half done
+                quiet(git).args([kind.command(), "--abort"]).run()?;
+            }
+            result?;
             Ok(())
         })
+    }
+
+    /// The commit a cherry-pick or revert is working on.
+    pub(crate) fn stopped_at(&self) -> Result<Option<Oid>> {
+        for name in ["CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+            // Asking git also covers reftable, which has no such files
+            let output = self.git().args(["rev-parse", "-q", "--verify", name]).output()?;
+            if output.code == 0 {
+                return Ok(Some(output.line()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The commit that a stopped cherry-pick or revert should do next but could not even start. `--continue` would
+    /// skip it, because git takes the first entry of its list for finished once no commit is in progress.
+    pub(crate) fn unstarted_replay(&self) -> Result<Option<Oid>> {
+        let dir = self.git_dir().join("sequencer");
+        let (Ok(todo), Ok(last)) = (
+            std::fs::read_to_string(dir.join("todo")),
+            std::fs::read_to_string(dir.join("abort-safety")),
+        ) else {
+            return Ok(None);
+        };
+        // HEAD moves when the commit was finished by hand
+        if self.stopped_at()?.is_some() || self.resolve("HEAD")? != last.trim() {
+            return Ok(None);
+        }
+        match todo.split_whitespace().nth(1) {
+            Some(id) => self.resolve(id).map(Some),
+            None => Ok(None),
+        }
     }
 
     fn subject(&self, commit: &str) -> Result<String> {
@@ -339,6 +426,15 @@ impl Repository {
                 );
             }
             let git = quiet(git);
+            if matches!(kind, OngoingKind::CherryPick | OngoingKind::Revert)
+                && let Some(next) = self.unstarted_replay()?
+            {
+                // Git allows a single commit in the middle of a sequence, and `--continue` then goes on after it
+                git.clone()
+                    .args(kind.replay_command())
+                    .args(["-m", "1", &next])
+                    .run()?;
+            }
             match kind {
                 OngoingKind::Merge => git.args(["commit", "--no-edit"]),
                 OngoingKind::Bisect => return Err(kind.unsupported("continue")),
@@ -427,6 +523,11 @@ impl Repository {
         })
     }
 
+    /// Whether an unfinished operation prevents starting another one. A bisect does not.
+    pub(crate) fn ongoing_blocks(&self) -> bool {
+        self.refuse_ongoing().is_err()
+    }
+
     fn refuse_ongoing(&self) -> Result<()> {
         match self.ongoing_kind() {
             // A bisect allows other operations in between
@@ -449,6 +550,13 @@ impl OngoingKind {
             Self::CherryPick => "cherry-pick",
             Self::Revert => "revert",
             Self::Bisect => "bisect",
+        }
+    }
+
+    fn replay_command(self) -> &'static [&'static str] {
+        match self {
+            Self::Revert => &["revert", "--no-edit"],
+            _ => &["cherry-pick", "--allow-empty"],
         }
     }
 

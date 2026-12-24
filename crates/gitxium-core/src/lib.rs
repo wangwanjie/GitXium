@@ -10,14 +10,17 @@ pub mod graph;
 pub mod history;
 pub mod index;
 pub mod integrate;
+pub mod integration;
 pub mod journal;
 pub mod model;
 pub mod publish;
 pub mod refs;
 pub mod remote;
 pub mod repo;
+pub mod rewrite;
 pub mod runner;
 pub mod safety;
+pub mod sequence;
 pub mod stash;
 pub mod status;
 #[cfg(any(test, feature = "testing"))]

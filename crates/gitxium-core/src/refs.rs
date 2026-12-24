@@ -148,8 +148,19 @@ impl Repository {
 
     /// Deletes a local branch; fails when it is unmerged and `force` is false.
     pub fn delete_branch(&self, name: &str, force: bool) -> Result<()> {
+        self.delete_branch_checked(name, force, &|| Ok(()))
+    }
+
+    /// `recheck` runs right before the deletion, while no other writer of this process can interfere.
+    pub(crate) fn delete_branch_checked(
+        &self,
+        name: &str,
+        force: bool,
+        recheck: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         self.check_ref_name("refs/heads/", name)?;
         self.mutate("branch.delete", name, |git| {
+            recheck()?;
             let option = if force { "-D" } else { "-d" };
             git.args(["branch", option, "--", name]).run().map_err(|error| {
                 if error.message.contains("not fully merged") {

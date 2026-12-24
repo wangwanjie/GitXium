@@ -213,6 +213,12 @@ const BRANCH: &[Node] = &[
             C(&all::INTEGRATE_COMMIT),
             C(&all::ORGANIZE),
             Separator,
+            C(&all::REWORD),
+            C(&all::SQUASH),
+            C(&all::FIXUP),
+            C(&all::SPLIT),
+            C(&all::DROP_COMMIT),
+            Separator,
             C(&all::RESTORE_VERSION),
             Node::Group(
                 Title::Plain("app.history.reset"),
@@ -264,12 +270,14 @@ const CHANGES: &[Node] = &[
     C(&all::REVIEW_STAGED),
     C(&all::REVIEW_REST),
     C(&all::COMMIT),
+    C(&all::COMMIT_PUSH),
     C(&all::EXPORT_STAGED),
     C(&all::IMPORT_PATCH),
     Separator,
     C(&all::CONTINUE),
     C(&all::SKIP),
     C(&all::ABORT),
+    C(&all::REOPEN_CONFLICT),
 ];
 
 const WINDOW: &[Node] = &[

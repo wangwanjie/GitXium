@@ -314,6 +314,7 @@ mod tests {
         RebaseDraft::new(
             ["a", "b", "c", "d", "e"]
                 .map(|name| RebaseCommit {
+                    merge: false,
                     id: name.into(),
                     message: name.into(),
                     published: false,

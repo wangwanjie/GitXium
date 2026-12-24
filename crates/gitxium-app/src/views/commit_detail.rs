@@ -35,6 +35,7 @@ use crate::{
     format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
+    views::signature::SignatureView,
 };
 
 pub enum CommitDetailEvent {
@@ -46,6 +47,7 @@ pub struct CommitDetailView {
     repo: Entity<RepoState>,
     id: Option<String>,
     detail: Load<Arc<CommitDetail>>,
+    signature: Entity<SignatureView>,
     open_file: Option<String>,
     /// The file the keyboard is on, which need not be open.
     current: Option<String>,
@@ -59,6 +61,7 @@ impl EventEmitter<CommitDetailEvent> for CommitDetailView {}
 impl CommitDetailView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         Self {
+            signature: cx.new(|cx| SignatureView::new(repo.clone(), cx)),
             repo,
             id: None,
             detail: Load::default(),
@@ -212,6 +215,8 @@ impl CommitDetailView {
     }
 
     fn render_message(&self, detail: &CommitDetail, cx: &mut Context<Self>) -> AnyElement {
+        self.signature
+            .update(cx, |signature, cx| signature.show(&detail.id, cx));
         let theme = cx.theme();
         let refs = self.repo.read(cx).refs.value.clone();
         let badges: Vec<_> = refs
@@ -256,11 +261,12 @@ impl CommitDetailView {
                             ),
                     ),
             )
+            .child(self.signature.clone())
             .child(
                 h_flex()
                     .gap_1()
                     .text_xs()
-                    .font_family(theme.mono_font_family.clone())
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(
                         Button::new("copy-id")
                             .ghost()

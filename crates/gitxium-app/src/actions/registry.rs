@@ -26,7 +26,8 @@ use crate::{
     shell::Shell,
     state::RepoState,
     views::{
-        rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
+        rescue::Section, rework::Wish, settings_dialog, shortcuts, sidebar::Page, simple::Include,
+        workspace::Workspace,
     },
     windows,
 };
@@ -427,6 +428,9 @@ commands! {
     COMMIT = command("repository.commit", "app.command.commit", IconName::Check, "commit save",
         Run::Workspace(Workspace::commit))
         .on(|| Box::new(Commit)).keys(&["secondary-enter"]);
+    COMMIT_PUSH = command("repository.commit_push", "commit.and_push", IconName::ArrowUpToLine, "commit push upload",
+        Run::Workspace(Workspace::commit_and_push))
+        .keys(&["secondary-shift-enter"]).needs(&[Need::OnBranch]);
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
         Run::Repo(commands::undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).not_in_text().needs(&[Need::CanUndo]);
@@ -563,6 +567,9 @@ commands! {
     ABORT = command("ongoing.abort", "app.command.abort", IconName::Close, "abort merge rebase cherry-pick revert",
         Run::Repo(|repo, _, cx| commands::abort_ongoing(repo, cx)))
         .needs(&[Need::CanAbort]);
+    REOPEN_CONFLICT = command("conflict.reopen", "merge.reopen", IconName::Undo2, "conflict reopen unresolve merge",
+        Run::Repo(commands::reopen_conflict))
+        .needs(&[Need::CanAbort]);
     CREATE_BRANCH = command("branch.create", "app.command.branch", IconName::GitBranch, "branch create",
         Run::Repo(|repo, window, cx| commands::create_branch(repo, None, window, cx)))
         .on(|| Box::new(CreateBranch));
@@ -616,11 +623,10 @@ commands! {
         Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
         .reads();
     EXPORT_COMMIT = command("commit.export", "app.command.export_commit", IconName::FileDiff, "format-patch export",
-        Run::Commit(|repo, id, window, cx| {
-            let name = crate::format::short_id(&id).to_owned();
-            commands::export_patch(repo, PatchSource::Commit { id }, &name, window, cx);
+        Run::Object(|repo, object, window, cx| {
+            commands::export_commits(repo, object.commits().to_vec(), window, cx);
         }))
-        .reads().advanced();
+        .wants(Kind::Commit).many("patch.export_many").reads().advanced();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -649,6 +655,25 @@ commands! {
         "interactive rebase squash fixup reword reorder drop",
         Run::Commit(commands::organize_history))
         .needs(&[Need::Settled, Need::HasLater]).advanced();
+    REWORD = command("commit.reword", "rework.reword", IconName::Pencil, "reword amend message edit",
+        Run::Commit(|repo, id, window, cx| commands::rework(repo, Wish::Reword, vec![id], window, cx)))
+        .needs(&[Need::Settled]).advanced();
+    SQUASH = command("commit.squash", "rework.squash", IconName::GitMerge, "squash combine meld",
+        Run::Object(|repo, object, window, cx| {
+            commands::rework(repo, Wish::Squash, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("rework.squash_many").needs(&[Need::Settled]).advanced();
+    FIXUP = command("commit.fixup", "rework.fixup", IconName::GitMerge, "fixup combine discard message",
+        Run::Commit(|repo, id, window, cx| commands::rework(repo, Wish::Fixup, vec![id], window, cx)))
+        .needs(&[Need::Settled]).advanced();
+    SPLIT = command("commit.split", "rework.split", IconName::Rows2, "split divide commit",
+        Run::Commit(|repo, id, window, cx| commands::rework(repo, Wish::Split, vec![id], window, cx)))
+        .needs(&[Need::Settled]).advanced();
+    DROP_COMMIT = command("commit.drop", "rework.drop", IconName::Trash, "drop remove delete commit",
+        Run::Object(|repo, object, window, cx| {
+            commands::rework(repo, Wish::Drop, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("rework.drop_many").needs(&[Need::Settled]).advanced();
     RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
         .advanced();

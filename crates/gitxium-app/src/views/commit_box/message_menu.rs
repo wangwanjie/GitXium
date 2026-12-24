@@ -17,6 +17,11 @@ pub(super) struct MessageHelp {
 }
 
 impl MessageHelp {
+    /// Earlier messages, latest first.
+    pub(super) fn recent(&self) -> &[String] {
+        &self.recent
+    }
+
     /// Every part is only a convenience, so one that cannot be read is simply missing.
     fn read(repo: &Repository) -> Self {
         Self {
@@ -73,12 +78,13 @@ impl CommitBox {
             self.help.fixups.clone(),
         );
         let sign_off = self.sign_off;
+        let options = self.option_items(cx);
         Button::new("message-menu")
             .ghost()
             .icon(IconName::Ellipsis)
             .accessibility_label(t!("app.commit.help"))
             .tooltip(t!("app.commit.help"))
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |mut menu, window, cx| {
                 let owner = owner.clone();
                 menu = menu.item(
                     PopupMenuItem::new(t!("app.commit.sign_off"))
@@ -90,6 +96,7 @@ impl CommitBox {
                             });
                         }),
                 );
+                menu = options(menu, window, cx);
                 if let Some(template) = template.clone() {
                     menu = menu
                         .separator()
@@ -103,7 +110,7 @@ impl CommitBox {
                     }
                 }
                 if !recent.is_empty() {
-                    menu = menu.separator().label(t!("app.commit.recent"));
+                    menu = menu.separator().label(t!("commit.recent"));
                     for message in &recent {
                         menu = menu.item(entry(shorten(message), message.clone()));
                     }

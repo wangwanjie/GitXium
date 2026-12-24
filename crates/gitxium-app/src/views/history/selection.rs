@@ -206,7 +206,11 @@ impl HistoryView {
                 .item(item(&registry::CHERRY_PICK, &target, cx))
                 .item(item(&registry::REVERT, &target, cx))
                 .separator()
+                .item(item(&registry::SQUASH, &target, cx))
+                .item(item(&registry::DROP_COMMIT, &target, cx))
+                .separator()
                 .item(item(&registry::COPY_COMMIT, &target, cx))
+                .item(item(&registry::EXPORT_COMMIT, &target, cx))
         })
     }
 

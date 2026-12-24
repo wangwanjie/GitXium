@@ -157,11 +157,25 @@ pub fn commit_menu(
         &registry::CHERRY_PICK,
         &registry::REVERT,
         &registry::INTEGRATE_COMMIT,
-        &registry::ORGANIZE,
     ]
     .into_iter()
-    .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-    .separator();
+    .fold(menu, |menu, command| menu.item(item(command, &target, cx)));
+    let change = target.clone();
+    let menu = menu
+        .submenu(t!("rework.more"), window, cx, move |menu, _, cx| {
+            [
+                &registry::REWORD,
+                &registry::SQUASH,
+                &registry::FIXUP,
+                &registry::SPLIT,
+                &registry::DROP_COMMIT,
+            ]
+            .into_iter()
+            .fold(menu, |menu, command| menu.item(item(command, &change, cx)))
+            .separator()
+            .item(item(&registry::ORGANIZE, &change, cx))
+        })
+        .separator();
     let reset = target.clone();
     menu.submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
         menu.item(item(&registry::RESET_SOFT, &reset, cx))

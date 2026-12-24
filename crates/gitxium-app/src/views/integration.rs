@@ -1,6 +1,12 @@
 //! Choosing how another branch gets into the current one, in words that say which branch moves where.
 
-use gitxium_core::integration::{IntegrationPlan, Strategy, StrategyBlocker};
+use std::collections::HashMap;
+
+use gitxium_core::{
+    integration::{IntegrationPlan, RebaseOptions, Strategy, StrategyBlocker},
+    prediction::Prediction,
+    runner::Cancel,
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -8,6 +14,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         dialog::DialogId,
         h_flex,
         radio::{Radio, RadioGroup},
@@ -18,7 +25,10 @@ use gpui_kit::{
     rems,
 };
 
-use super::rebase_plan::{target_name, warning};
+use super::{
+    prediction,
+    rebase_plan::{target_name, warning},
+};
 use crate::{
     commands, format,
     settings::settings,
@@ -32,7 +42,25 @@ pub struct IntegrationView {
     repo: Entity<RepoState>,
     plan: IntegrationPlan,
     strategy: Strategy,
+    options: RebaseOptions,
+    /// What was found out about conflicts so far. `None` stands for a question that is being worked on.
+    predictions: HashMap<Question, Option<Prediction>>,
+    /// Stops the work when nobody waits for it any more.
+    cancel: Cancel,
     dialog: Option<DialogId>,
+}
+
+/// Merges of any kind conflict in the same files; a rebase does so depending on what it does with merges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Question {
+    Merge,
+    Rebase { keep_merges: bool },
+}
+
+impl Drop for IntegrationView {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 pub fn open(repo: &Entity<RepoState>, plan: IntegrationPlan, window: &mut Window, cx: &mut App) {
@@ -45,8 +73,12 @@ pub fn open(repo: &Entity<RepoState>, plan: IntegrationPlan, window: &mut Window
         repo: repo.clone(),
         plan,
         strategy: Strategy::Merge,
+        options: RebaseOptions::default(),
+        predictions: HashMap::new(),
+        cancel: Cancel::new(),
         dialog: None,
     });
+    view.update(cx, |view, cx| view.predict(cx));
     let shown = view.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
@@ -68,9 +100,80 @@ fn source_name(plan: &IntegrationPlan) -> String {
 }
 
 impl IntegrationView {
+    fn blocker(&self, strategy: Strategy) -> Option<StrategyBlocker> {
+        self.plan.blocker_with(strategy, self.options)
+    }
+
+    fn question(&self) -> Option<Question> {
+        match self.strategy {
+            Strategy::FastForward => None,
+            Strategy::Merge | Strategy::MergeCommit | Strategy::Squash => Some(Question::Merge),
+            Strategy::Rebase => Some(Question::Rebase {
+                keep_merges: self.options.keep_merges,
+            }),
+        }
+    }
+
+    /// Finds out in the background which files would conflict with the present choice.
+    fn predict(&mut self, cx: &mut Context<Self>) {
+        let Some(question) = self.question().filter(|_| self.blocker(self.strategy).is_none()) else {
+            return;
+        };
+        if self.predictions.contains_key(&question) {
+            return;
+        }
+        self.predictions.insert(question, None);
+        let (repo, plan) = (self.repo.read(cx).repo.clone(), self.plan.clone());
+        let (strategy, keep_merges, cancel) = (self.strategy, self.options.keep_merges, self.cancel.clone());
+        let work = cx.background_spawn(async move { repo.predict(&plan, strategy, keep_merges, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(prediction) => {
+                        this.predictions.insert(question, Some(prediction));
+                    }
+                    // Only a forecast: without it the operation is as possible as before
+                    Err(_) => {
+                        this.predictions.remove(&question);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Says on the button what will happen.
+    fn apply_label(&self, source: &str, name: &str) -> String {
+        let prediction = self
+            .question()
+            .and_then(|question| self.predictions.get(&question));
+        let conflicts = matches!(prediction, Some(Some(Prediction::Conflicts { .. })));
+        let (incoming, own) = (self.plan.incoming_count, self.plan.own_count);
+        match self.strategy {
+            Strategy::Rebase if conflicts => t!("merge.apply_rebase_conflicts", count = own, source = source),
+            Strategy::Rebase => t!("merge.apply_rebase", count = own, source = source),
+            Strategy::Squash if conflicts => t!("merge.apply_squash_conflicts", source = source),
+            Strategy::Squash => t!("app.integrate.apply_squash", source = source, name = name),
+            _ if conflicts => t!("merge.apply_conflicts", source = source),
+            Strategy::FastForward => t!("merge.apply_forward", count = incoming, source = source),
+            Strategy::Merge if own == 0 => t!("merge.apply_forward", count = incoming, source = source),
+            Strategy::Merge | Strategy::MergeCommit => {
+                t!("merge.apply_merge", count = incoming, source = source)
+            }
+        }
+    }
+
+    fn set_options(&mut self, change: impl FnOnce(&mut RebaseOptions), cx: &mut Context<Self>) {
+        change(&mut self.options);
+        self.predict(cx);
+        cx.notify();
+    }
+
     fn execute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let strategy = self.strategy;
-        if self.plan.blocker(strategy).is_some() {
+        let (strategy, options) = (self.strategy, self.options);
+        if self.blocker(strategy).is_some() {
             return;
         }
         // A second click while the dialog fades out must not start it again
@@ -84,8 +187,8 @@ impl IntegrationView {
         } else {
             "merge"
         };
-        commands::run(&self.repo.clone(), Op::new(name), cx, move |repo| {
-            repo.integrate(&plan, strategy)
+        commands::run_keeping_stash(&self.repo.clone(), Op::new(name), cx, move |repo| {
+            repo.integrate_with(&plan, strategy, options)
         });
     }
 
@@ -139,18 +242,26 @@ impl Render for IntegrationView {
         let plan = &self.plan;
         let source = source_name(plan);
         let name = target_name(plan.branch.as_ref(), &plan.head);
-        let blocker = plan.blocker(self.strategy);
+        let blocker = self.blocker(self.strategy);
         let muted = cx.theme().muted_foreground;
         let mut warnings = Vec::new();
         if self.strategy == Strategy::Rebase && blocker.is_none() {
-            if plan.own_published > 0 {
-                warnings.push(t!("app.integrate.rebase_published", count = plan.own_published));
+            if plan.needs_force(self.strategy) {
+                warnings.push(t!("merge.needs_force", count = plan.own_published));
             }
-            if plan.own_merges > 0 {
+            if plan.own_merges > 0 && !self.options.keep_merges {
                 warnings.push(t!("app.integrate.rebase_merges", count = plan.own_merges));
             }
         }
         warnings.extend(blocker.map(Self::explain));
+        let prediction = self
+            .question()
+            .filter(|_| blocker.is_none())
+            .and_then(|question| self.predictions.get(&question))
+            .map(|prediction| prediction::render(prediction.as_ref(), cx));
+        let label = self.apply_label(&source, &name);
+        let (dirty, merges) = (plan.dirty, plan.own_merges);
+        let rebases = self.strategy == Strategy::Rebase;
         // Everyday mode does not talk about rebasing and the like
         let offered: &[Strategy] = if settings(cx).simple {
             &[Strategy::Merge]
@@ -206,10 +317,32 @@ impl Render for IntegrationView {
                     .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                         if let Some(strategy) = offered.get(*ix) {
                             this.strategy = *strategy;
+                            this.predict(cx);
                             cx.notify();
                         }
                     })),
             )
+            .when(rebases && merges > 0, |this| {
+                this.child(
+                    Checkbox::new("keep-merges")
+                        .label(t!("merge.keep_merges", count = merges))
+                        .checked(self.options.keep_merges)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_options(|options| options.keep_merges = *checked, cx);
+                        })),
+                )
+            })
+            .when(rebases && dirty, |this| {
+                this.child(
+                    Checkbox::new("autostash")
+                        .label(t!("merge.autostash"))
+                        .checked(self.options.autostash)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_options(|options| options.autostash = *checked, cx);
+                        })),
+                )
+            })
+            .children(prediction)
             .children(warnings.into_iter().map(|text| warning(text, cx)))
             .child(
                 div()
@@ -228,15 +361,7 @@ impl Render for IntegrationView {
                     .child(
                         Button::new("integrate-apply")
                             .primary()
-                            .label(match self.strategy {
-                                Strategy::Rebase => {
-                                    t!("app.integrate.apply_rebase", source = source, name = name)
-                                }
-                                Strategy::Squash => {
-                                    t!("app.integrate.apply_squash", source = source, name = name)
-                                }
-                                _ => t!("app.integrate.apply_merge", source = source, name = name),
-                            })
+                            .label(label)
                             .disabled(blocker.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.execute(window, cx))),
                     ),

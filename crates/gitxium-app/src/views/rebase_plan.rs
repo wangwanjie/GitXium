@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gitxium_core::{
     integrate::RebaseAction,
+    integration::RebaseOptions,
     rewrite::{CommitTitle, RebaseBlocker, RebasePlan, Rewritten},
 };
 use gitxium_i18n::t;
@@ -69,6 +70,8 @@ pub struct RebasePlanView {
     repo: Entity<RepoState>,
     plan: RebasePlan,
     draft: RebaseDraft,
+    /// What the user allowed so that the history can be organized in spite of merges or changes.
+    options: RebaseOptions,
     selected: usize,
     editor: Entity<TextareaState>,
     focus: FocusHandle,
@@ -176,6 +179,7 @@ impl RebasePlanView {
             repo,
             draft: RebaseDraft::new(plan.commits.clone()),
             plan,
+            options: RebaseOptions::default(),
             selected: 0,
             editor,
             focus: cx.focus_handle().tab_stop(true),
@@ -194,7 +198,23 @@ impl RebasePlanView {
     }
 
     fn blocked(&self) -> bool {
-        !self.plan.blockers.is_empty()
+        !self.plan.blockers_with(self.options).is_empty()
+    }
+
+    /// With merges kept, commits stay where they are.
+    fn is_fixed(&self) -> bool {
+        self.options.keep_merges && self.plan.commits.iter().any(|commit| commit.merge)
+    }
+
+    /// Goes on with whatever can be allowed for this plan.
+    fn allow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = RebaseOptions {
+            keep_merges: self.plan.commits.iter().any(|commit| commit.merge),
+            autostash: self.plan.blockers.contains(&RebaseBlocker::Dirty),
+        };
+        self.show_message(window, cx);
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     /// Puts the message of the selected result into the editor.
@@ -224,7 +244,7 @@ impl RebasePlanView {
     }
 
     fn move_row(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running || to >= self.draft.steps().len() {
+        if self.running || self.is_fixed() || to >= self.draft.steps().len() {
             return;
         }
         self.edit(window, cx, |draft| draft.move_step(from, to));
@@ -233,6 +253,10 @@ impl RebasePlanView {
 
     fn set_action(&mut self, row: usize, action: RebaseAction, window: &mut Window, cx: &mut Context<Self>) {
         self.select(row, window, cx);
+        let is_merge = self.draft.commit(row).is_some_and(|commit| commit.merge);
+        if is_merge && !matches!(action, RebaseAction::Pick | RebaseAction::Reword) {
+            return;
+        }
         if action != RebaseAction::Reword {
             self.edit(window, cx, |draft| draft.set_action(row, action));
             return;
@@ -339,6 +363,9 @@ impl RebasePlanView {
         if self.draft.dropped() > 0 {
             effect.push(t!("app.rewrite.effect_dropped", count = self.draft.dropped()));
         }
+        if self.options.autostash {
+            effect.push(t!("merge.autostash"));
+        }
         if self.plan.published() > 0 {
             effect.push(t!("app.rewrite.effect_published", count = self.plan.published()));
         }
@@ -363,10 +390,10 @@ impl RebasePlanView {
         }
         self.running = true;
         cx.notify();
-        let (plan, steps) = (self.plan.clone(), self.draft.plan());
+        let (plan, steps, options) = (self.plan.clone(), self.draft.plan(), self.options);
         let work = self.repo.update(cx, |repo, cx| {
             repo.run(Op::new("rebase.interactive"), cx, move |repo, _, _| {
-                repo.rebase_planned(&plan, &steps)
+                repo.rebase_planned_with(&plan, &steps, options)
             })
         });
         let repo = self.repo.read(cx).repo.clone();
@@ -417,6 +444,8 @@ impl RebasePlanView {
         let combined = matches!(step.action, RebaseAction::Squash | RebaseAction::Fixup);
         let subject: SharedString = subject_of(commit.subject()).into();
         let action = action_label(step.action);
+        let is_merge = commit.merge;
+        let fixed = self.is_fixed();
         let last = self.draft.steps().len() - 1;
         let view = cx.entity();
         let menu_view = view.clone();
@@ -473,6 +502,7 @@ impl RebasePlanView {
                                     RebaseAction::Drop,
                                 ]
                                 .into_iter()
+                                .take(if is_merge { 2 } else { 5 })
                                 .fold(menu, |menu, action| {
                                     let view = menu_view.clone();
                                     menu.item(PopupMenuItem::new(action_label(action)).on_click(
@@ -505,6 +535,15 @@ impl RebasePlanView {
                         })
                         .child(subject),
                 )
+                .when(is_merge, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("rework.merge")),
+                    )
+                })
                 .when(commit.published, |this| {
                     this.child(
                         div()
@@ -518,7 +557,7 @@ impl RebasePlanView {
                     this.child(
                         common::icon_button("move-up", IconName::ChevronUp, t!("app.rewrite.move_up"))
                             .xsmall()
-                            .disabled(row == 0 || self.running)
+                            .disabled(row == 0 || self.running || fixed)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.move_row(row, row.saturating_sub(1), window, cx);
                             })),
@@ -526,7 +565,7 @@ impl RebasePlanView {
                     .child(
                         common::icon_button("move-down", IconName::ChevronDown, t!("app.rewrite.move_down"))
                             .xsmall()
-                            .disabled(row == last || self.running)
+                            .disabled(row == last || self.running || fixed)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.move_row(row, row + 1, window, cx);
                             })),
@@ -709,6 +748,11 @@ impl RebasePlanView {
     }
 
     fn render_blocked(&self, cx: &mut Context<Self>) -> AnyElement {
+        let can_allow = self
+            .plan
+            .blockers
+            .iter()
+            .all(|blocker| matches!(blocker, RebaseBlocker::Merges(_) | RebaseBlocker::Dirty));
         v_flex()
             .id("rewrite-blocked")
             .test_support()
@@ -720,12 +764,33 @@ impl RebasePlanView {
                     .iter()
                     .map(|blocker| warning(describe(blocker), cx)),
             )
+            .when(can_allow, |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .children(self.plan.blockers.iter().map(|blocker| match blocker {
+                            RebaseBlocker::Merges(_) => t!("rework.allow_merges"),
+                            _ => t!("rework.allow_changes"),
+                        })),
+                )
+            })
             .child(
-                h_flex().justify_end().child(
-                    Button::new("draft-cancel")
-                        .label(t!("app.common.close"))
-                        .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                ),
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("draft-cancel")
+                            .label(t!("app.common.close"))
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    )
+                    .when(can_allow, |this| {
+                        this.child(
+                            Button::new("draft-allow")
+                                .primary()
+                                .label(t!("rework.allow"))
+                                .on_click(cx.listener(|this, _, window, cx| this.allow(window, cx))),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -773,6 +838,14 @@ impl Render for RebasePlanView {
                 name = self.target(),
                 base = subject_of(&self.plan.base.subject)
             )))
+            .when(self.is_fixed(), |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("rework.fixed_order")),
+                )
+            })
             .when(published > 0, |this| {
                 this.child(
                     warning(t!("app.rewrite.warn_published", count = published), cx).child(

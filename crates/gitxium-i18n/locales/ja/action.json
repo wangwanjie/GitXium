@@ -53,5 +53,8 @@
   "action.snapshots.clean": "古いスナップショットを整理",
   "action.restore_file": "ファイルを1つ復元",
   "action.identity.clear": "プロジェクトの作成者を削除",
-  "action.ignore.add": "ファイルを無視"
+  "action.ignore.add": "ファイルを無視",
+  "action.stash.restore_file": "スタッシュからファイルを取り出す",
+  "action.stash.branch": "スタッシュからブランチを作成",
+  "action.patch.apply": "パッチを適用"
 }

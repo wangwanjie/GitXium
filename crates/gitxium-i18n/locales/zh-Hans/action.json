@@ -53,5 +53,8 @@
   "action.snapshots.clean": "清理旧快照",
   "action.restore_file": "恢复单个文件",
   "action.identity.clear": "移除此项目的提交身份",
-  "action.ignore.add": "忽略文件"
+  "action.ignore.add": "忽略文件",
+  "action.stash.restore_file": "从储藏取回文件",
+  "action.stash.branch": "从储藏新建分支",
+  "action.patch.apply": "应用补丁"
 }

@@ -153,7 +153,7 @@ async fn the_author_changes_for_this_project_only(cx: &mut TestAppContext) {
     };
     ui.wait_for(cx, "author").await;
     ui.click(cx, "author");
-    ui.press(cx, "enter");
+    ui.choose(cx, "Work <me@work.example>");
     ui.wait(cx, |_, _| email() != "test@example.com").await;
     assert_eq!(email(), "me@work.example");
     ui.click(cx, "undo");

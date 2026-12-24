@@ -4,7 +4,7 @@ use super::*;
 use crate::state::RepoState;
 
 impl Ui {
-    fn state(&self, cx: &mut TestAppContext) -> Entity<RepoState> {
+    pub(super) fn state(&self, cx: &mut TestAppContext) -> Entity<RepoState> {
         self.act(cx, |_, cx| {
             self.shell.read(cx).workspace().unwrap().read(cx).state.clone()
         })

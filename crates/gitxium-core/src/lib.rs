@@ -18,6 +18,7 @@ pub mod index;
 pub mod integrate;
 pub mod integration;
 pub mod journal;
+pub mod message;
 pub mod model;
 pub mod patch;
 pub mod publish;

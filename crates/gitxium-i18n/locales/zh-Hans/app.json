@@ -284,6 +284,8 @@
   "app.safety.large_file": "文件很大，以后每个人都要下载它",
   "app.safety.secret": "可能包含密码或密钥",
   "app.safety.title": "提交前请确认 {count} 个问题",
+  "app.safety.unchecked": "提交前检查没有完成",
+  "app.safety.unchecked_note": "没能检查这次提交里是否有密码、密钥或过大的文件。可以返回后重试，也可以确认内容无误后仍然提交。",
   "app.safety.unwanted": "这类文件通常不应该提交",
   "app.settings.appearance": "外观",
   "app.settings.appearance_hint": "跟随系统，或固定为浅色、深色。",

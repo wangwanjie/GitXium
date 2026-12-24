@@ -343,6 +343,7 @@ pub fn run(cli: &Cli) -> Outcome {
                     branch: branch.clone(),
                     force: *force,
                     tags: *tags,
+                    tags_only: false,
                 },
             },
         ),

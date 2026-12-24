@@ -930,6 +930,7 @@ impl Server {
                     branch: p.branch,
                     force: p.force,
                     tags: p.tags,
+                    tags_only: false,
                 },
             },
         };

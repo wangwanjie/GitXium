@@ -284,6 +284,8 @@
   "app.safety.large_file": "A large file that everyone will have to download",
   "app.safety.secret": "May contain a password or key",
   "app.safety.title": "Check before committing: {count}",
+  "app.safety.unchecked": "The check before committing did not finish",
+  "app.safety.unchecked_note": "Passwords, keys and very large files could not be looked for. Go back and try again, or commit anyway if you are sure about the content.",
   "app.safety.unwanted": "Files like this usually should not be committed",
   "app.settings.appearance": "Appearance",
   "app.settings.appearance_hint": "Follow the system, or stay light or dark.",

@@ -158,11 +158,12 @@ pub fn create_tag(repo: &Entity<RepoState>, target: Option<String>, window: &mut
     );
 }
 
+/// Sends the tags alone: publishing the current branch as well could not be taken back.
 pub fn push_tags(repo: &Entity<RepoState>, cx: &mut App) {
     push(
         repo,
         PushOptions {
-            tags: true,
+            tags_only: true,
             ..PushOptions::default()
         },
         cx,

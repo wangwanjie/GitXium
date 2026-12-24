@@ -1,22 +1,19 @@
 //! Message editor and commit button, with the checks that run before a commit.
 
-use std::{
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use gitxium_core::{
-    ErrorCode, Repository,
+    ErrorCode, GitError, Repository,
     commit::CommitOptions,
     runner::Cancel,
     safety::{Finding, FindingKind},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, WindowExt as _,
@@ -37,6 +34,7 @@ use crate::{
     actions::OpenSettings,
     ai,
     dialogs::{self, Field, Prompt, prompt},
+    format,
     icons::IconName,
     settings::settings,
     state::{Op, RepoState},
@@ -142,16 +140,21 @@ impl CommitBox {
             let checked = cx
                 .background_spawn(async move {
                     prepare_index(&repo, &scope)?;
-                    // The checks are advice: when they cannot run, committing must still work
-                    Ok::<_, gitxium_core::GitError>(repo.check_staged().unwrap_or_default())
+                    Ok::<_, GitError>(repo.check_staged())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match checked {
-                Ok(findings) if findings.is_empty() => this.commit_now(window, cx),
-                Ok(findings) => {
+                Ok(Ok(findings)) if findings.is_empty() => this.commit_now(window, cx),
+                Ok(Ok(findings)) => {
                     this.busy = false;
                     cx.notify();
                     this.show_findings(findings, window, cx);
+                }
+                // The checks are advice, so committing stays possible, but never without saying so
+                Ok(Err(error)) => {
+                    this.busy = false;
+                    cx.notify();
+                    this.show_unchecked(&error, window, cx);
                 }
                 Err(error) => {
                     this.busy = false;
@@ -238,8 +241,32 @@ impl CommitBox {
     }
 
     fn show_findings(&self, findings: Vec<Finding>, window: &mut Window, cx: &mut Context<Self>) {
+        let title = t!("app.safety.title", count = findings.len());
+        self.ask_before_commit(title, window, cx, move |cx| {
+            render_findings(&findings, cx).into_any_element()
+        });
+    }
+
+    fn show_unchecked(&self, error: &GitError, window: &mut Window, cx: &mut Context<Self>) {
+        let details: SharedString = format::error_details(error).into();
+        self.ask_before_commit(t!("app.safety.unchecked"), window, cx, move |cx| {
+            v_flex()
+                .gap_3()
+                .child(div().text_sm().child(t!("app.safety.unchecked_note")))
+                .child(dialogs::git_output(details.clone(), cx))
+                .into_any_element()
+        });
+    }
+
+    fn ask_before_commit(
+        &self,
+        title: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        body: impl Fn(&App) -> AnyElement + 'static,
+    ) {
         let owner = cx.entity().downgrade();
-        let findings: Rc<[Finding]> = findings.into();
+        let title = title.into();
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let owner = owner.clone();
             alert
@@ -250,8 +277,8 @@ impl CommitBox {
                         .size_8()
                         .text_color(cx.theme().warning),
                 )
-                .title(t!("app.safety.title", count = findings.len()))
-                .child(render_findings(&findings, cx))
+                .title(title.clone())
+                .child(body(cx))
                 .ok_text(t!("app.safety.commit_anyway"))
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(t!("app.safety.go_back"))

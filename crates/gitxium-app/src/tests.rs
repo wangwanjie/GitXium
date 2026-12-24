@@ -391,6 +391,56 @@ async fn suspicious_content_asks_before_committing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_failed_check_asks_before_committing(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    repo.write("one.txt", "2\n");
+    repo.repo.stage(&[]).unwrap();
+    // Simple mode would already fail while staging
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        state
+            .read(cx)
+            .status()
+            .is_some_and(|status| status.staged.len() == 1)
+    })
+    .await;
+    ui.type_message(cx, "Unchecked");
+    // Makes every diff fail, and with it the check
+    repo.git(&["config", "diff.orderFile", "missing-order-file"]);
+    ui.press(cx, primary!("enter"));
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "First");
+    repo.git(&["config", "--unset", "diff.orderFile"]);
+    ui.click(cx, "ok");
+    ui.wait_subject(cx, &repo, "Unchecked").await;
+}
+
+#[gpui_kit::test]
+async fn tags_are_pushed_without_the_branch(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let published = repo.commit("one.txt", "1\n", "First");
+    repo.add_origin();
+    repo.repo.create_tag("v1", "HEAD", None).unwrap();
+    repo.commit("one.txt", "2\n", "Not published");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "sync").await;
+    ui.act(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::push_tags(&state, cx);
+    });
+    ui.wait(cx, |_, _| {
+        !repo.git(&["ls-remote", "origin", "refs/tags/v1"]).is_empty()
+    })
+    .await;
+    assert!(
+        repo.git(&["ls-remote", "origin", "refs/heads/main"])
+            .starts_with(&published)
+    );
+}
+
+#[gpui_kit::test]
 async fn a_missing_identity_is_asked_for_and_the_commit_continues(cx: &mut TestAppContext) {
     let repo = changed_repo();
     // Empty values also hide an identity from the global configuration

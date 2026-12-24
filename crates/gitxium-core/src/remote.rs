@@ -36,7 +36,10 @@ pub struct PushOptions {
     pub branch: Option<String>,
     /// Uses `--force-with-lease`; unprotected force pushes are not offered.
     pub force: bool,
+    /// Sends all tags along with the branch.
     pub tags: bool,
+    /// Sends all tags and no branch; `branch` and `force` are ignored.
+    pub tags_only: bool,
 }
 
 type OnProgress<'a> = &'a mut (dyn FnMut(Progress) + Send);
@@ -346,7 +349,8 @@ impl Repository {
             }
             None => self.current_branch()?,
         };
-        if branch.is_none() && !options.tags {
+        let tags = options.tags || options.tags_only;
+        if branch.is_none() && !tags {
             return Err(GitError::invalid("no branch is checked out")
                 .with_hint("Create a branch here first, or choose which branch to push."));
         }
@@ -367,6 +371,8 @@ impl Repository {
             }
         };
         self.check_remote(&remote)?;
+        // The checked out branch only helped to find the remote; it must not be published with the tags
+        let branch = branch.filter(|_| !options.tags_only);
         let target = match (&branch, &upstream) {
             (Some(_), Some((tracked, merge))) if *tracked == remote => Some(merge.clone()),
             (Some(branch), _) => Some(format!("refs/heads/{branch}")),
@@ -390,7 +396,7 @@ impl Repository {
             if let (Some(branch), Some(target)) = (&branch, &target) {
                 git = git.arg(format!("refs/heads/{branch}:{target}"));
             }
-            if options.tags {
+            if tags {
                 git = git.arg("refs/tags/*:refs/tags/*");
             }
             run_network(git, cancel, on_progress).map_err(|mut error| {
@@ -565,6 +571,56 @@ mod tests {
             .unwrap()
             .text();
         assert!(!objects.contains("GitXium") && !objects.contains("not committed"));
+    }
+
+    #[test]
+    fn pushing_only_tags_leaves_branches_alone() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let published = repo.git(&["rev-parse", "HEAD"]);
+        repo.repo.create_tag("v1", "HEAD", Some("tag")).unwrap();
+        repo.commit("a", "b", "not published yet");
+        let only_tags = || PushOptions {
+            tags_only: true,
+            ..PushOptions::default()
+        };
+        let main = || {
+            Git::at(&origin)
+                .args(["rev-parse", "refs/heads/main"])
+                .run()
+                .unwrap()
+                .line()
+        };
+        push(&repo, only_tags()).unwrap();
+        assert_eq!(remote_refs(&origin), "refs/heads/main\nrefs/tags/v1");
+        assert_eq!(main(), published);
+
+        // A branch that was never published stays local and gets no upstream, whatever the configuration says
+        repo.repo.create_branch("draft", None, true).unwrap();
+        repo.repo.create_tag("v2", "v1", None).unwrap();
+        repo.git(&["config", "remote.origin.push", "refs/heads/*:refs/heads/*"]);
+        repo.git(&["config", "remote.origin.mirror", "true"]);
+        push(
+            &repo,
+            PushOptions {
+                force: true,
+                ..only_tags()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            remote_refs(&origin),
+            "refs/heads/main\nrefs/tags/v1\nrefs/tags/v2"
+        );
+        assert_eq!(main(), published);
+        assert_eq!(repo.repo.upstream_of("draft").unwrap(), None);
+
+        repo.repo.checkout_detached("HEAD").unwrap();
+        repo.repo.create_tag("v3", "v1", None).unwrap();
+        push(&repo, only_tags()).unwrap();
+        assert!(remote_refs(&origin).ends_with("refs/tags/v3"));
+        assert_eq!(main(), published);
     }
 
     #[test]

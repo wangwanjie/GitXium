@@ -284,6 +284,8 @@
   "app.safety.large_file": "大きなファイルです。今後全員がダウンロードすることになります",
   "app.safety.secret": "パスワードやキーが含まれている可能性があります",
   "app.safety.title": "コミット前の確認事項：{count} 件",
+  "app.safety.unchecked": "コミット前の確認を完了できませんでした",
+  "app.safety.unchecked_note": "パスワード、キー、大きすぎるファイルが含まれていないか確認できませんでした。戻って再試行するか、内容に問題がなければそのままコミットできます。",
   "app.safety.unwanted": "通常はコミットしない種類のファイルです",
   "app.settings.appearance": "外観",
   "app.settings.appearance_hint": "システムに合わせるか、固定します。",

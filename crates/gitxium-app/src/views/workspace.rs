@@ -31,6 +31,7 @@ use super::{
     commit_box::CommitBox,
     common,
     compare::{self, CompareEvent, CompareView},
+    diff_pane::DiffPane,
     history::{HistoryEvent, HistoryView},
     journal::{JournalEvent, JournalView},
     luggage::{Luggage, TabView},
@@ -52,6 +53,7 @@ use crate::{
     icons::IconName,
     settings::{AppSettings, settings},
     state::{RepoEvent, RepoState},
+    windows,
 };
 
 /// The files or the commit that commands act on by default are no longer the same.
@@ -116,6 +118,8 @@ pub struct Workspace {
     file: Option<OpenFile>,
     places: Places,
     preview: Option<Overlay>,
+    /// A diff that fills the window instead of the page it is on.
+    full: Option<Entity<DiffPane>>,
     /// The mode on screen; the preview belongs to a list of that mode.
     simple_shown: bool,
     /// What this tab brought from another window and what the views of a mode have not taken yet.
@@ -151,6 +155,7 @@ impl Workspace {
             if this.simple_shown != settings(cx).simple {
                 this.simple_shown = settings(cx).simple;
                 this.preview = None;
+                this.full = None;
                 this.forget_places();
             }
             this.ensure_mode(window, cx);
@@ -185,6 +190,7 @@ impl Workspace {
             file: None,
             places: Places::default(),
             preview: None,
+            full: None,
             simple_shown: settings(cx).simple,
             luggage,
         };
@@ -272,6 +278,18 @@ impl Workspace {
             let touched = draft.read(cx).touched;
             touched.then(|| Work::unsaved(t!("app.closing.conflict", name = file.path)))
         }));
+        let mut edited: Vec<_> = state
+            .file_drafts
+            .iter()
+            .filter(|(_, draft)| draft.read(cx).touched)
+            .map(|(path, _)| path)
+            .collect();
+        edited.sort();
+        all.extend(
+            edited
+                .into_iter()
+                .map(|path| Work::unsaved(t!("diff.edit.closing", name = path))),
+        );
         if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
             all.push(Work::unsaved(t!("app.closing.plan")));
         }
@@ -353,6 +371,7 @@ impl Workspace {
         self.page = page;
         self.file = None;
         self.preview = None;
+        self.full = None;
         self.rescue
             .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
         self.journal
@@ -374,6 +393,8 @@ impl Workspace {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(preview) = &self.preview {
             preview.view.update(cx, |preview, cx| preview.focus(window, cx));
+        } else if let Some(full) = &self.full {
+            full.update(cx, |diff, cx| diff.focus(window, cx));
         } else if let (Some(file), false) = (&self.file, settings(cx).simple) {
             match &file.view {
                 FilePage::Blame(view) => view.update(cx, |view, cx| view.focus(window, cx)),
@@ -462,6 +483,7 @@ impl Workspace {
     ) {
         self.leave(cx);
         self.preview = None;
+        self.full = None;
         self.file = Some(OpenFile {
             path,
             view,
@@ -674,7 +696,9 @@ impl Workspace {
 
     /// Closes the page of a file by returning to where it was opened.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file.is_some() {
+        if self.full.is_some() {
+            self.toggle_full_diff(window, cx);
+        } else if self.file.is_some() {
             if !self.go(true, window, cx) {
                 self.file = None;
                 self.focus(window, cx);
@@ -691,6 +715,10 @@ impl Workspace {
         let professional = self.professional.as_ref().filter(|_| !settings(cx).simple);
         if let Some(preview) = &self.preview {
             preview.view.update(cx, |preview, cx| preview.search(window, cx));
+            return;
+        }
+        if let Some(full) = &self.full {
+            full.update(cx, |diff, cx| diff.search(window, cx));
             return;
         }
         match (self.file.as_ref().map(|file| &file.view), self.page) {
@@ -724,10 +752,85 @@ impl Workspace {
         }
     }
 
+    /// The diff on screen, whatever page it belongs to.
+    pub fn shown_diff(&self, cx: &App) -> Option<Entity<DiffPane>> {
+        if self.preview.is_some() {
+            return None;
+        }
+        if let Some(full) = &self.full {
+            return Some(full.clone());
+        }
+        let diff = if settings(cx).simple {
+            let simple = self.simple.as_ref()?;
+            match self.page {
+                Page::Changes => simple.changes.read(cx).diff().clone(),
+                Page::History => simple.timeline.read(cx).diff().clone(),
+                _ => return None,
+            }
+        } else {
+            match (self.file.as_ref().map(|file| &file.view), self.page) {
+                (Some(FilePage::Compare(view)), _) => view.read(cx).diff().clone(),
+                (Some(FilePage::Browser(view)), _) => view.read(cx).diff().clone(),
+                (Some(FilePage::History(view)), _) => view.read(cx).diff().clone(),
+                (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).diff().clone(),
+                (None, Page::History) => self.professional.as_ref()?.history.read(cx).diff().clone(),
+                _ => return None,
+            }
+        };
+        diff.read(cx).is_open().then_some(diff)
+    }
+
+    /// Runs something on the diff on screen, or says that there is none.
+    fn with_diff(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut DiffPane, &mut Window, &mut Context<DiffPane>),
+    ) {
+        match self.shown_diff(cx) {
+            Some(diff) => diff.update(cx, |diff, cx| run(diff, window, cx)),
+            None => windows::refuse(t!("diff.none_open"), window, cx),
+        }
+    }
+
+    pub fn step_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_diff(window, cx, |diff, _, cx| diff.step_change(forward, cx));
+    }
+
+    pub fn edit_shown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_diff(window, cx, |diff, window, cx| match diff.may_edit() {
+            Ok(()) => diff.start_editing(window, cx),
+            Err(reason) => windows::refuse(reason, window, cx),
+        });
+    }
+
+    pub fn save_shown_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_diff(window, cx, |diff, window, cx| {
+            if !diff.save_edit(cx) {
+                windows::refuse(t!("diff.edit.nothing_open"), window, cx);
+            }
+        });
+    }
+
+    /// Lets the diff on screen fill the window, or puts it back into its page.
+    pub fn toggle_full_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(full) = self.full.take() {
+            full.update(cx, |diff, cx| diff.set_full(false, cx));
+        } else if let Some(diff) = self.shown_diff(cx) {
+            diff.update(cx, |diff, cx| diff.set_full(true, cx));
+            self.full = Some(diff.clone());
+            diff.update(cx, |diff, cx| diff.focus(window, cx));
+        } else {
+            windows::refuse(t!("diff.none_open"), window, cx);
+        }
+        cx.notify();
+    }
+
     /// Commits from the changes page. Elsewhere it only leads there: a draft from earlier is not on screen,
     /// so nobody could have agreed to it.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let elsewhere = self.page != Page::Changes || self.file.is_some() || self.preview.is_some();
+        let covered = self.preview.is_some() || self.full.is_some();
+        let elsewhere = self.page != Page::Changes || self.file.is_some() || covered;
         if elsewhere {
             self.show(Page::Changes, window, cx);
         }
@@ -959,6 +1062,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A file that left the list takes its page along
+        if self.full.as_ref().is_some_and(|full| !full.read(cx).is_open()) {
+            self.full = None;
+        }
         let simple = settings(cx).simple;
         let nav = simple.then(|| self.render_simple_nav(cx));
         let steps = (!simple).then(|| self.render_steps(cx));
@@ -967,6 +1074,16 @@ impl Render for Workspace {
             (_, Some(views)) if !simple => self.render_professional(views, cx),
             _ => div().into_any_element(),
         };
+        if let Some(full) = &self.full {
+            return v_flex()
+                .id("full-diff")
+                .test_support()
+                .size_full()
+                .relative()
+                .child(full.clone())
+                .children(self.preview.as_ref().map(|preview| preview.view.clone()))
+                .into_any_element();
+        }
         let comparing = self
             .file
             .as_ref()
@@ -993,5 +1110,6 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(body))
             .child(toolbar::status_bar(&self.state, cx))
             .children(self.preview.as_ref().map(|preview| preview.view.clone()))
+            .into_any_element()
     }
 }

@@ -31,7 +31,7 @@ use search::{Found, Matches, Search};
 use super::{
     commit_detail::{CommitDetailEvent, CommitDetailView},
     common,
-    diff_pane::{DiffPane, DiffTarget},
+    diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
     list::{self, RowAnchor},
@@ -129,9 +129,18 @@ impl HistoryView {
                 .clean_on_escape()
         });
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx));
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks());
         let subscriptions = vec![
             cx.observe(&repo, |_, _, cx| cx.notify()),
+            cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
+                DiffPaneEvent::Leave { forward } => {
+                    if this.detail.read(cx).has_neighbour(*forward) {
+                        this.diff.update(cx, |diff, _| diff.arrive(*forward));
+                        this.detail
+                            .update(cx, |detail, cx| detail.step_file(*forward, cx));
+                    }
+                }
+            }),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::History if this.path.is_none() => this.on_rows_changed(cx),
                 RepoEvent::Refs if this.path.is_some() => {
@@ -284,6 +293,10 @@ impl HistoryView {
             Some(matches) => matches.rows.binary_search(&commit_ix).ok(),
             None => Some(commit_ix),
         }
+    }
+
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
     }
 
     /// The files of the commit whose diff is open, or the commits of the list.

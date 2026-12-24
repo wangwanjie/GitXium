@@ -25,7 +25,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CommitList, ConflictDraft, Load,
+    CommitList, ConflictDraft, FileDraft, Load,
     history::{HistoryRow, layout},
 };
 use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
@@ -176,6 +176,8 @@ pub struct RepoState {
     pub history: Load<CommitList>,
     /// Results in progress by path. Kept here so that neither another file nor the other mode loses them.
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
+    /// Files that are being edited, by path, for the same reason.
+    pub file_drafts: HashMap<String, Entity<FileDraft>>,
     pub running: Vec<Running>,
     pub widths: Widths,
     /// Whether an open dialog holds a rearrangement of commits that is not carried out.
@@ -213,6 +215,7 @@ impl RepoState {
             sync: Load::default(),
             history: Load::default(),
             conflict_drafts: HashMap::new(),
+            file_drafts: HashMap::new(),
             running: Vec::new(),
             widths: Widths::default(),
             unsaved_plan: None,
@@ -241,6 +244,9 @@ impl RepoState {
     /// Lets go of what belongs to the window this repository was shown in. Unsaved results stay.
     pub fn leave_window(&mut self, cx: &mut Context<Self>) {
         for draft in self.conflict_drafts.values() {
+            draft.update(cx, |draft, cx| draft.leave_window(cx));
+        }
+        for draft in self.file_drafts.values() {
             draft.update(cx, |draft, cx| draft.leave_window(cx));
         }
     }

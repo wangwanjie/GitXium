@@ -27,7 +27,7 @@ use super::{
     commit_box::CommitBox,
     common,
     conflict::ConflictView,
-    diff_pane::{DiffPane, DiffTarget},
+    diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     find::{self, FindBar, FindEvent, Finder},
     list::{self, RowAnchor},
     luggage::{ProfessionalWork, TabView},
@@ -114,7 +114,7 @@ pub struct ChangesView {
 
 impl ChangesView {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx));
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().editable());
         let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
         let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
         let subscriptions = vec![
@@ -123,6 +123,9 @@ impl ChangesView {
                 if matches!(event, RepoEvent::Status) {
                     this.on_status(cx);
                 }
+            }),
+            cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
+                DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
             }),
         ];
         let mut this = Self {
@@ -321,6 +324,26 @@ impl ChangesView {
         if let Some(row) = row {
             self.click(row, Modifiers::none(), cx);
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
+    /// Goes on to the changes of the next file. Conflicts have a page of their own and are left out.
+    fn walk(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let row = if forward {
+            self.file_row_from(self.current_row + 1, true)
+        } else {
+            self.current_row
+                .checked_sub(1)
+                .and_then(|row| self.file_row_from(row, false))
+        };
+        let row = row.filter(|row| !matches!(self.rows.get(*row), Some(Row::File(Group::Conflicts, _))));
+        if row.is_some() {
+            self.diff.update(cx, |diff, _| diff.arrive(forward));
+            self.step(forward, cx);
         }
     }
 

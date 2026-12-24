@@ -76,6 +76,10 @@ gpui_kit::actions!(
         ClosePreview,
         NavigateBack,
         NavigateForward,
+        NextChange,
+        PreviousChange,
+        FullDiff,
+        SaveFile,
         Quit,
     ]
 );

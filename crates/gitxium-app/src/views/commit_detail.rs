@@ -158,6 +158,13 @@ impl CommitDetailView {
     }
 
     /// Moves the opened file up or down.
+    /// Whether there is a file after or before the opened one.
+    pub fn has_neighbour(&self, forward: bool) -> bool {
+        let count = self.detail.value.as_ref().map_or(0, |detail| detail.files.len());
+        self.current_ix()
+            .is_some_and(|ix| if forward { ix + 1 < count } else { ix > 0 })
+    }
+
     pub fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(detail) = self.detail.value.clone() else {
             return;

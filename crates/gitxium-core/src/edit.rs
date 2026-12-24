@@ -9,7 +9,9 @@ use crate::{
     encoding::{self, Decoded},
     error::{ErrorCode, GitError, Result},
     journal::{Raw, nul_joined},
+    model::DiffSource,
     repo::Repository,
+    runner::Cancel,
 };
 
 /// Larger files are for a real editor.
@@ -99,7 +101,29 @@ impl EditableFile {
     }
 }
 
+impl EditableFile {
+    /// Goes on with the text here although the file was deleted meanwhile: saving creates it again.
+    pub fn without_original(self) -> Self {
+        Self {
+            version: String::new(),
+            ..self
+        }
+    }
+}
+
 impl Repository {
+    /// The version an edit is compared with: the old side of the change, written like the text in the editor.
+    pub fn edit_base(&self, source: &DiffSource, file: &EditableFile) -> Result<Option<String>> {
+        let encoding = Some(encoding::find(file.encoding)?);
+        let sides = self.raw_sides(source, &file.path, None, EDIT_LIMIT, &Cancel::new())?;
+        let old = sides.old.filter(|old| !old.is_truncated());
+        let text = old.and_then(|old| encoding::decode(&old.data, encoding));
+        Ok(text.map(|old| match file.ending {
+            LineEnding::Mixed => old.text,
+            _ => old.text.replace("\r\n", "\n"),
+        }))
+    }
+
     /// Reads a file for editing. Refuses what could not be brought back afterwards or is no plain text file.
     pub fn open_for_edit(&self, path: &str, encoding: Option<&str>) -> Result<EditableFile> {
         self.check_may_edit(path)?;
@@ -129,6 +153,13 @@ impl Repository {
             self.check_may_edit(&file.path)?;
             let before = self.check_unchanged(file)?;
             let full = self.root().join(&file.path);
+            let Some(before) = before else {
+                if let Some(parent) = full.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&full, &data)?;
+                return Ok(());
+            };
             // Written in place, which keeps permissions, owner and hard links
             if let Err(error) = fs::write(&full, &data) {
                 // For example a full disk: a half-written file would be worse than none of the changes
@@ -140,12 +171,14 @@ impl Repository {
         EditableFile::new(&file.path, &data, Some(file.encoding))
     }
 
-    fn check_unchanged(&self, file: &EditableFile) -> Result<Vec<u8>> {
+    /// The bytes that are about to be replaced; `None` when the file is known to be gone.
+    fn check_unchanged(&self, file: &EditableFile) -> Result<Option<Vec<u8>>> {
         let data = match self.read_for_edit(&file.path) {
-            Err(error) if error.code == ErrorCode::NotFound => return Err(GitError::stale(&file.path)),
-            data => data?,
+            Err(error) if error.code == ErrorCode::NotFound => None,
+            data => Some(data?),
         };
-        if version(&data) == file.version {
+        let now = data.as_deref().map(version).unwrap_or_default();
+        if now == file.version {
             Ok(data)
         } else {
             Err(GitError::stale(&file.path))
@@ -267,8 +300,26 @@ mod tests {
             ErrorCode::StalePlan
         );
         assert_eq!(repo.repo.edit_version("f").unwrap(), None);
-        assert!(!repo.path().join("f").exists());
         assert_eq!(repo.repo.journal(10).unwrap().len(), entries);
+        assert!(!repo.path().join("f").exists());
+        // Only after a decision is the file created again
+        repo.repo.save_edit(&file.without_original(), "mine\n").unwrap();
+        assert_eq!(repo.read("f"), "mine\n");
+        repo.repo.undo().unwrap();
+        assert!(!repo.path().join("f").exists());
+    }
+
+    #[test]
+    fn the_old_side_is_written_like_the_edited_text() {
+        let repo = TestRepo::new();
+        repo.commit("f", "one\ntwo\n", "one");
+        repo.write("f", "one\r\n2\r\n");
+        let file = repo.repo.open_for_edit("f", None).unwrap();
+        let base = |source| repo.repo.edit_base(&source, &file).unwrap();
+        assert_eq!(base(DiffSource::Unstaged).as_deref(), Some("one\ntwo\n"));
+        repo.write("new", "x\n");
+        let file = repo.repo.open_for_edit("new", None).unwrap();
+        assert_eq!(repo.repo.edit_base(&DiffSource::Worktree, &file).unwrap(), None);
     }
 
     #[test]

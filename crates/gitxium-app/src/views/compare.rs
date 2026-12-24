@@ -24,7 +24,7 @@ use gpui_kit::{
 
 use super::{
     common,
-    diff_pane::{DiffPane, DiffTarget},
+    diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     list,
     preview::{Items, PreviewFile, PreviewList},
 };
@@ -82,7 +82,7 @@ impl CompareView {
                 .placeholder(t!("app.compare.filter"))
                 .clean_on_escape()
         });
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().walks());
         let subscriptions = vec![
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
                 let changed =
@@ -92,6 +92,9 @@ impl CompareView {
                     this.outdated = true;
                     cx.notify();
                 }
+            }),
+            cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
+                DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -298,6 +301,19 @@ impl CompareView {
             None => 0,
         };
         self.select_row(row, cx);
+    }
+
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
+    fn walk(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let row = self.selected_row();
+        let last = self.row_count().saturating_sub(1);
+        if row.is_some_and(|row| if forward { row < last } else { row > 0 }) {
+            self.diff.update(cx, |diff, _| diff.arrive(forward));
+            self.step(forward, cx);
+        }
     }
 
     #[cfg(test)]

@@ -267,6 +267,10 @@ impl TimelineView {
     }
 
     /// The files of the opened version, or the versions from the topmost one on screen.
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
     pub fn preview(&self, cx: &App) -> Option<PreviewList> {
         if self.viewing.is_some() {
             return self.detail.read(cx).preview();

@@ -279,7 +279,7 @@ pub fn tell(repo: &Entity<RepoState>, notice: Notification, cx: &mut App) {
 
 // ---- Opening ----
 
-fn options(bounds: Option<WindowBounds>, cx: &App) -> WindowOptions {
+pub fn options(bounds: Option<WindowBounds>, cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(
             bounds.unwrap_or_else(|| WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),

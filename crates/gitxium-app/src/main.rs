@@ -70,7 +70,21 @@ fn requested_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+/// `--compare OLD NEW` only shows the difference between two files or folders.
+fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != "--compare" {
+        return None;
+    }
+    let mut path = || {
+        let path = arguments.next()?;
+        Some(std::path::absolute(&path).unwrap_or_else(|_| path.into()))
+    };
+    Some((path()?, path()?))
+}
+
 fn main() {
+    let comparison = requested_comparison();
     let paths = requested_paths();
     let application = gpui_kit::application().with_assets(icons::AppAssets);
     // macOS keeps the application after the last window; clicking its icon brings a window back.
@@ -82,7 +96,10 @@ fn main() {
     });
     application.run(move |cx| {
         init(settings::config_dir(), cx);
-        windows::restore(paths, cx).detach();
+        match comparison {
+            Some((old, new)) => views::pair_window::open_paths(old, new, cx),
+            None => windows::restore(paths, cx).detach(),
+        }
         cx.activate(true);
     });
 }

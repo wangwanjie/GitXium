@@ -21,6 +21,7 @@ pub mod journal;
 pub mod list;
 pub mod luggage;
 pub mod menu_bar;
+pub mod pair_window;
 pub mod palette;
 pub mod preview;
 pub mod rebase_plan;

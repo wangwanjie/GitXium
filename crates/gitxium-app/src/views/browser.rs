@@ -348,6 +348,10 @@ impl BrowserView {
     }
 
     /// The file commands act on, as an object of this version.
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
     pub fn selection(&self) -> Option<Object> {
         let (path, kind) = self.selected_file()?;
         Some(file_object(&self.commit, path, kind))

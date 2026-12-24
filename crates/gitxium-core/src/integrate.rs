@@ -483,3 +483,172 @@ pub(crate) fn explain_fast_forward(mut error: GitError) -> GitError {
     }
     error
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{conflict::Resolution, testing::TestRepo};
+
+    fn step(repo: &TestRepo, action: RebaseAction, revision: &str, message: Option<&str>) -> RebaseStep {
+        RebaseStep {
+            action,
+            commit: repo.repo.resolve(revision).unwrap(),
+            message: message.map(str::to_owned),
+        }
+    }
+
+    fn subjects(repo: &TestRepo) -> Vec<String> {
+        let log = repo.git(&["log", "--reverse", "--format=%s"]);
+        log.lines().map(str::to_owned).collect()
+    }
+
+    /// Commits `base`, then `a` to `e`, each adding a file.
+    fn line() -> TestRepo {
+        let repo = TestRepo::new();
+        for name in ["base", "a", "b", "c", "d", "e"] {
+            repo.commit(name, name, name);
+        }
+        repo
+    }
+
+    #[test]
+    fn merge_modes_ignore_user_configuration() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.git(&["branch", "main2"]);
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.commit("t", "t", "topic");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["config", "merge.ff", "only"]);
+        repo.repo.merge("topic", MergeMode::NoFastForward).unwrap();
+        assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+        repo.repo.undo().unwrap();
+        repo.git(&["config", "merge.ff", "false"]);
+        repo.repo.merge("topic", MergeMode::Squash).unwrap();
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "t");
+        repo.repo.undo().unwrap();
+        repo.repo.merge("topic", MergeMode::Auto).unwrap();
+        assert_eq!(
+            repo.git(&["rev-parse", "HEAD"]),
+            repo.git(&["rev-parse", "topic"])
+        );
+        repo.git(&["switch", "-q", "main2"]);
+        repo.commit("m", "m", "diverged");
+        let error = repo.repo.merge("topic", MergeMode::FastForwardOnly).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NonFastForward);
+        assert!(error.hint.unwrap().contains("merge or rebase"));
+    }
+
+    #[test]
+    fn interactive_rebase_reorders_rewords_and_combines() {
+        let repo = line();
+        let steps = [
+            step(
+                &repo,
+                RebaseAction::Reword,
+                "HEAD~3",
+                Some("B 改名 \"quoted\" $HOME `x`\n\n# 正文"),
+            ),
+            step(&repo, RebaseAction::Pick, "HEAD~4", None),
+            step(&repo, RebaseAction::Squash, "HEAD~2", None),
+            step(&repo, RebaseAction::Drop, "HEAD~1", None),
+            step(&repo, RebaseAction::Fixup, "HEAD", None),
+        ];
+        repo.repo.rebase_interactive("HEAD~5", &steps).unwrap();
+        assert_eq!(subjects(&repo), ["base", "B 改名 \"quoted\" $HOME `x`", "a"]);
+        assert_eq!(repo.git(&["log", "-1", "--format=%B"]).trim(), "a\n\nc");
+        assert!(
+            repo.git(&["log", "-1", "--format=%B", "HEAD~1"])
+                .contains("# 正文")
+        );
+        assert_eq!(repo.git(&["ls-files"]), "a\nb\nbase\nc\ne");
+        assert_eq!(repo.git(&["log", "-1", "--format=%an"]), "测试者");
+        repo.git(&["fsck", "--strict"]);
+        repo.repo.undo().unwrap();
+        assert_eq!(subjects(&repo), ["base", "a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn interactive_rebase_keeps_messages_across_conflicts() {
+        let repo = TestRepo::new();
+        repo.commit("f", "0\n", "base");
+        repo.commit("f", "1\n", "one");
+        repo.commit("f", "2\n", "two");
+        repo.commit("g", "g", "three");
+        let steps = [
+            step(&repo, RebaseAction::Drop, "HEAD~2", None),
+            step(&repo, RebaseAction::Reword, "HEAD~1", Some("二")),
+            step(&repo, RebaseAction::Reword, "HEAD", Some("三")),
+        ];
+        let error = repo.repo.rebase_interactive("HEAD~3", &steps).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(repo.repo.ongoing_kind(), Some(OngoingKind::Rebase));
+        assert!(repo.repo.conflict("f").unwrap().theirs_label.contains("二"));
+        repo.repo.resolve_conflict("f", &Resolution::Theirs).unwrap();
+        repo.repo.continue_ongoing().unwrap();
+        assert_eq!(subjects(&repo), ["base", "二", "三"]);
+        repo.repo.undo().unwrap();
+        // Skipping the conflicting commit must not attach its message to another one
+        repo.repo.skip_ongoing().unwrap();
+        assert_eq!(subjects(&repo), ["base", "三"]);
+    }
+
+    #[test]
+    fn interactive_rebase_refuses_incomplete_plans() {
+        let repo = line();
+        let pick = |revision: &str| step(&repo, RebaseAction::Pick, revision, None);
+        let plans = [
+            vec![pick("HEAD")],
+            vec![pick("HEAD~1"), pick("HEAD"), pick("HEAD")],
+            vec![pick("HEAD~2"), pick("HEAD~1"), pick("HEAD")],
+            vec![step(&repo, RebaseAction::Fixup, "HEAD~1", None), pick("HEAD")],
+        ];
+        for plan in plans {
+            let error = repo.repo.rebase_interactive("HEAD~2", &plan).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        assert_eq!(repo.repo.journal(10).unwrap(), vec![]);
+        let all = [
+            step(&repo, RebaseAction::Drop, "HEAD~1", None),
+            step(&repo, RebaseAction::Drop, "HEAD", None),
+        ];
+        repo.repo.rebase_interactive("HEAD~2", &all).unwrap();
+        assert_eq!(subjects(&repo), ["base", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn reverts_and_picks_merge_commits() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.commit("t", "t", "topic");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("m", "m", "main");
+        repo.repo.merge("topic", MergeMode::Auto).unwrap();
+        let merge = repo.git(&["rev-parse", "HEAD"]);
+        let last = repo.commit("n", "n", "after");
+        repo.repo.revert(&[last, merge.clone()]).unwrap();
+        assert_eq!(repo.git(&["ls-files"]), "a\nm");
+        repo.repo.cherry_pick(&[merge]).unwrap();
+        assert_eq!(repo.git(&["ls-files"]), "a\nm\nt");
+    }
+
+    #[test]
+    fn needs_an_operation_in_progress() {
+        let repo = line();
+        for result in [
+            repo.repo.continue_ongoing(),
+            repo.repo.skip_ongoing(),
+            repo.repo.abort_ongoing(),
+        ] {
+            assert_eq!(result.unwrap_err().code, ErrorCode::NotFound);
+        }
+        assert!(repo.repo.cherry_pick(&[]).is_err());
+        assert!(repo.repo.merge("--abort", MergeMode::Auto).is_err());
+        repo.write("a", "dirty");
+        assert_eq!(
+            repo.repo.rebase("HEAD~1").unwrap_err().code,
+            ErrorCode::DirtyWorktree
+        );
+    }
+}

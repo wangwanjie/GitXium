@@ -163,3 +163,111 @@ impl Repository {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    fn plain() -> CommitOptions {
+        CommitOptions::default()
+    }
+
+    #[test]
+    fn keeps_the_message_verbatim() {
+        let repo = TestRepo::new();
+        repo.write("a", "a");
+        repo.repo.stage(&[]).unwrap();
+        let id = repo
+            .repo
+            .commit("标题\n\n# not a comment\n正文", &plain())
+            .unwrap();
+        assert_eq!(id, repo.git(&["rev-parse", "HEAD"]));
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%B"]).trim(),
+            "标题\n\n# not a comment\n正文"
+        );
+        let options = CommitOptions {
+            amend: true,
+            sign_off: true,
+            ..plain()
+        };
+        repo.repo.commit("", &options).unwrap();
+        let message = repo.git(&["log", "-1", "--format=%B"]);
+        assert!(
+            message.starts_with("标题") && message.contains("Signed-off-by: 测试者"),
+            "{message}"
+        );
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
+    }
+
+    #[test]
+    fn explains_why_nothing_was_committed() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let code = |message: &str| repo.repo.commit(message, &plain()).unwrap_err().code;
+        assert_eq!(code("x"), ErrorCode::NothingToCommit);
+        repo.write("a", "b");
+        assert_eq!(code("x"), ErrorCode::NothingToCommit);
+        repo.git(&["restore", "a"]);
+        repo.write("new", "b");
+        assert_eq!(code("x"), ErrorCode::NothingToCommit);
+        assert_eq!(code("  \n"), ErrorCode::InvalidArgument);
+        let options = CommitOptions {
+            allow_empty: true,
+            ..plain()
+        };
+        repo.repo.commit("empty", &options).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_and_skips_hooks() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = TestRepo::new();
+        repo.write(
+            ".git/hooks/pre-commit",
+            "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n",
+        );
+        let hook = repo.path().join(".git/hooks/pre-commit");
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        repo.write("a", "a");
+        repo.repo.stage(&[]).unwrap();
+        let error = repo.repo.commit("x", &plain()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::HookFailed);
+        assert!(error.message.contains("lint failed"));
+        let options = CommitOptions {
+            skip_hooks: true,
+            ..plain()
+        };
+        repo.repo.commit("x", &options).unwrap();
+    }
+
+    #[test]
+    fn restores_an_old_version_without_rewriting_history() {
+        let repo = TestRepo::new();
+        repo.commit("a", "old", "one");
+        repo.commit("b", "b", "two");
+        repo.write("a", "edited");
+        repo.write("untracked", "stays");
+        repo.repo.restore_version("HEAD~1").unwrap();
+        assert_eq!(repo.read("a"), "old");
+        assert!(!repo.path().join("b").exists());
+        assert_eq!(repo.read("untracked"), "stays");
+        assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");
+        assert_eq!(repo.git(&["diff", "--cached", "--name-status"]), "D\tb");
+        for revision in ["--hard", "", "missing"] {
+            assert!(repo.repo.restore_version(revision).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_and_writes_the_identity() {
+        let repo = TestRepo::new();
+        repo.repo.set_identity(" 名字 ", "a@example.com", false).unwrap();
+        let expected = (Some("名字".to_owned()), Some("a@example.com".to_owned()));
+        assert_eq!(repo.repo.identity().unwrap(), expected);
+        assert!(repo.repo.set_identity("", "a@example.com", false).is_err());
+        assert!(repo.repo.set_identity("a\nb", "a@example.com", false).is_err());
+    }
+}

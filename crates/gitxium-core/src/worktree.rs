@@ -132,3 +132,51 @@ fn canonical(path: &Path) -> PathBuf {
         _ => path.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    #[test]
+    fn adds_lists_and_removes() {
+        let repo = TestRepo::new();
+        let head = repo.commit("a", "a", "one");
+        let path = repo.sibling("并行 agent");
+        repo.repo.add_worktree(&path, "agent/一", true).unwrap();
+        let list = repo.repo.worktrees().unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].is_main && !list[1].is_main);
+        assert_eq!(list[1].branch.as_deref(), Some("agent/一"));
+        assert_eq!(list[1].head.as_ref(), Some(&head));
+        let again = repo.repo.add_worktree(&repo.sibling("x"), "agent/一", false);
+        assert!(again.is_err(), "a branch can only be checked out once");
+        repo.git(&["worktree", "lock", &path.to_string_lossy()]);
+        assert!(repo.repo.worktrees().unwrap()[1].locked);
+        assert_eq!(
+            repo.repo.remove_worktree(&path, true).unwrap_err().code,
+            ErrorCode::Locked
+        );
+        repo.git(&["worktree", "unlock", &path.to_string_lossy()]);
+        repo.repo.remove_worktree(&path, false).unwrap();
+        assert!(!path.exists());
+        assert_eq!(repo.repo.worktrees().unwrap().len(), 1);
+        assert!(repo.repo.remove_worktree(repo.path(), true).is_err());
+        assert_eq!(
+            repo.repo.remove_worktree(&path, true).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn removes_worktrees_whose_folder_is_gone() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let path = repo.sibling("gone");
+        repo.repo.add_worktree(&path, "gone", true).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        assert!(repo.repo.worktrees().unwrap()[1].prunable);
+        repo.repo.remove_worktree(&path, false).unwrap();
+        assert_eq!(repo.repo.worktrees().unwrap().len(), 1);
+    }
+}

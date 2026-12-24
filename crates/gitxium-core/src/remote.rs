@@ -392,3 +392,257 @@ impl Repository {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{commit::CommitOptions, testing::TestRepo};
+
+    fn quiet(_: Progress) {}
+
+    fn push(repo: &TestRepo, options: PushOptions) -> Result<()> {
+        repo.repo.push(&options, &Cancel::new(), &mut quiet)
+    }
+
+    fn remote_refs(path: &Path) -> String {
+        Git::at(path)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .run()
+            .unwrap()
+            .line()
+    }
+
+    /// Another clone of the same origin, as used by a colleague.
+    fn colleague(repo: &TestRepo, origin: &Path) -> Repository {
+        let other = clone(
+            &origin.to_string_lossy(),
+            &repo.sibling("同事"),
+            &Cancel::new(),
+            &mut quiet,
+        )
+        .unwrap();
+        other.set_identity("o", "o@example.com", false).unwrap();
+        other
+    }
+
+    fn commit_file(repo: &Repository, name: &str, text: &str) {
+        fs::write(repo.root().join(name), text).unwrap();
+        repo.stage(&[]).unwrap();
+        repo.commit(name, &CommitOptions::default()).unwrap();
+    }
+
+    #[test]
+    fn parses_progress_lines() {
+        let parse = |line: &str| parse_progress(line).map(|progress| (progress.stage, progress.percent));
+        assert_eq!(
+            parse("Receiving objects:  45% (9/20), 1.2 MiB | 3 MiB/s"),
+            Some(("Receiving objects".into(), Some(45)))
+        );
+        assert_eq!(
+            parse("remote: Enumerating objects: 5, done."),
+            Some(("Enumerating objects".into(), None))
+        );
+        for line in ["From https://example.com/x", " * [new branch] a -> b", "done", ""] {
+            assert_eq!(parse(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn clones_with_progress_and_cleans_up_after_failure() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let target = repo.sibling("new/deep/克隆");
+        let mut stages = vec![];
+        // A real transport reports progress; plain paths are copied silently
+        let url = format!("file://{}", origin.to_string_lossy());
+        clone(&url, &target, &Cancel::new(), &mut |progress| {
+            stages.push(progress.stage)
+        })
+        .unwrap();
+        assert!(target.join("a").exists());
+        assert!(
+            stages.iter().any(|stage| stage == "Receiving objects"),
+            "{stages:?}"
+        );
+        let error = clone(&url, &target, &Cancel::new(), &mut quiet).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert!(target.join("a").exists());
+
+        let missing = repo.sibling("missing.git").to_string_lossy().into_owned();
+        let failed = repo.sibling("failed/deep");
+        assert!(clone(&missing, &failed, &Cancel::new(), &mut quiet).is_err());
+        assert!(!repo.sibling("failed").exists());
+        let empty = repo.sibling("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(clone(&missing, &empty, &Cancel::new(), &mut quiet).is_err());
+        assert!(empty.exists(), "folders that existed before stay");
+
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let error = clone(&url, &repo.sibling("cancelled/x"), &cancel, &mut quiet).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert!(!repo.sibling("cancelled").exists());
+        assert!(clone("--upload-pack=x", &empty, &Cancel::new(), &mut quiet).is_err());
+    }
+
+    #[test]
+    fn manages_remotes_without_showing_credentials() {
+        let repo = TestRepo::new();
+        repo.repo
+            .add_remote("origin", "https://me:token@example.com/a b.git")
+            .unwrap();
+        repo.git(&["config", "remote.origin.pushurl", "git@example.com:x.git"]);
+        let remotes = repo.repo.remotes().unwrap();
+        assert_eq!(remotes.len(), 1);
+        assert_eq!(remotes[0].fetch_url, "https://***@example.com/a b.git");
+        assert_eq!(remotes[0].push_url, "git@example.com:x.git");
+        assert_eq!(
+            repo.repo.add_remote("origin", "x").unwrap_err().code,
+            ErrorCode::AlreadyExists
+        );
+        assert_eq!(
+            repo.repo.remove_remote("nope").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        for (name, url) in [("-x", "u"), ("a b", "u"), ("ok", "--upload-pack=x"), ("ok", "")] {
+            assert_eq!(
+                repo.repo.add_remote(name, url).unwrap_err().code,
+                ErrorCode::InvalidArgument
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_never_reach_the_remote() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        repo.write("secret.txt", "not committed");
+        repo.repo.checkpoint("x").unwrap();
+        // The most dangerous configurations a repository can have
+        repo.git(&["config", "remote.origin.push", "refs/*:refs/*"]);
+        repo.git(&["config", "remote.origin.mirror", "true"]);
+        repo.git(&["config", "push.default", "matching"]);
+        repo.commit("a", "b", "two");
+        repo.repo.create_tag("v1", "HEAD", Some("tag")).unwrap();
+        push(
+            &repo,
+            PushOptions {
+                tags: true,
+                force: true,
+                ..PushOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(remote_refs(&origin), "refs/heads/main\nrefs/tags/v1");
+        let objects = Git::at(&origin)
+            .args(["cat-file", "--batch", "--batch-all-objects"])
+            .run()
+            .unwrap()
+            .text();
+        assert!(!objects.contains("GitXium") && !objects.contains("not committed"));
+    }
+
+    #[test]
+    fn pushes_new_branches_and_tracks_them() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        assert_eq!(
+            push(&repo, PushOptions::default()).unwrap_err().code,
+            ErrorCode::NoUpstream
+        );
+        let origin = repo.add_origin();
+        repo.repo.create_branch("功能", None, true).unwrap();
+        push(&repo, PushOptions::default()).unwrap();
+        assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/功能");
+        // An upstream with another name is respected
+        repo.git(&["push", "-q", "origin", "HEAD:renamed"]);
+        repo.repo.set_upstream("功能", Some("origin/renamed")).unwrap();
+        let tip = repo.commit("a", "b", "two");
+        push(&repo, PushOptions::default()).unwrap();
+        let remote = Git::at(&origin).args(["rev-parse", "renamed"]).run().unwrap();
+        assert_eq!(remote.line(), tip);
+        repo.repo.delete_remote_branch("origin", "renamed").unwrap();
+        assert!(!remote_refs(&origin).contains("renamed"));
+        assert!(repo.repo.delete_remote_branch("origin", "--all").is_err());
+        repo.repo.checkout_detached("HEAD").unwrap();
+        assert!(push(&repo, PushOptions::default()).is_err());
+    }
+
+    #[test]
+    fn forced_pushes_never_overwrite_unseen_work() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.commit("b", "b", "two");
+        let origin = repo.add_origin();
+        let other = colleague(&repo, &origin);
+        commit_file(&other, "theirs", "t");
+        other
+            .push(&PushOptions::default(), &Cancel::new(), &mut quiet)
+            .unwrap();
+        let force = || PushOptions {
+            force: true,
+            ..PushOptions::default()
+        };
+        repo.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+        assert_eq!(
+            push(&repo, PushOptions::default()).unwrap_err().code,
+            ErrorCode::NonFastForward
+        );
+        assert_eq!(push(&repo, force()).unwrap_err().code, ErrorCode::NonFastForward);
+        // A background fetch alone must not weaken the protection
+        repo.repo.fetch(None, &Cancel::new(), &mut quiet).unwrap();
+        assert_eq!(push(&repo, force()).unwrap_err().code, ErrorCode::NonFastForward);
+        repo.repo
+            .pull(PullMode::Merge, &Cancel::new(), &mut quiet)
+            .unwrap();
+        push(&repo, force()).unwrap();
+        repo.git(&["commit", "-q", "--amend", "-m", "mine again"]);
+        push(&repo, force()).unwrap();
+    }
+
+    #[test]
+    fn pulls_in_every_mode() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        assert_eq!(
+            repo.repo
+                .pull(PullMode::Merge, &Cancel::new(), &mut quiet)
+                .unwrap_err()
+                .code,
+            ErrorCode::NoUpstream
+        );
+        let origin = repo.add_origin();
+        let other = colleague(&repo, &origin);
+        commit_file(&other, "theirs", "t");
+        other
+            .push(&PushOptions::default(), &Cancel::new(), &mut quiet)
+            .unwrap();
+        repo.commit("mine", "m", "mine");
+        let pull = |mode| repo.repo.pull(mode, &Cancel::new(), &mut quiet);
+        assert_eq!(
+            pull(PullMode::FastForward).unwrap_err().code,
+            ErrorCode::NonFastForward
+        );
+        pull(PullMode::Merge).unwrap();
+        assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+        repo.repo.undo().unwrap();
+        pull(PullMode::Rebase).unwrap();
+        assert_eq!(repo.git(&["log", "-2", "--format=%s"]), "mine\ntheirs");
+        // Deleted remote branches disappear locally as well
+        other.create_branch("temp", None, true).unwrap();
+        other
+            .push(&PushOptions::default(), &Cancel::new(), &mut quiet)
+            .unwrap();
+        repo.repo
+            .fetch(Some("origin"), &Cancel::new(), &mut quiet)
+            .unwrap();
+        assert!(repo.repo.resolve("origin/temp").is_ok());
+        other.delete_remote_branch("origin", "temp").unwrap();
+        repo.repo
+            .fetch(Some("origin"), &Cancel::new(), &mut quiet)
+            .unwrap();
+        assert!(repo.repo.resolve("origin/temp").is_err());
+    }
+}

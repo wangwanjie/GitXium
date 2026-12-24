@@ -308,3 +308,117 @@ fn parse_ref(line: &str) -> Option<RefInfo> {
             .unwrap_or(0),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    #[test]
+    fn lists_branches_and_tags() {
+        let repo = TestRepo::new();
+        let first = repo.commit("a", "a", "one");
+        repo.add_origin();
+        repo.git(&["remote", "set-head", "origin", "main"]);
+        repo.commit("a", "b", "two");
+        repo.repo.create_tag("v1", &first, Some("说明")).unwrap();
+        repo.repo.create_branch("功能/一", Some(&first), false).unwrap();
+        // The same short name for a branch and a tag
+        repo.repo.create_tag("main", &first, None).unwrap();
+        repo.repo.checkpoint("internal refs exist").unwrap();
+        let worktree = repo.sibling("wt");
+        repo.repo.add_worktree(&worktree, "功能/一", false).unwrap();
+        let refs = repo.repo.refs().unwrap();
+        let names: Vec<_> = refs.iter().map(|item| (item.kind, item.name.as_str())).collect();
+        assert_eq!(
+            names,
+            [
+                (RefKind::LocalBranch, "main"),
+                (RefKind::LocalBranch, "功能/一"),
+                (RefKind::RemoteBranch, "origin/main"),
+                (RefKind::Tag, "main"),
+                (RefKind::Tag, "v1"),
+            ]
+        );
+        let main = &refs[0];
+        assert!(main.is_head && main.worktree.is_none() && main.time > 0);
+        assert_eq!((main.ahead, main.behind), (1, 0));
+        assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+        assert!(refs[1].worktree.is_some());
+        assert_eq!(refs[4].target, first, "annotated tags are peeled");
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(repo.repo.refs().unwrap()[0].upstream_gone);
+    }
+
+    #[test]
+    fn switching_to_a_remote_branch_tracks_it() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.add_origin();
+        repo.git(&["push", "-q", "origin", "main:feature/x", "main:other"]);
+        repo.git(&["fetch", "-q"]);
+        repo.repo.switch("origin/feature/x").unwrap();
+        assert_eq!(repo.repo.current_branch().unwrap().as_deref(), Some("feature/x"));
+        assert_eq!(
+            repo.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
+            "origin/feature/x"
+        );
+        repo.repo.switch("main").unwrap();
+        repo.repo.switch("origin/feature/x").unwrap();
+        repo.repo.switch("other").unwrap();
+        assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/other");
+        assert_eq!(repo.repo.switch("missing").unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn rejects_dangerous_names() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        for name in [
+            "-D", "--force", "", "a b", "a..b", "HEAD", "@{-1}", "x.lock", "a\0b",
+        ] {
+            let results = [
+                repo.repo.create_branch(name, None, false),
+                repo.repo.rename_branch("main", name),
+                repo.repo.delete_branch(name, true),
+                repo.repo.create_tag(name, "HEAD", None),
+                repo.repo.delete_tag(name),
+            ];
+            for result in results {
+                assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument, "{name:?}");
+            }
+        }
+        assert!(repo.repo.create_branch("ok", Some("--orphan"), false).is_err());
+        assert!(repo.repo.switch("--detach").is_err());
+    }
+
+    #[test]
+    fn reports_conflicting_branch_states() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.repo.create_branch("topic", None, true).unwrap();
+        repo.commit("a", "b", "only on topic");
+        repo.repo.switch("main").unwrap();
+        let code = |result: Result<()>| result.unwrap_err().code;
+        assert_eq!(
+            code(repo.repo.delete_branch("topic", false)),
+            ErrorCode::ConfirmationRequired
+        );
+        assert_eq!(
+            code(repo.repo.create_branch("topic", None, false)),
+            ErrorCode::AlreadyExists
+        );
+        assert_eq!(
+            code(repo.repo.rename_branch("main", "topic")),
+            ErrorCode::AlreadyExists
+        );
+        assert_eq!(
+            code(repo.repo.delete_branch("missing", false)),
+            ErrorCode::NotFound
+        );
+        assert_eq!(code(repo.repo.delete_tag("missing")), ErrorCode::NotFound);
+        repo.write("a", "dirty");
+        assert_eq!(code(repo.repo.switch("topic")), ErrorCode::DirtyWorktree);
+        repo.repo.delete_branch("topic", true).unwrap();
+    }
+}

@@ -91,9 +91,8 @@ impl SimpleChanges {
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::Status => this.on_status(cx),
-                RepoEvent::Finished(done) if done.error.is_none() && done.op.name == "commit" => {
-                    this.settled = false;
-                    this.arrived.clear();
+                RepoEvent::Finished(done) if done.error.is_none() && done.op.name.starts_with("commit") => {
+                    this.start_over(cx);
                 }
                 _ => {}
             }),
@@ -228,6 +227,16 @@ impl SimpleChanges {
             self.collapsed.insert(folder.to_owned());
         }
         self.arrange(cx);
+        cx.notify();
+    }
+
+    /// After a version is saved, the next selection begins: files that waited are ordinary new files now.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        self.settled = false;
+        for path in self.arrived.drain() {
+            self.excluded.remove(&path);
+        }
+        self.update_scope(cx);
         cx.notify();
     }
 

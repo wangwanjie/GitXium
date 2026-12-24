@@ -14,7 +14,7 @@ use gpui_kit::{
     KeyDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -378,27 +378,30 @@ impl BrowserView {
                     .when(ix > 0, |this| {
                         this.child(div().text_color(cx.theme().muted_foreground).child("/"))
                     })
-                    .child(
-                        Button::new(("browse-crumb", ix))
-                            .xsmall()
-                            .ghost()
-                            .label(name)
-                            .disabled(ix == last)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                // The folder on the way down stays selected
-                                let below = this.folder.get(path.len()..).unwrap_or_default();
-                                let next = below.trim_start_matches('/').split('/').next();
-                                let select = next.map(|next| {
-                                    if path.is_empty() {
-                                        next.to_owned()
-                                    } else {
-                                        format!("{path}/{next}")
-                                    }
-                                });
-                                this.open_folder(path.clone(), select, cx);
-                                this.focus.focus(window, cx);
-                            })),
-                    )
+                    // Where the user is; a disabled button would be too faint to read
+                    .when(ix == last, |this| this.child(div().px_1().child(name.clone())))
+                    .when(ix < last, |this| {
+                        this.child(
+                            Button::new(("browse-crumb", ix))
+                                .xsmall()
+                                .ghost()
+                                .label(name)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    // The folder on the way down stays selected
+                                    let below = this.folder.get(path.len()..).unwrap_or_default();
+                                    let next = below.trim_start_matches('/').split('/').next();
+                                    let select = next.map(|next| {
+                                        if path.is_empty() {
+                                            next.to_owned()
+                                        } else {
+                                            format!("{path}/{next}")
+                                        }
+                                    });
+                                    this.open_folder(path.clone(), select, cx);
+                                    this.focus.focus(window, cx);
+                                })),
+                        )
+                    })
             }))
             .into_any_element()
     }

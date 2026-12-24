@@ -7,7 +7,7 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -224,8 +224,11 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
     };
     let name: SharedString = info.name.clone().into();
     h_flex()
-        .id(SharedString::from(info.full_name.clone()))
-        .flex_none()
+        .id(SharedString::from(format!("badge:{}", info.full_name)))
+        .test_support()
+        // Shortens its name where space is short, but keeps the icon and its border
+        .flex_shrink(1.)
+        .min_w(rems(1.7))
         .max_w(rems(11.))
         .h(rems(1.2))
         .px_1()
@@ -241,7 +244,7 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
                 this.text_color(color)
             }
         })
-        .child(Icon::new(ref_icon(info.kind)).size_3())
+        .child(Icon::new(ref_icon(info.kind)).size_3().flex_none())
         .child(div().min_w_0().truncate().child(name.clone()))
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
 }

@@ -626,11 +626,14 @@ impl Render for JournalView {
                 .child(tabs)
                 .child(
                     div()
+                        .id("journal-intro")
                         .flex_1()
                         .min_w_0()
+                        .truncate()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t!("app.journal.intro")),
+                        .child(t!("app.journal.intro"))
+                        .tooltip(|window, cx| Tooltip::new(t!("app.journal.intro")).build(window, cx)),
                 )
                 .child(
                     Button::new("open-rescue")

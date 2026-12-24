@@ -66,6 +66,11 @@ impl TestRepo {
             .line()
     }
 
+    /// The remotes and what branches track, for checks that a transfer leaves them alone.
+    pub fn tracking_config(&self) -> String {
+        self.git(&["config", "--local", "-z", "--get-regexp", r"^(branch|remote)\."])
+    }
+
     /// Writes and commits one file, returning the commit ID.
     pub fn commit(&self, path: &str, text: &str, message: &str) -> String {
         self.write(path, text);

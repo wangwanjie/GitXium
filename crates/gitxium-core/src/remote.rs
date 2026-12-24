@@ -850,9 +850,32 @@ mod tests {
             repo.git(&["-C", &path, "fetch", "-q", &local, "main:refs/heads/main"]);
         }
         let tracked = |name: &str| repo.git(&["rev-parse", &format!("refs/remotes/{name}/main")]);
+        // Everything but the snapshots, which are no part of what was fetched. Newer git adds a symbolic `HEAD` for
+        // each remote, which counts by its target: that must stay, while the commit behind it moves along.
+        let refs = || {
+            repo.git(&[
+                "for-each-ref",
+                "--format=%(refname) %(if)%(symref)%(then)%(symref)%(else)%(objectname)%(end)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
+        };
+        let (config, known) = (repo.tracking_config(), refs());
+        assert!(
+            config.contains("branch.main.remote\norigin") && config.contains("remote.upstream.url"),
+            "{config}"
+        );
         fetch(Some("upstream")).unwrap();
         assert_eq!(tracked("upstream"), after);
         assert_eq!(tracked("origin"), before);
+        assert_eq!(repo.tracking_config(), config);
+        let moved = known.replace(
+            &format!("refs/remotes/upstream/main {before}"),
+            &format!("refs/remotes/upstream/main {after}"),
+        );
+        assert_ne!(moved, known);
+        assert_eq!(refs(), moved);
 
         // An unreachable remote matters only to those who ask for it
         repo.git(&[

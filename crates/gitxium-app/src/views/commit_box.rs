@@ -367,6 +367,10 @@ impl CommitBox {
         if !self.can_commit(cx) {
             if !self.busy {
                 self.focus(window, cx);
+                // The message is there, so nothing else on the page says why the key did nothing
+                if self.has_message(cx) && self.file_count(cx) == 0 && !settings(cx).simple {
+                    windows::refuse(t!("app.reason.nothing_staged"), window, cx);
+                }
             }
             return;
         }
@@ -990,6 +994,7 @@ impl Render for CommitBox {
             }))
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new("ai-draft")
@@ -1010,23 +1015,32 @@ impl Render for CommitBox {
                             .on_click(cx.listener(|this, _, window, cx| this.draft(window, cx))),
                     )
                     .when(!simple, |this| this.child(self.render_message_menu(cx)))
-                    .child(div().flex_1())
-                    .when(!simple, |this| this.child(self.render_review(cx)))
+                    // Large text or a narrow list puts these two on a line of their own
                     .child(
-                        Button::new("commit-push")
-                            .icon(IconName::ArrowUpToLine)
-                            .accessibility_label(t!("commit.and_push"))
-                            .tooltip(t!("commit.and_push"))
-                            .disabled(!self.can_commit(cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.commit_and_push(window, cx))),
-                    )
-                    .child(
-                        Button::new("commit")
-                            .primary()
-                            .label(label)
-                            .loading(self.busy)
-                            .disabled(!self.can_commit(cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                        h_flex()
+                            .ml_auto()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .when(!simple, |this| this.child(self.render_review(cx)))
+                            .child(
+                                Button::new("commit-push")
+                                    .icon(IconName::ArrowUpToLine)
+                                    .accessibility_label(t!("commit.and_push"))
+                                    .tooltip(t!("commit.and_push"))
+                                    .disabled(!self.can_commit(cx))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.commit_and_push(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("commit")
+                                    .primary()
+                                    .label(label)
+                                    .loading(self.busy)
+                                    .disabled(!self.can_commit(cx))
+                                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                            ),
                     ),
             )
     }

@@ -47,6 +47,7 @@ mod conflicts;
 mod first_use;
 mod handover;
 mod keys;
+mod layout;
 mod menus;
 mod merging;
 mod navigation;

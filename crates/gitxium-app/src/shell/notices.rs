@@ -1,6 +1,6 @@
 //! Notifications about finished operations and about changes made by others.
 
-use gitxium_core::model::JournalEntry;
+use gitxium_core::{ErrorCode, model::JournalEntry};
 use gitxium_i18n::{action_name, t};
 use gpui_kit::{
     App, Entity, Window,
@@ -26,7 +26,10 @@ pub fn notify_finished(
 ) {
     let name = toolbar::op_name(completion.op.name);
     if let Some(error) = completion.error.clone() {
-        if error.code == gitxium_core::ErrorCode::Cancelled {
+        // The commit box asks for the missing name and email itself
+        let asked = error.code == ErrorCode::IdentityMissing
+            && matches!(completion.op.name, "commit" | "commit.amend");
+        if asked || error.code == ErrorCode::Cancelled {
             return;
         }
         let title = t!("app.notice.failed", name = name);

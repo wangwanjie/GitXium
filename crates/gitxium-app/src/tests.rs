@@ -378,6 +378,37 @@ async fn suspicious_content_asks_before_committing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_missing_identity_is_asked_for_and_the_commit_continues(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    // Empty values also hide an identity from the global configuration
+    repo.git(&["config", "user.name", ""]);
+    repo.git(&["config", "user.email", ""]);
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.type_message(cx, "Signed work");
+    ui.press(cx, primary!("enter"));
+    ui.wait_for(cx, "prompt-submit").await;
+    assert!(ui.act(cx, |window, _| window.try_find("notice-undo").is_none()));
+    ui.act(cx, |window, cx| {
+        window.input("Lin Chen", cx);
+        window.press("tab", cx);
+        window.input("lin@example.com", cx);
+        // Never write to the global configuration from a test
+        let global = window.find(("prompt-toggle", 0usize));
+        assert_eq!(global.checked(), Some(true));
+        window.click(("prompt-toggle", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("prompt-toggle", 0usize)).checked(), Some(false));
+        window.click("prompt-submit", cx);
+    });
+    ui.wait_subject(cx, &repo, "Signed work").await;
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%an <%ae>"]),
+        "Lin Chen <lin@example.com>"
+    );
+}
+
+#[gpui_kit::test]
 async fn a_conflict_is_resolved_and_the_merge_continues(cx: &mut TestAppContext) {
     let repo = conflicted_repo();
     let ui = Ui::repo(cx, &repo, true).await;

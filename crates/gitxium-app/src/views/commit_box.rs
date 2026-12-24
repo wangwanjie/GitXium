@@ -1,6 +1,12 @@
 //! Message editor and commit button, with the checks that run before a commit.
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use gitxium_core::{
     ErrorCode, Repository,
@@ -165,31 +171,25 @@ impl CommitBox {
             ..CommitOptions::default()
         };
         let name = if self.amend { "commit.amend" } else { "commit" };
-        let mut identity_missing = false;
+        // Answered with a form; the notice about failed operations leaves this error out
+        let identity_missing = Arc::new(AtomicBool::new(false));
+        let missing = identity_missing.clone();
         let work = self.repo.update(cx, |state, cx| {
             state.run(Op::new(name), cx, move |repo, _, _| {
-                match repo.commit(&message, &options) {
-                    Ok(_) => Ok(None),
-                    // Answered with a form instead of an error message
-                    Err(error) if error.code == ErrorCode::IdentityMissing => Ok(Some(error)),
-                    Err(error) => Err(error),
-                }
+                repo.commit(&message, &options).map(drop).inspect_err(|error| {
+                    missing.store(error.code == ErrorCode::IdentityMissing, Ordering::SeqCst);
+                })
             })
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match outcome {
-                    Some(None) => {
-                        this.amend = false;
-                        this.message
-                            .update(cx, |message, cx| message.set_value("", window, cx));
-                    }
-                    Some(Some(_)) => identity_missing = true,
-                    None => {}
-                }
-                if identity_missing {
+                if outcome.is_some() {
+                    this.amend = false;
+                    this.message
+                        .update(cx, |message, cx| message.set_value("", window, cx));
+                } else if identity_missing.load(Ordering::SeqCst) {
                     this.ask_identity(window, cx);
                 }
                 cx.notify();

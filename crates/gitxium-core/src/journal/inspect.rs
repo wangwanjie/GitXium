@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{Record, next_undo, read, state};
 use crate::{error::Result, model::Oid, repo::Repository};
@@ -79,7 +79,7 @@ pub(crate) fn traces(repo: &Repository) -> Result<Traces> {
             .iter()
             .flat_map(|record| [&record.before].into_iter().chain(&record.after))
             .collect();
-        let tips = load(repo, &snapshots)?;
+        let tips: HashMap<Oid, Tips> = load(repo, &snapshots)?;
         for record in chunk {
             if let Some(before) = tips.get(&record.before) {
                 // Whatever differs from the last known state was changed by another program
@@ -96,7 +96,7 @@ pub(crate) fn traces(repo: &Repository) -> Result<Traces> {
         .sort_by(|a, b| (b.time, &b.id).cmp(&(a.time, &a.id)));
     for chunk in checkpoints.rchunks(CHUNK) {
         let snapshots: Vec<&Oid> = chunk.iter().map(|record| &record.before).collect();
-        let tips = load(repo, &snapshots)?;
+        let tips: HashMap<Oid, Tips> = load(repo, &snapshots)?;
         for record in chunk.iter().rev() {
             let commit = match tips.get(&record.before) {
                 Some(tips) => match tips.head_commit() {
@@ -185,7 +185,10 @@ impl Trail {
 }
 
 /// Reads the states of several snapshots at once; missing and damaged ones are left out.
-fn load(repo: &Repository, snapshots: &[&Oid]) -> Result<HashMap<Oid, Tips>> {
+pub(super) fn load<T: DeserializeOwned + Clone>(
+    repo: &Repository,
+    snapshots: &[&Oid],
+) -> Result<HashMap<Oid, T>> {
     let input: String = snapshots.iter().map(|id| format!("{id}:state\n")).collect();
     let output = repo
         .git()
@@ -206,7 +209,7 @@ fn load(repo: &Repository, snapshots: &[&Oid]) -> Result<HashMap<Oid, Tips>> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let states: HashMap<Oid, Tips> = state::read_objects(repo, &ids)?
+    let states: HashMap<Oid, T> = state::read_objects(repo, &ids)?
         .into_iter()
         .filter_map(|(id, content)| Some((id, serde_json::from_slice(&content.0).ok()?)))
         .collect();

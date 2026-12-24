@@ -10,6 +10,7 @@ pub mod diff;
 pub mod error;
 pub mod fingerprint;
 pub mod graph;
+pub mod handover;
 pub mod history;
 pub mod identity;
 pub mod ignore;

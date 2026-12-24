@@ -21,6 +21,8 @@ pub mod index;
 pub mod integrate;
 pub mod integration;
 pub mod journal;
+pub mod lfs;
+pub mod maintenance;
 pub mod message;
 pub mod model;
 pub mod patch;

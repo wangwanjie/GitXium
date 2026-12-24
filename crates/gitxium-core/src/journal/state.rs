@@ -56,6 +56,9 @@ const ONGOING: [&str; 20] = [
     "rebase-apply",
 ];
 
+/// Files in the git directory that say which part of the repository is checked out.
+const SPARSE: [&str; 2] = ["info/sparse-checkout", "config.worktree"];
+
 /// With reftable these live in the ref database instead of files.
 const ROOT_REFS: [&str; 4] = ["AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"];
 
@@ -106,6 +109,9 @@ pub(super) struct State {
     /// Tree with the exact bytes on disk.
     pub worktree: Option<Oid>,
     pub ongoing: BTreeMap<String, Raw>,
+    /// Which folders are checked out; `None` in snapshots of versions that did not save it.
+    #[serde(default)]
+    pub sparse: Option<BTreeMap<String, Raw>>,
     /// Name of the configuration backup.
     pub config: String,
     /// Files too large or unreadable; only their size and time are known.
@@ -194,7 +200,8 @@ pub(super) fn capture(repo: &Repository, id: &str, previous: Option<&Oid>) -> Re
     let mut state = State {
         head,
         config,
-        ongoing: read_ongoing(repo)?,
+        ongoing: read_files_of(repo, &ONGOING)?,
+        sparse: Some(read_files_of(repo, &SPARSE)?),
         linked: linked_worktrees(repo),
         ..State::default()
     };
@@ -343,7 +350,7 @@ fn read_stashes(repo: &Repository) -> Result<Vec<Stashed>> {
 }
 
 /// Reads whole objects through one `cat-file --batch`; missing ones are skipped.
-pub(super) fn read_objects(repo: &Repository, ids: &[Oid]) -> Result<HashMap<Oid, Raw>> {
+pub(crate) fn read_objects(repo: &Repository, ids: &[Oid]) -> Result<HashMap<Oid, Raw>> {
     let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
     let data = repo
         .git()
@@ -476,7 +483,7 @@ fn read_index(repo: &Repository, copy: &Path, entries: &[IndexEntry]) -> Result<
     Ok(state)
 }
 
-fn read_ongoing(repo: &Repository) -> Result<BTreeMap<String, Raw>> {
+fn read_files_of(repo: &Repository, names: &[&str]) -> Result<BTreeMap<String, Raw>> {
     fn walk(path: &Path, name: &str, files: &mut BTreeMap<String, Raw>) -> Result<()> {
         let Ok(metadata) = fs::symlink_metadata(path) else {
             return Ok(());
@@ -493,7 +500,7 @@ fn read_ongoing(repo: &Repository) -> Result<BTreeMap<String, Raw>> {
         Ok(())
     }
     let mut files = BTreeMap::new();
-    for name in ONGOING {
+    for name in names {
         walk(&repo.git_dir().join(name), name, &mut files)?;
     }
     Ok(files)
@@ -501,7 +508,16 @@ fn read_ongoing(repo: &Repository) -> Result<BTreeMap<String, Raw>> {
 
 /// Replaces the files describing an unfinished operation.
 pub(super) fn write_ongoing(repo: &Repository, files: &BTreeMap<String, Raw>) -> Result<()> {
-    for name in ONGOING {
+    replace_files(repo, &ONGOING, files)
+}
+
+/// Replaces the files describing which part of the repository is checked out.
+pub(super) fn write_sparse(repo: &Repository, files: &BTreeMap<String, Raw>) -> Result<()> {
+    replace_files(repo, &SPARSE, files)
+}
+
+fn replace_files(repo: &Repository, names: &[&str], files: &BTreeMap<String, Raw>) -> Result<()> {
+    for name in names {
         let path = repo.git_dir().join(name);
         if path.is_dir() {
             fs::remove_dir_all(&path)?;

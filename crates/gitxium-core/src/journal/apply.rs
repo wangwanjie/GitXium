@@ -53,6 +53,7 @@ pub(super) struct Plan {
     pub(super) head: Option<String>,
     stashes: Option<(Vec<Stashed>, Vec<Stashed>)>,
     ongoing: Option<BTreeMap<String, Raw>>,
+    sparse: Option<BTreeMap<String, Raw>>,
     config: Option<ConfigPlan>,
     pub(super) linked: Changes<String, String>,
     pub(super) current_linked: BTreeMap<String, String>,
@@ -64,12 +65,21 @@ pub(super) struct Plan {
 impl Plan {
     /// Whether stashes, settings or an unfinished operation change as well.
     pub(super) fn has_other_changes(&self) -> bool {
-        self.stashes.is_some() || self.ongoing.is_some() || self.config.is_some()
+        self.stashes.is_some() || self.ongoing.is_some() || self.sparse.is_some() || self.config.is_some()
     }
 
     /// Everything besides files and branches, for telling whether two plans do the same.
     pub(super) fn other_changes(&self) -> String {
-        format!("{:?}", (&self.flags, &self.stashes, &self.ongoing, &self.config))
+        format!(
+            "{:?}",
+            (
+                &self.flags,
+                &self.stashes,
+                &self.ongoing,
+                &self.sparse,
+                &self.config
+            )
+        )
     }
 }
 
@@ -272,6 +282,13 @@ pub(super) fn plan(
         current.ongoing == after.ongoing,
     )
     .then(|| target.ongoing.clone());
+    // Older snapshots do not know, which must not be taken for "everything is checked out"
+    let sparse = match (&target.sparse, &after.sparse, &current.sparse) {
+        (Some(old), Some(new), Some(now)) => {
+            single("sparse checkout", old == new, now == old, now == new).then(|| old.clone())
+        }
+        _ => None,
+    };
     let config = match plan_config(repo, target, after, current, mode)? {
         Ok(config) => config,
         Err(keys) => {
@@ -295,6 +312,7 @@ pub(super) fn plan(
         head,
         stashes,
         ongoing,
+        sparse,
         config,
         linked,
         current_linked: current.linked.clone(),
@@ -362,6 +380,10 @@ fn check_trash(
         let Some(path) = path else {
             continue;
         };
+        if current.contains_key(name) && !Path::new(path).exists() {
+            // It was moved and only has to go back
+            continue;
+        }
         if !trash::has(repo, name) {
             return Err(GitError::new(
                 ErrorCode::NotFound,
@@ -649,11 +671,22 @@ pub(super) fn apply(repo: &Repository, plan: &Plan) -> Result<()> {
     if let Some(ongoing) = &plan.ongoing {
         state::write_ongoing(repo, ongoing)?;
     }
+    if let Some(sparse) = &plan.sparse {
+        state::write_sparse(repo, sparse)?;
+    }
     if let Some(config) = &plan.config {
         apply_config(repo, config)?;
     }
     for (name, path) in &plan.linked {
-        if let Some(path) = path {
+        let Some(path) = path else {
+            continue;
+        };
+        if let Some(now) = plan.current_linked.get(name) {
+            repo.git()
+                .writes()
+                .args(["worktree", "move", "--", now, path])
+                .run()?;
+        } else {
             trash::take(repo, name, Path::new(path))?;
         }
     }

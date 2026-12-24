@@ -40,6 +40,7 @@ use crate::{
         Op, RepoState,
         rebase_draft::{DraftProblem, RebaseDraft},
     },
+    windows,
 };
 
 /// Results a confirmation lists before it only counts the rest.
@@ -347,12 +348,20 @@ impl RebasePlanView {
                 repo.rebuild_preview(&plan, &steps)
             })
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.running = false;
                 match result {
-                    Some(Ok(preview)) => this.confirm(preview.published, preview.signed, window, cx),
+                    Some(Ok(preview)) => {
+                        // Asked over this repository, wherever its tab is by now
+                        let view = cx.entity();
+                        windows::present(&this.repo, cx, move |window, cx| {
+                            view.update(cx, |view, cx| {
+                                view.confirm(preview.published, preview.signed, window, cx);
+                            });
+                        });
+                    }
                     Some(Err(obstacle)) => this.refused = Some(obstacle),
                     // Reported already
                     None => {}

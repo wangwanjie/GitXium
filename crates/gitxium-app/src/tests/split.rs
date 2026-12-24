@@ -33,21 +33,22 @@ fn mixed() -> (TestRepo, String) {
 async fn open_split(ui: &Ui, cx: &mut TestAppContext, commit: &str) {
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, commit).await;
-    ui.open_menu(cx, commit);
-    ui.choose(cx, "Split this commit");
+    ui.submenu_on(cx, commit, "Rewrite commits", "Split this commit…")
+        .await;
     ui.wait_for(cx, "split:0").await;
 }
 
+/// Goes down from the top with the keyboard, which also scrolls.
 async fn row_of(ui: &Ui, cx: &mut TestAppContext, text: &str) -> usize {
+    for _ in 0..40 {
+        ui.press(cx, "up");
+    }
     for row in 0..40 {
-        let name = id(format!("split:{row}"));
-        let found = ui.act(cx, |window, _| {
-            let row = window.try_find(name)?;
-            Some(row.label().unwrap_or_default().to_string())
-        });
-        if found.is_some_and(|label| label.starts_with(text)) {
+        ui.wait_for(cx, &format!("split:{row}")).await;
+        if label(ui, cx, &format!("split:{row}")).starts_with(text) {
             return row;
         }
+        ui.press(cx, "down");
     }
     panic!("no row {text}");
 }
@@ -72,8 +73,9 @@ async fn a_commit_is_split_by_file_block_and_line(cx: &mut TestAppContext) {
     ui.click(cx, "assign:1");
     assert!(label(&ui, cx, "split:3").ends_with("In commit 2"));
     ui.click(cx, "assign:1");
+    ui.click(cx, "split:0");
     let binary = row_of(&ui, cx, "b.bin").await;
-    ui.click(cx, &format!("split:{binary}"));
+    assert!(label(&ui, cx, &format!("split:{binary}")).ends_with("In commit 2"));
     ui.press(cx, "1");
     ui.click(cx, "part:0");
     let editor = |ui: &Ui, cx: &mut TestAppContext, text: &str| {
@@ -85,8 +87,8 @@ async fn a_commit_is_split_by_file_block_and_line(cx: &mut TestAppContext) {
     // One more commit, which gets a single line from the keyboard
     ui.click(cx, "part-add");
     editor(&ui, cx, "One line");
+    ui.click(cx, "split-changes");
     let line = row_of(&ui, cx, "+ twelve").await;
-    ui.click(cx, &format!("split:{line}"));
     ui.press(cx, "enter");
     assert!(label(&ui, cx, &format!("split:{line}")).ends_with("In commit 2"));
     ui.click(cx, "part:2");
@@ -216,8 +218,8 @@ async fn staged_changes_go_into_an_older_commit_after_a_question(cx: &mut TestAp
         status.is_some_and(|status| status.staged.len() == 1 && status.unstaged.len() == 1)
     })
     .await;
-    ui.open_menu(cx, &commit);
-    ui.choose(cx, "Amend staged changes into this commit");
+    let entry = "Amend staged changes into this commit…";
+    ui.submenu_on(cx, &commit, "Rewrite commits", entry).await;
     ui.wait_for(cx, "ok").await;
     assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), commit);
     ui.click(cx, "ok");

@@ -16,9 +16,13 @@ impl Ui {
 
     /// Runs an entry of the submenu for comparing.
     async fn compare_on(&self, cx: &mut TestAppContext, row: &str, entry: &str) {
+        self.submenu_on(cx, row, "Compare", entry).await;
+    }
+
+    pub(super) async fn submenu_on(&self, cx: &mut TestAppContext, row: &str, menu: &str, entry: &str) {
         self.wait_for(cx, row).await;
         self.open_menu(cx, row);
-        for label in ["Compare", entry] {
+        for label in [menu, entry] {
             self.wait(cx, |window, _| !window.find_all_by_label(label).is_empty())
                 .await;
             self.act(cx, |window, cx| {

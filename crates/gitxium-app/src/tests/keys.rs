@@ -444,7 +444,7 @@ async fn keys_are_changed_checked_and_reset(cx: &mut TestAppContext) {
     ui.perform(cx, &registry::SHORTCUTS);
     ui.wait_for(cx, "shortcut-filter").await;
     let row = format!("key:{}", registry::LIST_STAGE.id);
-    ui.act(cx, |window, cx| window.input("stage", cx));
+    ui.act(cx, |window, cx| window.input("stage files / tick", cx));
     ui.wait_visible(cx, &row).await;
     // Taken, then reserved, and still waiting for a better one
     ui.click_in(cx, &row, "change-key");

@@ -43,6 +43,7 @@ use crate::{
         Op, RepoState,
         split_draft::{Goes, Row, SplitDraft, SplitProblem},
     },
+    windows,
 };
 
 /// Names a text lists before it only counts the rest.
@@ -382,7 +383,7 @@ impl SplitView {
     }
 
     /// Tries the division on the side, then asks about exactly that.
-    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, cx: &mut Context<Self>) {
         if !self.is_ready() {
             return;
         }
@@ -394,12 +395,18 @@ impl SplitView {
                 repo.split_preview(&plan, &parts, &rest)
             })
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.running = false;
                 match result {
-                    Some(Ok(_)) => this.confirm(window, cx),
+                    Some(Ok(_)) => {
+                        // Asked over this repository, wherever its tab is by now
+                        let view = cx.entity();
+                        windows::present(&this.repo, cx, move |window, cx| {
+                            view.update(cx, |view, cx| view.confirm(window, cx));
+                        });
+                    }
                     Some(Err(obstacle)) => this.refused = Some(obstacle),
                     // Reported already
                     None => {}
@@ -460,7 +467,7 @@ impl SplitView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.running = false;
                     this.close(window, cx);
-                    window.defer(cx, move |window, cx| {
+                    windows::present(&this.repo, cx, move |window, cx| {
                         show_rewritten(t!("app.split.done_title"), &result, window, cx);
                     });
                 });
@@ -874,7 +881,7 @@ impl SplitView {
                     .label(t!("app.split.apply"))
                     .loading(self.running)
                     .disabled(!self.is_ready())
-                    .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
             )
             .into_any_element()
     }

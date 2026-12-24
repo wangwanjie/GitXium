@@ -1,6 +1,7 @@
 //! Persistent preferences and window state, stored as one JSON file.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -24,6 +25,24 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+}
+
+/// What Space does in lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceKey {
+    /// Opens the quick preview.
+    #[default]
+    Preview,
+    /// Stages or ticks, as in 0.1.
+    Classic,
+}
+
+impl SpaceKey {
+    /// For settings written before the choice existed: nobody's habits change behind their back.
+    fn before() -> Self {
+        Self::Classic
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +73,12 @@ pub struct Settings {
     pub simple: bool,
     pub split_diff: bool,
     pub wrap_diff: bool,
+    #[serde(default = "SpaceKey::before")]
+    pub space: SpaceKey,
+    /// Told once that Space can be changed.
+    pub space_explained: bool,
+    /// The user's own keys by command id; an empty list means none.
+    pub keymap: BTreeMap<String, Vec<String>>,
     pub sidebar_width: f32,
     pub detail_width: f32,
     pub files_width: f32,
@@ -73,6 +98,9 @@ impl Default for Settings {
             simple: true,
             split_diff: false,
             wrap_diff: false,
+            space: SpaceKey::default(),
+            space_explained: false,
+            keymap: BTreeMap::new(),
             sidebar_width: 220.,
             detail_width: 380.,
             files_width: 320.,
@@ -103,7 +131,11 @@ impl AppSettings {
         let values = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
-                Settings::default()
+                Settings {
+                    // Whoever has a settings file has used the application before
+                    space: SpaceKey::before(),
+                    ..Settings::default()
+                }
             }),
             Err(_) => Settings::default(),
         };
@@ -215,8 +247,27 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("settings.json"), "{ nope").expect("write");
         let loaded = AppSettings::load(dir.path().into());
-        assert_eq!(loaded.values, Settings::default());
+        assert_eq!(loaded.values.space, SpaceKey::Classic);
+        assert!(loaded.values.simple);
         assert!(dir.path().join("settings.broken.json").exists());
+    }
+
+    #[test]
+    fn space_keeps_its_meaning_for_those_who_upgrade() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(
+            AppSettings::load(dir.path().into()).values.space,
+            SpaceKey::Preview
+        );
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"simple": false}"#).expect("write");
+        assert_eq!(
+            AppSettings::load(dir.path().into()).values.space,
+            SpaceKey::Classic
+        );
+        let chosen = Settings::default();
+        std::fs::write(&file, serde_json::to_vec(&chosen).expect("write")).expect("write");
+        assert_eq!(AppSettings::load(dir.path().into()).values, chosen);
     }
 
     #[test]

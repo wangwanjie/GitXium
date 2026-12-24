@@ -1,6 +1,7 @@
 //! Commands, key bindings and the system menu. Buttons, menus, the palette and keys all go through the registry,
 //! which decides whether a command can run and how.
 
+pub mod keymap;
 pub mod menus;
 pub mod registry;
 pub mod scene;
@@ -10,17 +11,16 @@ use std::{collections::HashMap, path::PathBuf};
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, Entity, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate, WeakEntity,
-    Window, WindowId,
+    Action, App, Entity, Global, InteractiveElement, WeakEntity, Window, WindowId,
     component::{WindowExt as _, menu::PopupMenuItem, notification::Notification},
 };
 
 use self::{
-    registry::{Call, Command, Risk, Scope},
+    registry::{Call, Command, Risk},
     scene::Scene,
     target::{Object, Target},
 };
-use crate::{shell::Shell, state::RepoState};
+use crate::{settings::AppSettings, shell::Shell, state::RepoState};
 
 gpui_kit::actions!(
     gitxium,
@@ -29,10 +29,13 @@ gpui_kit::actions!(
         CloneRepository,
         CreateRepository,
         CloseTab,
+        ReopenTab,
+        CloseWindow,
         NextTab,
         PreviousTab,
         OpenSettings,
         CommandPalette,
+        ShowShortcuts,
         ShowChanges,
         ShowHistory,
         ShowJournal,
@@ -50,6 +53,8 @@ gpui_kit::actions!(
         SelectNext,
         SelectPrevious,
         ToggleStage,
+        StageSelected,
+        UnstageSelected,
         Activate,
         Dismiss,
         Sync,
@@ -243,32 +248,11 @@ pub fn attach<E: InteractiveElement>(mut element: E) -> E {
 }
 
 pub fn init(cx: &mut App) {
-    let mut bindings = Vec::new();
-    for command in registry::ALL {
-        let context = match command.scope {
-            // Dialogs are outside the shell, and quitting has to work there as well
-            _ if command.id == registry::QUIT.id => None,
-            Scope::List => Some(LIST_CONTEXT),
-            Scope::App | Scope::Repository => Some(APP_CONTEXT),
-        };
-        bindings.extend(
-            command
-                .keys
-                .iter()
-                .filter_map(|keys| bind(keys, command.action(), context, cx)),
-        );
-    }
-    bindings.extend(bind("escape", Box::new(Dismiss), Some(APP_CONTEXT), cx));
-    if !cfg!(target_os = "macos") {
-        // Pressed and released on its own, as in every other window there
-        bindings.extend(bind("alt", registry::MENU_BAR.action(), Some(APP_CONTEXT), cx));
-    }
-    cx.bind_keys(bindings);
+    keymap::init(cx);
+    cx.observe_global::<AppSettings>(|cx| {
+        keymap::apply(cx);
+    })
+    .detach();
     cx.on_action(|_: &Quit, cx| cx.quit());
     menus::install_empty(cx);
-}
-
-fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
-    let context = context.map(KeyBindingContextPredicate::parse).transpose().ok()?;
-    KeyBinding::load(keys, action, context.map(Into::into), false, None, cx).ok()
 }

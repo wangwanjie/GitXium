@@ -1,16 +1,19 @@
 //! Diff of one file with staging by file, hunk and line.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
-use gitxium_core::model::{DiffOptions, DiffSource, LineSelection};
+use gitxium_core::model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        diff::{Diff, DiffEvent, DiffGutterMarker, DiffMode, DiffSide, DiffState},
+        diff::{
+            Diff, DiffEvent, DiffGutterMarker, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight,
+            DiffState,
+        },
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
@@ -19,7 +22,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use super::common;
+use super::{
+    common,
+    find::{self, FindBar, FindEvent, Finder},
+};
 use crate::{
     actions::{
         item,
@@ -55,6 +61,11 @@ pub struct DiffPane {
     ignore_whitespace: bool,
     /// Simple mode shows the diff without staging and history commands.
     readonly: bool,
+    /// Keeps the keyboard here while there is no text to give it to.
+    focus: FocusHandle,
+    find: Finder,
+    /// The match on show.
+    found: Option<(DiffLinePosition, Range<usize>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,6 +94,9 @@ impl DiffPane {
             diff,
             ignore_whitespace: false,
             readonly: false,
+            focus: cx.focus_handle(),
+            find: None,
+            found: None,
             _subscriptions: subscriptions,
         }
     }
@@ -102,6 +116,7 @@ impl DiffPane {
             return;
         }
         self.target = target;
+        self.found = None;
         self.content.clear();
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
         self.load(cx);
@@ -166,6 +181,10 @@ impl DiffPane {
         if before.as_ref().is_some_and(|before| Arc::ptr_eq(before, &after)) {
             return;
         }
+        if let Some((bar, _)) = &self.find {
+            self.found = None;
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
         self.diff.update(cx, |diff, cx| {
             let line = before.and_then(|_| diff.top_visible_line(DiffSide::Modified));
             diff.set_files(after.view.clone(), cx);
@@ -227,7 +246,66 @@ impl DiffPane {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+        if self.has_text() {
+            self.diff.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    fn has_text(&self) -> bool {
+        let content = self.content.value.as_ref();
+        content.is_some_and(|content| content.view.is_some())
+    }
+
+    /// Finds text in the shown diff.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let Some(content) = self.content.value.clone() else {
+                    return;
+                };
+                let query = query.clone();
+                let work = move || {
+                    lines(&content)
+                        .enumerate()
+                        .filter(|(_, line)| find::contains(&line.text, &query))
+                        .map(|(ix, _)| ix)
+                        .collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(0, work, cx));
+            }
+            FindEvent::Go(ix) => {
+                let query = bar.read(cx).query(cx);
+                let found = self.content.value.as_ref().and_then(|content| {
+                    let line = lines(content).nth(*ix)?;
+                    Some((position(content, line)?, span(&line.text, &query)))
+                });
+                if let Some((line, _)) = &found {
+                    self.diff
+                        .update(cx, |diff, cx| diff.scroll_to_line(line.clone(), cx));
+                }
+                self.found = found;
+            }
+            FindEvent::Close => {
+                self.found = None;
+                self.focus(window, cx);
+            }
+        }
     }
 
     /// The file on show, as an object for menus.
@@ -414,7 +492,12 @@ impl DiffPane {
     fn render_text(&self, content: &PreparedDiff, cx: &mut Context<Self>) -> AnyElement {
         let diff = Diff::new(&self.diff)
             .header_visible(false)
-            .soft_wrap(settings(cx).wrap_diff);
+            .soft_wrap(settings(cx).wrap_diff)
+            .span_highlights(
+                self.found
+                    .clone()
+                    .map(|(line, span)| DiffSpanHighlight::new(line, span)),
+            );
         let Some(staged) = self.is_staged().filter(|_| self.allows_partial()) else {
             return diff.into_any_element();
         };
@@ -508,6 +591,30 @@ enum Partial {
     Discard,
 }
 
+fn lines(content: &PreparedDiff) -> impl Iterator<Item = &DiffLine> {
+    content.file.hunks.iter().flat_map(|hunk| &hunk.lines)
+}
+
+fn position(content: &PreparedDiff, line: &DiffLine) -> Option<DiffLinePosition> {
+    let (side, number) = match line.kind {
+        LineKind::Removed => (DiffSide::Original, line.old_line?),
+        _ => (DiffSide::Modified, line.new_line?),
+    };
+    let path = content.view.as_ref()?.path().clone();
+    Some(DiffLinePosition::new(path, side, number as usize))
+}
+
+/// Where the text is in the line; the whole line when upper and lower case differ in length.
+fn span(text: &str, query: &str) -> Range<usize> {
+    let lower = text.to_lowercase();
+    match lower.find(query) {
+        Some(start) if lower.len() == text.len() && text.is_char_boundary(start) => {
+            start..(start + query.len()).min(text.len())
+        }
+        _ => 0..text.len(),
+    }
+}
+
 fn diff_mode(cx: &App) -> DiffMode {
     if settings(cx).split_diff {
         DiffMode::Split
@@ -518,6 +625,11 @@ fn diff_mode(cx: &App) -> DiffMode {
 
 impl Render for DiffPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus.is_focused(window) && self.has_text() {
+            // The text has arrived, and with it the keys to scroll and select
+            let text = self.diff.read(cx).focus_handle(cx);
+            window.defer(cx, move |window, cx| text.focus(window, cx));
+        }
         let truncated = self
             .content
             .value
@@ -527,11 +639,13 @@ impl Render for DiffPane {
             truncated.then(|| t!("app.diff.truncated", count = MAX_LINES).into());
         v_flex()
             .id("diff-pane")
+            .track_focus(&self.focus)
             .size_full()
             .min_w_0()
             .min_h_0()
             .bg(cx.theme().background)
             .child(self.render_header(cx))
+            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
             .children(self.render_selection_bar(cx))
             .when_some(notice, |this, notice| {
                 this.child(

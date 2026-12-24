@@ -40,6 +40,7 @@ macro_rules! primary {
 // Below the macro, which they use
 mod actions;
 mod commits;
+mod keys;
 mod menus;
 mod recovery;
 mod rescue;

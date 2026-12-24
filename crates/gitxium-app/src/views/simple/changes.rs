@@ -26,7 +26,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
+    actions::{
+        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected, ToggleStage, keymap::is_repeat,
+        registry,
+    },
     commands, format,
     icons::IconName,
     settings::{settings, update_settings},
@@ -36,6 +39,8 @@ use crate::{
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
+        find::{self, FindBar, FindEvent, Finder},
+        list,
     },
 };
 
@@ -48,6 +53,7 @@ pub struct SimpleChanges {
     diff: Entity<DiffPane>,
     conflict: Entity<ConflictView>,
     pub commit_box: Entity<CommitBox>,
+    find: Finder,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -74,6 +80,7 @@ impl SimpleChanges {
             diff,
             conflict,
             commit_box,
+            find: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -100,7 +107,43 @@ impl SimpleChanges {
         }
         self.show_current(true, cx);
         self.update_scope(cx);
+        if let Some((bar, _)) = &self.find {
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
         cx.notify();
+    }
+
+    /// Finds in the diff while that has the keyboard, otherwise among the files.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).has_focus(window, cx) {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+        }
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let (files, query) = (self.files.clone(), query.clone());
+                let from = self.current_ix().unwrap_or(0);
+                let work = move || {
+                    let hits = files.iter().enumerate();
+                    hits.filter(|(_, file)| find::contains(&file.path, &query))
+                        .map(|(ix, _)| ix)
+                        .collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(from, work, cx));
+            }
+            FindEvent::Go(ix) => self.select(*ix, cx),
+            FindEvent::Close => self.focus.focus(window, cx),
+        }
     }
 
     fn current_ix(&self) -> Option<usize> {
@@ -381,6 +424,7 @@ impl Render for SimpleChanges {
                         v_flex()
                             .size_full()
                             .when(!self.files.is_empty(), |this| this.child(self.render_header(cx)))
+                            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
                             .child(
                                 div()
                                     .id("simple-list")
@@ -392,13 +436,31 @@ impl Render for SimpleChanges {
                                     .key_context(LIST_CONTEXT)
                                     .role(gpui_kit::Role::List)
                                     .aria_label(t!("app.simple.changes"))
-                                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
-                                    .on_action(
-                                        cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)),
-                                    )
-                                    .on_action(
-                                        cx.listener(|this, _: &ToggleStage, _, cx| this.toggle_current(cx)),
-                                    )
+                                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(true, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &ToggleStage, window, cx| {
+                                        if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
+                                            this.toggle_current(cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &StageSelected, _, cx| {
+                                        if !is_repeat(&registry::LIST_STAGE, cx) {
+                                            this.toggle_current(cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                                        if list::owns_key(&this.focus, window, cx) {
+                                            this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                        }
+                                    }))
                                     .child(self.render_files(window, cx))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             )

@@ -9,7 +9,7 @@ use gitxium_core::model::DiffSource;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    ParentElement as _, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use super::compare::CompareView;
 use crate::{
-    actions::Dismiss,
+    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
     commands, format,
     icons::IconName,
     state::{CommitList, RepoEvent, RepoState},
@@ -34,6 +34,8 @@ use crate::{
         commit_detail::{CommitDetailEvent, CommitDetailView},
         common,
         diff_pane::{DiffPane, DiffTarget},
+        find::{self, FindBar, FindEvent, Finder},
+        list,
     },
 };
 
@@ -60,6 +62,9 @@ pub struct TimelineView {
     viewing: Option<String>,
     /// A version next to the files as they are now.
     comparing: Option<Entity<CompareView>>,
+    /// The version the keyboard is on.
+    current: Option<String>,
+    find: Finder,
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
@@ -107,14 +112,93 @@ impl TimelineView {
             requested: HashSet::new(),
             viewing: None,
             comparing: None,
+            current: None,
+            find: None,
             detail,
             diff,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
         this
+    }
+
+    fn current_row(&self) -> Option<usize> {
+        let current = self.current.as_ref()?;
+        self.rows.iter().position(|row| match row {
+            Row::Version(ix) => self
+                .versions
+                .get(*ix)
+                .is_some_and(|row| row.commit.id == *current),
+            Row::Day(_) => false,
+        })
+    }
+
+    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(Row::Version(ix)) = self.rows.get(row)
+            && let Some(version) = self.versions.get(*ix)
+        {
+            self.current = Some(version.commit.id.clone());
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let is_version = |row: &usize| matches!(self.rows.get(*row), Some(Row::Version(_)));
+        let next = match self.current_row() {
+            Some(row) if forward => (row + 1..self.rows.len()).find(is_version),
+            Some(row) => (0..row).rev().find(is_version),
+            None => (0..self.rows.len()).find(is_version),
+        };
+        if let Some(row) = next {
+            self.select_row(row, cx);
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.viewing.is_some() || self.comparing.is_some()
+    }
+
+    /// Finds in the open version, otherwise among the versions.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(compare) = &self.comparing {
+            compare.update(cx, |compare, cx| compare.search(window, cx));
+        } else if self.viewing.is_some() {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+        }
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let (rows, versions) = (self.rows.clone(), self.versions.clone());
+                let (query, from) = (query.clone(), self.current_row().unwrap_or(0));
+                let work = move || {
+                    let matches = |row: &Row| match row {
+                        Row::Version(ix) => versions.get(*ix).is_some_and(|row| {
+                            find::contains(&row.commit.subject, &query)
+                                || find::contains(&row.commit.author, &query)
+                        }),
+                        Row::Day(_) => false,
+                    };
+                    let hits = rows.iter().enumerate();
+                    hits.filter(|(_, row)| matches(row)).map(|(ix, _)| ix).collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(from, work, cx));
+            }
+            FindEvent::Go(row) => self.select_row(*row, cx),
+            FindEvent::Close => self.focus.focus(window, cx),
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -140,6 +224,9 @@ impl TimelineView {
                 if this.generation == generation {
                     this.rows = Arc::new(rows);
                     this.versions = list;
+                    if let Some((bar, _)) = &this.find {
+                        bar.update(cx, |bar, cx| bar.refresh(cx));
+                    }
                     cx.notify();
                 }
             });
@@ -213,6 +300,7 @@ impl TimelineView {
         };
         let commit = &row.commit;
         let theme = cx.theme();
+        let selected = self.current.as_ref() == Some(&commit.id);
         let (view_id, restore_id) = (commit.id.clone(), commit.id.clone());
         let (compare_id, subject) = (commit.id.clone(), commit.subject.clone());
         let repo = self.repo.clone();
@@ -233,6 +321,7 @@ impl TimelineView {
                     .test_support()
                     .role(gpui_kit::Role::ListItem)
                     .aria_label(commit.subject.clone())
+                    .aria_selected(selected)
                     .size_full()
                     .max_w(rems(60.))
                     .mx_auto()
@@ -241,7 +330,11 @@ impl TimelineView {
                     .rounded(theme.radius_lg)
                     .border_1()
                     .border_color(if is_current { theme.primary } else { theme.border })
-                    .bg(theme.background)
+                    .bg(if selected {
+                        common::selection(cx)
+                    } else {
+                        theme.background
+                    })
                     .child(common::avatar(&commit.author, cx))
                     .child(
                         v_flex()
@@ -454,15 +547,21 @@ impl Render for TimelineView {
         });
         let needed = top_version.unwrap_or(0) + READ_AHEAD;
         self.repo.update(cx, |repo, _| repo.history_needed = needed);
-        let open = self.viewing.is_some() || self.comparing.is_some();
+        let open = self.is_open();
         let body = if open {
             self.render_viewing(cx)
         } else {
-            div()
-                .relative()
+            v_flex()
                 .size_full()
-                .child(self.render_list(window, cx))
-                .child(Scrollbar::vertical(&self.scroll))
+                .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_list(window, cx))
+                        .child(Scrollbar::vertical(&self.scroll)),
+                )
                 .into_any_element()
         };
         div()
@@ -470,8 +569,28 @@ impl Render for TimelineView {
             .test_support()
             .size_full()
             .track_focus(&self.focus)
+            .when(!open, |this| {
+                this.key_context(LIST_CONTEXT)
+                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                        // Away from a button in some row, which would keep Space and Enter
+                        this.focus.focus(window, cx);
+                        this.step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                        // Away from a button in some row, which would keep Space and Enter
+                        this.focus.focus(window, cx);
+                        this.step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                        if list::owns_key(&this.focus, window, cx)
+                            && let Some(id) = this.current.clone()
+                        {
+                            this.view(id, cx);
+                        }
+                    }))
+            })
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.viewing.is_some() || this.comparing.is_some() {
+                if this.is_open() {
                     this.close(window, cx);
                 } else {
                     cx.propagate();

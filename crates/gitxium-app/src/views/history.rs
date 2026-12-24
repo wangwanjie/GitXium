@@ -13,7 +13,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
-        menu::ContextMenuExt as _,
+        menu::{ContextMenuExt as _, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         spinner::Spinner,
@@ -30,6 +30,7 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
+    list::{self, RowAnchor},
 };
 use crate::{
     actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious, target::Object},
@@ -64,6 +65,7 @@ pub struct HistoryView {
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
+    row_anchor: RowAnchor,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -124,6 +126,7 @@ impl HistoryView {
             detail,
             diff,
             focus: cx.focus_handle().tab_stop(true),
+            row_anchor: RowAnchor::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -143,8 +146,13 @@ impl HistoryView {
         self.focus.focus(window, cx);
     }
 
-    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        self.search.update(cx, |input, cx| input.focus(window, cx));
+    /// Finds in the open diff, otherwise in the list.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).target().is_some() {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            self.search.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// Texts copied into inputs must follow a language change.
@@ -470,7 +478,7 @@ impl HistoryView {
         let head = self.repo.read(cx).status().and_then(|status| status.head.clone());
         let selected = self.selected_ix;
         let owner = cx.entity().downgrade();
-        let repo = self.repo.clone();
+        let (repo, anchor) = (self.repo.clone(), self.row_anchor.clone());
         uniform_list("history", count, move |range, _, cx| {
             let commit_ix = |row: usize| matches.as_ref().map_or(Some(row), |rows| rows.get(row).copied());
             let visible: Vec<(usize, usize, &HistoryRow)> = range
@@ -497,14 +505,18 @@ impl HistoryView {
                             this.child(graph::cell(item.graph.clone(), lanes, is_head))
                         })
                         .child(render_columns(item, &refs, cx))
+                        .when(selected == Some(ix), |this| this.child(anchor.mark()))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 this.focus.focus(window, cx);
                                 this.select_row(row, cx);
                             });
                         })
-                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                            let _ = menu_owner.update(cx, |this, cx| this.select_row(row, cx));
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                            let _ = menu_owner.update(cx, |this, cx| {
+                                this.focus.focus(window, cx);
+                                this.select_row(row, cx);
+                            });
                         })
                         .context_menu(move |menu, window, cx| commit_menu(menu, &repo, &id, window, cx))
                         .into_any_element()
@@ -520,6 +532,7 @@ impl HistoryView {
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_viewport(window, cx);
+        self.row_anchor.clear();
         let showing_diff = self.diff.read(cx).target().is_some();
         let main = if showing_diff {
             v_flex()
@@ -567,10 +580,25 @@ impl Render for HistoryView {
             .size_full()
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
-            .on_action(cx.listener(|this, _: &Activate, _, cx| {
-                if this.diff.read(cx).target().is_none() {
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                let row = this.selected_ix.and_then(|ix| this.row_of_commit(ix));
+                if let Some(row) = row.filter(|_| this.diff.read(cx).target().is_none()) {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                    this.row_anchor.open_menu(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                if list::owns_key(&this.focus, window, cx) && this.diff.read(cx).target().is_none() {
                     this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
                 }
             }))

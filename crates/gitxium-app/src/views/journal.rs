@@ -24,10 +24,13 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::common;
+use super::{
+    common,
+    find::{self, FindBar, FindEvent, Finder},
+};
 use crate::{
     actions::{
-        ShowRescue, perform, registry,
+        LIST_CONTEXT, SelectNext, SelectPrevious, ShowRescue, perform, registry,
         target::{Object, Target},
     },
     format,
@@ -43,6 +46,7 @@ pub struct JournalView {
     marked: Option<String>,
     /// It still has to be scrolled to, because the list may not contain it yet.
     seek: bool,
+    find: Finder,
 }
 
 impl JournalView {
@@ -50,10 +54,11 @@ impl JournalView {
         cx.observe(&repo, |_, _, cx| cx.notify()).detach();
         Self {
             repo,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             marked: None,
             seek: false,
+            find: None,
         }
     }
 
@@ -62,6 +67,62 @@ impl JournalView {
         self.marked = Some(id.to_owned());
         self.seek = true;
         cx.notify();
+    }
+
+    fn current(&self, cx: &App) -> Option<usize> {
+        let marked = self.marked.as_ref()?;
+        let entries = self.repo.read(cx).journal.value.as_ref()?;
+        entries.iter().position(|entry| entry.id == *marked)
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let entries = self.repo.read(cx).journal.value.as_ref();
+        if let Some(entry) = entries.and_then(|entries| entries.get(ix)) {
+            self.marked = Some(entry.id.clone());
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let ix = match (self.current(cx), forward) {
+            (Some(ix), true) => ix + 1,
+            (Some(ix), false) => ix.saturating_sub(1),
+            (None, _) => 0,
+        };
+        self.select(ix, cx);
+    }
+
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let Some(entries) = self.repo.read(cx).journal.value.clone() else {
+                    return;
+                };
+                let (query, from) = (query.clone(), self.current(cx).unwrap_or(0));
+                let simple = crate::settings::settings(cx).simple;
+                let work = move || {
+                    let text = |entry: &JournalEntry| crate::impact::entry_name_in(entry, simple);
+                    let hits = entries.iter().enumerate();
+                    hits.filter(|(_, entry)| find::contains(&text(entry), &query))
+                        .map(|(ix, _)| ix)
+                        .collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(from, work, cx));
+            }
+            FindEvent::Go(ix) => self.select(*ix, cx),
+            FindEvent::Close => self.focus.focus(window, cx),
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -286,7 +347,6 @@ impl Render for JournalView {
             .test_support()
             .test_support()
             .size_full()
-            .track_focus(&self.focus)
             .bg(cx.theme().background)
             .child(
                 h_flex()
@@ -322,11 +382,26 @@ impl Render for JournalView {
                             }),
                     ),
             )
+            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
             .child(
                 div()
+                    .id("journal-list")
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .key_context(LIST_CONTEXT)
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                        // Away from a button in some row, which would keep Space and Enter
+                        this.focus.focus(window, cx);
+                        this.step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                        // Away from a button in some row, which would keep Space and Enter
+                        this.focus.focus(window, cx);
+                        this.step(false, cx);
+                    }))
                     .child(self.render_list(window, cx))
                     .child(Scrollbar::vertical(&self.scroll)),
             )

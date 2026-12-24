@@ -2,6 +2,7 @@
 
 use gitxium_core::Repository;
 use gitxium_i18n::t;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
@@ -252,34 +253,61 @@ impl Workspace {
         }
     }
 
+    /// Finds within the page on show; it never leads to another one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Simple mode has no search field; the palette covers what can be looked up there
-        if settings(cx).simple {
-            return;
+        let simple = self.simple.as_ref().filter(|_| settings(cx).simple);
+        let professional = self.professional.as_ref().filter(|_| !settings(cx).simple);
+        match (&self.file_page, self.page) {
+            (Some((_, FilePage::History(history))), _) => {
+                history.update(cx, |history, cx| history.search(window, cx));
+            }
+            (None, Page::Changes) => {
+                if let Some(views) = simple {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                }
+            }
+            (None, Page::History) => {
+                if let Some(views) = simple {
+                    views
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.history.update(cx, |history, cx| history.search(window, cx));
+                }
+            }
+            (None, Page::Journal) => {
+                self.journal.update(cx, |journal, cx| journal.search(window, cx));
+            }
+            (Some((_, FilePage::Blame(_))), _) | (None, Page::Rescue) => {
+                struct NothingToFind;
+                let notice = Notification::info(t!("app.find.unavailable"));
+                window.push_notification(notice.id::<NothingToFind>(), cx);
+            }
         }
-        if self.page != Page::History {
-            self.show(Page::History, window, cx);
+    }
+
+    /// Commits from the changes page. Elsewhere it only leads there: a draft from earlier is not on screen,
+    /// so nobody could have agreed to it.
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = self.page != Page::Changes || self.file_page.is_some();
+        if elsewhere {
+            self.show(Page::Changes, window, cx);
         }
-        if let Some(professional) = &self.professional {
-            professional.history.update(cx, |history, cx| {
-                history.close_diff(cx);
-                history.focus_search(window, cx);
+        if let Some(commit_box) = self.commit_box(cx) {
+            commit_box.update(cx, |commit_box, cx| {
+                if elsewhere {
+                    commit_box.focus(window, cx);
+                } else if !commit_box.is_composing(window, cx) {
+                    commit_box.commit(window, cx);
+                }
             });
         }
     }
 
-    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Changes || self.file_page.is_some() {
-            self.show(Page::Changes, window, cx);
-        }
-        let commit_box = self.commit_box(cx);
-        if let Some(commit_box) = commit_box {
-            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
-        }
-    }
-
     /// The commit box of the current mode, once its page was opened.
-    fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+    pub fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
         if settings(cx).simple {
             self.simple
                 .as_ref()

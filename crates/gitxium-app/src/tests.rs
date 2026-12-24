@@ -46,6 +46,7 @@ mod compare;
 mod conflicts;
 mod first_use;
 mod handover;
+mod home;
 mod keys;
 mod menus;
 mod navigation;

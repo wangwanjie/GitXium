@@ -1,33 +1,36 @@
-//! Shown without an open repository: open, clone, create, and the recent list.
+//! Shown without an open repository: open, clone, create, and the repositories as the user arranged them.
+
+mod list;
+mod scan;
+mod update;
 
 use std::{path::PathBuf, rc::Rc};
 
 use gitxium_core::{ErrorCode, GitError, remote::Progress as CloneProgress, runner::Cancel};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, ExternalPaths, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::Button, h_flex,
-        menu::ContextMenuExt as _, progress::Progress, scroll::ScrollableElement as _, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        button::Button,
+        h_flex,
+        input::{InputEvent, InputState},
+        progress::Progress,
+        scroll::ScrollableElement as _,
+        v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    rems,
+    div, rems,
 };
 
-use super::common;
 use crate::{
-    actions::{
-        item, perform, registry,
-        target::{Object, Target},
-    },
+    actions::{perform, registry},
     closing::Work,
     commands::pick_folder,
     dialogs::{self, Field, Prompt, prompt},
     icons::IconName,
-    settings::{RecentRepo, settings},
+    overview::{self, Overviews},
 };
 
 pub enum HomeEvent {
@@ -41,21 +44,43 @@ struct Cloning {
     _task: Task<()>,
 }
 
-#[derive(Default)]
 pub struct Home {
     cloning: Option<Cloning>,
+    filter: Entity<InputState>,
+    overviews: Entity<Overviews>,
+    updating: update::Updating,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
 
 impl Home {
-    pub fn at_stake(&self) -> Option<Work> {
-        let cloning = self.cloning.as_ref()?;
-        let cancel = cloning.cancel.clone();
-        Some(Work::running(
-            t!("app.clone.running", name = cloning.name),
-            Some(Rc::new(move |_| cancel.cancel())),
-        ))
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.home.filter")));
+        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let overviews = overview::shared(cx);
+        cx.observe(&overviews, |_, _, cx| cx.notify()).detach();
+        Self {
+            cloning: None,
+            filter,
+            overviews,
+            updating: update::Updating::default(),
+        }
+    }
+
+    pub fn at_stake(&self) -> Vec<Work> {
+        let cloning = self.cloning.as_ref().map(|cloning| {
+            let cancel = cloning.cancel.clone();
+            Work::running(
+                t!("app.clone.running", name = cloning.name),
+                Some(Rc::new(move |_| cancel.cancel())),
+            )
+        });
+        cloning.into_iter().chain(self.updating.at_stake()).collect()
     }
 
     pub fn is_cloning(&self) -> bool {
@@ -186,82 +211,6 @@ impl Home {
             )
             .into_any_element()
     }
-
-    fn render_recent(&self, ix: usize, recent: &RecentRepo, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let path = recent.path.clone();
-        let target = Target::outside(Object::Project(path.clone()));
-        let forget = target.clone();
-        h_flex()
-            .id(("recent", ix))
-            .test_support()
-            .role(gpui_kit::Role::Button)
-            .aria_label(recent.name())
-            .px_3()
-            .py_2()
-            .gap_3()
-            .rounded(theme.radius)
-            .hover(|this| this.bg(theme.list_hover))
-            .child(Icon::new(IconName::FolderGit2).text_color(theme.muted_foreground))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_sm()
-                            .child(div().min_w_0().truncate().font_medium().child(recent.name()))
-                            .when_some(recent.branch.clone(), |this, branch| {
-                                this.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(branch),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(home_relative(&recent.path)),
-                    ),
-            )
-            .when(recent.dirty, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(t!("app.home.unsaved")),
-                )
-            })
-            .child(
-                common::icon_button("forget", IconName::Close, t!("app.home.forget"))
-                    .xsmall()
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        perform(&registry::FORGET_PROJECT, Some(forget.clone()), window, cx);
-                    }),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(path.clone()))))
-            .context_menu(move |menu, _, cx| {
-                [
-                    &registry::OPEN_PROJECT,
-                    &registry::OPEN_IN_NEW_WINDOW,
-                    &registry::REVEAL_PROJECT,
-                    &registry::COPY_PROJECT_PATH,
-                    &registry::FORGET_PROJECT,
-                ]
-                .into_iter()
-                .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-            })
-            .into_any_element()
-    }
 }
 
 /// Opens a folder chosen by the user; the caller decides what to do when it is not a repository yet.
@@ -336,12 +285,7 @@ pub fn open_failure(error: GitError) -> Option<GitError> {
 
 impl Render for Home {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let recent = settings(cx).recent.clone();
-        let rows: Vec<_> = recent
-            .iter()
-            .enumerate()
-            .map(|(ix, recent)| self.render_recent(ix, recent, cx))
-            .collect();
+        let list = self.render_list(cx);
         let cloning = self
             .cloning
             .as_ref()
@@ -407,31 +351,7 @@ impl Render for Home {
                             )),
                     )
                     .children(cloning)
-                    .child(
-                        v_flex()
-                            // The rows carry their own padding for the hover color
-                            .mx(rems(-0.75))
-                            .gap_1()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("app.home.recent")),
-                            )
-                            .when(rows.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!("app.home.no_recent")),
-                                )
-                            })
-                            .children(rows),
-                    ),
+                    .child(list),
             )
     }
 }

@@ -1037,12 +1037,61 @@ commands! {
     FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {
-                update_settings(cx, |settings| settings.recent.retain(|recent| recent.path != *path));
+                update_settings(cx, |settings| {
+                    settings.recent.retain(|recent| recent.path != *path);
+                    settings.desktop.library.forget(path);
+                });
+            }
+        }))
+        .reads().menu_only();
+
+    FAVORITE_PROJECT = command("project.favorite", "desktop.home.favorite", IconName::Star, "favorite star pin",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::toggle_favorite(path, cx);
+            }
+        }))
+        .reads();
+    DESCRIBE_PROJECT = command("project.describe", "desktop.home.describe", IconName::Pencil, "alias note rename",
+        Run::Tabs(|_, object, window, cx| {
+            if let Object::Project(path) = object {
+                commands::describe_project(path.clone(), window, cx);
+            }
+        }))
+        .reads();
+    GROUP_PROJECT = command("project.group", "desktop.home.move_to_group", IconName::FolderTree, "group folder",
+        Run::Tabs(|_, object, window, cx| {
+            if let Object::Project(path) = object {
+                commands::group_project(path.clone(), window, cx);
+            }
+        }))
+        .reads();
+    RAISE_PROJECT = command("project.move_up", "desktop.home.move_up", IconName::ArrowUp, "move up order",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::arrange(cx, |library| library.step(path, true));
+            }
+        }))
+        .reads().menu_only();
+    LOWER_PROJECT = command("project.move_down", "desktop.home.move_down", IconName::ArrowDown, "move down order",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                commands::arrange(cx, |library| library.step(path, false));
             }
         }))
         .reads().menu_only();
 
     // ---- The application ----
+    SCAN_FOLDER = command("app.scan", "desktop.home.scan", IconName::FolderSearch, "scan find repositories folder",
+        Run::App(Shell::scan_folder))
+        .reads();
+    NEW_GROUP = command("app.new_group", "desktop.home.new_group", IconName::FolderPlus, "group new",
+        Run::App(|_, window, cx| commands::create_group(None, window, cx)))
+        .reads();
+    UPDATE_PROJECTS = command("app.update_projects", "desktop.home.update_all", IconName::ArrowDownToLine,
+        "pull all fast-forward ff-only",
+        Run::App(Shell::update_projects))
+        .reads();
     OPEN = command("app.open", "app.command.open", IconName::FolderOpen, "open repository",
         Run::App(Shell::choose_repository))
         .on(|| Box::new(OpenRepository)).keys(&["secondary-o", "secondary-t"]).reads();
@@ -1164,6 +1213,9 @@ pub fn project_names(settings: &Settings) -> Vec<(PathBuf, String)> {
         .map(|(recent, name)| {
             let shared = names.iter().filter(|other| *other == name).count() > 1;
             let parent = recent.path.parent().filter(|_| shared);
+            if let Some(alias) = settings.desktop.library.alias(&recent.path) {
+                return (recent.path.clone(), alias.to_owned());
+            }
             let text = match parent {
                 Some(parent) => format!("{name} — {}", parent.display()),
                 None => name.clone(),

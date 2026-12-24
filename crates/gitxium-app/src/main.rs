@@ -9,6 +9,8 @@ mod dialogs;
 mod format;
 mod icons;
 mod impact;
+mod library;
+mod overview;
 mod session;
 mod settings;
 mod shell;

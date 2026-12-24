@@ -146,7 +146,7 @@ impl Shell {
         window.on_window_should_close(cx, |window, cx| {
             closing::may_close(window.window_handle().window_id(), cx)
         });
-        let home = cx.new(|_| Home::default());
+        let home = cx.new(|cx| Home::new(window, cx));
         cx.subscribe_in(
             &home,
             window,
@@ -172,6 +172,8 @@ impl Shell {
             {
                 let state = workspace.read(cx).state.clone();
                 state.update(cx, |state, cx| state.refresh_unwatched(cx));
+            } else if window.is_window_active() && this.active.is_none() {
+                this.home.update(cx, |home, cx| home.look(cx));
             }
         })
         .detach();
@@ -203,6 +205,7 @@ impl Shell {
             keymap: (settings(cx).keymap.clone(), settings(cx).space),
         };
         this.focus.focus(window, cx);
+        this.home.update(cx, |home, cx| home.look(cx));
         this.refresh_menus(window, cx);
         this
     }
@@ -216,6 +219,11 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    pub fn home(&self) -> Entity<Home> {
+        self.home.clone()
     }
 
     #[cfg(test)]
@@ -590,6 +598,7 @@ impl Shell {
 
     fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = None;
+        self.home.update(cx, |home, cx| home.look(cx));
         self.focus.focus(window, cx);
         self.refresh_menus(window, cx);
         cx.notify();
@@ -652,6 +661,17 @@ impl Shell {
     pub fn choose_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home
             .update(cx, |_, cx| choose_folder(t!("app.home.open"), window, cx));
+    }
+
+    pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.scan(window, cx));
+    }
+
+    /// Moves everything on the home page forward that can be without a decision.
+    pub fn update_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.update_all(window, cx));
     }
 
     pub fn clone_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {

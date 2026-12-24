@@ -595,7 +595,14 @@ pub(crate) fn summary(paths: &[Raw]) -> String {
     }
 }
 
-fn check_editable(diff: &FileDiff) -> Result<()> {
+/// The old content with the given changed lines applied, as `(hunk, line)`.
+pub(crate) fn with_lines(old: &[u8], diff: &FileDiff, lines: &[(usize, usize)]) -> Result<Vec<u8>> {
+    check_editable(diff)?;
+    let selected = Selected::new(diff, &LineSelection::Lines(lines.to_vec()))?;
+    splice(old, diff, &selected, Side::Old, false)
+}
+
+pub(crate) fn check_editable(diff: &FileDiff) -> Result<()> {
     let special = |mode: &Option<String>| matches!(mode.as_deref(), Some("120000" | "160000"));
     let reason = if diff.binary {
         "the file is binary"

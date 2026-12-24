@@ -589,9 +589,8 @@ impl Operation {
                 }
             }
             Self::Restore { id } => {
-                if remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id) {
-                    preview.notes.push(REMOTE_UNDO_NOTE.into());
-                }
+                let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);
+                preview.notes.extend(caveat.then(|| REMOTE_UNDO_NOTE.to_owned()));
             }
             _ => {}
         }

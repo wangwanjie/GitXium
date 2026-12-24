@@ -4,7 +4,7 @@
 
 <h1 align="center">GitXium</h1>
 
-<p align="center">开源、跨平台的 Git 客户端，用 Rust 与 GPUI 编写。给普通人、程序员和 AI Agent 一起用。</p>
+<p align="center">开源、跨平台的 Git 客户端，用 Rust 与 GPUI 编写。Git 新手、专业开发者和 AI Agent 都能用。</p>
 
 <p align="center">
   <a href="https://github.com/wangwanjie/GitXium/actions/workflows/ci.yml"><img src="https://github.com/wangwanjie/GitXium/actions/workflows/ci.yml/badge.svg" alt="CI"></a>

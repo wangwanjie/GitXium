@@ -4,7 +4,7 @@
 
 <h1 align="center">GitXium</h1>
 
-<p align="center">An open source, cross platform Git client written in Rust and GPUI, for people, programmers and AI agents.</p>
+<p align="center">An open source, cross platform Git client written in Rust and GPUI, for Git newcomers, professional developers and AI agents.</p>
 
 <p align="center">
   <a href="https://github.com/wangwanjie/GitXium/actions/workflows/ci.yml"><img src="https://github.com/wangwanjie/GitXium/actions/workflows/ci.yml/badge.svg" alt="CI"></a>

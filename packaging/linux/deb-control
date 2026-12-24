@@ -1,0 +1,13 @@
+Package: gitxium
+Version: @VERSION@
+Section: devel
+Priority: optional
+Architecture: amd64
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: GitXium contributors <noreply@github.com>
+Homepage: https://github.com/wangwanjie/GitXium
+Depends: git (>= 1:2.30), libc6, libgcc-s1, libfontconfig1, libfreetype6, libwayland-client0, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1
+Recommends: mesa-vulkan-drivers
+Description: Git client for people, programmers and AI agents
+ GitXium is a cross platform Git client written in Rust and GPUI, with the
+ gitxium command line tool.

@@ -87,15 +87,25 @@ impl Repository {
             // Restoring what was staged is only possible while the index still fits; git then changes nothing
             if let Err(error) = apply(git, &["--index"]) {
                 if !error.message.contains("without --index") {
-                    return Err(error);
+                    return Err(self.explain_apply(error));
                 }
-                apply(self.git().writes(), &[])?;
+                apply(self.git().writes(), &[]).map_err(|error| self.explain_apply(error))?;
             }
             if pop {
                 self.git().writes().args(["stash", "drop", "-q", &name]).run()?;
             }
             Ok(())
         })
+    }
+
+    /// In quiet mode git does not mention conflicts, but the index shows them.
+    fn explain_apply(&self, error: GitError) -> GitError {
+        let conflicts = self.git().args(["ls-files", "-u"]).output();
+        if conflicts.is_ok_and(|output| !output.stdout.is_empty()) {
+            return GitError::new(ErrorCode::Conflict, "the stash conflicts with the current files")
+                .with_hint("Resolve the conflicts. The stash is kept until you drop it.");
+        }
+        error
     }
 
     /// Drops a stash.
@@ -144,5 +154,62 @@ impl Repository {
             return Ok(());
         }
         self.guard_ignored(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    #[test]
+    fn pushes_lists_and_restores_staged_state() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        assert_eq!(repo.repo.stashes().unwrap(), vec![]);
+        assert_eq!(
+            repo.repo.stash_push(None, true).unwrap_err().code,
+            ErrorCode::NothingToCommit
+        );
+        repo.write("a", "2\n");
+        repo.git(&["add", "a"]);
+        repo.write("a", "3\n");
+        repo.write("新文件", "n");
+        repo.repo.stash_push(Some("进行中"), true).unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        repo.write("a", "other\n");
+        repo.repo.stash_push(None, false).unwrap();
+        let stashes = repo.repo.stashes().unwrap();
+        assert_eq!(stashes.len(), 2);
+        assert_eq!(
+            (stashes[1].index, stashes[1].message.as_str()),
+            (1, "On main: 进行中")
+        );
+        assert!(stashes[1].time > 0);
+        repo.repo.stash_apply(1, true).unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "MM a\n?? 新文件");
+        assert_eq!(repo.repo.stashes().unwrap().len(), 1);
+        for index in [1, 99] {
+            assert_eq!(repo.repo.stash_drop(index).unwrap_err().code, ErrorCode::NotFound);
+        }
+    }
+
+    #[test]
+    fn a_conflicting_pop_keeps_the_stash() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        repo.write("a", "stashed\n");
+        repo.repo.stash_push(None, false).unwrap();
+        repo.commit("a", "committed\n", "two");
+        assert_eq!(
+            repo.repo.stash_apply(0, true).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(repo.repo.stashes().unwrap().len(), 1);
+        let conflict = repo.repo.conflict("a").unwrap();
+        assert_eq!(
+            (conflict.ours_label.as_str(), conflict.theirs_label.as_str()),
+            ("main", "stash")
+        );
     }
 }

@@ -572,3 +572,329 @@ fn splice(base: &[u8], diff: &FileDiff, selected: &Selected, side: Side, on_disk
     }
     Ok(out.concat())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        model::{FileChange, Hunk},
+        testing::TestRepo,
+    };
+
+    /// Builds the model from git's own patch, independent of the diff module.
+    fn model(repo: &TestRepo, staged: bool, path: &str) -> FileDiff {
+        let mut args = vec!["diff", "--no-ext-diff", "--no-renames"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        let mut patch = Git::at(repo.path()).args(&args).run().unwrap().stdout;
+        let untracked = patch.is_empty();
+        if untracked {
+            patch = Git::at(repo.path())
+                .args(["diff", "--no-index", "--", "/dev/null", path])
+                .output()
+                .unwrap()
+                .stdout;
+        }
+        let text = String::from_utf8(patch).unwrap();
+        let mut diff = FileDiff {
+            change: FileChange {
+                path: path.into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                additions: None,
+                deletions: None,
+                is_submodule: false,
+            },
+            old_mode: Some("100644".into()),
+            new_mode: Some("100644".into()),
+            binary: false,
+            truncated: false,
+            lossy: false,
+            hunks: vec![],
+        };
+        let (mut old, mut new) = (0, 0);
+        for line in text.split_terminator('\n') {
+            if let Some(mode) = line.strip_prefix("new file mode ") {
+                diff.change.kind = if untracked {
+                    ChangeKind::Untracked
+                } else {
+                    ChangeKind::Added
+                };
+                diff.old_mode = None;
+                diff.new_mode = Some(mode.into());
+            } else if let Some(mode) = line.strip_prefix("deleted file mode ") {
+                diff.change.kind = ChangeKind::Deleted;
+                diff.old_mode = Some(mode.into());
+                diff.new_mode = None;
+            } else if let Some(range) = line.strip_prefix("@@ -") {
+                let numbers = |text: &str| -> (u32, u32) {
+                    let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+                    (start.parse().unwrap(), count.parse().unwrap())
+                };
+                let mut fields = range.split(' ');
+                let (old_start, old_count) = numbers(fields.next().unwrap());
+                let (new_start, new_count) = numbers(fields.next().unwrap().trim_start_matches('+'));
+                (old, new) = (old_start, new_start);
+                diff.hunks.push(Hunk {
+                    old_start,
+                    old_count,
+                    new_start,
+                    new_count,
+                    section: String::new(),
+                    lines: vec![],
+                });
+            } else if let Some(hunk) = diff.hunks.last_mut() {
+                let kind = match line.as_bytes()[0] {
+                    b'+' => LineKind::Added,
+                    b'-' => LineKind::Removed,
+                    b' ' => LineKind::Context,
+                    _ => {
+                        hunk.lines.last_mut().unwrap().no_newline = true;
+                        continue;
+                    }
+                };
+                let old_line = (kind != LineKind::Added).then_some(old);
+                let new_line = (kind != LineKind::Removed).then_some(new);
+                old += u32::from(old_line.is_some());
+                new += u32::from(new_line.is_some());
+                hunk.lines.push(DiffLine {
+                    kind,
+                    old_line,
+                    new_line,
+                    text: line[1..].into(),
+                    no_newline: false,
+                });
+            }
+        }
+        diff
+    }
+
+    /// Uses the real diff once it exists and the hand-made model until then.
+    fn load(repo: &TestRepo, staged: bool, path: &str) -> FileDiff {
+        let source = if staged {
+            DiffSource::Staged
+        } else {
+            DiffSource::Unstaged
+        };
+        repo.repo
+            .file_diff(&source, path, DiffOptions::default())
+            .unwrap_or_else(|_| model(repo, staged, path))
+    }
+
+    fn edit(repo: &TestRepo, action: &str, path: &str, selection: &LineSelection) -> Result<()> {
+        repo.repo.edit_lines(action, path, selection, |_| {
+            Ok(load(repo, action == "unstage.lines", path))
+        })
+    }
+
+    /// Selects changed lines by their text, with the `+` or `-` marker in front.
+    fn pick(repo: &TestRepo, staged: bool, path: &str, wanted: &[&str]) -> LineSelection {
+        let mut lines = vec![];
+        for (hunk_index, hunk) in load(repo, staged, path).hunks.iter().enumerate() {
+            for (index, line) in hunk.lines.iter().enumerate() {
+                let marker = match line.kind {
+                    LineKind::Added => "+",
+                    LineKind::Removed => "-",
+                    LineKind::Context => continue,
+                };
+                if wanted.contains(&format!("{marker}{}", line.text).as_str()) {
+                    lines.push((hunk_index, index));
+                }
+            }
+        }
+        assert_eq!(lines.len(), wanted.len(), "{wanted:?}");
+        LineSelection::Lines(lines)
+    }
+
+    fn staged(repo: &TestRepo, path: &str) -> Vec<u8> {
+        Git::at(repo.path())
+            .args(["cat-file", "blob", &format!(":0:{path}")])
+            .run()
+            .unwrap()
+            .stdout
+    }
+
+    const FILE: &str = "目录/a b.txt";
+
+    #[test]
+    fn stages_unstages_and_discards_single_lines() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n4\n", "base");
+        repo.write(FILE, "1\nII\nIII\n4\n5\n");
+        let selection = pick(&repo, false, FILE, &["-3", "+III"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\nIII\n4\n");
+        let selection = pick(&repo, false, FILE, &["+5"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\nIII\n4\n5\n");
+        let selection = pick(&repo, true, FILE, &["-3", "+III"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n5\n");
+        let selection = pick(&repo, false, FILE, &["-2", "+II"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\n2\nIII\n4\n5\n");
+        // Each step can be undone
+        for _ in 0..4 {
+            repo.repo.undo().unwrap();
+        }
+        assert_eq!(repo.read(FILE), "1\nII\nIII\n4\n5\n");
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n");
+    }
+
+    #[test]
+    fn handles_hunks_separately() {
+        let repo = TestRepo::new();
+        let base: String = (1..=30).map(|line| format!("{line}\n")).collect();
+        repo.commit(FILE, &base, "base");
+        let changed = base.replace("\n5\n", "\nfive\nmore\n").replace("\n25\n", "\n");
+        repo.write(FILE, &changed);
+        assert_eq!(load(&repo, false, FILE).hunks.len(), 2);
+        edit(&repo, "stage.lines", FILE, &LineSelection::Hunks(vec![1])).unwrap();
+        assert_eq!(staged(&repo, FILE), base.replace("\n25\n", "\n").as_bytes());
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.read(FILE), base.replace("\n25\n", "\n"));
+    }
+
+    #[test]
+    fn handles_missing_final_newlines() {
+        // (old, new, selected, staged result)
+        let cases: [(&str, &str, &[&str], &str); 6] = [
+            ("a\nb", "a\nb\nc\n", &["+c"], "a\nb\nc\n"),
+            ("a\nb", "a\nb\n", &["-b", "+b"], "a\nb\n"),
+            ("a\nb\n", "a\nb", &["-b", "+b"], "a\nb"),
+            ("a\nb", "a\nB", &["-b", "+B"], "a\nB"),
+            ("a\nb", "a\nx\ny", &["+x"], "a\nb\nx\n"),
+            ("a", "b\na", &["+b"], "b\na"),
+        ];
+        for (old, new, wanted, expected) in cases {
+            let repo = TestRepo::new();
+            repo.commit(FILE, old, "base");
+            repo.write(FILE, new);
+            let selection = pick(&repo, false, FILE, wanted);
+            edit(&repo, "stage.lines", FILE, &selection).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&staged(&repo, FILE)),
+                expected,
+                "{old:?} -> {new:?} {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_crlf() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\r\n2\r\n3\r\n", "base");
+        repo.write(FILE, "1\r\nII\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["-2\r", "+II\r"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\r\nII\r\n3\r\n");
+        let selection = pick(&repo, false, FILE, &["+4\r"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\r\nII\r\n3\r\n");
+    }
+
+    #[test]
+    fn discards_lines_when_git_converts_line_endings() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n", "base");
+        repo.git(&["config", "core.autocrlf", "true"]);
+        repo.git(&["config", "core.safecrlf", "false"]);
+        repo.write(FILE, "1\r\nII\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["-2", "+II"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\r\n2\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["+4"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n");
+    }
+
+    #[test]
+    fn handles_added_files() {
+        let repo = TestRepo::new();
+        repo.commit("x", "x", "base");
+        repo.write(FILE, "1\n2\n3");
+        let selection = pick(&repo, false, FILE, &["+1", "+3"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3");
+        let selection = pick(&repo, true, FILE, &["+1"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"3");
+        edit(&repo, "unstage.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.git(&["ls-files", "--", FILE]), "");
+        let selection = pick(&repo, false, FILE, &["+2"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\n3");
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert!(!repo.path().join(FILE).exists());
+        assert!(!repo.path().join("目录").exists());
+    }
+
+    #[test]
+    fn handles_deleted_files() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n", "base");
+        fs::remove_file(repo.path().join(FILE)).unwrap();
+        let selection = pick(&repo, false, FILE, &["-2"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3\n");
+        edit(&repo, "stage.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.git(&["ls-files"]), "");
+        let selection = pick(&repo, true, FILE, &["-1", "-3"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3\n");
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.read(FILE), "1\n3\n");
+    }
+
+    #[test]
+    fn refuses_unsuitable_or_stale_selections() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n", "base");
+        repo.write(FILE, "2\n");
+        let good = load(&repo, false, FILE);
+        let binary = FileDiff {
+            binary: true,
+            ..good.clone()
+        };
+        let lossy = FileDiff {
+            lossy: true,
+            ..good.clone()
+        };
+        let all = LineSelection::Hunks(vec![0]);
+        for diff in [binary, lossy] {
+            let result = repo.repo.edit_lines("stage.lines", FILE, &all, |_| Ok(diff));
+            assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument);
+        }
+        for selection in [LineSelection::Hunks(vec![7]), LineSelection::Lines(vec![])] {
+            assert!(edit(&repo, "stage.lines", FILE, &selection).is_err());
+        }
+        // The file moved on after the diff was shown
+        repo.write(FILE, "something else\n");
+        let result = repo.repo.edit_lines("discard.lines", FILE, &all, |_| Ok(good));
+        assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument);
+        assert_eq!(repo.read(FILE), "something else\n");
+    }
+
+    #[test]
+    fn treats_paths_literally() {
+        let repo = TestRepo::new();
+        repo.commit("a1.txt", "x\n", "base");
+        repo.write("a1.txt", "changed\n");
+        repo.write("a[1].txt", "new\n");
+        repo.repo.stage(&["a[1].txt".into()]).unwrap();
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a[1].txt");
+        repo.repo.unstage(&["a[1].txt".into()]).unwrap();
+        repo.repo.discard(&["a[1].txt".into()]).unwrap();
+        assert_eq!(repo.read("a1.txt"), "changed\n");
+        for path in ["../x", "/etc/passwd", ""] {
+            let error = repo.repo.discard(&[path.into()]).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        assert_eq!(
+            repo.repo.discard(&["missing".into()]).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+}

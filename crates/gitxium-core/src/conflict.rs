@@ -342,3 +342,128 @@ fn parse_merged(text: &str, size: usize, has_base: bool) -> Vec<ConflictPart> {
     }
     parts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{integrate::MergeMode, testing::TestRepo};
+
+    /// Merges two versions of a file; `None` means the side deletes it.
+    fn merged(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> TestRepo {
+        let repo = TestRepo::new();
+        repo.commit("keep", "keep", "start");
+        let put = |text: Option<&str>, message: &str| {
+            match text {
+                Some(text) => repo.write("目录/f.txt", text),
+                None => {
+                    let _ = fs::remove_file(repo.path().join("目录/f.txt"));
+                }
+            }
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        };
+        put(base, "base");
+        repo.git(&["switch", "-qc", "topic"]);
+        put(theirs, "theirs");
+        repo.git(&["switch", "-q", "main"]);
+        put(ours, "ours");
+        let error = repo.repo.merge("topic", MergeMode::Auto).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        repo
+    }
+
+    const PATH: &str = "目录/f.txt";
+
+    fn side(ours: &str, base: Option<&str>, theirs: &str) -> ConflictPart {
+        ConflictPart::Conflict {
+            ours: ours.into(),
+            base: base.map(str::to_owned),
+            theirs: theirs.into(),
+        }
+    }
+
+    fn common(text: &str) -> ConflictPart {
+        ConflictPart::Common { text: text.into() }
+    }
+
+    #[test]
+    fn rebuilds_three_sides_ignoring_user_edits() {
+        let repo = merged(Some("1\n2\n3\n"), Some("1\nours\n3\n"), Some("1\ntheirs\n3\n"));
+        repo.write(PATH, "the user already broke the markers");
+        let file = repo.repo.conflict(PATH).unwrap();
+        assert_eq!(
+            (file.ours_label.as_str(), file.theirs_label.as_str()),
+            ("main", "topic")
+        );
+        let expected = [
+            common("1\n"),
+            side("ours\n", Some("2\n"), "theirs\n"),
+            common("3\n"),
+        ];
+        assert_eq!(file.parts, expected);
+        assert_eq!(repo.repo.conflict("keep").unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn keeps_line_endings_missing_newlines_and_marker_lookalikes() {
+        let repo = merged(Some("a"), Some("b"), Some("c\n"));
+        assert_eq!(
+            repo.repo.conflict(PATH).unwrap().parts,
+            [side("b", Some("a"), "c\n")]
+        );
+        let repo = merged(Some("1\r\na\r\n"), Some("1\r\nb\r\n"), Some("1\r\nc"));
+        assert_eq!(
+            repo.repo.conflict(PATH).unwrap().parts,
+            [common("1\r\n"), side("b\r\n", Some("a\r\n"), "c")]
+        );
+        let title = "Title\n=======\n<<<<<<< HEAD\n";
+        let repo = merged(
+            Some(&format!("{title}a\n")),
+            Some(&format!("{title}b\n")),
+            Some(&format!("{title}=========\n")),
+        );
+        assert_eq!(
+            repo.repo.conflict(PATH).unwrap().parts,
+            [common(title), side("b\n", Some("a\n"), "=========\n")]
+        );
+    }
+
+    #[test]
+    fn handles_deleted_added_and_binary_files() {
+        let repo = merged(Some("1\n"), None, Some("2\n"));
+        let file = repo.repo.conflict(PATH).unwrap();
+        assert!(file.ours_deleted && !file.theirs_deleted);
+        assert_eq!(file.parts, [side("", Some("1\n"), "2\n")]);
+        repo.repo.resolve_conflict(PATH, &Resolution::Ours).unwrap();
+        assert!(!repo.path().join(PATH).exists());
+        assert_eq!(repo.git(&["ls-files", "-u"]), "");
+
+        let repo = merged(None, Some("x\n"), Some("y\n"));
+        assert_eq!(
+            repo.repo.conflict(PATH).unwrap().parts,
+            [side("x\n", None, "y\n")]
+        );
+        repo.repo.resolve_conflict(PATH, &Resolution::Delete).unwrap();
+        assert!(!repo.path().join(PATH).exists());
+
+        let repo = merged(Some("\0a"), Some("\0b"), Some("\0c"));
+        assert!(repo.repo.conflict(PATH).unwrap().binary);
+        repo.repo.resolve_conflict(PATH, &Resolution::Theirs).unwrap();
+        assert_eq!(repo.read(PATH), "\0c");
+    }
+
+    #[test]
+    fn writes_edited_content_and_continues() {
+        let repo = merged(Some("1\n"), Some("2\n"), Some("3\n"));
+        assert_eq!(
+            repo.repo.continue_ongoing().unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        let content = Resolution::Content("2 和 3\n".into());
+        repo.repo.resolve_conflict(PATH, &content).unwrap();
+        assert_eq!(repo.read(PATH), "2 和 3\n");
+        repo.repo.continue_ongoing().unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Merge branch 'topic'");
+    }
+}

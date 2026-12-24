@@ -37,6 +37,13 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{group}\GitXium"; Filename: "{app}\GitXium.exe"
 Name: "{autodesktop}\GitXium"; Filename: "{app}\GitXium.exe"; Tasks: desktopicon
 
+[Registry]
+; HKA is the user's own part of the registry unless installed for everybody
+Root: HKA; Subkey: "Software\Classes\gitxium"; ValueType: string; ValueData: "URL:GitXium"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\gitxium"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\gitxium\DefaultIcon"; ValueType: string; ValueData: "{app}\GitXium.exe,0"
+Root: HKA; Subkey: "Software\Classes\gitxium\shell\open\command"; ValueType: string; ValueData: """{app}\GitXium.exe"" ""%1"""
+
 [Run]
 Filename: "{app}\GitXium.exe"; Description: "{cm:LaunchProgram,GitXium}"; Flags: nowait postinstall skipifsilent
 

@@ -11,13 +11,13 @@
   <a href="README.md">简体中文</a>
 </p>
 
-> **0.1 is in development, incomplete and not released yet.** The features below are the goals of 0.1; see [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what is done.
+> **0.1.0 is out**, download it from [Releases](https://github.com/wangwanjie/GitXium/releases/latest). It is the first version; features and known issues are in [CHANGELOG.md](CHANGELOG.md) (in Chinese).
 
 ## What it is for
 
 A Git client does three things: show where you are, let you change things with confidence, and sync with other people (or agents). GitXium addresses four problems of traditional clients: they are slow, mistakes are scary, you must know Git to use them, and agents can only scrape text.
 
-## Highlights (0.1 goals)
+## Highlights
 
 - **Everything can be undone**: a snapshot is recorded before the repository changes. For operations that reach a remote, such as push, only the local side can be restored, and the app says so.
 - **Simple and pro modes**: simple mode speaks of "save a version, sync, timeline, go back here"; pro mode offers the history graph, line level staging, rebase and conflict resolution.
@@ -29,15 +29,13 @@ Performance targets are in [docs/PLAN.md](docs/PLAN.md) (in Chinese); `scripts/b
 
 ## Screenshots
 
-<!-- Screenshots are added under docs/screenshots/ once the UI is ready -->
-
 | History | Changes | Simple mode |
 | --- | --- | --- |
-| ![History](docs/screenshots/history.png) | ![Changes](docs/screenshots/changes.png) | ![Simple mode](docs/screenshots/simple.png) |
+| ![History](docs/screenshots/professional-history-dark.png) | ![Changes](docs/screenshots/professional-changes-light.png) | ![Simple mode](docs/screenshots/simple-changes-light.png) |
 
 ## Install
 
-**git 2.30 or newer** is required. Once released, download from [Releases](https://github.com/wangwanjie/GitXium/releases):
+**git 2.30 or newer** is required. Download from [Releases](https://github.com/wangwanjie/GitXium/releases):
 
 | System | File | Notes |
 | --- | --- | --- |
@@ -84,7 +82,7 @@ Packaging scripts: `scripts/build_dmg.sh` (macOS), `scripts/package_windows.sh` 
 | Source code | Open (Apache-2.0) | Closed |
 | Price | Free | Free |
 | Platforms | macOS, Windows, Linux | macOS, Windows |
-| Maturity | In development | Established product |
+| Maturity | First version, 0.1 | Established product |
 
 Only verifiable facts are listed. If you need a dependable client today, pick an established one.
 

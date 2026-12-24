@@ -11,13 +11,13 @@
   <a href="README.en.md">English</a>
 </p>
 
-> **正在开发 0.1，功能尚未完整，还没有正式发布版本。** 下面描述的功能是 0.1 的目标，完成情况以 [CHANGELOG.md](CHANGELOG.md) 为准。
+> **0.1.0 已发布**，在 [Releases](https://github.com/wangwanjie/GitXium/releases/latest) 下载。这是首个版本，功能与已知问题见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 定位
 
 Git 客户端只有三件事：看懂现状、放心地改、和别人（或 Agent）同步。GitXium 针对的是传统客户端的四个痛点：慢、怕改坏、要懂 Git 才能用、Agent 只能解析文本。
 
-## 特色（0.1 目标）
+## 特色
 
 - **全操作可撤销**：改动仓库前先记录快照。推送等影响远端的操作只能恢复本地部分，界面和接口会明确说明。
 - **简洁 / 专业双模式**：简洁模式用「保存版本、同步、时间线、回到这里」表达，专业模式提供历史图、按行暂存、变基、冲突解决等。
@@ -29,15 +29,13 @@ Git 客户端只有三件事：看懂现状、放心地改、和别人（或 Age
 
 ## 截图
 
-<!-- Screenshots are added under docs/screenshots/ once the UI is ready -->
-
 | 历史 | 改动 | 简洁模式 |
 | --- | --- | --- |
-| ![历史](docs/screenshots/history.png) | ![改动](docs/screenshots/changes.png) | ![简洁模式](docs/screenshots/simple.png) |
+| ![历史](docs/screenshots/professional-history-dark.png) | ![改动](docs/screenshots/professional-changes-light.png) | ![简洁模式](docs/screenshots/simple-changes-light.png) |
 
 ## 安装
 
-需要已安装 **git 2.30 或更高版本**。发布后在 [Releases](https://github.com/wangwanjie/GitXium/releases) 下载：
+需要已安装 **git 2.30 或更高版本**。在 [Releases](https://github.com/wangwanjie/GitXium/releases) 下载：
 
 | 系统 | 文件 | 说明 |
 | --- | --- | --- |
@@ -84,7 +82,7 @@ cargo build --release -p gitxium-app -p gitxium-cli
 | 源码 | 开源（Apache-2.0） | 未开源 |
 | 价格 | 免费 | 免费 |
 | 平台 | macOS、Windows、Linux | macOS、Windows |
-| 成熟度 | 开发中 | 长期发布的成熟产品 |
+| 成熟度 | 首个版本 0.1 | 长期发布的成熟产品 |
 
 只列出可以核实的客观项。今天就需要一个稳定可用的客户端时，请选择成熟产品。
 

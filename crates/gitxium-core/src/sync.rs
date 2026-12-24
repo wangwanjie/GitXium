@@ -1262,12 +1262,10 @@ mod tests {
         assert_eq!(plan(&repo).state, SyncState::UpToDate);
 
         // Work of others is not replaced, even when a fetch has seen it
+        let theirs = repo.git(&["commit-tree", "-p", &best, "-m", "theirs", "HEAD^{tree}"]);
         for place in [&origin, &second] {
-            let theirs = at(
-                place,
-                &["commit-tree", "-p", "main", "-m", "theirs", "main^{tree}"],
-            );
-            at(place, &["update-ref", "refs/heads/main", &theirs]);
+            let update = format!("{theirs}:refs/heads/main");
+            repo.git(&["push", "-q", &place.to_string_lossy(), &update]);
         }
         amend("mine alone");
         assert_eq!(force().unwrap_err().code, ErrorCode::NonFastForward);

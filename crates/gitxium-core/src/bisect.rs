@@ -138,40 +138,6 @@ impl Terms {
     }
 }
 
-/// Removes the folder of a search that did not start. It did not exist before, so everything in it is ours.
-fn remove_unfinished(git: &Git, path: &Path) {
-    /// Git leaves checking out files to a second process, which outlives a cancelled first one for a moment and
-    /// creates the folder again.
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-    let mut quiet = 0;
-    for _ in 0..40 {
-        if fs::symlink_metadata(path).is_err() {
-            quiet += 1;
-            if quiet == 3 {
-                break;
-            }
-        } else {
-            quiet = 0;
-            // Twice, because a worktree that was interrupted while being created is locked
-            let removed = git
-                .clone()
-                .args(["worktree", "remove", "--force", "--force", "--"])
-                .arg(path)
-                .run();
-            if removed.is_err() {
-                let _ = fs::remove_dir_all(path);
-            }
-        }
-        std::thread::sleep(PAUSE);
-    }
-    // Once more for an entry without its folder. Pruning would also forget other worktrees that are only away
-    let _ = git
-        .clone()
-        .args(["worktree", "remove", "--force", "--force", "--"])
-        .arg(path)
-        .run();
-}
-
 impl Repository {
     /// Works out a search between a good version and a later bad one. Reads only.
     pub fn inspect_bisect(&self, good: &str, bad: &str) -> Result<BisectPlan> {
@@ -233,13 +199,23 @@ impl Repository {
         self.mutate("bisect.start", &target, |git| {
             // Another window may have used the path while this one waited; cleaning up below would remove its search
             check()?;
+            if cancel.is_cancelled() {
+                return Err(GitError::new(ErrorCode::Cancelled, "operation cancelled"));
+            }
+            // Never interrupted: half an entry makes `git worktree list` fail for the whole repository. Without the
+            // files it takes no time
             let started = self
                 .without_hooks(git.clone())
-                .cancel(cancel)
-                .args(["worktree", "add", "-q", "--detach", "--"])
+                .args(["worktree", "add", "-q", "--detach", "--no-checkout", "--"])
                 .arg(path)
                 .arg(&plan.bad.id)
                 .run()
+                .and_then(|_| {
+                    self.without_hooks(Git::at(path).writes())
+                        .cancel(cancel)
+                        .args(["reset", "-q", "--hard"])
+                        .run()
+                })
                 .and_then(|_| {
                     let marker = marker(Repository::open(path)?.git_dir());
                     if let Some(folder) = marker.parent() {
@@ -251,8 +227,11 @@ impl Repository {
                         .args(["bisect", "start", &plan.bad.id, &plan.good.id, "--"])
                         .run()
                 });
-            if started.is_err() {
-                remove_unfinished(&git, path);
+            if started.is_err() && path.exists() {
+                let _ = git
+                    .args(["worktree", "remove", "--force", "--force", "--"])
+                    .arg(path)
+                    .run();
             }
             started.map(drop)
         })

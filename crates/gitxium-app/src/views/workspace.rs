@@ -2,10 +2,7 @@
 
 use std::path::PathBuf;
 
-use gitxium_core::{
-    Repository,
-    remote::{PullMode, PushOptions},
-};
+use gitxium_core::{Repository, remote::PullMode};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -294,17 +291,15 @@ impl Workspace {
             }};
         }
         let element = on!(element, Sync, |repo, window, cx| commands::sync(repo, window, cx));
-        let element = on!(element, Fetch, |repo, _window, cx| commands::fetch(repo, cx));
+        let element = on!(element, Fetch, |repo, window, cx| commands::fetch(
+            repo, None, window, cx
+        ));
         let element = on!(element, Pull, |repo, _window, cx| commands::pull(
             repo,
             PullMode::Merge,
             cx
         ));
-        let element = on!(element, Push, |repo, _window, cx| commands::push(
-            repo,
-            PushOptions::default(),
-            cx
-        ));
+        let element = on!(element, Push, |repo, window, cx| commands::push(repo, window, cx));
         let element = on!(element, StashChanges, |repo, window, cx| commands::stash(
             repo, window, cx
         ));

@@ -12,6 +12,7 @@ pub mod index;
 pub mod integrate;
 pub mod journal;
 pub mod model;
+pub mod publish;
 pub mod refs;
 pub mod remote;
 pub mod repo;

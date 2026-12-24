@@ -79,6 +79,10 @@
     "command_failed": {
       "title": "Git command failed",
       "hint": "Read the Git output for details."
+    },
+    "stale_plan": {
+      "title": "Changed since the preview",
+      "hint": "Nothing was changed. Look at the new preview, then confirm again."
     }
   }
 }

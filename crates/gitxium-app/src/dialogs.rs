@@ -249,6 +249,58 @@ pub fn prompt(
     });
 }
 
+/// Lets the user pick one of a few names. Nothing is preselected, so nothing is chosen by accident.
+pub fn choose(
+    title: String,
+    note: String,
+    options: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+    on_choose: impl Fn(&str, &mut Window, &mut App) + 'static,
+) {
+    let title: SharedString = title.into();
+    let note: SharedString = note.into();
+    let options: Rc<[SharedString]> = options.into_iter().map(Into::into).collect();
+    let on_choose = Rc::new(on_choose);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog
+            .w(rems(30.).to_pixels(window.rem_size()))
+            .title(title.clone())
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note.clone()),
+                    )
+                    .child(v_flex().gap_2().max_h(rems(18.)).overflow_y_scrollbar().children(
+                        options.iter().enumerate().map(|(ix, name)| {
+                            let (name, on_choose) = (name.clone(), on_choose.clone());
+                            Button::new(("choice", ix))
+                                .label(name.clone())
+                                .on_click(move |_, window, cx| {
+                                    let (name, on_choose) = (name.clone(), on_choose.clone());
+                                    // Closing first lets the handler open a follow-up dialog on top
+                                    window.defer(cx, move |window, cx| {
+                                        window.close_dialog(cx);
+                                        on_choose(&name, window, cx);
+                                    });
+                                })
+                        }),
+                    ))
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("choice-cancel")
+                                .label(t!("app.common.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                    ),
+            )
+    });
+}
+
 /// A decision about something that cannot simply be undone afterwards.
 pub struct Confirmation {
     pub title: String,

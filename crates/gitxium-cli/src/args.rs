@@ -132,6 +132,7 @@ pub enum Command {
         detach: bool,
     },
     /// Download from remotes.
+    /// Without a name every remote is fetched.
     Fetch { remote: Option<String> },
     /// Fetch and integrate the current branch; fast-forward only by default.
     Pull {
@@ -147,8 +148,15 @@ pub enum Command {
         /// Force with lease.
         #[arg(short, long)]
         force: bool,
+        /// Send every tag along with the branch.
         #[arg(long)]
         tags: bool,
+        /// Send every tag and no branch.
+        #[arg(long, conflicts_with_all = ["branch", "force", "tags"])]
+        tags_only: bool,
+        /// Send this one tag and nothing else.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["branch", "force", "tags", "tags_only"])]
+        tag: Option<String>,
     },
     /// Merge into the current branch.
     Merge {

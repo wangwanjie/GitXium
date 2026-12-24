@@ -2,7 +2,7 @@
 
 use gitxium_core::{
     model::{Ongoing, RefKind},
-    remote::{PullMode, PushOptions},
+    remote::PullMode,
 };
 use gitxium_i18n::{t, translate};
 use gpui_kit::{
@@ -119,9 +119,10 @@ fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>) -> PopupMenu {
         let repo = repo.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| run(&repo, window, cx))
     };
-    menu.item(item(t!("app.command.fetch"), |repo, _, cx| {
-        commands::fetch(repo, cx)
+    menu.item(item(t!("app.command.fetch"), |repo, window, cx| {
+        commands::fetch(repo, None, window, cx)
     }))
+    .label(t!("app.remote.prune_note"))
     .separator()
     .item(item(t!("app.pull.fast_forward"), |repo, _, cx| {
         commands::pull(repo, PullMode::FastForward, cx);
@@ -133,12 +134,8 @@ fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>) -> PopupMenu {
         commands::pull(repo, PullMode::Rebase, cx)
     }))
     .separator()
-    .item(item(t!("app.command.push"), |repo, _, cx| {
-        commands::push(repo, PushOptions::default(), cx);
-    }))
-    .item(item(t!("app.tag.push"), |repo, _, cx| {
-        commands::push_tags(repo, cx)
-    }))
+    .item(item(t!("app.command.push"), commands::push))
+    .item(item(t!("app.tag.push"), commands::push_tags))
     .item(item(t!("app.force_push.menu"), commands::force_push).danger())
 }
 

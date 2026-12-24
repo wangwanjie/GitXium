@@ -426,10 +426,14 @@ async fn tags_are_pushed_without_the_branch(cx: &mut TestAppContext) {
     repo.commit("one.txt", "2\n", "Not published");
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait_for(cx, "sync").await;
-    ui.act(cx, |_, cx| {
+    ui.act(cx, |window, cx| {
         let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
-        crate::commands::push_tags(&state, cx);
+        crate::commands::push_tags(&state, window, cx);
     });
+    // The list of what is sent comes first
+    ui.wait_for(cx, "ok").await;
+    assert!(repo.git(&["ls-remote", "origin", "refs/tags/v1"]).is_empty());
+    ui.click(cx, "ok");
     ui.wait(cx, |_, _| {
         !repo.git(&["ls-remote", "origin", "refs/tags/v1"]).is_empty()
     })
@@ -438,6 +442,94 @@ async fn tags_are_pushed_without_the_branch(cx: &mut TestAppContext) {
         repo.git(&["ls-remote", "origin", "refs/heads/main"])
             .starts_with(&published)
     );
+}
+
+/// `origin` and `backup`, each one commit ahead of what this repository has seen.
+fn repo_with_two_remotes() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    let origin = repo.add_origin();
+    let backup = repo.sibling("backup.git");
+    let (from, to) = (origin.to_string_lossy(), backup.to_string_lossy());
+    repo.git(&["clone", "-q", "--bare", &from, &to]);
+    repo.git(&["remote", "add", "backup", &to]);
+    repo.git(&["fetch", "-q", "backup"]);
+    let ahead = repo.commit("one.txt", "2\n", "Elsewhere");
+    for remote in [&from, &to] {
+        // By path, so that no remote-tracking branch moves
+        repo.git(&["push", "-q", remote, &format!("{ahead}:refs/heads/main")]);
+    }
+    repo.git(&["reset", "-q", "--hard", "HEAD~"]);
+    repo
+}
+
+#[gpui_kit::test]
+async fn fetching_one_remote_leaves_the_other_alone(cx: &mut TestAppContext) {
+    let repo = repo_with_two_remotes();
+    let old = repo.git(&["rev-parse", "HEAD"]);
+    let new = repo.git(&["ls-remote", "origin", "refs/heads/main"])[..old.len()].to_owned();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "remote:backup").await;
+    ui.act(cx, |window, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::fetch(&state, Some("backup".into()), window, cx);
+    });
+    ui.wait(cx, |_, _| repo.git(&["rev-parse", "backup/main"]) == new)
+        .await;
+    assert_eq!(repo.git(&["rev-parse", "origin/main"]), old);
+}
+
+#[gpui_kit::test]
+async fn one_tag_goes_to_the_chosen_remote_only(cx: &mut TestAppContext) {
+    let repo = repo_with_two_remotes();
+    repo.repo.create_tag("v1", "HEAD", None).unwrap();
+    repo.repo.create_tag("v2", "HEAD", None).unwrap();
+    let main = repo.git(&["ls-remote", "backup", "refs/heads/main"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "remote:backup").await;
+    let push = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+            crate::commands::push_tag(&state, "v1".into(), "backup".into(), window, cx);
+        });
+    };
+    push(cx);
+    ui.wait_for(cx, "cancel").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "ok").await;
+    assert!(repo.git(&["ls-remote", "--tags", "backup"]).is_empty());
+    push(cx);
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    ui.wait(cx, |_, _| {
+        !repo.git(&["ls-remote", "--tags", "backup"]).is_empty()
+    })
+    .await;
+    let tags = repo.git(&["ls-remote", "--tags", "backup"]);
+    assert!(
+        tags.contains("refs/tags/v1") && !tags.contains("refs/tags/v2"),
+        "{tags}"
+    );
+    assert!(repo.git(&["ls-remote", "--tags", "origin"]).is_empty());
+    assert_eq!(repo.git(&["ls-remote", "backup", "refs/heads/main"]), main);
+}
+
+#[gpui_kit::test]
+async fn a_first_push_asks_which_of_several_remotes(cx: &mut TestAppContext) {
+    let repo = repo_with_two_remotes();
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "remote:backup").await;
+    ui.click(cx, "sync");
+    ui.wait(cx, |window, _| window.try_find(("choice", 0usize)).is_some())
+        .await;
+    // Remotes are listed by name
+    ui.act(cx, |window, cx| window.click(("choice", 0usize), cx));
+    ui.wait(cx, |_, _| {
+        !repo.git(&["ls-remote", "backup", "refs/heads/topic"]).is_empty()
+    })
+    .await;
+    assert!(repo.git(&["ls-remote", "origin", "refs/heads/topic"]).is_empty());
 }
 
 #[gpui_kit::test]

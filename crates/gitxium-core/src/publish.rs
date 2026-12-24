@@ -1,0 +1,595 @@
+//! Publishing to a remote: works out exactly which refs would be sent, so that what is shown before a push and what
+//! the push does are the same list.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+use crate::{
+    error::{ErrorCode, GitError, Result, redact},
+    model::Oid,
+    remote::{Progress, PushOptions, run_network},
+    repo::Repository,
+    runner::Cancel,
+};
+
+/// What sending a ref does to the remote, as far as that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushEffect {
+    /// The remote does not have this ref yet.
+    Create,
+    /// The remote ref moves.
+    Update,
+    /// The remote already has exactly this.
+    UpToDate,
+    /// A tag with this name exists and points elsewhere; the remote will refuse.
+    Occupied,
+    /// The remote was not asked.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PushUpdate {
+    /// Full name of the local ref.
+    pub source: String,
+    /// Full name on the remote.
+    pub destination: String,
+    /// The object the remote ref will point to; for annotated tags the tag itself.
+    pub object: Oid,
+    pub effect: PushEffect,
+    /// What the remote ref points to now, or pointed to at the last fetch.
+    pub previous: Option<Oid>,
+}
+
+/// The complete list of what one push sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PushPlan {
+    pub remote: String,
+    /// Where it goes. Credentials are redacted.
+    pub urls: Vec<String>,
+    pub updates: Vec<PushUpdate>,
+    /// The branch starts tracking its new remote branch.
+    pub sets_upstream: bool,
+    /// Commits on the remote branch may be replaced (always with a lease).
+    pub force: bool,
+    /// Commits that no known branch of this remote contains yet, newest first; at most `MAX_COMMITS`.
+    pub commits: Vec<PushCommit>,
+    /// How many there are in total.
+    pub commit_count: usize,
+    /// The remote was asked for its current refs.
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PushCommit {
+    pub id: Oid,
+    pub subject: String,
+}
+
+/// Commits listed in a plan; the count is always complete.
+const MAX_COMMITS: usize = 50;
+
+impl PushPlan {
+    /// Whether carrying out the plan would send anything.
+    pub fn is_up_to_date(&self) -> bool {
+        !self.updates.is_empty()
+            && self
+                .updates
+                .iter()
+                .all(|update| update.effect == PushEffect::UpToDate)
+    }
+
+    /// The part that has to be the same for an earlier confirmation to stay valid.
+    fn promises(&self) -> (&str, &[String], bool, bool, Vec<(&str, &str, &str)>) {
+        let updates = self
+            .updates
+            .iter()
+            .map(|update| {
+                (
+                    update.source.as_str(),
+                    update.destination.as_str(),
+                    update.object.as_str(),
+                )
+            })
+            .collect();
+        (&self.remote, &self.urls, self.sets_upstream, self.force, updates)
+    }
+}
+
+impl Repository {
+    /// Works out what `push` would send, from what is known locally.
+    pub fn push_plan(&self, options: &PushOptions) -> Result<PushPlan> {
+        self.refs_to_send(options).map(|(plan, _)| plan)
+    }
+
+    /// Like `push_plan`, and also asks the remote what it has now. Changes nothing, not even remote-tracking branches.
+    pub fn inspect_push(&self, options: &PushOptions, cancel: &Cancel) -> Result<PushPlan> {
+        let mut plan = self.push_plan(options)?;
+        let push_url = self
+            .git()
+            .args(["remote", "get-url", "--push", "--", &plan.remote])
+            .run()?
+            .line();
+        let fetch_url = self
+            .git()
+            .args(["remote", "get-url", "--", &plan.remote])
+            .run()?
+            .line();
+        // By name when possible, because settings such as a proxy belong to the name
+        let place = if push_url == fetch_url {
+            plan.remote.clone()
+        } else {
+            push_url
+        };
+        let mut git = self
+            .git()
+            .cancel(cancel)
+            .args(["ls-remote", "--refs", "--", &place]);
+        git = match plan.updates.as_slice() {
+            [only] => git.arg(&only.destination),
+            _ => git.args(["refs/heads/*", "refs/tags/*"]),
+        };
+        let output = git.run()?.text();
+        let present: HashMap<&str, &str> = output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(id, name)| (name, id))
+            .collect();
+        for update in &mut plan.updates {
+            update.previous = present
+                .get(update.destination.as_str())
+                .map(|id| (*id).to_owned());
+            update.effect = match &update.previous {
+                None => PushEffect::Create,
+                Some(id) if *id == update.object => PushEffect::UpToDate,
+                Some(_) if update.destination.starts_with("refs/tags/") => PushEffect::Occupied,
+                Some(_) => PushEffect::Update,
+            };
+        }
+        plan.checked = true;
+        Ok(plan)
+    }
+
+    /// Pushes.
+    ///
+    /// Always names the refs to send: configuration such as `push = refs/*` or a mirror remote would otherwise
+    /// publish the internal snapshots, which contain uncommitted files.
+    pub fn push(
+        &self,
+        options: &PushOptions,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        self.send(options, None, cancel, on_progress)
+    }
+
+    /// Pushes only if that still sends exactly what `plan` lists; fails with `StalePlan` otherwise.
+    pub fn push_planned(
+        &self,
+        options: &PushOptions,
+        plan: &PushPlan,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        self.send(options, Some(plan), cancel, on_progress)
+    }
+
+    fn send(
+        &self,
+        options: &PushOptions,
+        expected: Option<&PushPlan>,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        // Refused before anything is recorded; checked again below, where no other writer can interfere
+        let (plan, label) = self.refs_to_send(options)?;
+        let check = |plan: &PushPlan| match expected {
+            Some(expected) if expected.promises() != plan.promises() => {
+                Err(GitError::stale(format!("what goes to {}", expected.remote)))
+            }
+            _ => Ok(()),
+        };
+        check(&plan)?;
+        self.mutate("push", &format!("{label} → {}", plan.remote), |git| {
+            let (plan, _) = self.refs_to_send(options)?;
+            check(&plan)?;
+            let remote = &plan.remote;
+            let mut git = git
+                .args(["-c", &format!("remote.{remote}.mirror=false")])
+                // Only what the plan lists, whatever `push.followTags` says
+                .args(["push", "--progress", "--no-follow-tags"]);
+            if self.pushes_submodules()? {
+                // Sending commits of other repositories along would go beyond the plan, so git only verifies them
+                git = git.arg("--recurse-submodules=check");
+            }
+            if plan.sets_upstream {
+                git = git.arg("--set-upstream");
+            }
+            if plan.force {
+                for update in plan
+                    .updates
+                    .iter()
+                    .filter(|update| update.source.starts_with("refs/heads/"))
+                {
+                    // The second option also refuses when a background fetch has seen commits this branch never contained
+                    git = git
+                        .arg(format!("--force-with-lease={}", update.destination))
+                        .arg("--force-if-includes");
+                }
+            }
+            git = git.args(["--", remote]);
+            let every_tag = options.tag.is_none() && (options.tags || options.tags_only);
+            for update in &plan.updates {
+                if !(every_tag && update.source.starts_with("refs/tags/")) {
+                    git = git.arg(format!("{}:{}", update.source, update.destination));
+                }
+            }
+            if every_tag {
+                // A repository may have more tags than fit on a command line
+                git = git.arg("refs/tags/*:refs/tags/*");
+            }
+            run_network(git, cancel, on_progress).map_err(|mut error| {
+                if error.message.contains("remote ref updated since checkout") {
+                    error.code = ErrorCode::NonFastForward;
+                    error.hint = Some("The remote has commits you have not merged yet. Pull first.".into());
+                } else if error.code == ErrorCode::AlreadyExists {
+                    error.hint = Some(
+                        "The remote already has a tag with this name that points elsewhere. Use another name."
+                            .into(),
+                    );
+                }
+                error
+            })
+        })
+    }
+
+    /// The refs to send, and how the journal names them.
+    fn refs_to_send(&self, options: &PushOptions) -> Result<(PushPlan, String)> {
+        let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
+        let tag = given(&options.tag);
+        if let Some(tag) = &tag {
+            self.check_ref_name("refs/tags/", tag)?;
+        }
+        let every_tag = tag.is_none() && (options.tags || options.tags_only);
+        let branch = match given(&options.branch).filter(|_| tag.is_none()) {
+            Some(branch) => {
+                self.check_ref_name("refs/heads/", &branch)?;
+                Some(branch)
+            }
+            None => self.current_branch()?,
+        };
+        if branch.is_none() && !every_tag && tag.is_none() {
+            return Err(GitError::invalid("no branch is checked out")
+                .with_hint("Create a branch here first, or choose which branch to push."));
+        }
+        let upstream = match &branch {
+            Some(branch) => self.upstream_of(branch)?.filter(|(remote, _)| remote != "."),
+            None => None,
+        };
+        let remote = match (given(&options.remote), &upstream) {
+            (Some(remote), _) => remote,
+            (None, Some((remote, _))) => remote.clone(),
+            (None, None) => {
+                let remotes = self.git().arg("remote").run()?.text();
+                let mut remotes = remotes.lines();
+                match (remotes.next(), remotes.next()) {
+                    (Some(only), None) => only.to_owned(),
+                    (None, _) => {
+                        return Err(
+                            GitError::new(ErrorCode::NoUpstream, "this repository has no remote")
+                                .with_hint("Add a remote first."),
+                        );
+                    }
+                    // A guess could publish private work in the wrong place
+                    (Some(_), Some(_)) => {
+                        return Err(GitError::new(
+                            ErrorCode::NoUpstream,
+                            "there are several remotes and no upstream that says which one to use",
+                        )
+                        .with_hint("Name the remote to push to."));
+                    }
+                }
+            }
+        };
+        self.check_remote(&remote)?;
+        // The checked out branch only helped to find the remote; it must not be published with the tags
+        let branch = branch.filter(|_| !options.tags_only && tag.is_none());
+
+        let mut updates = vec![];
+        if let Some(branch) = &branch {
+            let source = format!("refs/heads/{branch}");
+            let destination = match &upstream {
+                Some((tracked, merge)) if *tracked == remote => merge.clone(),
+                _ => source.clone(),
+            };
+            let object = self.object_of(&source)?;
+            let previous = destination
+                .strip_prefix("refs/heads/")
+                .and_then(|name| self.object_of(&format!("refs/remotes/{remote}/{name}")).ok());
+            updates.push(PushUpdate {
+                source,
+                destination,
+                object,
+                effect: PushEffect::Unknown,
+                previous,
+            });
+        }
+        let pattern = match (&tag, every_tag) {
+            (Some(tag), _) => Some(format!("refs/tags/{tag}")),
+            (None, true) => Some("refs/tags".to_owned()),
+            _ => None,
+        };
+        if let Some(pattern) = pattern {
+            let output = self
+                .git()
+                .args(["for-each-ref", "--format=%(refname)%00%(objectname)", &pattern])
+                .run()?
+                .text();
+            for (name, object) in output.lines().filter_map(|line| line.split_once('\0')) {
+                // `refs/tags/v1` is also the folder of `refs/tags/v1/beta`
+                if tag.is_some() && name != pattern {
+                    continue;
+                }
+                updates.push(PushUpdate {
+                    source: name.to_owned(),
+                    destination: name.to_owned(),
+                    object: object.to_owned(),
+                    effect: PushEffect::Unknown,
+                    previous: None,
+                });
+            }
+        }
+        if updates.is_empty() {
+            return Err(match &tag {
+                Some(tag) => GitError::new(ErrorCode::NotFound, format!("no tag named {tag:?}"))
+                    .with_hint("It may have been deleted. Refresh and try again."),
+                None => GitError::new(ErrorCode::NotFound, "there are no tags to push")
+                    .with_hint("Create a tag first."),
+            });
+        }
+        let label = match (&branch, &tag) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(tag)) => tag.clone(),
+            (None, None) => "tags".to_owned(),
+        };
+        let urls = self
+            .git()
+            .args(["remote", "get-url", "--push", "--all", "--", &remote])
+            .run()?
+            .text()
+            .lines()
+            .map(redact)
+            .collect();
+        let (commits, commit_count) = self.unpublished(&remote, &updates)?;
+        let plan = PushPlan {
+            urls,
+            sets_upstream: branch.is_some() && upstream.is_none(),
+            force: options.force && branch.is_some(),
+            commits,
+            commit_count,
+            updates,
+            remote,
+            checked: false,
+        };
+        Ok((plan, label))
+    }
+
+    /// Full object ID a ref points to, without peeling tags.
+    fn object_of(&self, name: &str) -> Result<Oid> {
+        let output = self.git().args(["rev-parse", "--verify", "-q", name]).output()?;
+        if output.code != 0 {
+            return Err(GitError::new(
+                ErrorCode::NotFound,
+                format!("{name} does not exist or has no commits"),
+            )
+            .with_hint("Save a first version, or check the name."));
+        }
+        Ok(output.line())
+    }
+
+    /// Commits the remote is not known to have. Sending a tag publishes its commits, so they count as well.
+    fn unpublished(&self, remote: &str, updates: &[PushUpdate]) -> Result<(Vec<PushCommit>, usize)> {
+        let kinds = self
+            .git()
+            .args(["cat-file", "--batch-check=%(objecttype)"])
+            .stdin(
+                updates
+                    .iter()
+                    .map(|update| format!("{}^{{}}\n", update.object))
+                    .collect::<String>(),
+            )
+            .run()?
+            .text();
+        // Tags may also name files or folders, which have no history
+        let tips: String = updates
+            .iter()
+            .zip(kinds.lines())
+            .filter(|(_, kind)| *kind == "commit")
+            .map(|(update, _)| format!("{}\n", update.object))
+            .collect();
+        if tips.is_empty() {
+            return Ok((vec![], 0));
+        }
+        let mut commits = vec![];
+        let mut count = 0;
+        let known = format!("--remotes={remote}");
+        self.git()
+            .args(["log", "--stdin", "--no-show-signature", "--encoding=UTF-8"])
+            .args(["--format=%H%x00%s", "--not", &known])
+            .stdin(tips)
+            .stream(b'\n', |line| {
+                count += 1;
+                if commits.len() < MAX_COMMITS {
+                    let line = String::from_utf8_lossy(line);
+                    if let Some((id, subject)) = line.split_once('\0') {
+                        commits.push(PushCommit {
+                            id: id.to_owned(),
+                            subject: subject.to_owned(),
+                        });
+                    }
+                }
+                true
+            })?;
+        Ok((commits, count))
+    }
+
+    /// Whether the configuration makes a push also send commits of submodules.
+    fn pushes_submodules(&self) -> Result<bool> {
+        let read = |key: &str| -> Result<Option<String>> {
+            let output = self.git().args(["config", "--get", key]).output()?;
+            Ok((output.code == 0).then(|| output.line()))
+        };
+        Ok(match read("push.recurseSubmodules")? {
+            Some(value) => matches!(value.as_str(), "on-demand" | "only"),
+            None => read("submodule.recurse")?.is_some_and(|value| value != "false"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::{runner::Git, testing::TestRepo};
+
+    fn quiet(_: Progress) {}
+
+    fn refs(path: &Path) -> String {
+        Git::at(path)
+            .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+            .run()
+            .unwrap()
+            .line()
+    }
+
+    fn one_tag(name: &str) -> PushOptions {
+        PushOptions {
+            tag: Some(name.into()),
+            ..PushOptions::default()
+        }
+    }
+
+    #[test]
+    fn one_tag_is_sent_alone() {
+        let repo = TestRepo::new();
+        let published = repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let draft = repo.commit("a", "b", "not published");
+        for name in ["v1", "v2"] {
+            repo.repo.create_tag(name, "HEAD", Some("note")).unwrap();
+        }
+        repo.git(&["checkout", "-q", "-b", "draft"]);
+        // Settings that would make plain git send more
+        repo.git(&["config", "push.followTags", "true"]);
+        repo.git(&["config", "remote.origin.push", "refs/*:refs/*"]);
+        repo.git(&["config", "push.default", "matching"]);
+        let options = one_tag("v1");
+        let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].destination, "refs/tags/v1");
+        assert_eq!(plan.updates[0].effect, PushEffect::Create);
+        // The tag carries its commit along, which the plan has to say
+        assert_eq!(plan.commit_count, 1);
+        assert_eq!(plan.commits[0].id, draft);
+        assert!(!plan.sets_upstream && !plan.force);
+        repo.repo
+            .push_planned(&options, &plan, &Cancel::new(), &mut quiet)
+            .unwrap();
+        let tag = repo.git(&["rev-parse", "refs/tags/v1"]);
+        assert_eq!(
+            refs(&origin),
+            format!("refs/heads/main {published}\nrefs/tags/v1 {tag}")
+        );
+        assert_eq!(repo.repo.upstream_of("draft").unwrap(), None);
+        let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
+        assert!(plan.is_up_to_date());
+        assert_eq!(
+            repo.repo.push_plan(&one_tag("missing")).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert!(repo.repo.push_plan(&one_tag("--all")).is_err());
+    }
+
+    #[test]
+    fn a_tag_taken_on_the_remote_is_reported_and_never_replaced() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        repo.git(&["push", "-q", "origin", "HEAD:refs/tags/v1"]);
+        let before = refs(&origin);
+        repo.commit("a", "b", "two");
+        repo.repo.create_tag("v1", "HEAD", None).unwrap();
+        // Without a checked out branch the only remote is still found
+        repo.repo.checkout_detached("HEAD").unwrap();
+        let options = PushOptions {
+            force: true,
+            ..one_tag("v1")
+        };
+        let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
+        assert_eq!(plan.updates[0].effect, PushEffect::Occupied);
+        assert!(!plan.force);
+        let error = repo.repo.push(&options, &Cancel::new(), &mut quiet).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AlreadyExists, "{}", error.message);
+        assert_eq!(refs(&origin), before);
+    }
+
+    #[test]
+    fn a_plan_is_void_once_something_else_would_be_sent() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        repo.commit("a", "b", "two");
+        let options = PushOptions::default();
+        let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
+        assert_eq!(plan.updates[0].effect, PushEffect::Update);
+        assert_eq!(plan.commit_count, 1);
+        repo.commit("a", "c", "three");
+        let before = refs(&origin);
+        let entries = repo.repo.journal(100).unwrap().len();
+        let push = |plan: &PushPlan| {
+            repo.repo
+                .push_planned(&options, plan, &Cancel::new(), &mut quiet)
+                .map_err(|error| error.code)
+        };
+        assert_eq!(push(&plan), Err(ErrorCode::StalePlan));
+        assert_eq!(refs(&origin), before);
+        assert_eq!(repo.repo.journal(100).unwrap().len(), entries);
+        let plan = repo.repo.push_plan(&options).unwrap();
+        assert_eq!(plan.commit_count, 2);
+        push(&plan).unwrap();
+    }
+
+    #[test]
+    fn plans_name_the_chosen_remote_and_the_tracked_branch() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.add_origin();
+        let second = repo.sibling("second.git");
+        repo.git(&["clone", "-q", "--bare", ".", &second.to_string_lossy()]);
+        repo.repo.add_remote("second", &second.to_string_lossy()).unwrap();
+        repo.git(&["push", "-q", "origin", "HEAD:renamed"]);
+        repo.repo.set_upstream("main", Some("origin/renamed")).unwrap();
+        let plan = |remote: Option<&str>| {
+            let plan = repo
+                .repo
+                .push_plan(&PushOptions {
+                    remote: remote.map(str::to_owned),
+                    ..PushOptions::default()
+                })
+                .unwrap();
+            (plan.remote, plan.updates[0].destination.clone())
+        };
+        assert_eq!(plan(None), ("origin".into(), "refs/heads/renamed".into()));
+        assert_eq!(plan(Some("second")), ("second".into(), "refs/heads/main".into()));
+        assert!(
+            repo.repo
+                .push_plan(&PushOptions {
+                    remote: Some("nowhere".into()),
+                    ..PushOptions::default()
+                })
+                .is_err()
+        );
+    }
+}

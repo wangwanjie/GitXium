@@ -66,7 +66,7 @@ fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
     let data = ops::execute(repo, &operation, gate, &Cancel::new(), &mut on_progress)?;
     let text = if cli.dry_run {
         operation
-            .preview(repo)
+            .preview(repo, &Cancel::new())
             .map(|preview| output::preview_text(&preview))?
     } else {
         done_text(&operation, &data)
@@ -334,6 +334,8 @@ pub fn run(cli: &Cli) -> Outcome {
             branch,
             force,
             tags,
+            tags_only,
+            tag,
         } => mutate(
             cli,
             &repo,
@@ -343,7 +345,8 @@ pub fn run(cli: &Cli) -> Outcome {
                     branch: branch.clone(),
                     force: *force,
                     tags: *tags,
-                    tags_only: false,
+                    tags_only: *tags_only,
+                    tag: tag.clone(),
                 },
             },
         ),

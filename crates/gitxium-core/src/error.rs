@@ -28,6 +28,8 @@ pub enum ErrorCode {
     SecretDetected,
     Io,
     CommandFailed,
+    /// Something a preview was based on changed before it was carried out.
+    StalePlan,
 }
 
 #[derive(Debug, Clone, Serialize, thiserror::Error)]
@@ -54,6 +56,15 @@ impl GitError {
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
+    }
+
+    /// The repository moved on since the preview, so what was agreed to is not what would happen.
+    pub fn stale(what: impl std::fmt::Display) -> Self {
+        Self::new(
+            ErrorCode::StalePlan,
+            format!("changed since it was previewed: {what}"),
+        )
+        .with_hint("Nothing was changed. Preview it again, then confirm.")
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {

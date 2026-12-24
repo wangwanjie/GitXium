@@ -338,9 +338,11 @@ impl Sidebar {
             let (edit, remove, fetch) = (repo.clone(), repo.clone(), repo.clone());
             let (edited, removed) = (menu_remote.clone(), menu_remote.name.clone());
             let url = menu_remote.fetch_url.clone();
+            let fetched = menu_remote.name.clone();
             menu.item(
-                PopupMenuItem::new(t!("app.command.fetch"))
-                    .on_click(move |_, _, cx| commands::fetch(&fetch, cx)),
+                PopupMenuItem::new(t!("app.remote.fetch", name = fetched)).on_click(move |_, window, cx| {
+                    commands::fetch(&fetch, Some(fetched.clone()), window, cx);
+                }),
             )
             .item(
                 PopupMenuItem::new(t!("app.remote.edit")).on_click(move |_, window, cx| {
@@ -560,9 +562,7 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
                 commands::rename_branch(repo, info.name.clone(), window, cx);
             }))
             .item(item(t!("app.branch.set_upstream"), commands::set_upstream)),
-        RefKind::Tag => menu.item(item(t!("app.tag.push"), |repo, _, _, cx| {
-            commands::push_tags(repo, cx)
-        })),
+        RefKind::Tag => push_tag_items(menu, repo, info, cx),
         RefKind::RemoteBranch => menu,
     };
     menu.item(copy_item(t!("app.branch.copy_name"), info.name.clone()))
@@ -572,6 +572,26 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
                 .danger()
                 .disabled(info.is_head),
         )
+}
+
+/// One entry per remote, so that the destination is always visible before the click.
+fn push_tag_items(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
+    let remotes = repo.read(cx).remotes.value.clone().unwrap_or_default();
+    if remotes.is_empty() {
+        let repo = repo.clone();
+        return menu.item(
+            PopupMenuItem::new(t!("app.tag.push_one"))
+                .on_click(move |_, window, cx| commands::add_remote(&repo, false, window, cx)),
+        );
+    }
+    remotes.iter().fold(menu, |menu, remote| {
+        let (repo, tag, remote) = (repo.clone(), info.name.clone(), remote.name.clone());
+        menu.item(
+            PopupMenuItem::new(t!("app.tag.push_to", name = remote)).on_click(move |_, window, cx| {
+                commands::push_tag(&repo, tag.clone(), remote.clone(), window, cx);
+            }),
+        )
+    })
 }
 
 impl Render for Sidebar {

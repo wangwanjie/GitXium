@@ -40,9 +40,18 @@ pub struct PushOptions {
     pub tags: bool,
     /// Sends all tags and no branch; `branch` and `force` are ignored.
     pub tags_only: bool,
+    /// Sends this one tag and nothing else; every other option except `remote` is ignored.
+    pub tag: Option<String>,
 }
 
-type OnProgress<'a> = &'a mut (dyn FnMut(Progress) + Send);
+/// How fetching one remote ended.
+#[derive(Debug, Clone)]
+pub struct FetchReport {
+    pub remote: String,
+    pub error: Option<GitError>,
+}
+
+pub(crate) type OnProgress<'a> = &'a mut (dyn FnMut(Progress) + Send);
 
 /// Parses lines such as `Receiving objects:  45% (9/20)` and `remote: Enumerating objects: 5, done.`
 fn parse_progress(line: &str) -> Option<Progress> {
@@ -64,7 +73,7 @@ fn parse_progress(line: &str) -> Option<Progress> {
     })
 }
 
-fn run_network(git: Git, cancel: &Cancel, on_progress: OnProgress<'_>) -> Result<()> {
+pub(crate) fn run_network(git: Git, cancel: &Cancel, on_progress: OnProgress<'_>) -> Result<()> {
     git.cancel(cancel).run_with_progress(|line| {
         if let Some(progress) = parse_progress(line) {
             on_progress(progress);
@@ -208,7 +217,7 @@ impl Repository {
     }
 
     /// Accepts only configured remotes, so an address or option can never slip in as a name.
-    fn check_remote(&self, name: &str) -> Result<()> {
+    pub(crate) fn check_remote(&self, name: &str) -> Result<()> {
         if self
             .git()
             .arg("remote")
@@ -226,24 +235,72 @@ impl Repository {
     }
 
     /// Fetches; an empty `remote` fetches all. Prunes deleted remote branches.
+    ///
+    /// A named remote is the only one contacted. With all of them, one unreachable remote does not keep the others
+    /// from being updated; the error then tells which ones failed.
     pub fn fetch(
         &self,
         remote: Option<&str>,
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<()> {
-        let remote = remote.filter(|remote| !remote.is_empty());
-        if let Some(remote) = remote {
+        if let Some(remote) = remote.filter(|remote| !remote.is_empty()) {
             self.check_remote(remote)?;
+            return self.mutate("fetch", remote, |git| {
+                self.fetch_one(git, remote, cancel, on_progress)
+            });
         }
-        self.mutate("fetch", remote.unwrap_or_default(), |git| {
-            let git = self.keep_snapshots(git)?.args(["fetch", "--prune", "--progress"]);
-            let git = match remote {
-                Some(remote) => git.args(["--", remote]),
-                None => git.arg("--all"),
-            };
-            run_network(git, cancel, on_progress)
+        let mut reports = vec![];
+        self.mutate("fetch", "", |git| {
+            for remote in self.fetched_by_default()? {
+                let result = self.fetch_one(git.clone(), &remote, cancel, on_progress);
+                if let Err(error) = &result
+                    && error.code == ErrorCode::Cancelled
+                {
+                    return result;
+                }
+                reports.push(FetchReport {
+                    remote,
+                    error: result.err(),
+                });
+            }
+            summarize(&reports)
         })
+    }
+
+    fn fetch_one(
+        &self,
+        git: Git,
+        remote: &str,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        let git = self
+            .keep_snapshots(git)?
+            .args(["fetch", "--prune", "--progress", "--", remote]);
+        run_network(git, cancel, on_progress)
+    }
+
+    /// The remotes `git fetch --all` would contact.
+    fn fetched_by_default(&self) -> Result<Vec<String>> {
+        let output = self
+            .git()
+            .args(["config", "-z", "--type=bool", "--get-regexp"])
+            .arg(r"^remote\..*\.(skipfetchall|skipdefaultupdate)$")
+            .output()?
+            .text();
+        let skipped: Vec<&str> = output
+            .split('\0')
+            .filter_map(|record| record.split_once('\n'))
+            .filter(|(_, value)| *value == "true")
+            .filter_map(|(key, _)| Some(key.strip_prefix("remote.")?.rsplit_once('.')?.0))
+            .collect();
+        let names = self.git().arg("remote").run()?.text();
+        Ok(names
+            .lines()
+            .filter(|name| !skipped.contains(name))
+            .map(str::to_owned)
+            .collect())
     }
 
     /// A mirror fetches `refs/*`, so pruning would delete the snapshots, which the remote does not have.
@@ -320,7 +377,7 @@ impl Repository {
     }
 
     /// Remote name and full ref the branch is configured to track.
-    fn upstream_of(&self, branch: &str) -> Result<Option<(String, String)>> {
+    pub(crate) fn upstream_of(&self, branch: &str) -> Result<Option<(String, String)>> {
         let read = |key: &str| -> Result<Option<String>> {
             let output = self
                 .git()
@@ -329,84 +386,6 @@ impl Repository {
             Ok((output.code == 0).then(|| output.line()))
         };
         Ok(read("remote")?.zip(read("merge")?))
-    }
-
-    /// Pushes.
-    ///
-    /// Always names the refs to send: configuration such as `push = refs/*` or a mirror remote would otherwise
-    /// publish the internal snapshots, which contain uncommitted files.
-    pub fn push(
-        &self,
-        options: &PushOptions,
-        cancel: &Cancel,
-        on_progress: &mut (dyn FnMut(Progress) + Send),
-    ) -> Result<()> {
-        let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
-        let branch = match given(&options.branch) {
-            Some(branch) => {
-                self.check_ref_name("refs/heads/", &branch)?;
-                Some(branch)
-            }
-            None => self.current_branch()?,
-        };
-        let tags = options.tags || options.tags_only;
-        if branch.is_none() && !tags {
-            return Err(GitError::invalid("no branch is checked out")
-                .with_hint("Create a branch here first, or choose which branch to push."));
-        }
-        let upstream = match &branch {
-            Some(branch) => self.upstream_of(branch)?.filter(|(remote, _)| remote != "."),
-            None => None,
-        };
-        let remote = match (given(&options.remote), &upstream) {
-            (Some(remote), _) => remote,
-            (None, Some((remote, _))) => remote.clone(),
-            (None, None) => {
-                let remotes = self.git().arg("remote").run()?.text();
-                let first = remotes.lines().next().map(str::to_owned);
-                first.ok_or_else(|| {
-                    GitError::new(ErrorCode::NoUpstream, "this repository has no remote")
-                        .with_hint("Add a remote first.")
-                })?
-            }
-        };
-        self.check_remote(&remote)?;
-        // The checked out branch only helped to find the remote; it must not be published with the tags
-        let branch = branch.filter(|_| !options.tags_only);
-        let target = match (&branch, &upstream) {
-            (Some(_), Some((tracked, merge))) if *tracked == remote => Some(merge.clone()),
-            (Some(branch), _) => Some(format!("refs/heads/{branch}")),
-            _ => None,
-        };
-        let label = branch.as_deref().unwrap_or("tags");
-        self.mutate("push", &format!("{label} → {remote}"), |git| {
-            let mut git = git
-                .args(["-c", &format!("remote.{remote}.mirror=false")])
-                .args(["push", "--progress"]);
-            if upstream.is_none() && branch.is_some() {
-                git = git.arg("--set-upstream");
-            }
-            if let (true, Some(target)) = (options.force, &target) {
-                // The second option also refuses when a background fetch has seen commits this branch never contained
-                git = git
-                    .arg(format!("--force-with-lease={target}"))
-                    .arg("--force-if-includes");
-            }
-            git = git.args(["--", &remote]);
-            if let (Some(branch), Some(target)) = (&branch, &target) {
-                git = git.arg(format!("refs/heads/{branch}:{target}"));
-            }
-            if tags {
-                git = git.arg("refs/tags/*:refs/tags/*");
-            }
-            run_network(git, cancel, on_progress).map_err(|mut error| {
-                if error.message.contains("remote ref updated since checkout") {
-                    error.code = ErrorCode::NonFastForward;
-                    error.hint = Some("The remote has commits you have not merged yet. Pull first.".into());
-                }
-                error
-            })
-        })
     }
 
     /// Deletes a remote branch.
@@ -420,6 +399,36 @@ impl Repository {
             Ok(())
         })
     }
+}
+
+/// Turns the outcome per remote into one result that names every remote.
+fn summarize(reports: &[FetchReport]) -> Result<()> {
+    let failed: Vec<(&str, &GitError)> = reports
+        .iter()
+        .filter_map(|report| Some((report.remote.as_str(), report.error.as_ref()?)))
+        .collect();
+    let Some((_, first)) = failed.first() else {
+        return Ok(());
+    };
+    let updated: Vec<&str> = reports
+        .iter()
+        .filter(|report| report.error.is_none())
+        .map(|report| report.remote.as_str())
+        .collect();
+    let mut message = format!(
+        "{} of {} remotes could not be fetched",
+        failed.len(),
+        reports.len()
+    );
+    if !updated.is_empty() {
+        message.push_str(&format!("\nupdated: {}", updated.join(", ")));
+    }
+    for (remote, error) in &failed {
+        message.push_str(&format!("\n\n{remote}: {}", error.message));
+    }
+    let mut error = GitError::new(first.code, message);
+    error.hint.clone_from(&first.hint);
+    Err(error)
 }
 
 #[cfg(test)]
@@ -621,6 +630,45 @@ mod tests {
         push(&repo, only_tags()).unwrap();
         assert!(remote_refs(&origin).ends_with("refs/tags/v3"));
         assert_eq!(main(), published);
+    }
+
+    #[test]
+    fn fetching_one_remote_leaves_the_others_alone() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let upstream = repo.sibling("upstream.git");
+        repo.git(&["clone", "-q", "--bare", ".", &upstream.to_string_lossy()]);
+        repo.repo
+            .add_remote("upstream", &upstream.to_string_lossy())
+            .unwrap();
+        let fetch = |remote| repo.repo.fetch(remote, &Cancel::new(), &mut quiet);
+        fetch(None).unwrap();
+        let before = repo.git(&["rev-parse", "HEAD"]);
+        let after = repo.commit("a", "b", "two");
+        for path in [&origin, &upstream] {
+            repo.git(&["push", "-q", &path.to_string_lossy(), "main"]);
+        }
+        let tracked = |name: &str| repo.git(&["rev-parse", &format!("refs/remotes/{name}/main")]);
+        fetch(Some("upstream")).unwrap();
+        assert_eq!(tracked("upstream"), after);
+        assert_eq!(tracked("origin"), before);
+
+        // An unreachable remote matters only to those who ask for it
+        repo.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            &repo.sibling("gone.git").to_string_lossy(),
+        ]);
+        fetch(Some("upstream")).unwrap();
+        let error = fetch(None).unwrap_err();
+        assert!(error.message.contains("updated: upstream"), "{}", error.message);
+        assert!(error.message.contains("\norigin: "), "{}", error.message);
+        repo.git(&["config", "remote.origin.skipFetchAll", "true"]);
+        fetch(None).unwrap();
+        // A remote that is gone never turns into "all of them"
+        assert_eq!(fetch(Some("missing")).unwrap_err().code, ErrorCode::NotFound);
     }
 
     #[test]

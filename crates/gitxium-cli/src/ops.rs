@@ -10,6 +10,7 @@ use gitxium_core::{
     history::HistoryQuery,
     integrate::MergeMode,
     model::{DiffSource, FileChange, JournalEntry, RefKind, Risk},
+    publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
     safety::{Finding, FindingKind},
@@ -132,6 +133,9 @@ pub struct Preview {
     pub commits: Vec<PreviewCommit>,
     pub findings: Vec<Finding>,
     pub notes: Vec<String>,
+    /// For a push: every ref that would be sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushPlan>,
 }
 
 /// An error plus, when confirmation is missing, what the operation would have done.
@@ -163,11 +167,11 @@ pub fn execute(
 ) -> std::result::Result<Value, Failure> {
     operation.validate()?;
     if gate.dry_run {
-        let preview = operation.preview(repo)?;
+        let preview = operation.preview(repo, cancel)?;
         return Ok(json!({ "dry_run": true, "preview": preview }));
     }
     if operation.risk() == Risk::Danger && !gate.confirmed {
-        let preview = operation.preview(repo)?;
+        let preview = operation.preview(repo, cancel)?;
         let error = GitError::new(
             ErrorCode::ConfirmationRequired,
             format!(
@@ -344,6 +348,18 @@ impl Operation {
             Self::BranchDeleteRemote { remote, branch } => format!("{remote}/{branch}"),
             Self::Detach { revision } | Self::Merge { revision, .. } => revision.clone(),
             Self::Fetch { remote } => remote.clone().unwrap_or_else(|| "all remotes".to_owned()),
+            Self::Push {
+                options:
+                    PushOptions {
+                        remote,
+                        tag: Some(tag),
+                        ..
+                    },
+            } => format!("{} tag {tag}", remote.as_deref().unwrap_or("default remote")),
+            Self::Push { options } if options.tags_only => format!(
+                "{} all tags",
+                options.remote.as_deref().unwrap_or("default remote")
+            ),
             Self::Push { options } => format!(
                 "{} {}",
                 options.remote.as_deref().unwrap_or("default remote"),
@@ -391,7 +407,8 @@ impl Operation {
             Self::Fetch { remote } => remote.as_deref().map_or(Ok(()), check_name),
             Self::Push { options } => {
                 options.remote.as_deref().map_or(Ok(()), check_name)?;
-                options.branch.as_deref().map_or(Ok(()), check_name)
+                options.branch.as_deref().map_or(Ok(()), check_name)?;
+                options.tag.as_deref().map_or(Ok(()), check_name)
             }
             Self::WorktreeAdd { branch, .. } => check_name(branch),
             Self::Resolve { path, .. } => check_path(path),
@@ -415,7 +432,7 @@ impl Operation {
         }
     }
 
-    pub fn preview(&self, repo: &Repository) -> Result<Preview> {
+    pub fn preview(&self, repo: &Repository, cancel: &Cancel) -> Result<Preview> {
         self.validate()?;
         let target = self.target();
         let mut preview = Preview {
@@ -428,6 +445,7 @@ impl Operation {
             commits: Vec::new(),
             findings: Vec::new(),
             notes: Vec::new(),
+            push: None,
         };
         match self {
             Self::Stage { paths } => {
@@ -481,43 +499,7 @@ impl Operation {
                     .notes
                     .push("Other people lose access to this branch.".into());
             }
-            Self::Push { options } => {
-                let status = repo.status()?;
-                let branch = options
-                    .branch
-                    .clone()
-                    .or(status.branch.clone())
-                    .ok_or_else(|| GitError::invalid("HEAD is detached; name the branch to push"))?;
-                let destination = options
-                    .remote
-                    .clone()
-                    .or_else(|| status.upstream.clone())
-                    .unwrap_or_else(|| "the first remote".to_owned());
-                preview.summary = format!("push {branch} to {destination}");
-                if status.branch.as_deref() == Some(branch.as_str()) && status.upstream.is_some() {
-                    preview.summary = format!("{} ({} commit(s) ahead)", preview.summary, status.ahead);
-                    preview.commits =
-                        recent_commits(repo, &branch, PREVIEW_COMMITS.min(status.ahead as usize))?;
-                    if status.behind > 0 {
-                        preview
-                            .notes
-                            .push(format!("The upstream has {} commit(s) you lack.", status.behind));
-                    }
-                } else {
-                    preview.commits = recent_commits(repo, &branch, PREVIEW_COMMITS)?;
-                }
-                if options.force {
-                    preview.notes.push(
-                        "Force push (with lease): commits on the remote branch can be replaced.".into(),
-                    );
-                }
-                if options.tags {
-                    preview.notes.push("Tags are pushed too.".into());
-                }
-                preview
-                    .notes
-                    .push("A push cannot be undone on the remote.".into());
-            }
+            Self::Push { options } => preview_push(repo, options, cancel, &mut preview)?,
             Self::Pull { .. } => {
                 let status = repo.status()?;
                 preview.summary = format!(
@@ -667,6 +649,87 @@ impl Operation {
         }
         Ok(done)
     }
+}
+
+fn preview_push(
+    repo: &Repository,
+    options: &PushOptions,
+    cancel: &Cancel,
+    preview: &mut Preview,
+) -> Result<()> {
+    let plan = match repo.inspect_push(options, cancel) {
+        Ok(plan) => plan,
+        Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+        Err(error) => {
+            // Problems with the request itself show up again here; anything else came from the network
+            let plan = repo.push_plan(options)?;
+            preview.notes.push(format!(
+                "The remote could not be asked for its current state: {}",
+                error.message.lines().next().unwrap_or_default()
+            ));
+            plan
+        }
+    };
+    let what = match plan.updates.as_slice() {
+        [only] => only
+            .source
+            .trim_start_matches("refs/heads/")
+            .trim_start_matches("refs/")
+            .to_owned(),
+        many => format!("{} refs", many.len()),
+    };
+    preview.summary = format!(
+        "push {what} to {} ({} new commit(s))",
+        plan.remote, plan.commit_count
+    );
+    preview.commits = plan
+        .commits
+        .iter()
+        .take(PREVIEW_COMMITS)
+        .map(|commit| PreviewCommit {
+            id: commit.id.clone(),
+            subject: commit.subject.clone(),
+        })
+        .collect();
+    if plan.is_up_to_date() {
+        preview.notes.push("The remote already has all of this.".into());
+    }
+    for update in &plan.updates {
+        if update.effect == PushEffect::Occupied {
+            preview.notes.push(format!(
+                "{} exists on the remote and points elsewhere; the push will be refused.",
+                update.destination
+            ));
+        }
+    }
+    if plan.sets_upstream {
+        preview
+            .notes
+            .push("The branch will track its new remote branch.".into());
+    }
+    let status = repo.status()?;
+    let sends_branch = plan
+        .updates
+        .iter()
+        .any(|update| Some(update.source.trim_start_matches("refs/heads/")) == status.branch.as_deref());
+    if sends_branch && status.behind > 0 {
+        preview
+            .notes
+            .push(format!("The upstream has {} commit(s) you lack.", status.behind));
+    }
+    if plan.force {
+        preview
+            .notes
+            .push("Force push (with lease): commits on the remote branch can be replaced.".into());
+    }
+    if options.tags {
+        preview.notes.push("Tags are pushed too.".into());
+    }
+    preview
+        .notes
+        .push("A push cannot be undone on the remote.".into());
+    preview.push = Some(plan);
+    Ok(())
 }
 
 /// Fails when the staged content holds anything that looks like a secret.

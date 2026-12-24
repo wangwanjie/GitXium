@@ -79,6 +79,10 @@
     "command_failed": {
       "title": "Git 命令执行失败",
       "hint": "请查看 Git 的输出了解原因。"
+    },
+    "stale_plan": {
+      "title": "预览后内容已变化",
+      "hint": "尚未执行任何改动。请重新预览，再确认。"
     }
   }
 }

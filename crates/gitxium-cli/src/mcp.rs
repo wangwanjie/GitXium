@@ -334,6 +334,7 @@ pub enum PullStrategy {
 pub struct SyncParams {
     repository: Option<String>,
     action: SyncAction,
+    /// For fetch: only this remote instead of all. For push: the destination.
     remote: Option<String>,
     /// For push; default the current branch.
     branch: Option<String>,
@@ -343,8 +344,14 @@ pub struct SyncParams {
     /// For push: force with lease.
     #[serde(default)]
     force: bool,
+    /// For push: send every tag along with the branch.
     #[serde(default)]
     tags: bool,
+    /// For push: send every tag and no branch.
+    #[serde(default)]
+    tags_only: bool,
+    /// For push: send this one tag and nothing else.
+    tag: Option<String>,
     #[serde(default)]
     dry_run: bool,
     /// Required for push, after the user has seen the preview and agreed.
@@ -841,7 +848,7 @@ impl Server {
             let mut data = ops::execute(&repo, &operation, gate, cancel, &mut |_| {})?;
             if p.dry_run && !p.paths.is_empty() {
                 let stage = Operation::Stage { paths: p.paths };
-                data["would_stage_first"] = to_value(stage.preview(&repo)?.files)?;
+                data["would_stage_first"] = to_value(stage.preview(&repo, cancel)?.files)?;
             }
             Ok(data)
         })
@@ -907,7 +914,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Fetch, pull or push. push sends code to the remote and cannot be undone there: it returns a preview until called with confirm=true.",
+        description = "Fetch, pull or push. push sends code to the remote and cannot be undone there: it returns a preview listing every ref and commit it would send until called with confirm=true. To publish one tag without the branch, set tag.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
     )]
     async fn sync_remote(
@@ -930,7 +937,8 @@ impl Server {
                     branch: p.branch,
                     force: p.force,
                     tags: p.tags,
-                    tags_only: false,
+                    tags_only: p.tags_only,
+                    tag: p.tag,
                 },
             },
         };

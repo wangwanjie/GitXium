@@ -1,6 +1,7 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
 //! Undoable commands run at once and offer "undo"; only the rest ask first.
 
+mod publish;
 mod refs;
 
 use std::path::PathBuf;
@@ -17,10 +18,11 @@ use gitxium_i18n::t;
 use gpui_kit::{App, Entity, PathPromptOptions, Window};
 
 use crate::{
-    dialogs::{Confirmation, Field, Prompt, confirm, prompt},
+    dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
     state::{Op, RepoState},
 };
 
+pub use publish::*;
 pub use refs::*;
 
 /// Runs work whose result only matters as success or failure.
@@ -53,20 +55,24 @@ fn run_network(
 
 /// Fetches, integrates remote commits and pushes local ones, in that order.
 pub fn sync(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    let no_remote = repo
-        .read(cx)
-        .remotes
-        .value
-        .as_ref()
-        .is_some_and(|remotes| remotes.is_empty());
-    if no_remote {
+    if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
         add_remote(repo, true, window, cx);
         return;
     }
-    run_network(repo, "app.command.sync", cx, sync_now);
+    with_push_remote(repo, window, cx, |repo, remote, _, cx| {
+        run_network(repo, "app.command.sync", cx, move |repo, cancel, progress| {
+            sync_now(repo, remote, cancel, progress)
+        });
+    });
 }
 
-fn sync_now(repo: &Repository, cancel: &Cancel, progress: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+/// `remote` is where a branch without an upstream is published.
+fn sync_now(
+    repo: &Repository,
+    remote: Option<String>,
+    cancel: &Cancel,
+    progress: &mut (dyn FnMut(Progress) + Send),
+) -> Result<()> {
     repo.fetch(None, cancel, progress)?;
     let status = repo.status()?;
     if status.behind > 0 {
@@ -81,14 +87,23 @@ fn sync_now(repo: &Repository, cancel: &Cancel, progress: &mut (dyn FnMut(Progre
     let status = repo.status()?;
     let publish = status.upstream.is_none() && status.branch.is_some() && status.head.is_some();
     if status.ahead > 0 || publish {
-        repo.push(&PushOptions::default(), cancel, progress)?;
+        let options = PushOptions {
+            remote,
+            ..PushOptions::default()
+        };
+        repo.push(&options, cancel, progress)?;
     }
     Ok(())
 }
 
-pub fn fetch(repo: &Entity<RepoState>, cx: &mut App) {
-    run_network(repo, "fetch", cx, |repo, cancel, progress| {
-        repo.fetch(None, cancel, progress)
+/// Fetches one remote, or all of them. A name that no longer exists is an error, never "all".
+pub fn fetch(repo: &Entity<RepoState>, remote: Option<String>, window: &mut Window, cx: &mut App) {
+    if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
+        add_remote(repo, false, window, cx);
+        return;
+    }
+    run_network(repo, "fetch", cx, move |repo, cancel, progress| {
+        repo.fetch(remote.as_deref(), cancel, progress)
     });
 }
 
@@ -96,38 +111,6 @@ pub fn pull(repo: &Entity<RepoState>, mode: PullMode, cx: &mut App) {
     run_network(repo, "pull", cx, move |repo, cancel, progress| {
         repo.pull(mode, cancel, progress)
     });
-}
-
-pub fn push(repo: &Entity<RepoState>, options: PushOptions, cx: &mut App) {
-    run_network(repo, "push", cx, move |repo, cancel, progress| {
-        repo.push(&options, cancel, progress)
-    });
-}
-
-pub fn force_push(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    let count = repo.read(cx).status().map_or(0, |status| status.behind);
-    let repo = repo.clone();
-    confirm(
-        Confirmation {
-            title: t!("app.force_push.title"),
-            effect: t!("app.force_push.effect"),
-            scope: t!("app.force_push.scope", count = count),
-            undo: t!("app.confirm.remote_not_undoable"),
-            confirm: t!("app.force_push.confirm"),
-        },
-        window,
-        cx,
-        move |_, cx| {
-            push(
-                &repo,
-                PushOptions {
-                    force: true,
-                    ..PushOptions::default()
-                },
-                cx,
-            );
-        },
-    );
 }
 
 /// Asks for a remote. With `then_sync`, the first synchronization follows immediately.
@@ -161,7 +144,7 @@ pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window
             if then_sync {
                 run_network(&repo, "app.command.sync", cx, move |repo, cancel, progress| {
                     repo.add_remote(&name, &url)?;
-                    sync_now(repo, cancel, progress)
+                    sync_now(repo, Some(name), cancel, progress)
                 });
             } else {
                 run(&repo, Op::new("remote.add"), cx, move |repo| {

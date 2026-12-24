@@ -33,6 +33,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::SecretDetected => 18,
         ErrorCode::Io => 19,
         ErrorCode::GitNotFound => 20,
+        ErrorCode::StalePlan => 21,
     }
 }
 
@@ -108,6 +109,18 @@ pub fn files_text(files: &[FileChange]) -> String {
 pub fn preview_text(preview: &Preview) -> String {
     let mut text = format!("preview: {} [{:?}]\n", preview.summary, preview.risk);
     text.push_str(&files_text(&preview.files));
+    if let Some(plan) = &preview.push {
+        for update in plan.updates.iter().take(50) {
+            let _ = writeln!(
+                text,
+                "  {} -> {} {} [{:?}]",
+                update.source, plan.remote, update.destination, update.effect
+            );
+        }
+        if plan.updates.len() > 50 {
+            let _ = writeln!(text, "  … {} refs in total", plan.updates.len());
+        }
+    }
     for commit in &preview.commits {
         let _ = writeln!(text, "  {} {}", short(&commit.id), commit.subject);
     }

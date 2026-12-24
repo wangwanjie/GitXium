@@ -238,6 +238,48 @@ fn push_needs_confirmation_and_remote_branch_deletion_too() {
 }
 
 #[test]
+fn a_tag_is_pushed_without_the_branch() {
+    let t = seeded();
+    t.add_origin();
+    let published = t.git(&["rev-parse", "HEAD"]);
+    t.commit("a.txt", "draft\n", "Draft");
+    t.git(&["tag", "v1"]);
+    t.git(&["tag", "v2"]);
+    let error = fails(t.path(), &["push", "--tag", "v1"], "confirmation_required", 17);
+    let plan = &error["preview"]["push"];
+    assert_eq!(plan["updates"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["updates"][0]["destination"], "refs/tags/v1");
+    assert_eq!(plan["updates"][0]["effect"], "create");
+    assert_eq!(
+        (&plan["remote"], &plan["checked"]),
+        (&"origin".into(), &true.into())
+    );
+    ok(t.path(), &["push", "--tag", "v1", "--yes"]);
+    let remote = t.git(&["ls-remote", "origin"]);
+    assert!(
+        remote.contains("refs/tags/v1") && !remote.contains("refs/tags/v2"),
+        "{remote}"
+    );
+    assert!(
+        remote.contains(&format!("{published}\trefs/heads/main")),
+        "{remote}"
+    );
+    ok(t.path(), &["push", "--tags-only", "--yes"]);
+    let remote = t.git(&["ls-remote", "origin"]);
+    assert!(remote.contains("refs/tags/v2"), "{remote}");
+    assert!(
+        remote.contains(&format!("{published}\trefs/heads/main")),
+        "{remote}"
+    );
+    fails(
+        t.path(),
+        &["push", "--tag", "v1", "--force"],
+        "invalid_argument",
+        2,
+    );
+}
+
+#[test]
 fn fetch_and_pull_from_another_clone() {
     let t = seeded();
     let origin = t.add_origin();

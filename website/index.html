@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>GitXium：改坏了也能退回来的开源 Git 客户端</title>
+  <meta name="description" content="GitXium 是开源的跨平台 Git 客户端。改动仓库前先存快照，合并、变基、重置、丢弃都能撤销。支持简洁与专业两种模式，内置 MCP 供 AI Agent 使用。适用于 macOS、Windows、Linux。">
+  <link rel="canonical" href="https://gitxium.vanjay.cn/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#2b46c8">
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-256.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="GitXium">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:url" content="https://gitxium.vanjay.cn/">
+  <meta property="og:title" content="GitXium：改坏了，退得回来">
+  <meta property="og:description" content="开源的跨平台 Git 客户端。改动仓库前先存快照，合并、变基、重置、丢弃都能撤销。">
+  <meta property="og:image" content="https://gitxium.vanjay.cn/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.1.0", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}
+  </script>
+  <link rel="preload" href="assets/fonts/display.woff2?v=dev" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css?v=dev">
+  <script>
+    // Applied before the first paint, so that a saved choice does not flash
+    try {
+      const saved = localStorage.getItem("gitxium-theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.dataset.theme = saved;
+      }
+    } catch {
+      // Storage can be blocked; the system appearance is used then
+    }
+  </script>
+  <script type="module" src="app.js?v=dev"></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="top">
+  <a class="brand" href="#main"><img src="assets/icon.svg" width="34" height="34" alt="">GitXium</a>
+  <nav aria-label="页面导航">
+    <a href="#undo">撤销</a>
+    <a href="#modes">双模式</a>
+    <a href="#agent">AI Agent</a>
+    <a href="#features">功能</a>
+    <a href="#themes">外观</a>
+    <a href="#download">下载</a>
+    <a href="#sponsor">赞助</a>
+  </nav>
+  <div class="top-end">
+    <a href="https://github.com/wangwanjie/GitXium">GitHub</a>
+    <button type="button" class="theme-toggle" id="theme-toggle">外观：跟随系统</button>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <h1 id="hero-title">改坏了，<br>退得回来。</h1>
+      <div class="hero-side">
+        <p>GitXium 是开源的 Git 客户端。每次改动仓库前先存一份快照，合并、变基、重置、丢弃，都能撤销。</p>
+        <div class="cta">
+          <a class="btn btn-gold" id="download-main" href="#download">下载 GitXium</a>
+          <a class="btn btn-line" href="#download">全部版本</a>
+        </div>
+        <p class="fine" id="download-note">0.1.0，免费，支持 macOS、Windows、Linux</p>
+      </div>
+    </div>
+
+    <div class="play" id="play">
+      <svg id="graph" role="img" aria-label="一个可以操作的提交图"></svg>
+      <div class="deck">
+        <div class="ops" role="group" aria-label="对这个仓库做点什么">
+          <button type="button" class="btn btn-white" data-action="commit">提交</button>
+          <button type="button" class="btn btn-white" data-action="branch">开分支</button>
+          <button type="button" class="btn btn-white" data-action="merge">合并</button>
+          <button type="button" class="btn btn-red" data-action="wreck">搞砸它</button>
+          <button type="button" class="btn btn-gold" data-action="undo">撤销</button>
+          <button type="button" class="btn btn-line" data-action="redo">重做</button>
+        </div>
+        <p class="log" id="log" aria-live="polite">这个仓库是活的。先点「搞砸它」，再点「撤销」。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="undo" aria-labelledby="undo-title">
+    <div class="split">
+      <div class="copy">
+        <h2 id="undo-title">每一步都有存档</h2>
+        <p>你点的按钮、命令行敲的命令、Agent 做的改动，都进同一份操作记录。撤销最近一步，或者直接恢复到更早的某一步之前。</p>
+        <dl class="facts">
+          <div>
+            <dt>能完整撤销</dt>
+            <dd>提交、合并、变基、拣选、重置、丢弃改动、删除本地分支、储藏</dd>
+          </div>
+          <div>
+            <dt>只能恢复本地</dt>
+            <dd>推送、删除远端分支。别人可能已经拉取，所以执行前会先说明并请你确认</dd>
+          </div>
+        </dl>
+      </div>
+      <figure class="shot shot-crop" data-shot="professional-journal" data-alt="操作记录页面，列出 Agent 新建分支和命令行创建存档点两条记录，旁边是撤销按钮"></figure>
+    </div>
+  </section>
+
+  <section class="band" id="modes" aria-labelledby="modes-title">
+    <div class="head">
+      <h2 id="modes-title"><span class="phrase">同一个仓库，</span><span class="phrase">两种说法</span></h2>
+      <p>不熟悉 Git，用简洁模式：保存版本、同步、时间线。要按行暂存、变基、解冲突，切到专业模式。随时可换，仓库不变。</p>
+    </div>
+    <div class="compare" id="compare">
+      <div class="shot" data-shot="professional-changes" data-alt="专业模式的改动页面，区分已暂存和未暂存，左侧有分支、远端、标签"></div>
+      <div class="shot compare-top" data-shot="simple-changes" data-alt="简洁模式的同一批改动，只有文件列表、差异和保存版本按钮"></div>
+      <span class="compare-line" aria-hidden="true"></span>
+      <input type="range" min="0" max="100" value="50" aria-label="拖动对比简洁模式和专业模式">
+    </div>
+    <div class="compare-names"><span>简洁模式</span><span>专业模式</span></div>
+  </section>
+
+  <section class="band" id="agent" aria-labelledby="agent-title">
+    <div class="split split-even">
+      <div class="copy">
+        <h2 id="agent-title"><span class="phrase">让 Agent 动手，</span><span class="phrase">你留着刹车</span></h2>
+        <p>Agent 通过 MCP 或命令行使用 GitXium，和桌面界面共用一个内核。它拿到的是结构化结果，它做的每一步你都看得见、退得回。</p>
+        <div class="tabs" role="tablist" aria-label="选择接入的工具">
+          <button type="button" role="tab" id="tab-claude" aria-controls="setup" data-setup="claude" aria-selected="true">Claude Code</button>
+          <button type="button" role="tab" id="tab-codex" aria-controls="setup" data-setup="codex" aria-selected="false" tabindex="-1">Codex</button>
+          <button type="button" role="tab" id="tab-cursor" aria-controls="setup" data-setup="cursor" aria-selected="false" tabindex="-1">Cursor</button>
+        </div>
+        <div class="setup" id="setup" role="tabpanel" aria-labelledby="tab-claude" tabindex="0">
+          <pre><code id="setup-code">claude mcp add gitxium -- gitxium mcp</code></pre>
+          <button type="button" class="copy-btn" id="copy">复制</button>
+        </div>
+        <p class="fine">需要 <code>gitxium</code> 在 PATH 里，位置见<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/AGENT.md">接入文档</a>。</p>
+      </div>
+      <div class="term">
+        <div class="tabs" role="tablist" aria-label="选择场景">
+          <button type="button" role="tab" id="tab-push" aria-controls="term" data-scene="push" aria-selected="true">推送先问你</button>
+          <button type="button" role="tab" id="tab-secret" aria-controls="term" data-scene="secret" aria-selected="false" tabindex="-1">密钥拦下来</button>
+          <button type="button" role="tab" id="tab-undo" aria-controls="term" data-scene="undo" aria-selected="false" tabindex="-1">做错能撤销</button>
+        </div>
+        <pre id="term" role="tabpanel" aria-labelledby="tab-push" tabindex="0"></pre>
+        <p class="fine">以上是 0.1.0 命令行的实际输出，有删节。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="features" aria-labelledby="features-title">
+    <div class="head">
+      <h2 id="features-title"><span class="phrase">日常要用的，</span><span class="phrase">都在一个窗口里</span></h2>
+    </div>
+    <div class="tour">
+      <div class="tour-list" role="tablist" aria-label="选择功能" aria-orientation="vertical">
+        <button type="button" role="tab" id="tab-history" aria-controls="tour-view" data-tour="history" aria-selected="true"><strong>分支图与搜索</strong><span>按说明、作者或编号查找，选中就看详情</span></button>
+        <button type="button" role="tab" id="tab-changes" aria-controls="tour-view" data-tour="changes" aria-selected="false" tabindex="-1"><strong>按文件、块、行暂存</strong><span>提交前检查敏感信息</span></button>
+        <button type="button" role="tab" id="tab-conflict" aria-controls="tour-view" data-tour="conflict" aria-selected="false" tabindex="-1"><strong>冲突逐处选择</strong><span>用当前的、用传入的，或两边都要</span></button>
+        <button type="button" role="tab" id="tab-split" aria-controls="tour-view" data-tour="split" aria-selected="false" tabindex="-1"><strong>并排对比</strong><span>改了哪几个字，直接标出来</span></button>
+        <button type="button" role="tab" id="tab-blame" aria-controls="tour-view" data-tour="blame" aria-selected="false" tabindex="-1"><strong>逐行追溯</strong><span>这一行是谁、在哪次提交里写的</span></button>
+        <button type="button" role="tab" id="tab-palette" aria-controls="tour-view" data-tour="palette" aria-selected="false" tabindex="-1"><strong>命令面板</strong><span>不离开键盘，找到命令和分支</span></button>
+      </div>
+      <div class="shot" id="tour-view" role="tabpanel" aria-labelledby="tab-history" tabindex="0" data-shot="professional-history" data-alt="专业模式的历史页面，左侧是分支列表，中间是彩色分支图，右侧是提交详情"></div>
+    </div>
+  </section>
+
+  <section class="band" id="themes" aria-labelledby="themes-title">
+    <div class="head">
+      <h2 id="themes-title">8 套主题，4 种语言</h2>
+      <p>点一下试试。颜色和文字都取自应用本身。</p>
+    </div>
+    <div class="pickers">
+      <div class="swatches" id="swatches" role="group" aria-label="选择主题"></div>
+      <div class="langs" id="langs" role="group" aria-label="选择语言"></div>
+    </div>
+    <div class="mini" id="mini" aria-label="GitXium 界面示意"></div>
+  </section>
+
+  <section class="band" id="speed" aria-labelledby="speed-title">
+    <div class="split split-even">
+      <div class="copy">
+        <h2 id="speed-title"><span class="phrase">十万次提交，</span><span class="phrase">也不用等</span></h2>
+        <p>用 Rust 和 GPUI 编写，GPU 绘制，不套网页。右边每条横杠的满格，是我们给自己定的时间上限。</p>
+        <p class="fine">Apple M2 Max 上的内核耗时，不含界面绘制。首次冷启动可能超过 1 秒，还没达到 500 毫秒的目标。测试方法见<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">性能文档</a>。</p>
+      </div>
+      <dl class="bars">
+        <div style="--part: 6.7%"><dt>读出首批历史，10 万次提交</dt><dd>20 毫秒<small>上限 300</small></dd></div>
+        <div style="--part: 7.5%"><dt>算好整张分支图，10 万次提交</dt><dd>15 毫秒<small>上限 200</small></dd></div>
+        <div style="--part: .66%"><dt>中文搜索，10 万次提交</dt><dd>0.33 毫秒<small>上限 50</small></dd></div>
+        <div style="--part: 16.3%"><dt>打开 5 万行的差异</dt><dd>49 毫秒<small>上限 300</small></dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="band" id="sponsor" aria-labelledby="sponsor-title">
+    <div class="head">
+      <h2 id="sponsor-title">请作者喝杯咖啡</h2>
+      <p>GitXium 的全部功能免费。如果它帮你省了时间，欢迎自愿赞助；点 Star、反馈问题、推荐给朋友，同样是支持。</p>
+    </div>
+    <div class="sponsor">
+      <img class="wechat" src="assets/donate/wechat.png" alt="微信收款码，打开微信扫一扫" width="240" height="304" loading="lazy">
+      <div>
+      <div class="pay">
+        <img src="assets/donate/usdt-trc20.png" alt="USDT 收款码，TRC20 网络" width="168" height="168" loading="lazy">
+        <div>
+          <h3>USDT TRC20</h3>
+          <p>Tron 网络</p>
+          <code id="usdt-trc20">TQMuNoHmcUAZb8swHenWuZBVrSznahen2f</code>
+          <button type="button" class="copy-btn" data-copy="usdt-trc20">复制地址</button>
+        </div>
+      </div>
+      <div class="pay">
+        <img src="assets/donate/usdt-evm.png" alt="USDT 收款码，ERC20 或 Arbitrum One 网络" width="168" height="168" loading="lazy">
+        <div>
+          <h3>USDT ERC20</h3>
+          <p>Ethereum 或 Arbitrum One 网络，地址相同</p>
+          <code id="usdt-evm">0x17b699795b2dfacbe10b76d77d9bf50340cc54be</code>
+          <button type="button" class="copy-btn" data-copy="usdt-evm">复制地址</button>
+        </div>
+      </div>
+        <p class="fine">转账前请核对网络和地址，选错网络，资产无法找回。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="get" id="download" aria-labelledby="get-title">
+    <h2 id="get-title">下载 GitXium 0.1.0</h2>
+    <p>免费，Apache-2.0 开源。需要先装好 git 2.30 或更高版本。</p>
+    <div class="platforms">
+      <div data-os="mac">
+        <h3>macOS</h3>
+        <p>macOS 12 及以上，已签名公证</p>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_macos_arm64.dmg">Apple 芯片 <small>16 MB</small></a>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_macos_x86_64.dmg">Intel 芯片 <small>17 MB</small></a>
+      </div>
+      <div data-os="windows">
+        <h3>Windows</h3>
+        <p>Windows 10 1809 及以上，x64</p>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_windows_x64_setup.exe">安装程序 <small>15 MB</small></a>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_windows_x64_portable.zip">便携版 <small>17 MB</small></a>
+      </div>
+      <div data-os="linux">
+        <h3>Linux</h3>
+        <p>x64，需要 Vulkan 驱动</p>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_linux_x64.deb">deb 软件包 <small>19 MB</small></a>
+        <a class="btn btn-white" href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/GitXium_0.1.0_linux_x64.AppImage">AppImage <small>24 MB</small></a>
+      </div>
+    </div>
+    <div class="notes">
+      <p>这是首个版本。Windows、Linux 和 macOS Intel 版由自动构建产出，还没有在真机上完整试用；Windows 安装包没有代码签名，SmartScreen 会提示风险。</p>
+      <p><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.1.0/SHA256SUMS.txt">SHA-256 校验文件</a><a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">更新日志</a><a href="https://github.com/wangwanjie/GitXium#从源码构建">从源码构建</a></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>GitXium，Apache-2.0 许可</span>
+  <nav aria-label="页脚链接">
+    <a href="https://github.com/wangwanjie/GitXium">GitHub</a>
+    <a href="https://github.com/wangwanjie/GitXium/issues">反馈问题</a>
+    <a href="https://github.com/wangwanjie/GitXium/blob/main/SECURITY.md">安全策略</a>
+    <a href="#sponsor">赞助</a>
+    <a href="https://vanjay.cn">作者的其他作品</a>
+  </nav>
+</footer>
+</body>
+</html>

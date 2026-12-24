@@ -312,6 +312,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | 9 | `identity_missing` | 20 | `git_not_found` |
 | 10 | `auth_failed` | 21 | `stale_plan` |
 | 22 | `outcome_unknown` | 23 | `not_permitted` |
+| 24 | `git_too_old` | | |
 
 界面语言跟随系统，可用 `GITXIUM_LANG`（`zh-Hans`、`zh-Hant`、`en`、`ja`）指定；JSON 内容不受影响。
 

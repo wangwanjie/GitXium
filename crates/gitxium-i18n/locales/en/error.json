@@ -91,6 +91,10 @@
     "not_permitted": {
       "title": "Not permitted",
       "hint": "The current permissions do not allow this, or it was not approved."
+    },
+    "git_too_old": {
+      "title": "Git is too old",
+      "hint": "Update Git to 2.30 or later, then restart GitXium."
     }
   }
 }

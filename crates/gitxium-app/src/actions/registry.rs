@@ -372,6 +372,10 @@ commands! {
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
         Run::Repo(commands::undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).needs(&[Need::CanUndo]);
+    IDENTITY = command("repository.identity", "app.command.identity", IconName::User, "author user.name user.email config",
+        Run::Repo(|repo, window, cx| commands::ask_identity(repo, |_, _| {}, window, cx)));
+    IGNORED = command("view.ignored", "app.command.ignored", IconName::EyeOff, "ignored gitignore",
+        Run::Repo(commands::show_ignored)).reads();
     REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
         Run::Repo(|repo, _, cx| commands::redo(repo, cx)))
         .on(|| Box::new(RedoOperation)).keys(&["secondary-shift-z"]).needs(&[Need::CanRedo]);
@@ -668,6 +672,13 @@ commands! {
             with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
         }))
         .wants(Kind::Files).named("app.changes.discard_files").needs(&[Need::FromUnstaged]).advanced();
+    IGNORE_FILE = command("file.ignore", "app.command.ignore", IconName::EyeOff, "ignore gitignore exclude",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            if let Some(file) = files.single() {
+                commands::ignore_file(repo, file.path.clone(), window, cx);
+            }
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Untracked]);
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();

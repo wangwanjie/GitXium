@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,19 +14,21 @@ use gitxium_core::{
     ai::DraftInput,
     candidate::{CandidateId, CommitScope, Committed},
     commit::CommitOptions,
+    identity::IdentityInfo,
     runner::Cancel,
     safety::{Finding, FindingKind},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
+        menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
         scroll::ScrollableElement as _,
         v_flex,
@@ -36,12 +39,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::OpenSettings,
-    ai,
-    dialogs::{self, Field, Prompt, prompt},
-    format,
+    actions::{OpenSettings, perform, registry},
+    ai, commands, dialogs, format,
     icons::IconName,
-    settings::settings,
+    settings::{KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
 };
 
@@ -53,6 +54,8 @@ const MAX_NAMES: usize = 3;
 struct Checked {
     scope: CommitScope,
     id: CandidateId,
+    /// How many files it changes.
+    files: usize,
 }
 
 /// A message being written by the model.
@@ -82,6 +85,10 @@ pub struct CommitBox {
     /// What the current or last draft was written from, shown until the next commit.
     draft_input: Option<DraftInput>,
     proposal: Option<Proposal>,
+    /// Who the commit will be made as; `None` until it is read.
+    author: Option<IdentityInfo>,
+    /// What the last commit from here achieved, shown until the next message is begun.
+    saved: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -93,19 +100,29 @@ impl CommitBox {
                 .placeholder(placeholder(cx))
         });
         let subscriptions = vec![
-            cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&message, |this, message, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    if !message.read(cx).value().is_empty() {
+                        this.saved = None;
+                    }
                     cx.notify();
                 }
             }),
             cx.observe(&repo, |_, _, cx| cx.notify()),
-            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
-                if matches!(event, RepoEvent::Status) {
-                    this.compare_with_index(cx);
-                }
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
+                RepoEvent::Status => this.compare_with_index(cx),
+                RepoEvent::Finished(done) => match done.op.name {
+                    "identity.set" | "identity.clear" => this.read_author(cx),
+                    "undo" | "redo" => {
+                        this.saved = None;
+                        this.read_author(cx);
+                    }
+                    _ => {}
+                },
+                _ => {}
             }),
         ];
-        Self {
+        let mut this = Self {
             repo,
             message,
             amend: false,
@@ -116,8 +133,29 @@ impl CommitBox {
             drafting: None,
             draft_input: None,
             proposal: None,
+            author: None,
+            saved: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.read_author(cx);
+        this
+    }
+
+    fn read_author(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx).repo.clone();
+        let author = cx.background_spawn(async move { repo.identity_info() });
+        cx.spawn(async move |this, cx| {
+            let author = author.await.ok();
+            let _ = this.update(cx, |this, cx| {
+                this.author = author;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn has_message(&self, cx: &App) -> bool {
+        !self.message.read(cx).value().trim().is_empty()
     }
 
     pub fn set_scope(&mut self, scope: CommitScope, cx: &mut Context<Self>) {
@@ -180,9 +218,8 @@ impl CommitBox {
         let Some(status) = state.status() else {
             return false;
         };
-        let has_message = !self.message.read(cx).value().trim().is_empty();
         let has_content = self.file_count(cx) > 0 || self.amend;
-        !self.busy && status.conflicts.is_empty() && has_message && has_content
+        !self.busy && status.conflicts.is_empty() && self.has_message(cx) && has_content
     }
 
     /// Checks exactly what would be committed first, then commits that or shows what was found.
@@ -202,8 +239,9 @@ impl CommitBox {
                 .background_spawn(async move {
                     let candidate = repo.candidate(&scope, &Cancel::new())?;
                     let findings = candidate.check();
+                    let files = candidate.info.files.len();
                     let id = candidate.info.id;
-                    Ok::<_, GitError>((Checked { scope, id }, findings))
+                    Ok::<_, GitError>((Checked { scope, id, files }, findings))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match checked {
@@ -258,6 +296,7 @@ impl CommitBox {
                     this.stop_draft();
                     this.draft_input = None;
                     this.proposal = None;
+                    this.saved = Some(checked.files);
                     this.message
                         .update(cx, |message, cx| message.set_value("", window, cx));
                     report_differences(&done, window, cx);
@@ -272,42 +311,115 @@ impl CommitBox {
 
     fn ask_identity(&mut self, checked: Checked, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.entity().downgrade();
+        let then = move |window: &mut Window, cx: &mut App| {
+            let checked = checked.clone();
+            let _ = owner.update(cx, |this, cx| this.commit_now(checked, window, cx));
+        };
+        commands::ask_identity(&self.repo, then, window, cx);
+    }
+
+    /// Says where the version is now, what is still open and what can follow.
+    fn render_saved(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.saved?;
+        let state = self.repo.read(cx);
+        let left = state.change_count();
+        let status = state.status()?;
+        // Without an upstream or with new commits, nobody else has this version yet
+        let unpublished = status.upstream.is_none() || status.ahead > 0;
+        let mut text = t!("app.saved.local", count = count);
+        if left > 0 {
+            text.push_str(&t!("app.saved.left", count = left));
+        }
+        if unpublished {
+            text.push_str(&t!("app.saved.not_uploaded"));
+        }
         let repo = self.repo.clone();
-        prompt(
-            Prompt {
-                title: t!("app.identity.title"),
-                note: Some(t!("app.identity.note")),
-                fields: vec![
-                    Field::new(t!("app.identity.name")),
-                    Field::new(t!("app.identity.email")).placeholder("name@example.com"),
-                ],
-                toggles: vec![(t!("app.identity.global"), true)],
-                submit: t!("app.identity.submit"),
-            },
-            window,
-            cx,
-            move |answers, window, cx| {
-                let (name, email, global) = (
-                    answers.text(0).to_owned(),
-                    answers.text(1).to_owned(),
-                    answers.toggle(0),
-                );
-                let work = repo.update(cx, |state, cx| {
-                    state.run(Op::quiet("identity.set"), cx, move |repo, _, _| {
-                        repo.set_identity(&name, &email, global)
-                    })
-                });
-                let (owner, checked) = (owner.clone(), checked.clone());
-                window
-                    .spawn(cx, async move |cx| {
-                        if work.await.is_some() {
-                            let _ =
-                                owner.update_in(cx, |this, window, cx| this.commit_now(checked, window, cx));
-                        }
-                    })
-                    .detach();
-            },
-        );
+        let panel = v_flex()
+            .id("saved")
+            .test_support()
+            .p_2()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
+            .text_sm()
+            .child(text)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("saved-view")
+                            .xsmall()
+                            .label(t!("app.saved.view"))
+                            .on_click(|_, window, cx| perform(&registry::SHOW_HISTORY, None, window, cx)),
+                    )
+                    .child(
+                        Button::new("saved-undo")
+                            .xsmall()
+                            .label(t!("app.common.undo"))
+                            .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
+                    )
+                    .when(unpublished, |this| {
+                        this.child(
+                            Button::new("saved-publish")
+                                .xsmall()
+                                .label(t!("app.saved.publish"))
+                                .on_click(move |_, window, cx| commands::sync(&repo, window, cx)),
+                        )
+                    }),
+            );
+        Some(panel.into_any_element())
+    }
+
+    /// The author of the next commit, with the ways to change it.
+    fn render_author(&self) -> Option<AnyElement> {
+        let info = self.author.as_ref()?;
+        let label = match (&info.name, &info.email) {
+            (Some(name), Some(email)) => format!("{} <{}>", name.value, email.value),
+            _ => t!("app.identity.missing"),
+        };
+        let details = commands::sources(info).join("\n");
+        let own = info.is_own();
+        let current = info
+            .name
+            .as_ref()
+            .zip(info.email.as_ref())
+            .map(|(name, email)| KnownIdentity {
+                name: name.value.clone(),
+                email: email.value.clone(),
+            });
+        let repo = self.repo.clone();
+        let button = Button::new("author")
+            .xsmall()
+            .ghost()
+            .icon(IconName::User)
+            .label(label)
+            .tooltip(details)
+            .dropdown_menu(move |mut menu, _, cx| {
+                for person in settings(cx).identities.clone() {
+                    let (repo, chosen) = (repo.clone(), person.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{} <{}>", person.name, person.email))
+                            .checked(current.as_ref() == Some(&person))
+                            .on_click(move |_, window, cx| {
+                                let nothing = Rc::new(|_: &mut Window, _: &mut App| {});
+                                commands::set_identity(&repo, chosen.clone(), false, nothing, window, cx);
+                            }),
+                    );
+                }
+                if own {
+                    let repo = repo.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t!("app.identity.use_global"))
+                            .on_click(move |_, _, cx| commands::clear_identity(&repo, cx)),
+                    );
+                }
+                let repo = repo.clone();
+                menu.item(
+                    PopupMenuItem::new(t!("app.identity.other"))
+                        .on_click(move |_, window, cx| commands::ask_identity(&repo, |_, _| {}, window, cx)),
+                )
+            });
+        Some(h_flex().min_w_0().child(button).into_any_element())
     }
 
     fn show_findings(
@@ -653,6 +765,7 @@ impl Render for CommitBox {
             .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
+            .children(self.render_saved(cx))
             .children(self.render_proposal(cx))
             .child(Textarea::new(&self.message).aria_label(if simple {
                 t!("app.simple.message_label")
@@ -670,6 +783,7 @@ impl Render for CommitBox {
                         })),
                 )
             })
+            .children(self.render_author())
             .children(hints.into_iter().map(|hint| {
                 div()
                     .text_xs()

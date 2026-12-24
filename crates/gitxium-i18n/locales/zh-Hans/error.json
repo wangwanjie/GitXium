@@ -91,6 +91,10 @@
     "not_permitted": {
       "title": "操作未获允许",
       "hint": "当前权限不允许这样做，或者没有得到批准。"
+    },
+    "git_too_old": {
+      "title": "Git 版本过旧",
+      "hint": "请将 Git 更新到 2.30 或更高版本，然后重新启动 GitXium。"
     }
   }
 }

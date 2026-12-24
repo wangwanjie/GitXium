@@ -34,6 +34,7 @@ pub enum ErrorCode {
     OutcomeUnknown,
     /// The policy of this session forbids it, or the person who has to approve it did not.
     NotPermitted,
+    GitTooOld,
 }
 
 #[derive(Debug, Clone, Serialize, thiserror::Error)]

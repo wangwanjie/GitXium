@@ -436,6 +436,32 @@ fn behind_shim(found: &Path) -> Option<OsString> {
         .map(PathBuf::into_os_string)
 }
 
+/// The oldest Git with everything GitXium relies on.
+pub const OLDEST_GIT: (u32, u32) = (2, 30);
+
+/// Checks that Git is installed and recent enough, and returns its version.
+pub fn check_git() -> Result<String> {
+    let text = Git::bare().args(["--version"]).run()?.line();
+    let version = text.strip_prefix("git version ").unwrap_or(&text).trim();
+    match parse_version(version) {
+        Some(found) if found < OLDEST_GIT => Err(GitError::new(
+            ErrorCode::GitTooOld,
+            format!(
+                "git {version} is too old; {}.{} is needed",
+                OLDEST_GIT.0, OLDEST_GIT.1
+            ),
+        )
+        .with_hint("Update Git from https://git-scm.com/downloads and restart GitXium.")),
+        // An unknown format is more likely a special build than an old one
+        _ => Ok(version.to_owned()),
+    }
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +505,13 @@ mod tests {
         cancel.cancel();
         let error = Git::bare().arg("version").cancel(&cancel).output().unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn reads_the_version_of_every_build() {
+        assert_eq!(parse_version("2.54.0 (Apple Git-157)"), Some((2, 54)));
+        assert_eq!(parse_version("2.30.0.windows.1"), Some((2, 30)));
+        assert_eq!(parse_version("next"), None);
+        assert!(check_git().is_ok());
     }
 }

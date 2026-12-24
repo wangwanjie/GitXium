@@ -91,6 +91,10 @@
     "not_permitted": {
       "title": "許可されていません",
       "hint": "現在の権限では実行できないか、承認されませんでした。"
+    },
+    "git_too_old": {
+      "title": "Git が古すぎます",
+      "hint": "Git 2.30 以降に更新して GitXium を再起動してください。"
     }
   }
 }

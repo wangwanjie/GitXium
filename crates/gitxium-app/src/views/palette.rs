@@ -127,6 +127,8 @@ pub struct Palette {
     query: String,
     results: Results,
     generation: u64,
+    /// The query changed: whatever is first now gets marked, not what is in the place of the former mark.
+    mark_first: bool,
 }
 
 impl Palette {
@@ -145,6 +147,7 @@ impl Palette {
             query: String::new(),
             results: Results::default(),
             generation: 0,
+            mark_first: false,
         };
         this.find(cx);
         this
@@ -152,6 +155,7 @@ impl Palette {
 
     fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.query = query.trim().to_lowercase();
+        self.mark_first = true;
         self.find(cx);
         cx.notify();
     }
@@ -267,17 +271,21 @@ impl Palette {
                 (Scope::Repository, t!("app.palette.repository")),
                 (Scope::App, t!("app.palette.general")),
             ] {
-                let mut rows: Vec<(u8, usize)> = self
+                // Among equally good hits, those that work now come first
+                let mut rows: Vec<(u8, bool, usize)> = self
                     .offers
                     .iter()
                     .enumerate()
                     .filter(|(_, offer)| offer.command.scope == scope)
-                    .filter_map(|(ix, offer)| Some((rank(offer, &self.query, &words)?, ix)))
+                    .filter_map(|(ix, offer)| {
+                        let rank = rank(offer, &self.query, &words)?;
+                        Some((rank, offer.reason.is_some(), ix))
+                    })
                     .collect();
                 rows.sort();
                 let rows = rows
                     .into_iter()
-                    .map(|(_, ix)| (offer_item(&self.offers[ix]), Choice::Offer(ix)))
+                    .map(|(_, _, ix)| (offer_item(&self.offers[ix]), Choice::Offer(ix)))
                     .collect();
                 groups.push((title, rows));
             }
@@ -322,6 +330,19 @@ impl Palette {
         }
         groups.retain(|(_, rows)| !rows.is_empty());
         groups
+    }
+
+    /// Whether a row can be confirmed; `row` is its place in its group.
+    fn can_choose(&self, choice: &Choice, row: usize) -> bool {
+        match choice {
+            Choice::Offer(ix) => self.offers[*ix].reason.is_none(),
+            Choice::Object(_) => self
+                .results
+                .found
+                .get(row)
+                .is_some_and(|found| found.reason.is_none()),
+            Choice::Project(_) => true,
+        }
     }
 
     fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,8 +516,21 @@ fn row(icon: IconName, label: &str, note: String, command: Option<&'static Regis
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = self.groups(cx);
+        if std::mem::take(&mut self.mark_first) {
+            let first = groups.iter().enumerate().find_map(|(section, (_, rows))| {
+                let row = (0..rows.len()).find(|row| self.can_choose(&rows[*row].1, *row))?;
+                Some(IndexPath::new(row).section(section))
+            });
+            if first.is_some() {
+                // The list takes the new rows only while it is drawn
+                let state = self.state.clone();
+                window.defer(cx, move |window, cx| {
+                    state.update(cx, |state, cx| state.set_selected_index(first, window, cx));
+                });
+            }
+        }
         let choices: Rc<Vec<Vec<Choice>>> = Rc::new(
             groups
                 .iter()

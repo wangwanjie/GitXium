@@ -9,6 +9,7 @@ use gitxium_core::{
     commit::CommitOptions,
     conflict::Resolution,
     fingerprint::Watch,
+    handover::Statement,
     history::HistoryQuery,
     impact::{Change, Impact},
     integrate::MergeMode,
@@ -115,6 +116,10 @@ pub enum Operation {
     },
     Checkpoint {
         name: String,
+    },
+    /// Leaves a statement about the work in this folder; nothing else changes.
+    HandOver {
+        statement: Statement,
     },
     Restore {
         id: String,
@@ -297,6 +302,7 @@ impl Operation {
             Self::WorktreeRemove { .. } => "worktree.remove",
             Self::Resolve { .. } => "conflict.resolve",
             Self::Checkpoint { .. } => "checkpoint",
+            Self::HandOver { .. } => "handover",
             Self::Restore { .. } => "restore",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -313,7 +319,8 @@ impl Operation {
             | Self::Fetch { .. }
             | Self::BranchCreate { switch: false, .. }
             | Self::WorktreeAdd { .. }
-            | Self::Checkpoint { .. } => Risk::Safe,
+            | Self::Checkpoint { .. }
+            | Self::HandOver { .. } => Risk::Safe,
             _ => Risk::Caution,
         }
     }
@@ -365,7 +372,7 @@ impl Operation {
             Self::WorktreeAdd { branch: name, .. } => vec![branch(name)],
             Self::WorktreeRemove { path, .. } => vec![Watch::Worktree(path.clone())],
             Self::Resolve { path, .. } => vec![Watch::Conflict(path.clone())],
-            Self::Checkpoint { .. } => vec![],
+            Self::Checkpoint { .. } | Self::HandOver { .. } => vec![],
             // Whatever else was done in between would be taken back instead. The impact covers the rest and leaves
             // out edits that going back does not touch
             Self::Undo | Self::Restore { .. } => vec![Watch::Journal],
@@ -420,6 +427,7 @@ impl Operation {
             Self::WorktreeAdd { path, .. } | Self::WorktreeRemove { path, .. } => path.display().to_string(),
             Self::Resolve { path, .. } => path.clone(),
             Self::Checkpoint { name } => name.clone(),
+            Self::HandOver { statement } => statement.title.trim().to_owned(),
             Self::Restore { id } => id.clone(),
             Self::Pull { .. } | Self::Continue | Self::Skip | Self::Abort | Self::Undo | Self::Redo => {
                 String::new()
@@ -815,6 +823,10 @@ impl Operation {
                 expected,
             } => repo.resolve_conflict_if(path, resolution, expected.as_deref())?,
             Self::Checkpoint { name } => return Ok(entry_json(&repo.checkpoint(name)?)),
+            Self::HandOver { statement } => {
+                let note = repo.hand_over(statement)?;
+                return Ok(json!({ "action": self.action(), "target": self.target(), "note_id": note.id }));
+            }
             Self::Restore { id } => {
                 let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);
                 let entry = match &bound.effect {

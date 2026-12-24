@@ -3,7 +3,10 @@
 use gpui_kit::{Context, Entity, Window};
 
 use super::{
-    super::history::{HistoryPlace, HistoryView},
+    super::{
+        history::{HistoryPlace, HistoryView},
+        journal::JournalPlace,
+    },
     FilePage, OpenFile, Page, Workspace,
 };
 use crate::settings::settings;
@@ -17,6 +20,8 @@ struct Place {
     file: Option<OpenFile>,
     /// State of the commit list that was on screen, if there was one.
     history: Option<(Entity<HistoryView>, HistoryPlace)>,
+    /// The tab of the operations page, if that was on screen.
+    journal: Option<JournalPlace>,
 }
 
 impl Place {
@@ -31,7 +36,7 @@ impl Place {
             (None, None) => true,
             _ => false,
         };
-        self.page == other.page && same_file && same_history
+        self.page == other.page && same_file && same_history && self.journal == other.journal
     }
 }
 
@@ -66,6 +71,7 @@ impl Workspace {
         let history = self.shown_history();
         Place {
             page: self.page,
+            journal: (self.page == Page::Journal).then(|| self.journal.read(cx).place(cx)),
             file: self.file.clone(),
             history: history.map(|view| {
                 let place = view.read(cx).place(cx);
@@ -90,6 +96,23 @@ impl Workspace {
             page: self.page,
             file: self.file.clone(),
             history: Some((view, history)),
+            journal: None,
+        };
+        push(&mut self.places.back, place);
+        self.places.forward.clear();
+        cx.notify();
+    }
+
+    /// The same for the tabs of the operations page.
+    pub(super) fn left_journal(&mut self, journal: JournalPlace, cx: &mut Context<Self>) {
+        if settings(cx).simple {
+            return;
+        }
+        let place = Place {
+            page: self.page,
+            file: None,
+            history: None,
+            journal: Some(journal),
         };
         push(&mut self.places.back, place);
         self.places.forward.clear();
@@ -139,6 +162,9 @@ impl Workspace {
             },
             current,
         );
+        if let Some(place) = next.journal {
+            self.journal.update(cx, |journal, cx| journal.restore(place, cx));
+        }
         self.set_page(next.page, cx);
         self.file = next.file;
         if let Some((view, place)) = next.history {

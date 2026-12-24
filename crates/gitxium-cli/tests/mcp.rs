@@ -1,6 +1,7 @@
 //! Speaks the real protocol to `gitxium mcp` over stdio.
 
 mod common;
+mod handover;
 mod plans;
 mod reads;
 
@@ -157,6 +158,8 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "commit_changes",
         "discard_changes",
         "save_checkpoint",
+        "hand_over_task",
+        "get_task_notes",
         "manage_branches",
         "sync_remote",
         "integrate_changes",

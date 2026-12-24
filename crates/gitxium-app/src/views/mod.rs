@@ -12,6 +12,7 @@ pub mod content_pane;
 pub mod diff_pane;
 pub mod find;
 pub mod graph;
+pub mod handover;
 pub mod history;
 pub mod history_row;
 pub mod home;

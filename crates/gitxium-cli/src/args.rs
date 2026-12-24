@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use gitxium_core::handover::Check;
 
-use crate::{conflicts::Take, plan, policy::Level};
+use crate::{conflicts::Take, handover, plan, policy::Level};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -235,6 +236,11 @@ pub enum Command {
     },
     /// Save the whole current state so it can be restored later.
     Checkpoint { name: String },
+    /// Tasks in other folders and branches, and notes about them.
+    Handover {
+        #[command(subcommand)]
+        command: Option<HandoverCommand>,
+    },
     /// Recent operations, newest first.
     Journal {
         #[arg(short = 'n', long, default_value_t = 30)]
@@ -370,6 +376,28 @@ pub enum StashCommand {
     },
     Drop {
         index: usize,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HandoverCommand {
+    /// Every folder or branch with work in it.
+    List,
+    /// Commits, files, recorded steps and notes of one task.
+    Show { task: String },
+    /// Notes about the work in this folder.
+    Notes,
+    /// Leave a statement about the work in this folder. Nothing in it is checked.
+    Submit {
+        title: String,
+        #[arg(short, long, default_value = "")]
+        summary: String,
+        /// `<name>=passed`, `<name>=failed` or `<name>=not_run`; repeatable.
+        #[arg(long = "check", value_name = "NAME=RESULT", value_parser = handover::parse_check)]
+        checks: Vec<Check>,
+        /// Something still missing or uncertain; repeatable.
+        #[arg(long, value_name = "TEXT")]
+        unfinished: Vec<String>,
     },
 }
 

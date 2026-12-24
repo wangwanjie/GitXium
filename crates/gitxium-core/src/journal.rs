@@ -11,6 +11,7 @@ mod raw;
 mod retention;
 mod shadow;
 mod state;
+mod steps;
 #[cfg(test)]
 mod tests;
 mod trash;
@@ -25,6 +26,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use self::steps::{Changed, Step, Steps};
 use self::{
     apply::Mode,
     state::{Snapshot, State},
@@ -35,6 +37,7 @@ pub(crate) use self::{
     raw::{Raw, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::unsaveable,
+    steps::worked_in,
 };
 use crate::{
     error::{ErrorCode, GitError, Result},
@@ -49,7 +52,17 @@ const KEPT_WHEN_FULL: usize = LIMIT * 4 / 5;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Undo skips these: they only change what is known about a remote, or nothing at all.
-const PASSIVE: [&str; 4] = ["fetch", "push", "remote.branch.delete", "checkpoint"];
+const PASSIVE: [&str; 6] = [
+    "fetch",
+    "push",
+    "remote.branch.delete",
+    "checkpoint",
+    HAND_OVER,
+    REPLY,
+];
+/// A statement about finished work, and an answer to one. Both only leave a note.
+pub(crate) const HAND_OVER: &str = "handover";
+pub(crate) const REPLY: &str = "handover.reply";
 
 /// Handle for an operation that has started. Other processes cannot write until it is dropped.
 pub struct Pending {
@@ -114,7 +127,7 @@ pub struct Outcome {
     pub finished: bool,
 }
 
-pub(super) fn now() -> Duration {
+pub(crate) fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
@@ -125,7 +138,7 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn folder(repo: &Repository) -> PathBuf {
+pub(crate) fn folder(repo: &Repository) -> PathBuf {
     repo.common_dir().join("gitxium")
 }
 
@@ -168,7 +181,7 @@ fn wait_for_lock(repo: &Repository) -> Result<fs::File> {
 }
 
 /// The key of a worktree that has one. A linked worktree without a key has no entries yet.
-fn known_key(repo: &Repository) -> Option<String> {
+pub(crate) fn known_key(repo: &Repository) -> Option<String> {
     if repo.git_dir() == repo.common_dir() {
         return Some("main".into());
     }

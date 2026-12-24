@@ -63,7 +63,8 @@ pub fn notify_finished(
     if let Some(entry) = completion.entry.clone() {
         notice = notice.content(view_record(workspace.clone(), entry));
     }
-    let entry = completion.entry.clone();
+    // After a redo, undo is about the step that came back and not about the entry of the redo
+    let entry = completion.entry.clone().filter(|_| completion.op.name != "redo");
     let undo = completion.op.name != "undo";
     // Without an entry nothing changed, and "undo" would take back an earlier step
     let offers_undo = completion.op.undoable && completion.entry.is_some();

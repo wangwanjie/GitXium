@@ -11,7 +11,6 @@ use std::{
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     commit::CommitOptions,
-    conflict::Resolution,
     integrate::MergeMode,
     model::{Actor, DiffOptions, DiffSource, RefKind},
     remote::{Progress, PullMode, PushOptions},
@@ -22,8 +21,11 @@ use serde_json::{Value, json};
 
 use crate::{
     args::{BranchCommand, Cli, Command, Paths, ResolveWith, StashCommand, WorktreeCommand},
+    conflicts,
     ops::{self, Failure, Gate, Operation},
-    output, query,
+    output,
+    page::{self, LIST_LIMIT},
+    query,
 };
 
 pub struct Reply {
@@ -115,15 +117,18 @@ fn line_range(text: &str) -> Result<(u32, u32)> {
         .ok_or_else(|| GitError::invalid("--lines looks like 10,20"))
 }
 
-fn resolution(with: &ResolveWith) -> Result<Resolution> {
+fn resolution(with: &ResolveWith) -> Result<conflicts::Request> {
     if with.ours {
-        return Ok(Resolution::Ours);
+        return Ok(conflicts::Request::Ours);
     }
     if with.theirs {
-        return Ok(Resolution::Theirs);
+        return Ok(conflicts::Request::Theirs);
+    }
+    if !with.take.is_empty() {
+        return Ok(conflicts::Request::Choices(with.take.clone()));
     }
     let Some(file) = &with.content_file else {
-        return Ok(Resolution::Delete);
+        return Ok(conflicts::Request::Delete);
     };
     let content = if file.as_os_str() == "-" {
         let mut text = String::new();
@@ -132,7 +137,13 @@ fn resolution(with: &ResolveWith) -> Result<Resolution> {
     } else {
         std::fs::read_to_string(file)?
     };
-    Ok(Resolution::Content(content))
+    Ok(conflicts::Request::Content(content))
+}
+
+/// Text form of a paged reply: the JSON is what the pages are for, so it is shown as is.
+fn paged(data: Value) -> Outcome {
+    let text = format!("{data:#}\n");
+    Ok(Reply { data, text })
 }
 
 pub fn run(cli: &Cli) -> Outcome {
@@ -141,7 +152,12 @@ pub fn run(cli: &Cli) -> Outcome {
     }
     let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
     match &cli.command {
-        Command::Status => {
+        Command::Status(paging) if paging.wanted() => paged(query::status_page(
+            &repo,
+            paging.cursor.as_deref(),
+            paging.limit.unwrap_or(LIST_LIMIT),
+        )?),
+        Command::Status(_) => {
             let status = repo.status()?;
             let mut text = match (&status.branch, &status.head) {
                 (Some(branch), _) => format!("On branch {branch}"),
@@ -176,6 +192,7 @@ pub fn run(cli: &Cli) -> Outcome {
             first_parent,
             limit,
             skip,
+            cursor,
         } => {
             let request = query::LogRequest {
                 revisions: revisions.clone(),
@@ -184,6 +201,7 @@ pub fn run(cli: &Cli) -> Outcome {
                 first_parent: *first_parent,
                 skip: *skip,
                 limit: *limit,
+                cursor: cursor.clone(),
             };
             let page = query::log(&repo, &request, &Cancel::new())?;
             let mut text = String::new();
@@ -197,9 +215,28 @@ pub fn run(cli: &Cli) -> Outcome {
                     commit.subject
                 );
             }
+            if let Some(cursor) = &page.next_cursor {
+                let _ = writeln!(text, "more: --cursor {cursor}");
+            }
             reply(&page, text)
         }
-        Command::Show { revision, patch } => {
+        Command::Show { revision, paging, .. } if paging.wanted() => {
+            gitxium_core::repo::check_revision(revision)?;
+            let id = repo.resolve(revision)?;
+            let commit = repo.commit_detail(&id)?;
+            let files = query::commit_files(
+                &repo,
+                revision,
+                &id,
+                &commit.files,
+                paging.cursor.as_deref(),
+                paging.limit.unwrap_or(LIST_LIMIT),
+            )?;
+            let mut data = to_value(&commit)?;
+            data["files"] = to_value(&files)?;
+            paged(data)
+        }
+        Command::Show { revision, patch, .. } => {
             gitxium_core::repo::check_revision(revision)?;
             let commit = repo.commit_detail(revision)?;
             let mut text = format!(
@@ -234,8 +271,15 @@ pub fn run(cli: &Cli) -> Outcome {
             stat,
             context,
             ignore_whitespace,
+            max_lines,
+            limit,
+            cursor,
         } => {
             let source = query::diff_source(*staged, *worktree, commit.clone(), range.clone())?;
+            if *stat && (limit.is_some() || cursor.is_some()) {
+                let limit = limit.unwrap_or(LIST_LIMIT);
+                return paged(query::stat_page(&repo, &source, paths, cursor.as_deref(), limit)?);
+            }
             if *stat {
                 let files = query::changed(&repo, &source, paths)?;
                 let text = output::files_text(&files);
@@ -246,6 +290,20 @@ pub fn run(cli: &Cli) -> Outcome {
                 ignore_whitespace: *ignore_whitespace,
                 max_lines: 0,
             };
+            if max_lines.is_some() || cursor.is_some() {
+                let page = query::diff_page(
+                    &repo,
+                    &source,
+                    paths,
+                    options,
+                    cursor.as_deref(),
+                    max_lines
+                        .unwrap_or(query::PAGE_LINES)
+                        .clamp(1, query::PAGE_LINES_MAX),
+                    query::PAGE_BYTES,
+                )?;
+                return paged(to_value(&page)?);
+            }
             let diffs = query::diffs(&repo, &source, paths, options)?;
             let text = patch_text(&diffs);
             reply(&json!({ "files": diffs }), text)
@@ -404,6 +462,9 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Conflicts { path: Some(path) } => {
             ops::check_path(path)?;
+            // Everything is shown here, so this read counts as complete. The version comes first, so
+            // that a change while reading makes the resolution stale
+            let version = conflicts::complete_version(&repo.conflict_version(path)?);
             let conflict = repo.conflict(path)?;
             let mut text = String::new();
             for part in &conflict.parts {
@@ -418,21 +479,34 @@ pub fn run(cli: &Cli) -> Outcome {
                     }
                 }
             }
-            reply(&conflict, text)
+            let _ = writeln!(text, "version: {version}");
+            let mut data = to_value(&conflict)?;
+            data["version"] = json!(version);
+            Ok(Reply { data, text })
         }
-        Command::Resolve { path, with } => mutate(
-            cli,
-            &repo,
-            Operation::Resolve {
+        Command::Resolve { path, with, version } => {
+            ops::check_path(path)?;
+            let plan = conflicts::plan(&repo, path, resolution(with)?, version.as_deref(), None)?;
+            let operation = Operation::Resolve {
                 path: path.clone(),
-                resolution: resolution(with)?,
-            },
-        ),
+                resolution: plan.resolution,
+                expected: plan.expected,
+            };
+            mutate(cli, &repo, operation)
+        }
         Command::Checkpoint { name } => mutate(cli, &repo, Operation::Checkpoint { name: name.clone() }),
         Command::Journal {
             restore: Some(id), ..
         } => mutate(cli, &repo, Operation::Restore { id: id.clone() }),
-        Command::Journal { limit, restore: None } => {
+        Command::Journal {
+            limit,
+            cursor: Some(cursor),
+            ..
+        } => {
+            let limit = (*limit).clamp(1, LIST_LIMIT);
+            paged(query::journal_page(&repo, Some(cursor), limit)?)
+        }
+        Command::Journal { limit, .. } => {
             let entries = repo.journal(*limit)?;
             let mut text = String::new();
             for entry in &entries {
@@ -452,7 +526,17 @@ pub fn run(cli: &Cli) -> Outcome {
                     }
                 );
             }
-            reply(&json!({ "entries": entries }), text)
+            let page = query::journal_page(&repo, None, *limit)?;
+            // Entries stay complete here; the page only adds how to continue
+            let data = json!({
+                "entries": entries,
+                "total": page["total"],
+                "next_cursor": page["next_cursor"],
+            });
+            if let Some(cursor) = data["next_cursor"].as_str() {
+                let _ = writeln!(text, "more: --cursor {cursor}");
+            }
+            Ok(Reply { data, text })
         }
         Command::Undo => mutate(cli, &repo, Operation::Undo),
         Command::Redo => mutate(cli, &repo, Operation::Redo),
@@ -496,7 +580,13 @@ fn patch_text(diffs: &[gitxium_core::model::FileDiff]) -> String {
 
 fn branch(cli: &Cli, repo: &Repository, command: Option<&BranchCommand>) -> Outcome {
     let operation = match command {
-        None | Some(BranchCommand::List) => {
+        Some(BranchCommand::List(paging)) if paging.wanted() => {
+            let groups = vec![("refs", page::values(&repo.refs()?)?)];
+            let limit = paging.limit.unwrap_or(LIST_LIMIT);
+            let data = page::lists("branch", repo.root(), groups, paging.cursor.as_deref(), limit)?;
+            return paged(Value::Object(data));
+        }
+        None | Some(BranchCommand::List(_)) => {
             let refs = repo.refs()?;
             let mut text = String::new();
             for info in &refs {

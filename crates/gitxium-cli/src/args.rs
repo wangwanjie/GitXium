@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::conflicts::Take;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "gitxium",
@@ -40,7 +42,7 @@ pub struct Paths {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Branch, staged, unstaged and conflicted files.
-    Status,
+    Status(Paging),
     /// Commit history of HEAD.
     Log {
         revisions: Vec<String>,
@@ -56,14 +58,19 @@ pub enum Command {
         limit: usize,
         #[arg(long, default_value_t = 0)]
         skip: usize,
+        /// Continue after a previous page, instead of --skip.
+        #[arg(long, conflicts_with = "skip")]
+        cursor: Option<String>,
     },
     /// One commit and its files.
     Show {
         #[arg(default_value = "HEAD")]
         revision: String,
         /// Include the diff.
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with_all = ["limit", "cursor"])]
         patch: bool,
+        #[command(flatten)]
+        paging: Paging,
     },
     /// Changes; unstaged by default.
     Diff {
@@ -86,6 +93,15 @@ pub enum Command {
         context: u32,
         #[arg(short = 'w', long)]
         ignore_whitespace: bool,
+        /// Return one page of about this many patch lines, default 400.
+        #[arg(long, value_name = "N", conflicts_with = "stat")]
+        max_lines: Option<usize>,
+        /// With --stat: files per page, at most 200.
+        #[arg(long, value_name = "N", requires = "stat")]
+        limit: Option<usize>,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Who last changed each line.
     Blame {
@@ -201,6 +217,9 @@ pub enum Command {
         path: String,
         #[command(flatten)]
         with: ResolveWith,
+        /// The version `conflicts <path>` reported; refused when the file changed since.
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Save the whole current state so it can be restored later.
     Checkpoint { name: String },
@@ -209,8 +228,11 @@ pub enum Command {
         #[arg(short = 'n', long, default_value_t = 30)]
         limit: usize,
         /// Restore the state saved by this entry.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "cursor")]
         restore: Option<String>,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Undo the latest operation.
     Undo,
@@ -243,12 +265,32 @@ pub struct ResolveWith {
     /// Write this file's content as the result; `-` reads standard input.
     #[arg(long, value_name = "FILE")]
     pub content_file: Option<PathBuf>,
+    /// One choice per conflicting hunk, such as `ours,theirs,both`; needs --version.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "version")]
+    pub take: Vec<Take>,
+}
+
+/// Asks for one page instead of the whole list.
+#[derive(Debug, Args)]
+pub struct Paging {
+    /// Items per page, at most 200.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+    /// Continue after a previous page.
+    #[arg(long)]
+    pub cursor: Option<String>,
+}
+
+impl Paging {
+    pub fn wanted(&self) -> bool {
+        self.limit.is_some() || self.cursor.is_some()
+    }
 }
 
 #[derive(Debug, Subcommand)]
 pub enum BranchCommand {
     /// Local, remote branches and tags.
-    List,
+    List(Paging),
     Create {
         name: String,
         start: Option<String>,

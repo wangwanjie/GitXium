@@ -1,6 +1,7 @@
 //! Speaks the real protocol to `gitxium mcp` over stdio.
 
 mod common;
+mod reads;
 
 use std::{
     io::{BufRead, BufReader, Write},

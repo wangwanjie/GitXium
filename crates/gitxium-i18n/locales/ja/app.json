@@ -44,7 +44,6 @@
   "app.alias.branch_delete": "ブランチを消す / 片付ける",
   "app.alias.branch_from": "別のブランチから始める",
   "app.alias.branch_integrate": "ブランチを統合 / マージ / リベース / スカッシュ",
-  "app.alias.branch_locate": "ブランチを履歴で探す",
   "app.alias.branch_preview": "ブランチをちょっと見る",
   "app.alias.branch_rename": "名前を変える",
   "app.alias.branch_set_upstream": "リモートブランチを追跡",

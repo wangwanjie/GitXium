@@ -633,6 +633,8 @@ pub fn status_page(repo: &Repository, cursor: Option<&str>, limit: usize) -> Res
         ("ahead", json!(status.ahead)),
         ("behind", json!(status.behind)),
         ("ongoing", json!(status.ongoing)),
+        // Sent without learning whether it arrived; shared with the desktop app
+        ("pending_pushes", json!(repo.pending_pushes())),
     ] {
         reply.insert(name.to_owned(), value);
     }

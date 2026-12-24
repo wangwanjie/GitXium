@@ -52,5 +52,10 @@
   "action.bisect.end": "End finding a bad commit",
   "action.snapshots.clean": "Clean old snapshots",
   "action.restore_file": "Restore one file",
-  "action.restore_file.index": "Restore one staged file"
+  "action.restore_file.index": "Restore one staged file",
+  "action.identity.clear": "Remove this project's author",
+  "action.ignore.add": "Ignore files",
+  "action.stash.restore_file": "Take file from stash",
+  "action.stash.branch": "Branch from stash",
+  "action.patch.apply": "Apply patch"
 }

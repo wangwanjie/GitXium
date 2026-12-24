@@ -19,6 +19,8 @@ pub enum CompareSide {
     Revision {
         name: String,
     },
+    /// The last commit; before the first one, nothing at all.
+    Head,
     Index,
     /// Files Git does not track yet are counted but not compared.
     Worktree,
@@ -69,13 +71,19 @@ impl Repository {
             CompareSide::Revision { name } => self.resolve(name).map(Some),
             _ => Ok(None),
         };
-        let (from_commit, to_commit) = (commit(from)?, commit(to)?);
+        let (mut from_commit, mut to_commit) = (commit(from)?, commit(to)?);
         // The history of uncommitted content ends at HEAD, which a new repository does not have
         let head = if from_commit.is_none() || to_commit.is_none() {
             self.head_commit()?
         } else {
             None
         };
+        if *from == CompareSide::Head {
+            from_commit.clone_from(&head);
+        }
+        if *to == CompareSide::Head {
+            to_commit.clone_from(&head);
+        }
         let tips = (
             from_commit.clone().or_else(|| head.clone()),
             to_commit.clone().or(head),
@@ -95,6 +103,13 @@ impl Repository {
         if let (Some(from), Some(to)) = &tips {
             (comparison.only_from, comparison.only_to) = self.count_apart(from, to)?;
             comparison.bases = self.merge_bases(from, to)?;
+        }
+        // Compared from here on; the commits above stay unknown for what is not one
+        if head_is_missing(from, &from_commit) {
+            from_commit = Some(self.empty_tree()?);
+        }
+        if head_is_missing(to, &to_commit) {
+            to_commit = Some(self.empty_tree()?);
         }
         comparison.source = match mode {
             CompareMode::Contents => Some(source_between(from_commit, from, to_commit, to)?),
@@ -165,6 +180,10 @@ impl Repository {
     }
 }
 
+fn head_is_missing(side: &CompareSide, commit: &Option<Oid>) -> bool {
+    *side == CompareSide::Head && commit.is_none()
+}
+
 fn source_between(
     from_commit: Option<Oid>,
     from: &CompareSide,
@@ -199,7 +218,7 @@ mod tests {
         content::ContentSource,
         error::ErrorCode,
         model::{ChangeKind, DiffOptions},
-        runner::Git,
+        runner::{Cancel, Git},
         testing::TestRepo,
     };
 
@@ -252,6 +271,44 @@ mod tests {
         );
         assert_eq!(names(&compare(&topic, &main, CompareMode::SinceBase)).len(), 1);
         assert!(compare(&main, &main, CompareMode::Contents).files.is_empty());
+    }
+
+    #[test]
+    fn the_index_is_compared_with_nothing_before_the_first_commit() {
+        let repo = TestRepo::new();
+        repo.write("a", "one\n");
+        repo.git(&["add", "a"]);
+        repo.write("a", "one\ntwo\n");
+        let compare = |from: &CompareSide, to: &CompareSide| {
+            repo.repo.compare(from, to, CompareMode::Contents, None).unwrap()
+        };
+        for (from, to, kind) in [
+            (CompareSide::Head, CompareSide::Index, ChangeKind::Added),
+            (CompareSide::Index, CompareSide::Head, ChangeKind::Deleted),
+            (CompareSide::Head, CompareSide::Worktree, ChangeKind::Added),
+        ] {
+            let comparison = compare(&from, &to);
+            assert_eq!(names(&comparison), [("a", kind)]);
+            assert_eq!((&comparison.from, &comparison.to), (&None, &None));
+            let source = comparison.source.unwrap();
+            let diff = repo.repo.file_diff(&source, "a", DiffOptions::default()).unwrap();
+            assert_eq!(diff.hunks.len(), 1);
+            let change = repo
+                .repo
+                .change_content(&source, "a", None, 1024, &Cancel::new())
+                .unwrap();
+            assert_eq!(change.deleted, kind == ChangeKind::Deleted);
+            let before = repo
+                .repo
+                .base_content(&source, "a", None, 1024, &Cancel::new())
+                .unwrap();
+            assert_eq!(before.is_some(), kind == ChangeKind::Deleted);
+        }
+        // Afterwards it is the commit
+        repo.git(&["commit", "-qm", "One"]);
+        let comparison = compare(&CompareSide::Head, &CompareSide::Index);
+        assert_eq!(comparison.from, repo.repo.head_commit().unwrap());
+        assert!(comparison.files.is_empty());
     }
 
     #[test]

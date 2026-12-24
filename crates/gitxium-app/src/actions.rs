@@ -49,6 +49,10 @@ gpui_kit::actions!(
         ToggleAppearance,
         SelectNext,
         SelectPrevious,
+        ExtendNext,
+        ExtendPrevious,
+        MoveItemUp,
+        MoveItemDown,
         ToggleStage,
         Activate,
         Dismiss,
@@ -275,13 +279,10 @@ pub fn init(cx: &mut App) {
     menus::install_empty(cx);
 }
 
-/// "P" stands in until the key scheme gives the preview its own key.
+/// Keys inside the open preview. The key that opens it belongs to the key scheme.
 fn bind_preview(cx: &mut App) {
     let preview = Some(PREVIEW_CONTEXT);
     cx.bind_keys([
-        // Lists can contain input fields, where the letter has to stay a letter
-        KeyBinding::new("p", QuickPreview, Some("GitXiumList && !Input")),
-        KeyBinding::new("p", QuickPreview, preview),
         KeyBinding::new("space", ClosePreview, preview),
         KeyBinding::new("j", SelectNext, preview),
         KeyBinding::new("down", SelectNext, preview),

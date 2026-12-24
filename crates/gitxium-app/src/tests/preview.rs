@@ -18,6 +18,13 @@ fn line(window: &Window, ix: usize) -> Option<String> {
 }
 
 impl Ui {
+    /// The command has no key of its own yet.
+    pub(super) fn toggle_preview(&self, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::actions::QuickPreview), cx);
+        });
+    }
+
     async fn wait_title(&self, cx: &mut TestAppContext, title: &str) {
         self.wait(cx, |window, _| label(window, "preview-title") == title)
             .await;
@@ -41,7 +48,7 @@ async fn files_are_previewed_without_moving_the_list(cx: &mut TestAppContext) {
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait_for(cx, "unstaged:one.txt").await;
     ui.click(cx, "unstaged:one.txt");
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_title(cx, "one.txt · working folder · 2/4").await;
     ui.wait_line(cx, 1, "2 changed").await;
 
@@ -67,7 +74,7 @@ async fn files_are_previewed_without_moving_the_list(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "quick-preview").await;
     ui.press(cx, "j");
     assert!(ui.selected(cx, "unstaged:new.txt"));
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_line(cx, 0, "new").await;
     ui.press(cx, "space");
     ui.wait_gone(cx, "quick-preview").await;
@@ -85,7 +92,7 @@ async fn thirty_quick_switches_never_show_another_file(cx: &mut TestAppContext) 
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait_for(cx, "unstaged:f00.txt").await;
     ui.click(cx, "unstaged:f00.txt");
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     let check = |window: &Window| {
         let title = label(window, "preview-title");
         let path = title.split(' ').next().unwrap_or_default().to_owned();
@@ -118,7 +125,7 @@ async fn a_preview_stays_with_its_repository(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, paths, |settings| settings.simple = false).await;
     ui.wait_for(cx, "unstaged:one.txt").await;
     ui.click(cx, "unstaged:one.txt");
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     // Without waiting for the content
     ui.press(cx, "ctrl-tab");
     ui.wait_for(cx, "unstaged:other").await;
@@ -132,11 +139,11 @@ async fn a_preview_stays_with_its_repository(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(ui.act(cx, |window, _| window.try_find("quick-preview").is_none()));
     // A page change closes it as well
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_for(cx, "quick-preview").await;
     ui.press(cx, primary!("2"));
     ui.wait_gone(cx, "quick-preview").await;
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_for(cx, "preview-commit").await;
 }
 
@@ -174,7 +181,7 @@ async fn commits_merges_and_stashes_are_previewed(cx: &mut TestAppContext) {
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &merge).await;
     ui.click(cx, &merge);
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_title(cx, &format!("Merge other · {} · 1/4", &merge[..8]))
         .await;
     ui.wait_for(cx, "preview-commit").await;
@@ -237,7 +244,7 @@ async fn images_large_files_and_markup_are_shown_safely(cx: &mut TestAppContext)
     let ui = Ui::repo(cx, &repo, true).await;
     ui.wait_for(cx, "change:logo.png").await;
     ui.click(cx, "change:big.txt");
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait_for(cx, "content-truncated").await;
     let notice = ui.act(cx, |window, _| label(window, "content-truncated"));
     assert_eq!(notice, "Showing the first 1.0 MB of 3.1 MB");

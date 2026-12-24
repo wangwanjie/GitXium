@@ -3,6 +3,7 @@
 use gpui_kit::test::TestQueryExt as _;
 
 use super::{preview::label, *};
+use crate::actions::{perform, registry};
 
 impl Ui {
     /// Runs a menu entry of a row by its text.
@@ -28,6 +29,15 @@ impl Ui {
             let item = item.path().last().unwrap().clone();
             window.within("popup-menu").click(item, cx);
         });
+    }
+
+    /// Added and removed lines of the comparison's open file.
+    async fn wait_lines(&self, cx: &mut TestAppContext, lines: &[&str]) {
+        self.wait(cx, |_, cx| {
+            let workspace = self.shell.read(cx).workspace().unwrap();
+            workspace.read(cx).compared_lines(cx) == lines
+        })
+        .await;
     }
 
     async fn wait_files(&self, cx: &mut TestAppContext, files: &[(&str, bool)]) {
@@ -88,7 +98,7 @@ async fn two_branches_are_compared_both_ways(cx: &mut TestAppContext) {
 
     // Files are walked through with the keyboard and previewed from here
     ui.press(cx, "j");
-    ui.press(cx, "p");
+    ui.toggle_preview(cx);
     ui.wait(cx, |window, _| label(window, "preview-title").ends_with("2/2"))
         .await;
     ui.press(cx, "escape");
@@ -162,4 +172,69 @@ async fn a_commit_is_compared_with_uncommitted_work(cx: &mut TestAppContext) {
     ui.wait_files(cx, &[("one.txt", false), ("two.txt", true)]).await;
     ui.press(cx, "escape");
     ui.wait_for(cx, &first).await;
+}
+
+/// Two hunks of one file, of which only the first is staged, next to other work.
+fn half_staged() -> TestRepo {
+    let repo = TestRepo::new();
+    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+    repo.commit("file.txt", &lines("a", "z"), "Base");
+    repo.commit("other.txt", "other\n", "Other");
+    repo.write("file.txt", lines("A", "z"));
+    repo.git(&["add", "file.txt"]);
+    repo.write("file.txt", lines("A", "Z"));
+    repo.write("other.txt", "other changed\n");
+    repo.write("new.txt", "new\n");
+    repo
+}
+
+#[gpui_kit::test]
+async fn the_next_commit_is_reviewed_apart_from_the_rest(cx: &mut TestAppContext) {
+    let repo = half_staged();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "staged:file.txt").await;
+    ui.click(cx, "review-staged");
+    ui.wait_files(cx, &[("file.txt", true), ("other.txt", false)])
+        .await;
+    ui.wait_lines(cx, &["a", "A"]).await;
+
+    ui.act(cx, |window, cx| {
+        perform(&registry::REVIEW_REST, None, window, cx);
+    });
+    ui.wait_files(cx, &[("file.txt", true), ("other.txt", true)])
+        .await;
+    ui.wait_lines(cx, &["z", "Z"]).await;
+
+    ui.press(cx, "escape");
+    ui.press(cx, "escape");
+    ui.wait_for(cx, "commit").await;
+    ui.type_message(cx, "First hunk");
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "First hunk").await;
+    let shown = repo.git(&["show", "--format=", "-U0", "HEAD"]);
+    assert!(shown.contains("+A") && !shown.contains("+Z"), "{shown}");
+    let rest = repo.git(&["diff", "-U0"]);
+    assert!(rest.contains("+Z") && !rest.contains("+A"), "{rest}");
+    assert_eq!(repo.read("other.txt"), "other changed\n");
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        " M file.txt\n M other.txt\n?? new.txt"
+    );
+    // Nothing is left to review
+    ui.wait_gone(cx, "staged:file.txt").await;
+    ui.act(cx, |window, _| {
+        assert_eq!(window.find("review-staged").disabled(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_first_commit_can_be_reviewed(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.write("one", "1\n");
+    repo.git(&["add", "one"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "staged:one").await;
+    ui.click(cx, "review-staged");
+    ui.wait_files(cx, &[("one", true)]).await;
+    ui.wait_lines(cx, &["1"]).await;
 }

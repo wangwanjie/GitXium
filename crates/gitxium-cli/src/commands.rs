@@ -22,10 +22,13 @@ use serde_json::{Value, json};
 
 use crate::{
     args::{BranchCommand, Cli, Command, Paths, ResolveWith, StashCommand, WorktreeCommand},
-    conflicts,
-    ops::{self, Failure, Gate, Operation},
+    capabilities, conflicts,
+    execute::{self, Call, Failure, Gate},
+    ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
+    plan,
+    policy::Policy,
     query,
 };
 
@@ -52,6 +55,12 @@ fn directory(cli: &Cli) -> PathBuf {
 }
 
 fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
+    let action = operation.action();
+    change(cli, repo, action, || Ok(operation))
+}
+
+/// `build` is not called for a request that was carried out before.
+fn change(cli: &Cli, repo: &Repository, action: &str, build: impl FnOnce() -> Result<Operation>) -> Outcome {
     let show_progress = !cli.json && std::io::stderr().is_terminal();
     let mut on_progress = move |progress: Progress| {
         if show_progress {
@@ -62,23 +71,34 @@ fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
             let _ = write!(std::io::stderr(), "\r{}{percent}", progress.stage);
         }
     };
-    let gate = Gate {
-        dry_run: cli.dry_run,
-        confirmed: cli.yes,
+    let call = Call {
+        tool: "",
+        // Holds the arguments of the command but none of the global options
+        params: format!("{:?}", cli.command),
+        gate: Gate {
+            dry_run: cli.dry_run,
+            confirmed: cli.yes,
+        },
+        plan: cli.plan.clone(),
+        request: cli.request_id.clone(),
+        policy: &Policy::default(),
+        plan_ttl: plan::TTL,
+        approve: None,
     };
-    let data = ops::execute(repo, &operation, gate, &Cancel::new(), &mut on_progress)?;
-    let text = if cli.dry_run {
-        operation
-            .preview(repo, &Cancel::new())
-            .map(|preview| output::preview_text(&preview))?
-    } else {
-        done_text(&operation, &data)
-    };
+    if cli.dry_run {
+        let preview = execute::preview(repo, &call, build, &Cancel::new())?;
+        return Ok(Reply {
+            data: execute::preview_reply(&preview),
+            text: output::preview_text(&preview),
+        });
+    }
+    let data = execute::execute(repo, &call, build, &Cancel::new(), &mut on_progress)?;
+    let text = done_text(action, &data);
     Ok(Reply { data, text })
 }
 
-fn done_text(operation: &Operation, data: &Value) -> String {
-    let mut text = gitxium_i18n::action_name(operation.action());
+fn done_text(action: &str, data: &Value) -> String {
+    let mut text = gitxium_i18n::action_name(action);
     if let Some(commit) = data["commit"].as_str() {
         let _ = write!(text, " {}", output::short(commit));
     } else if let Some(entry) = data["entry"].as_object() {
@@ -94,6 +114,9 @@ fn done_text(operation: &Operation, data: &Value) -> String {
             finding["path"].as_str().unwrap_or_default(),
             finding["rule"].as_str().unwrap_or_default()
         );
+    }
+    if data["replayed"] == true {
+        text.push_str("\nnote: this request was carried out before; nothing was done again");
     }
     if let Some(note) = data["note"].as_str() {
         let _ = write!(text, "\nnote: {note}");
@@ -150,6 +173,9 @@ fn paged(data: Value) -> Outcome {
 pub fn run(cli: &Cli) -> Outcome {
     if let Command::Open { path } = &cli.command {
         return open_app(cli, path.as_deref());
+    }
+    if let Command::Capabilities = &cli.command {
+        return paged(capabilities::command_line(&directory(cli)));
     }
     let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
     match &cli.command {
@@ -494,13 +520,14 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Resolve { path, with, version } => {
             ops::check_path(path)?;
-            let plan = conflicts::plan(&repo, path, resolution(with)?, version.as_deref(), None)?;
-            let operation = Operation::Resolve {
-                path: path.clone(),
-                resolution: plan.resolution,
-                expected: plan.expected,
-            };
-            mutate(cli, &repo, operation)
+            change(cli, &repo, "conflict.resolve", || {
+                let plan = conflicts::plan(&repo, path, resolution(with)?, version.as_deref(), None)?;
+                Ok(Operation::Resolve {
+                    path: path.clone(),
+                    resolution: plan.resolution,
+                    expected: plan.expected,
+                })
+            })
         }
         Command::Checkpoint { name } => mutate(cli, &repo, Operation::Checkpoint { name: name.clone() }),
         Command::Journal {
@@ -565,7 +592,7 @@ pub fn run(cli: &Cli) -> Outcome {
             }
             reply(&json!({ "findings": findings, "blocks_commit": blocked }), text)
         }
-        Command::Mcp { .. } | Command::Open { .. } => {
+        Command::Mcp(_) | Command::Open { .. } | Command::Capabilities => {
             Err(GitError::invalid("handled before opening a repository").into())
         }
     }

@@ -139,7 +139,11 @@ impl Repository {
         let repo = self.offline();
         let source = match source {
             ContentSource::Commit { id } => ContentSource::Commit {
-                id: repo.resolve(id)?,
+                id: repo.resolve(id).map_err(|error| match repo.empty_tree() {
+                    // Stands for a repository without commits
+                    Ok(empty) if empty == *id => not_found(path),
+                    _ => error,
+                })?,
             },
             other => other.clone(),
         };
@@ -252,9 +256,8 @@ impl Repository {
                 reverse,
             } => {
                 let old = match commit {
-                    Some(id) => ContentSource::Commit {
-                        id: self.resolve(id)?,
-                    },
+                    // Not resolved: before the first commit it is the empty tree
+                    Some(id) => ContentSource::Commit { id: id.clone() },
                     None => ContentSource::Index,
                 };
                 let new = if *staged {

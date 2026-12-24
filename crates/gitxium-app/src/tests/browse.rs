@@ -88,8 +88,8 @@ async fn an_old_file_is_found_across_a_rename_restored_and_undone(cx: &mut TestA
 
     // What was done since then stays
     repo.write("other", "later\n");
-    ui.wait_for(cx, "notice-undo").await;
-    ui.click(cx, "undo");
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "notice-undo");
     ui.wait(cx, |_, _| !restored.exists()).await;
     assert_eq!(repo.read("other"), "later\n");
     assert_eq!(repo.git(&["ls-files", "-s"]), index);
@@ -177,8 +177,8 @@ async fn restoring_asks_before_unsaved_work_is_replaced(cx: &mut TestAppContext)
     ui.wait_for(cx, "ok").await;
     ui.click(cx, "ok");
     ui.wait(cx, |_, _| repo.read("a") == "old\n").await;
-    ui.wait_for(cx, "notice-undo").await;
-    ui.click(cx, "undo");
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "notice-undo");
     ui.wait(cx, |_, _| repo.read("a") == "mine\n").await;
 }
 

@@ -56,6 +56,13 @@ impl CompareEnd {
         }
     }
 
+    pub fn head() -> Self {
+        Self {
+            side: CompareSide::Head,
+            label: t!("app.compare.last_commit"),
+        }
+    }
+
     pub fn index() -> Self {
         Self {
             side: CompareSide::Index,
@@ -84,6 +91,16 @@ pub fn preview_stash(repo: &Entity<RepoState>, stash: &Stash, cx: &mut App) {
 /// Shows `from → to`.
 pub fn compare(repo: &Entity<RepoState>, from: CompareEnd, to: CompareEnd, cx: &mut App) {
     navigate(repo, Navigate::Compare(from, to), cx);
+}
+
+/// What the next commit will contain, as one comparison.
+pub fn review_staged(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
+    compare(repo, CompareEnd::head(), CompareEnd::index(), cx);
+}
+
+/// What the next commit will leave behind.
+pub fn review_rest(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
+    compare(repo, CompareEnd::index(), CompareEnd::worktree(), cx);
 }
 
 pub fn choose_compare_base(repo: &Entity<RepoState>, object: &Object, _: &mut Window, cx: &mut App) {

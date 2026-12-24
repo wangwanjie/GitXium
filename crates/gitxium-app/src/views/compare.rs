@@ -283,6 +283,11 @@ impl CompareView {
         self.select_row(row, cx);
     }
 
+    #[cfg(test)]
+    pub fn changed_lines(&self, cx: &App) -> Vec<String> {
+        self.diff.read(cx).changed_lines()
+    }
+
     pub fn preview(&self) -> Option<PreviewList> {
         let content = self.content.value.clone()?;
         let (source, matches) = (content.source.clone()?, self.matches.clone());

@@ -8,6 +8,7 @@ use std::{
 use crate::{
     candidate::Overlay,
     error::{GitError, Result},
+    fingerprint::Execution,
     model::{Actor, Oid},
     runner::Git,
 };
@@ -51,6 +52,7 @@ pub struct Repository {
     /// Set for the view of a commit that has not been made; such a view is read-only.
     overlay: Option<Arc<Overlay>>,
     precondition: Option<Precondition>,
+    execution: Option<Arc<Execution>>,
 }
 
 impl Repository {
@@ -100,6 +102,7 @@ impl Repository {
             offline: false,
             overlay: None,
             precondition: None,
+            execution: None,
         })
     }
 
@@ -126,6 +129,16 @@ impl Repository {
         }
     }
 
+    /// A handle for one operation that is checked against its preview and reports its journal entry.
+    pub fn with_execution(mut self, execution: Arc<Execution>) -> Self {
+        self.execution = Some(execution);
+        self
+    }
+
+    pub fn execution(&self) -> Option<&Execution> {
+        self.execution.as_deref()
+    }
+
     /// A handle whose mutations run `check` first, when no other writer can interfere any more, and change nothing
     /// when it fails. This is how an operation is tied to the preview the user agreed to.
     pub(crate) fn only_if(
@@ -146,12 +159,17 @@ impl Repository {
         self.offline
     }
 
-    fn check_precondition(&self) -> Result<()> {
+    /// Runs with the write lock held and before anything is recorded, so a stale preview leaves no trace.
+    pub(crate) fn check_basis(&self) -> Result<()> {
+        if let Some(execution) = &self.execution {
+            execution.check(self)?;
+        }
         let Some(precondition) = &self.precondition else {
             return Ok(());
         };
         let plain = Self {
             precondition: None,
+            execution: None,
             ..self.clone()
         };
         (precondition.check)(&plain)
@@ -229,7 +247,7 @@ impl Repository {
             .as_ref()
             .and_then(|known| known.target.as_deref());
         let entry = crate::journal::begin(self, action, named.unwrap_or(target))?;
-        let result = self.check_precondition().and_then(|()| run(self.git().writes()));
+        let result = run(self.git().writes());
         let recorded = crate::journal::finish(self, entry, result.is_ok());
         // The error of the operation itself matters more than a journal failure
         let value = result?;

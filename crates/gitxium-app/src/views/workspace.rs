@@ -33,6 +33,7 @@ use super::{
     journal::JournalView,
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
     rescue::{RescueEvent, RescueView, Section},
+    sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
     sync_status, toolbar,
@@ -563,6 +564,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn compared_lines(&self, cx: &App) -> Vec<String> {
+        match self.file.as_ref().map(|file| &file.view) {
+            Some(FilePage::Compare(view)) => view.read(cx).changed_lines(cx),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn commit_message(&self, cx: &App) -> String {
         self.commit_box(cx)
             .map(|commit_box| commit_box.read(cx).message(cx))
@@ -770,6 +779,7 @@ impl Render for Workspace {
             )
             .child(toolbar::toolbar(&self.state, steps, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
+            .children(sequence::panel(&self.state, cx))
             .children(sync_status::banner(&self.state, cx))
             .children(compare_bar.flatten())
             .child(div().flex_1().min_h_0().child(body))

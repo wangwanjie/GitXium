@@ -115,6 +115,8 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Object {
     Commit(Oid),
+    /// Several commits, for the commands that take more than one.
+    Commits(Vec<Oid>),
     Ref {
         info: RefInfo,
         /// Where a tag is sent; `None` lets the command ask.
@@ -131,7 +133,7 @@ pub enum Object {
 impl Object {
     pub fn kind(&self) -> Kind {
         match self {
-            Self::Commit(_) => Kind::Commit,
+            Self::Commit(_) | Self::Commits(_) => Kind::Commit,
             Self::Ref { .. } => Kind::Ref,
             Self::Remote(_) => Kind::Remote,
             Self::Files(_) => Kind::Files,
@@ -153,6 +155,7 @@ impl Object {
     pub fn name(&self) -> String {
         match self {
             Self::Commit(id) => format::short_id(id).to_owned(),
+            Self::Commits(ids) => t!("app.history.selected", count = ids.len()),
             Self::Ref { info, .. } => info.name.clone(),
             Self::Remote(remote) => remote.name.clone(),
             Self::Files(files) => match files.single() {
@@ -172,7 +175,17 @@ impl Object {
     pub fn count(&self) -> usize {
         match self {
             Self::Files(files) => files.files.len(),
+            Self::Commits(ids) => ids.len(),
             _ => 1,
+        }
+    }
+
+    /// The commits meant, one or several.
+    pub fn commits(&self) -> &[Oid] {
+        match self {
+            Self::Commit(id) => std::slice::from_ref(id),
+            Self::Commits(ids) => ids,
+            _ => &[],
         }
     }
 
@@ -180,7 +193,7 @@ impl Object {
     pub fn is_current(&self, state: &RepoState) -> bool {
         match self {
             // Commits never change, and Git reports one that has been pruned
-            Self::Commit(_) | Self::Project(_) => true,
+            Self::Commit(_) | Self::Commits(_) | Self::Project(_) => true,
             Self::Ref { info, remote } => {
                 let refs = state.refs.value.as_ref();
                 let found = refs.is_some_and(|refs| {

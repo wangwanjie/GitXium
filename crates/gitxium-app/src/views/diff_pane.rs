@@ -112,6 +112,18 @@ impl DiffPane {
         self.target.as_ref()
     }
 
+    /// What is highlighted, without the unchanged lines around it.
+    #[cfg(test)]
+    pub fn changed_lines(&self) -> Vec<String> {
+        let content = self.content.value.iter();
+        content
+            .flat_map(|content| &content.file.hunks)
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind != gitxium_core::model::LineKind::Context)
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
     /// Shows another file, or nothing.
     pub fn show(&mut self, target: Option<DiffTarget>, cx: &mut Context<Self>) {
         if self.target == target {

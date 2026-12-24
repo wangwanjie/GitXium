@@ -87,6 +87,14 @@
     "outcome_unknown": {
       "title": "The upload may or may not have arrived",
       "hint": "The connection ended before the remote answered. Check the remote first; nothing is sent again by itself."
+    },
+    "not_permitted": {
+      "title": "Not permitted",
+      "hint": "The current permissions do not allow this, or it was not approved."
+    },
+    "git_too_old": {
+      "title": "Git is too old",
+      "hint": "Update Git to 2.30 or later, then restart GitXium."
     }
   }
 }

@@ -5,16 +5,17 @@ use std::path::PathBuf;
 
 use gitxium_core::{
     commit::ResetMode,
-    integrate::MergeMode,
     model::{RefInfo, RefKind},
+    patch::PatchSource,
     remote::PullMode,
+    sequence::ReplayAction,
 };
 use gitxium_i18n::{Language, t, translate, translate_in};
 use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::WindowExt as _};
 
 use super::{
     scene::{Need, Scene, missing},
-    target::{Files, Kind, Object},
+    target::{FileSource, Files, Kind, Object},
     *,
 };
 use crate::{
@@ -72,6 +73,8 @@ pub struct Command {
     label: &'static str,
     /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}` and `{base}`.
     named: Option<&'static str>,
+    /// Translation key of the name for several commits at once. Without it the command takes only one.
+    many: Option<&'static str>,
     pub icon: IconName,
     /// English Git words, so commands are found whatever the interface language is.
     pub words: &'static str,
@@ -111,6 +114,7 @@ const fn command(
         id,
         label,
         named: None,
+        many: None,
         icon,
         words,
         scope,
@@ -129,6 +133,11 @@ const fn command(
 impl Command {
     const fn named(mut self, key: &'static str) -> Self {
         self.named = Some(key);
+        self
+    }
+
+    const fn many(mut self, key: &'static str) -> Self {
+        self.many = Some(key);
         self
     }
 
@@ -208,6 +217,9 @@ impl Command {
 
     /// The name with its object, such as "Fetch origin".
     pub fn label_for(&self, object: Option<&Object>, scene: &Scene) -> String {
+        if let (Some(key), Some(Object::Commits(_))) = (self.many, object) {
+            return translate(key, &[]);
+        }
         match (self.named, object) {
             (Some(key), Some(object)) => {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
@@ -273,6 +285,7 @@ impl Command {
     pub fn translation_keys(&self) -> Vec<String> {
         let mut keys = vec![self.label.to_owned()];
         keys.extend(self.named.map(str::to_owned));
+        keys.extend(self.many.map(str::to_owned));
         if !self.is_handled_by_lists() {
             keys.push(self.alias_key());
         }
@@ -286,6 +299,9 @@ impl Command {
             && object.is_none_or(|object| object.kind() != kind)
         {
             return Err(missing(kind));
+        }
+        if self.many.is_none() && matches!(object, Some(Object::Commits(_))) {
+            return Err(t!("app.reason.one_commit"));
         }
         if let (Some(object), Some(repo)) = (object, scene.repo)
             && self.risk != Risk::Read
@@ -377,6 +393,10 @@ commands! {
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
         Run::Repo(commands::undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).needs(&[Need::CanUndo]);
+    IDENTITY = command("repository.identity", "app.command.identity", IconName::User, "author user.name user.email config",
+        Run::Repo(|repo, window, cx| commands::ask_identity(repo, |_, _| {}, window, cx)));
+    IGNORED = command("view.ignored", "app.command.ignored", IconName::EyeOff, "ignored gitignore",
+        Run::Repo(commands::show_ignored)).reads();
     REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
         Run::Repo(|repo, _, cx| commands::redo(repo, cx)))
         .on(|| Box::new(RedoOperation)).keys(&["secondary-shift-z"]).needs(&[Need::CanRedo]);
@@ -468,6 +488,23 @@ commands! {
     STASH = command("repository.stash", "app.command.stash", IconName::Archive, "stash shelve",
         Run::Repo(commands::stash))
         .on(|| Box::new(StashChanges)).needs(&[Need::NoConflicts, Need::Commits, Need::Changes]);
+    IMPORT_PATCH = command("repository.import_patch", "app.command.import_patch", IconName::FileDiff, "apply patch am",
+        Run::Repo(commands::import_patch))
+        .needs(&[Need::NoConflicts]);
+    EXPORT_STAGED = command("changes.export_staged", "app.command.export_staged", IconName::FileDiff, "export patch diff cached",
+        Run::Repo(|repo, window, cx| {
+            let source = PatchSource::Staged { paths: Vec::new() };
+            commands::export_patch(repo, source, "staged", window, cx);
+        }))
+        .needs(&[Need::Staged]).reads().advanced();
+    REVIEW_STAGED = command("changes.review_staged", "app.changes.review_staged", IconName::Eye,
+        "review staged diff cached",
+        Run::Repo(commands::review_staged))
+        .needs(&[Need::Staged]).reads().advanced();
+    REVIEW_REST = command("changes.review_rest", "app.changes.review_rest", IconName::Eye,
+        "review unstaged diff",
+        Run::Repo(commands::review_rest))
+        .needs(&[Need::Unstaged]).reads().advanced();
     STAGE_ALL = command("changes.stage_all", "app.changes.stage_all", IconName::Plus, "stage add index",
         Run::Repo(|repo, _, cx| commands::stage(repo, Vec::new(), cx)))
         .needs(&[Need::Unstaged]).advanced();
@@ -476,10 +513,10 @@ commands! {
         .needs(&[Need::Staged]).advanced();
     CONTINUE = command("ongoing.continue", "app.command.continue", IconName::Check,
         "continue merge rebase cherry-pick revert",
-        Run::Repo(|repo, _, cx| commands::continue_ongoing(repo, cx)))
+        Run::Repo(commands::continue_ongoing))
         .needs(&[Need::CanContinue]);
     SKIP = command("ongoing.skip", "app.command.skip", IconName::ArrowDown, "skip rebase cherry-pick",
-        Run::Repo(|repo, _, cx| commands::skip_ongoing(repo, cx)))
+        Run::Repo(commands::skip_ongoing))
         .needs(&[Need::CanSkip]).advanced();
     ABORT = command("ongoing.abort", "app.command.abort", IconName::Close, "abort merge rebase cherry-pick revert",
         Run::Repo(|repo, _, cx| commands::abort_ongoing(repo, cx)))
@@ -530,8 +567,14 @@ commands! {
         Run::Commit(|repo, id, _, cx| commands::preview_commit(repo, id, cx)))
         .reads().menu_only();
     COPY_COMMIT = command("commit.copy_id", "app.history.copy_id", IconName::Copy, "copy commit id hash sha",
-        Run::Commit(|_, id, window, cx| copy(id, window, cx)))
-        .reads().keys(&["secondary-shift-c"]);
+        Run::Object(|_, object, window, cx| copy(object.commits().join("\n"), window, cx)))
+        .wants(Kind::Commit).many("app.history.copy_ids").reads().keys(&["secondary-shift-c"]);
+    EXPORT_COMMIT = command("commit.export", "app.command.export_commit", IconName::FileDiff, "format-patch export",
+        Run::Commit(|repo, id, window, cx| {
+            let name = crate::format::short_id(&id).to_owned();
+            commands::export_patch(repo, PatchSource::Commit { id }, &name, window, cx);
+        }))
+        .reads().advanced();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -543,17 +586,23 @@ commands! {
         Run::Commit(|repo, id, _, cx| commands::checkout_commit(repo, id, cx)))
         .needs(&[Need::Settled]).advanced();
     CHERRY_PICK = command("commit.cherry_pick", "app.history.cherry_pick", IconName::Copy, "cherry-pick",
-        Run::Commit(|repo, id, _, cx| commands::cherry_pick(repo, vec![id], cx)))
-        .needs(&[Need::Settled, Need::NotHead]).advanced();
+        Run::Object(|repo, object, window, cx| {
+            commands::replay(repo, ReplayAction::CherryPick, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("app.history.cherry_pick").needs(&[Need::Settled, Need::NotHead]).advanced();
     REVERT = command("commit.revert", "app.history.revert", IconName::Undo2, "revert",
-        Run::Commit(|repo, id, _, cx| commands::revert(repo, vec![id], cx)))
-        .needs(&[Need::Settled]).advanced();
-    MERGE_COMMIT = command("commit.merge", "app.history.merge", IconName::GitMerge, "merge commit",
-        Run::Commit(|repo, id, _, cx| commands::merge(repo, id, MergeMode::Auto, cx)))
+        Run::Object(|repo, object, window, cx| {
+            commands::replay(repo, ReplayAction::Revert, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("app.history.revert").needs(&[Need::Settled]).advanced();
+    INTEGRATE_COMMIT = command("commit.integrate", "app.history.integrate", IconName::GitMerge,
+        "merge squash rebase onto commit",
+        Run::Commit(commands::integrate_commit))
         .needs(&[Need::Settled, Need::NotHead]).advanced();
-    REBASE_COMMIT = command("commit.rebase", "app.history.rebase", IconName::GitMerge, "rebase onto commit",
-        Run::Commit(|repo, id, _, cx| commands::rebase(repo, id, cx)))
-        .needs(&[Need::Settled, Need::NotHead]).advanced();
+    ORGANIZE = command("commit.organize", "app.history.organize", IconName::GripVertical,
+        "interactive rebase squash fixup reword reorder drop",
+        Run::Commit(commands::organize_history))
+        .needs(&[Need::Settled, Need::HasLater]).advanced();
     RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
         .advanced();
@@ -583,15 +632,13 @@ commands! {
             commands::create_branch(repo, Some(info.name.clone()), window, cx);
         }))
         .named("app.branch.from_named");
-    MERGE = command("branch.merge", "app.branch.merge", IconName::GitMerge, "merge branch",
-        Run::Ref(|repo, info, _, cx| commands::merge_ref(repo, info, MergeMode::Auto, cx)))
-        .named("app.branch.merge_into").needs(&[Need::NotHead, Need::Settled, Need::Commits]);
-    MERGE_SQUASH = command("branch.merge_squash", "app.branch.squash", IconName::GitMerge, "merge squash",
-        Run::Ref(|repo, info, _, cx| commands::merge_ref(repo, info, MergeMode::Squash, cx)))
-        .named("app.branch.squash_into").needs(&[Need::NotHead, Need::Settled, Need::Commits]).advanced();
-    REBASE = command("branch.rebase", "app.branch.rebase", IconName::GitMerge, "rebase onto branch",
-        Run::Ref(commands::rebase_ref))
-        .named("app.branch.rebase_onto").needs(&[Need::NotHead, Need::Settled, Need::Commits]).advanced();
+    INTEGRATE = command("branch.integrate", "app.branch.integrate", IconName::GitMerge,
+        "merge squash rebase fast-forward no-ff branch",
+        Run::Ref(|repo, info, window, cx| {
+            // A short name would mean the tag when a branch and a tag share it
+            commands::integrate(repo, info.full_name.clone(), window, cx);
+        }))
+        .named("app.branch.integrate_named").needs(&[Need::NotHead, Need::Settled, Need::Commits]);
     RENAME_BRANCH = command("branch.rename", "app.branch.rename", IconName::Pencil, "rename branch",
         Run::Ref(|repo, info, window, cx| commands::rename_branch(repo, info.name.clone(), window, cx)))
         .needs(&[Need::LocalBranch]);
@@ -664,6 +711,20 @@ commands! {
             }
         }))
         .wants(Kind::Stash).needs(&[Need::NoConflicts]);
+    TAKE_FROM_STASH = command("stash.take_file", "app.stash.take", IconName::File, "stash restore one file",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                commands::take_from_stash(repo, stash, window, cx);
+            }
+        }))
+        .wants(Kind::Stash);
+    BRANCH_FROM_STASH = command("stash.branch", "app.stash.branch", IconName::GitBranch, "stash branch",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                commands::branch_from_stash(repo, stash, window, cx);
+            }
+        }))
+        .wants(Kind::Stash).needs(&[Need::Settled]).advanced();
     DROP_STASH = command("stash.drop", "app.stash.drop", IconName::Trash, "stash drop delete",
         Run::Object(|repo, object, _, cx| {
             if let Object::Stash(stash) = object {
@@ -728,6 +789,29 @@ commands! {
             with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
         }))
         .wants(Kind::Files).named("app.changes.discard_files").needs(&[Need::FromUnstaged]).advanced();
+    IGNORE_FILE = command("file.ignore", "app.command.ignore", IconName::EyeOff, "ignore gitignore exclude",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            if let Some(file) = files.single() {
+                commands::ignore_file(repo, file.path.clone(), window, cx);
+            }
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Untracked]);
+    STASH_FILES = command("changes.stash", "app.command.stash_files", IconName::Archive, "stash push path",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::stash_files(repo, files.paths(), window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::NoConflicts, Need::Commits, Need::Uncommitted]);
+    EXPORT_FILES = command("changes.export", "app.command.export_files", IconName::FileDiff, "export patch diff",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            let paths = files.paths();
+            let source = if files.source == FileSource::Staged {
+                PatchSource::Staged { paths }
+            } else {
+                PatchSource::Unstaged { paths }
+            };
+            commands::export_patch(repo, source, &object.name(), window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::Uncommitted, Need::Recorded]).reads().advanced();
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();
@@ -884,6 +968,16 @@ commands! {
         .on(|| Box::new(SelectNext)).keys(&["j", "down"]).reads();
     LIST_PREVIOUS = command("list.previous", "app.command.list_previous", IconName::ArrowUp, "", Run::List)
         .on(|| Box::new(SelectPrevious)).keys(&["k", "up"]).reads();
+    LIST_EXTEND_NEXT = command("list.extend_next", "app.command.list_extend_next", IconName::ArrowDown, "",
+        Run::List)
+        .on(|| Box::new(ExtendNext)).keys(&["shift-j", "shift-down"]).reads();
+    LIST_EXTEND_PREVIOUS = command("list.extend_previous", "app.command.list_extend_previous", IconName::ArrowUp,
+        "", Run::List)
+        .on(|| Box::new(ExtendPrevious)).keys(&["shift-k", "shift-up"]).reads();
+    LIST_MOVE_UP = command("list.move_up", "app.command.list_move_up", IconName::ArrowUp, "", Run::List)
+        .on(|| Box::new(MoveItemUp)).keys(&["alt-up"]).reads();
+    LIST_MOVE_DOWN = command("list.move_down", "app.command.list_move_down", IconName::ArrowDown, "", Run::List)
+        .on(|| Box::new(MoveItemDown)).keys(&["alt-down"]).reads();
     LIST_TOGGLE = command("list.toggle", "app.command.list_toggle", IconName::Check, "", Run::List)
         .on(|| Box::new(ToggleStage)).keys(&["space"]);
     LIST_OPEN = command("list.open", "app.command.list_open", IconName::ArrowRight, "", Run::List)

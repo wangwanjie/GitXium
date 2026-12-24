@@ -23,7 +23,7 @@ impl TestRepo {
             ("core.autocrlf", "false"),
             ("core.hooksPath", ".git/hooks"),
             ("gc.auto", "0"),
-            // Newer versions of git repack in the background after a commit, even without gc
+            // Newer versions of Git repack in the background regardless of the setting above
             ("maintenance.auto", "false"),
         ] {
             Git::at(&path)

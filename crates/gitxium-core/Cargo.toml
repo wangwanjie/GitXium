@@ -23,6 +23,8 @@ anthropic = { version = "0.5", default-features = false, features = ["rustls", "
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net"] }
 regex = "1"
+# Fingerprints of what a preview was based on; already used by the model client
+sha2 = "0.11"
 # Scratch index for working out a commit before it is made
 tempfile = "3"
 memchr = "2.8.4"

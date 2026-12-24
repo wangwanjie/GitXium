@@ -232,6 +232,7 @@ impl HistoryView {
             let _ = this.update(cx, |this, cx| {
                 this.search.matching = false;
                 if this.search.generation == generation && this.matches.is_some() {
+                    this.marks.retain(|ix| matches.rows.binary_search(&ix).is_ok());
                     this.matches = Some(matches);
                     if !this.is_searching()
                         && let Some(offset) = this.restore_offset.take()

@@ -153,15 +153,25 @@ pub(crate) fn lock(repo: &Repository) -> Result<fs::File> {
     Ok(lock)
 }
 
-/// Serializes writers across processes; the operating system releases the lock if one of them crashes.
+/// Serializes writers across processes; the operating system releases the locks if one of them crashes.
+///
+/// Whoever waits holds the second lock meanwhile, which every writer needs first. A writer that has just finished can
+/// therefore not start again before the one that has been waiting; with slow operations the others would time out.
 fn wait_for_lock(repo: &Repository) -> Result<fs::File> {
     fs::create_dir_all(folder(repo))?;
+    let start = Instant::now();
+    let first_in_line = wait_for(&folder(repo).join("queue"), start)?;
+    let lock = wait_for(&folder(repo).join("lock"), start)?;
+    drop(first_in_line);
+    Ok(lock)
+}
+
+fn wait_for(path: &Path, start: Instant) -> Result<fs::File> {
     let file = fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(folder(repo).join("lock"))?;
-    let start = Instant::now();
+        .open(path)?;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),

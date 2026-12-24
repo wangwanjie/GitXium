@@ -829,6 +829,33 @@ fn concurrent_writers_take_turns() {
 }
 
 #[test]
+fn a_waiting_writer_comes_before_one_that_just_finished() {
+    let repo = TestRepo::new();
+    repo.commit("a.txt", "a", "one");
+    let held = super::lock(&repo.repo).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let _lock = super::lock(&Repository::open(repo.path()).unwrap()).unwrap();
+            std::time::Instant::now()
+        });
+        // The queue is taken as soon as the other one waits
+        let queue = fs::File::options()
+            .write(true)
+            .open(super::folder(&repo.repo).join("queue"))
+            .unwrap();
+        while queue.try_lock().is_ok() {
+            queue.unlock().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(held);
+        let again = super::lock(&Repository::open(repo.path()).unwrap()).unwrap();
+        let mine = std::time::Instant::now();
+        drop(again);
+        assert!(waiting.join().unwrap() < mine);
+    });
+}
+
+#[test]
 fn redo_ends_with_a_new_operation() {
     let repo = busy();
     assert_eq!(repo.repo.redo().unwrap_err().code, ErrorCode::NotFound);

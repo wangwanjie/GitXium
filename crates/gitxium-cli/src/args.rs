@@ -8,7 +8,15 @@ use gitxium_core::{
     model::{DiffOptions, Whitespace},
 };
 
-use crate::{blocks::Choice, conflicts::Take, handover, plan, policy::Level};
+use crate::{
+    blocks::Choice,
+    conflicts::Take,
+    explain::ExplainCommand,
+    handover,
+    hosting::{AccountCommand, IssueCommand, PrCommand, SshCommand, WebTarget},
+    plan,
+    policy::Level,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -442,6 +450,47 @@ pub enum Command {
         #[arg(long)]
         todos: bool,
     },
+    /// Pull requests of the project on its hosting platform.
+    Pr {
+        /// The remote it is on; that of the current branch by default.
+        #[arg(long)]
+        remote: Option<String>,
+        #[command(subcommand)]
+        command: PrCommand,
+    },
+    /// Issues of the project on its hosting platform.
+    Issue {
+        /// The remote it is on; that of the current branch by default.
+        #[arg(long)]
+        remote: Option<String>,
+        #[command(subcommand)]
+        command: IssueCommand,
+    },
+    /// Print the web address of the project, a commit, a branch or a file.
+    Web(WebTarget),
+    /// Accounts on hosting platforms.
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+    /// SSH keys of the user.
+    Ssh {
+        #[command(subcommand)]
+        command: SshCommand,
+    },
+    /// Show or change the proxy of one remote.
+    Proxy {
+        remote: String,
+        /// An address, `direct` for none, or `inherit` for the general setting.
+        value: Option<String>,
+    },
+    /// Explain something with the AI provider chosen in the desktop app; needs --yes.
+    Explain {
+        #[command(subcommand)]
+        command: ExplainCommand,
+    },
+    /// Remarks the user made on diffs in this folder.
+    Annotations,
     /// Serve the Model Context Protocol on standard input and output.
     Mcp(McpOptions),
     /// What this version offers to agents, and its limits.

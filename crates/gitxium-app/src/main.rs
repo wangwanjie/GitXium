@@ -8,6 +8,7 @@ mod crash;
 mod desktop;
 mod dialogs;
 mod format;
+mod hosting;
 mod icons;
 mod impact;
 mod instance;

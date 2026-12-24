@@ -3,8 +3,11 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gitxium_core::GitError;
-use gitxium_i18n::t;
+use gitxium_core::{
+    GitError,
+    diagnose::{Cause, Remedy},
+};
+use gitxium_i18n::{t, translate};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window,
@@ -22,7 +25,15 @@ use gpui_kit::{
     rems,
 };
 
-use crate::{format, windows};
+use crate::{
+    format,
+    settings::settings,
+    views::{
+        connections::{self, Section},
+        explain,
+    },
+    windows,
+};
 
 /// One text field of a prompt.
 pub struct Field {
@@ -384,8 +395,12 @@ pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
     let title: SharedString = format::error_title(&error).into();
     let hint: SharedString = format::error_hint(&error).into();
     let details: SharedString = format::error_details(&error).into();
+    let cause = gitxium_core::diagnose::diagnose(&error);
+    let explains = crate::ai::is_ready(&settings(cx).ai);
+    let error = Rc::new(error);
     window.open_dialog(cx, move |dialog, window, cx| {
         let copied = details.clone();
+        let asked = error.clone();
         dialog
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(title.clone())
@@ -393,11 +408,19 @@ pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
                 v_flex()
                     .gap_3()
                     .child(div().text_sm().child(hint.clone()))
+                    .children(cause.map(|cause| connection_help(cause, cx)))
                     .child(git_output(details.clone(), cx))
                     .child(
                         h_flex()
                             .justify_end()
                             .gap_2()
+                            .when(explains, |this| {
+                                this.child(
+                                    Button::new("explain-error")
+                                        .label(t!("hosting.explain.error"))
+                                        .on_click(move |_, window, cx| explain::error(&asked, window, cx)),
+                                )
+                            })
                             .child(Button::new("copy-error").label(t!("app.common.copy")).on_click(
                                 move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
@@ -412,6 +435,36 @@ pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
                     ),
             )
     });
+}
+
+/// Why a connection failed in particular, with a way to the setting that decides about it.
+fn connection_help(cause: Cause, cx: &App) -> impl IntoElement + use<> {
+    let section = match cause.remedy() {
+        Remedy::Proxy => Some((Section::Network, t!("hosting.proxy.title"))),
+        Remedy::Accounts => Some((Section::Accounts, t!("hosting.account.manage"))),
+        Remedy::SshKeys => Some((Section::Ssh, t!("hosting.ssh.title"))),
+        Remedy::Remote | Remedy::Wait => None,
+    };
+    h_flex()
+        .gap_3()
+        .p_3()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+        .text_sm()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(translate(&format!("hosting.cause.{}", cause.id()), &[])),
+        )
+        .children(section.map(|(section, label)| {
+            Button::new("fix-connection")
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    window.defer(cx, move |window, cx| connections::open(section, window, cx));
+                })
+        }))
 }
 
 /// Scrollable box with Git's untranslated output.

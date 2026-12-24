@@ -91,6 +91,7 @@ const APPLICATION: &[Node] = &[
     C(&all::ABOUT),
     Separator,
     C(&all::SETTINGS),
+    C(&all::ACCOUNTS),
     Separator,
     Node::Services,
     Separator,
@@ -136,6 +137,9 @@ const VIEW: &[Node] = &[
     C(&all::SHOW_HISTORY),
     C(&all::SHOW_JOURNAL),
     C(&all::HANDOVER),
+    C(&all::PULLS),
+    C(&all::ISSUES),
+    C(&all::ANNOTATIONS),
     Separator,
     C(&all::SHOW_HEAD),
     C(&all::SHOW_REF),
@@ -214,6 +218,8 @@ const REPOSITORY: &[Node] = &[
     C(&all::FORCE_PUSH),
     Separator,
     C(&all::IDENTITY),
+    C(&all::EXPLAIN_CHANGES),
+    C(&all::WEB_PROJECT),
     Separator,
     C(&all::ADD_REMOTE),
     C(&all::EDIT_REMOTE),
@@ -271,6 +277,8 @@ const BRANCH: &[Node] = &[
             C(&all::COPY_LINK),
             C(&all::EXPORT_COMMIT),
             C(&all::ARCHIVE_COMMIT),
+            C(&all::EXPLAIN_COMMIT),
+            C(&all::WEB_COMMIT),
             Separator,
             C(&all::COMMIT_BRANCH),
             C(&all::COMMIT_TAG),
@@ -388,7 +396,13 @@ const HELP: &[Node] = &[
 ];
 
 /// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
-const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
+const FILE_END: &[Node] = &[
+    Separator,
+    C(&all::SETTINGS),
+    C(&all::ACCOUNTS),
+    Separator,
+    C(&all::QUIT),
+];
 
 /// A menu as it stands now: names, reasons and check marks are filled in.
 #[derive(Debug, Clone, PartialEq)]

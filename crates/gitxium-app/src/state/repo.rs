@@ -198,6 +198,10 @@ pub struct RepoState {
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     /// Files that are being edited, by path, for the same reason.
     pub file_drafts: HashMap<String, Entity<FileDraft>>,
+    /// Remarks on lines of diffs in this folder.
+    pub annotations: Vec<gitxium_core::annotate::Annotation>,
+    /// Texts written for a hosting platform and not sent yet, by what they are about.
+    pub hosting_drafts: HashMap<String, String>,
     pub running: Vec<Running>,
     pub widths: Widths,
     pub terminals: Entity<Terminals>,
@@ -249,6 +253,8 @@ impl RepoState {
             history: Load::default(),
             conflict_drafts: HashMap::new(),
             file_drafts: HashMap::new(),
+            annotations: Vec::new(),
+            hosting_drafts: HashMap::new(),
             running: Vec::new(),
             widths: Widths::default(),
             unsaved_plan: None,
@@ -270,7 +276,23 @@ impl RepoState {
         this.load_history(cx);
         this.refresh_all(cx);
         this.watch(cx);
+        this.load_annotations(cx);
         this
+    }
+
+    fn load_annotations(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.clone();
+        let read = cx.background_spawn(async move { repo.annotations() });
+        cx.spawn(async move |this, cx| {
+            // A damaged file is reported when something is added to it
+            if let Ok(all) = read.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.annotations = all;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn path(&self) -> PathBuf {

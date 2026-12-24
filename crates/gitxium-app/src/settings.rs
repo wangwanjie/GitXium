@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+pub use gitxium_core::config::{dir as config_dir, write_atomically};
 use gitxium_core::{ai::AiSettings, safety::CheckOptions};
 use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
@@ -20,8 +21,6 @@ use crate::{
     state::{filter::RepoFilters, history_layout::HistoryLayout},
 };
 
-/// Overrides the configuration folder, so tests and scripts never touch the user's own.
-pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
 const FILE: &str = "settings.json";
 const MAX_RECENT: usize = 20;
 const MAX_IDENTITIES: usize = 6;
@@ -282,38 +281,6 @@ impl AppSettings {
             let _ = write_atomically(&dir, FILE, &bytes);
         })
         .detach();
-    }
-}
-
-pub fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    // A second process, started because this one did not answer, must not write into the same file
-    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(temporary, dir.join(name))
-}
-
-/// The platform's configuration folder for GitXium.
-pub fn config_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV).filter(|dir| !dir.is_empty()) {
-        return dir.into();
-    }
-    let home = || {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-    };
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/GitXium")
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA")
-            .map_or_else(home, PathBuf::from)
-            .join("GitXium")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| home().join(".config"), PathBuf::from)
-            .join("gitxium")
     }
 }
 

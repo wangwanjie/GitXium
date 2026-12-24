@@ -171,6 +171,11 @@ impl DiffPane {
                     .on_click(|_, window, cx| perform(&registry::FULL_DIFF, None, window, cx)),
                 )
             })
+            .children(
+                self.repo
+                    .as_ref()
+                    .and_then(|repo| crate::views::annotations::button(repo, cx)),
+            )
             .child(self.render_more(cx))
             .into_any_element()
     }
@@ -240,7 +245,13 @@ impl DiffPane {
                     }
                     menu = add(
                         menu,
-                        &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+                        &[
+                            &registry::EXPLAIN_FILES,
+                            &registry::COPY_PATH,
+                            &registry::OPEN_FILE,
+                            &registry::REVEAL_FILE,
+                            &registry::WEB_FILE,
+                        ],
                     )
                     .separator();
                     menu = add(

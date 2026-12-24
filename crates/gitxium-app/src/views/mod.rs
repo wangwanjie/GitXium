@@ -1,5 +1,6 @@
 //! Views of both modes and the pieces they share.
 
+pub mod annotations;
 pub mod blame;
 pub mod browser;
 pub mod changes;
@@ -10,10 +11,12 @@ pub mod commit_detail;
 pub mod common;
 pub mod compare;
 pub mod conflict;
+pub mod connections;
 pub mod content_pane;
 pub mod crash_reports;
 pub mod custom_actions;
 pub mod diff_pane;
+pub mod explain;
 pub mod find;
 pub mod flow_banner;
 pub mod graph;
@@ -21,6 +24,7 @@ pub mod handover;
 pub mod history;
 pub mod history_row;
 pub mod home;
+pub mod hosting;
 pub mod integration;
 pub mod journal;
 pub mod lfs;

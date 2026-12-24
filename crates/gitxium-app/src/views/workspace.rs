@@ -36,6 +36,7 @@ use super::{
     diff_pane::DiffPane,
     flow_banner,
     history::{HistoryEvent, HistoryView},
+    hosting::{HostingView, Kind as HostingKind},
     journal::{JournalEvent, JournalView},
     line_history::{LineHistoryEvent, LineHistoryView},
     luggage::{Luggage, TabView},
@@ -135,6 +136,7 @@ pub struct Workspace {
     simple: Option<Simple>,
     journal: Entity<JournalView>,
     rescue: Entity<RescueView>,
+    hosting: Entity<HostingView>,
     file: Option<OpenFile>,
     places: Places,
     preview: Option<Overlay>,
@@ -210,6 +212,7 @@ impl Workspace {
             },
         )
         .detach();
+        let hosting = cx.new(|cx| HostingView::new(state.clone(), window, cx));
         let mut this = Self {
             state,
             page: luggage.view.page,
@@ -217,6 +220,7 @@ impl Workspace {
             simple: None,
             journal,
             rescue,
+            hosting,
             file: None,
             places: Places::default(),
             preview: None,
@@ -233,6 +237,9 @@ impl Workspace {
         this.follow_terminals(window, cx);
         this.rescue
             .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
+        this.hosting.update(cx, |hosting, cx| {
+            hosting.set_active(this.page == Page::Hosting, cx)
+        });
         this
     }
 
@@ -328,6 +335,9 @@ impl Workspace {
                 .into_iter()
                 .map(|path| Work::unsaved(t!("diff.edit.closing", name = path))),
         );
+        if !state.hosting_drafts.is_empty() {
+            all.push(Work::unsaved(t!("hosting.unsent")));
+        }
         if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
             all.push(Work::unsaved(t!("app.closing.plan")));
         }
@@ -425,6 +435,8 @@ impl Workspace {
             .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
         self.journal
             .update(cx, |journal, cx| journal.set_active(page == Page::Journal, cx));
+        self.hosting
+            .update(cx, |hosting, cx| hosting.set_active(page == Page::Hosting, cx));
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -436,6 +448,16 @@ impl Workspace {
         self.rescue
             .update(cx, |rescue, cx| rescue.set_section(section, cx));
         self.show(Page::Rescue, window, cx);
+    }
+
+    pub fn show_hosting(&mut self, kind: HostingKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.hosting.update(cx, |hosting, cx| hosting.show(kind, cx));
+        self.show(Page::Hosting, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn hosting(&self) -> Entity<HostingView> {
+        self.hosting.clone()
     }
 
     /// Gives the current page the keyboard.
@@ -457,6 +479,8 @@ impl Workspace {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
         } else if self.page == Page::Rescue {
             self.rescue.update(cx, |rescue, cx| rescue.focus(window, cx));
+        } else if self.page == Page::Hosting {
+            self.hosting.update(cx, |hosting, cx| hosting.focus(window, cx));
         } else if settings(cx).simple {
             if let Some(simple) = &self.simple {
                 match self.page {
@@ -730,7 +754,7 @@ impl Workspace {
     }
 
     fn selected_for_preview(&self, cx: &App) -> Option<PreviewList> {
-        if matches!(self.page, Page::Journal | Page::Rescue) && self.file.is_none() {
+        if matches!(self.page, Page::Journal | Page::Rescue | Page::Hosting) && self.file.is_none() {
             return None;
         }
         if settings(cx).simple {
@@ -841,6 +865,7 @@ impl Workspace {
                     nothing_to_find(window, cx);
                 }
             }
+            (None, Page::Hosting) => self.hosting.update(cx, |hosting, cx| hosting.search(window, cx)),
             (Some(FilePage::Blame(_) | FilePage::Lines(_) | FilePage::Reflog(_)), _)
             | (None, Page::Rescue) => {
                 nothing_to_find(window, cx);
@@ -1095,6 +1120,7 @@ impl Workspace {
             Page::History => simple.timeline.clone().into_any_element(),
             Page::Journal => self.journal.clone().into_any_element(),
             Page::Rescue => self.rescue.clone().into_any_element(),
+            Page::Hosting => self.hosting.clone().into_any_element(),
         }
     }
 
@@ -1105,6 +1131,7 @@ impl Workspace {
             (None, Page::History) => views.history.clone().into_any_element(),
             (None, Page::Journal) => self.journal.clone().into_any_element(),
             (None, Page::Rescue) => self.rescue.clone().into_any_element(),
+            (None, Page::Hosting) => self.hosting.clone().into_any_element(),
         };
         let repo = self.state.clone();
         let sidebar_width = repo.read(cx).widths.sidebar.unwrap_or(settings(cx).sidebar_width);
@@ -1152,7 +1179,7 @@ impl Workspace {
     }
 
     fn render_simple_nav(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pages = [Page::Changes, Page::History, Page::Journal];
+        let pages = [Page::Changes, Page::History, Page::Journal, Page::Hosting];
         let shown = match self.page {
             Page::Rescue => Page::Journal,
             page => page,
@@ -1164,6 +1191,7 @@ impl Workspace {
             .child(Tab::new().label(t!("app.simple.changes")))
             .child(Tab::new().label(t!("app.simple.timeline")))
             .child(Tab::new().label(t!("app.nav.journal")))
+            .child(Tab::new().label(t!("hosting.title")))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
                 if let Some(page) = pages.get(*ix) {
                     this.show(*page, window, cx);

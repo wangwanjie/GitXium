@@ -50,6 +50,7 @@ mod diffs;
 mod first_use;
 mod handover;
 mod home;
+mod hosting;
 mod keys;
 mod layout;
 mod menus;

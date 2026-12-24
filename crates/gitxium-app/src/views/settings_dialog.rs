@@ -24,7 +24,7 @@ use crate::{
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Settings, SpaceKey, settings, update_settings},
     themes,
-    views::{settings_desktop::DesktopSettings, shortcuts},
+    views::{connections, settings_desktop::DesktopSettings, shortcuts},
 };
 
 struct SettingsForm {
@@ -357,6 +357,16 @@ impl Render for SettingsForm {
                         .small()
                         .label(t!("app.command.shortcuts"))
                         .on_click(|_, window, cx| shortcuts::open(window, cx)),
+                ),
+            )
+            .child(
+                h_flex().pt_2().justify_end().child(
+                    Button::new("open-connections")
+                        .small()
+                        .label(t!("hosting.connections"))
+                        .on_click(|_, window, cx| {
+                            connections::open(connections::Section::Accounts, window, cx)
+                        }),
                 ),
             )
             .when(ai::is_ready(&current.ai), |this| {

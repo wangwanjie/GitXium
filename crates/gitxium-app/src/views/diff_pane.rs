@@ -868,6 +868,10 @@ impl DiffPane {
                 &has_lines,
                 write(numbered),
             ));
+        let menu = match self.annotate_item(&content, range.clone(), &has_lines) {
+            Some(annotate) => menu.item(annotate),
+            None => menu,
+        };
         let Some(mut target) = self.file_target().filter(|_| !self.readonly) else {
             return menu;
         };
@@ -888,6 +892,25 @@ impl DiffPane {
             &target,
             cx,
         )
+    }
+
+    /// Keeps a remark about the selected lines for whoever changes the code next.
+    fn annotate_item(
+        &self,
+        content: &Arc<PreparedDiff>,
+        range: Option<DiffLineRange>,
+        check: &Result<(), String>,
+    ) -> Option<PopupMenuItem> {
+        let (repo, content) = (self.repo.clone()?, content.clone());
+        let source = self
+            .target
+            .as_ref()
+            .map(|target| super::annotations::source_name(&target.source));
+        Some(own_item(t!("hosting.note.add"), check, move |window, cx| {
+            if let (Some(range), Some(source)) = (&range, &source) {
+                super::annotations::add(&repo, &content.read, range, source.clone(), window, cx);
+            }
+        }))
     }
 
     /// Commands for the selected lines, shown only while there is a selection.

@@ -68,6 +68,7 @@ pub use publish::*;
 pub use recover::*;
 pub use refs::*;
 pub use rescue::*;
+pub(crate) use rewrite::inspect;
 pub use rewrite::*;
 pub use stash::*;
 pub use storage::*;

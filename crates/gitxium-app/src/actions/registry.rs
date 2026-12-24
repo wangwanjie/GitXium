@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gitxium_core::{
     commit::ResetMode,
     link::Link,
-    model::{FileChange, RefInfo, RefKind},
+    model::{DiffSource, FileChange, RefInfo, RefKind},
     patch::PatchSource,
     remote::PullMode,
     sequence::ReplayAction,
@@ -23,14 +23,18 @@ use super::{
 use crate::{
     closing,
     commands::{self, Version},
+    hosting::{self, Place},
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
     state::RepoState,
     views::{
-        crash_reports, custom_actions,
+        annotations,
+        connections::{self, Section},
+        crash_reports, custom_actions, explain,
         history::{columns::next_detail_place, scope::toggle_current},
-        rescue::Section,
+        hosting::Kind as HostingKind,
+        rescue::Section as RescueSection,
         rework::Wish,
         settings_dialog, shortcuts,
         sidebar::Page,
@@ -468,17 +472,31 @@ commands! {
     NEW_TASK = command("task.create", "app.command.new_task", IconName::FolderPlus, "agent task worktree new",
         Run::Repo(commands::new_task))
         .needs(&[Need::Commits]);
+    PULLS = command("view.pulls", "hosting.command.pulls", IconName::GitMerge, "pull merge request pr mr review",
+        Run::Workspace(|view, window, cx| view.show_hosting(HostingKind::Pulls, window, cx))).reads();
+    ISSUES = command("view.issues", "hosting.command.issues", IconName::CircleAlert, "issues bugs tickets",
+        Run::Workspace(|view, window, cx| view.show_hosting(HostingKind::Issues, window, cx))).reads();
+    ANNOTATIONS = command("view.annotations", "hosting.command.annotations", IconName::Pencil,
+        "remarks comments annotate review agent",
+        Run::Repo(annotations::open)).reads();
+    EXPLAIN_CHANGES = command("ai.explain_changes", "hosting.command.explain_changes", IconName::Sparkles,
+        "explain ai changes",
+        Run::Repo(|repo, window, cx| explain::changes(repo, DiffSource::Worktree, Vec::new(), window, cx)))
+        .needs(&[Need::Changes]).reads();
+    WEB_PROJECT = command("web.project", "hosting.command.web_project", IconName::ExternalLink,
+        "browse web page github gitlab gitee",
+        Run::Repo(|repo, _, cx| hosting::open_place(repo, Place::Project, None, cx))).reads();
     RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
-        Run::Workspace(|view, window, cx| view.show_rescue(Section::Commits, window, cx)))
+        Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Commits, window, cx)))
         .on(|| Box::new(ShowRescue)).reads();
     BISECT = command("view.bisect", "app.command.bisect", IconName::Search, "bisect find bad commit",
-        Run::Workspace(|view, window, cx| view.show_rescue(Section::Bisect, window, cx)))
+        Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Bisect, window, cx)))
         .on(|| Box::new(ShowBisect)).reads().professional();
     WORKTREES = command("view.worktrees", "app.command.worktrees", IconName::FolderTree, "worktrees overview",
-        Run::Workspace(|view, window, cx| view.show_rescue(Section::Worktrees, window, cx)))
+        Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Worktrees, window, cx)))
         .on(|| Box::new(ShowWorktrees)).reads().professional();
     STORAGE = command("view.storage", "app.command.storage", IconName::Archive, "snapshot storage clean",
-        Run::Workspace(|view, window, cx| view.show_rescue(Section::Storage, window, cx)))
+        Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Storage, window, cx)))
         .on(|| Box::new(ShowStorage)).reads().professional();
     SEARCH = command("view.search", "app.command.search", IconName::Search, "search find",
         Run::Workspace(Workspace::search))
@@ -719,6 +737,14 @@ commands! {
         "archive zip tar export branch tag release",
         Run::Object(commands::archive))
         .wants(Kind::Ref).named("app.archive.named").reads().advanced();
+    EXPLAIN_COMMIT = command("commit.explain", "hosting.command.explain_commit", IconName::Sparkles, "explain ai commit",
+        Run::Commit(|repo, id, window, cx| {
+            explain::changes(repo, DiffSource::Commit { id }, Vec::new(), window, cx);
+        }))
+        .reads();
+    WEB_COMMIT = command("commit.web", "hosting.command.web_commit", IconName::ExternalLink, "browse web page commit",
+        Run::Commit(|repo, id, _, cx| hosting::open_place(repo, Place::Commit(id), None, cx)))
+        .reads();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -816,6 +842,22 @@ commands! {
     COPY_REF = command("branch.copy_name", "app.branch.copy_name", IconName::Copy, "copy branch tag name",
         Run::Ref(|_, info, window, cx| copy(info.name.clone(), window, cx)))
         .reads();
+    WEB_REF = command("branch.web", "hosting.command.web_branch", IconName::ExternalLink, "browse web page branch",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Ref { info, remote } = object {
+                let place = match (info.kind, info.name.split_once('/')) {
+                    (RefKind::RemoteBranch, Some((_, branch))) => Place::Branch(branch.to_owned()),
+                    // The page of the tag's commit exists whatever the platform calls tags
+                    (RefKind::Tag, _) => Place::Commit(info.target.clone()),
+                    _ => match info.upstream.as_deref().and_then(|name| name.split_once('/')) {
+                        Some((_, branch)) => Place::Branch(branch.to_owned()),
+                        None => Place::Commit(info.target.clone()),
+                    },
+                };
+                hosting::open_place(repo, place, remote.clone(), cx);
+            }
+        }))
+        .wants(Kind::Ref).reads();
     COPY_REF_COMMIT = command("branch.copy_commit", "app.branch.copy_commit", IconName::Copy,
         "copy commit id of branch tag rev-parse",
         Run::Ref(|_, info, window, cx| copy(info.target.clone(), window, cx)))
@@ -850,6 +892,13 @@ commands! {
         Run::Object(|_, object, window, cx| {
             if let Object::Remote(remote) = object {
                 copy(remote.fetch_url.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Remote).reads();
+    WEB_REMOTE = command("remote.web", "hosting.command.web_remote", IconName::ExternalLink, "browse web page remote",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Remote(remote) = object {
+                hosting::open_place(repo, Place::Project, Some(remote.name.clone()), cx);
             }
         }))
         .wants(Kind::Remote).reads();
@@ -1192,6 +1241,29 @@ commands! {
             commands::export_patch(repo, source, &object.name(), window, cx);
         })))
         .wants(Kind::Files).needs(&[Need::Uncommitted, Need::Recorded]).reads().advanced();
+    EXPLAIN_FILES = command("file.explain", "hosting.command.explain_files", IconName::Sparkles, "explain ai file",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            let source = match &files.source {
+                FileSource::Unstaged | FileSource::Conflicts => DiffSource::Unstaged,
+                FileSource::Staged => DiffSource::Staged,
+                FileSource::Worktree => DiffSource::Worktree,
+                FileSource::Commit(id) | FileSource::Tree(id) => DiffSource::Commit { id: id.clone() },
+            };
+            explain::changes(repo, source, files.paths(), window, cx);
+        })))
+        .wants(Kind::Files).reads();
+    WEB_FILE = command("file.web", "hosting.command.web_file", IconName::ExternalLink, "browse web page file blob",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| {
+            if let Some(file) = files.single() {
+                let revision = match &files.source {
+                    FileSource::Commit(id) | FileSource::Tree(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let place = Place::File { revision, path: file.path.clone(), line: None };
+                hosting::open_place(repo, place, None, cx);
+            }
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads();
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();
@@ -1438,6 +1510,13 @@ commands! {
     SETTINGS = command("app.settings", "app.command.settings", IconName::Settings, "settings preferences",
         Run::App(|_, window, cx| settings_dialog::open(window, cx)))
         .on(|| Box::new(OpenSettings)).keys(&["secondary-,"]).reads();
+    ACCOUNTS = command("app.accounts", "hosting.command.connections", IconName::Globe,
+        "accounts sign in login token ssh key proxy network",
+        // The dialog looks at the window, which is in use right now
+        Run::App(|_, window, cx| {
+            window.defer(cx, |window, cx| connections::open(Section::Accounts, window, cx));
+        }))
+        .reads();
     SHORTCUTS = command("app.shortcuts", "app.command.shortcuts", IconName::Command, "keyboard shortcuts keymap",
         Run::App(|_, window, cx| shortcuts::open(window, cx)))
         .on(|| Box::new(ShowShortcuts)).keys(&["secondary-/"]).reads();

@@ -415,7 +415,8 @@ async fn the_sidebar_opens_menus_from_the_keyboard(cx: &mut TestAppContext) {
         steps += 1;
         assert!(steps < 40);
     }
-    for _ in 0..5 {
+    // Four pages, the heading and the first branch come before it
+    for _ in 0..6 {
         ui.press(cx, "down");
     }
     ui.press(cx, "shift-f10");

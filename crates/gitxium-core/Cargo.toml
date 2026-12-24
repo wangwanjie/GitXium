@@ -15,14 +15,16 @@ testing = []
 dunce = "1"
 # Reads files that are not UTF-8 (`content`)
 encoding_rs = "0.8.44"
-# Days in local time (`query`); the desktop client uses it as well
+# Days in local time (`query`) and times in the answers of hosting platforms
 jiff = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 # Model access (`ai`); keys are kept in the operating system's keychain
 anthropic = { version = "0.5", default-features = false, features = ["rustls", "reqwest-0_13"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
+# Logins for fetching over HTTPS (`hosting`)
+base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net"] }
 regex = "1"
 # Fingerprints of what a preview was based on; already used by the model client

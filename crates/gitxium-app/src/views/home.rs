@@ -7,7 +7,11 @@ mod update;
 use std::{path::PathBuf, rc::Rc};
 
 use gitxium_core::{
-    ErrorCode, GitError, cloning::CloneOptions, remote::Progress as CloneProgress, runner::Cancel,
+    ErrorCode, GitError,
+    cloning::CloneOptions,
+    hosting::{Account, GitLogin},
+    remote::Progress as CloneProgress,
+    runner::Cancel,
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -104,11 +108,27 @@ impl Home {
                         return;
                     };
                     let _ = owner.update_in(cx, |this, window, cx| {
-                        this.start_clone(url, folder, options, window, cx)
+                        this.start_clone(url, folder, options, None, window, cx)
                     });
                 })
                 .detach();
         });
+    }
+
+    /// Clones what was picked from the repositories of an account; only the folder is asked for.
+    pub fn clone_from(&mut self, url: String, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloning.is_some() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(folder) = pick_folder(t!("app.clone.choose_folder"), cx).await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.start_clone(url, folder, CloneOptions::default(), Some(account), window, cx);
+            });
+        })
+        .detach();
     }
 
     fn start_clone(
@@ -116,6 +136,7 @@ impl Home {
         url: String,
         folder: PathBuf,
         options: CloneOptions,
+        account: Option<Account>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -125,7 +146,11 @@ impl Home {
         let (sender, mut receiver) = futures::channel::mpsc::unbounded::<CloneProgress>();
         let (stop, target) = (cancel.clone(), path.clone());
         let work = cx.background_spawn(async move {
-            gitxium_core::remote::clone_with(&url, &target, &options, &stop, &mut |progress| {
+            let login = match &account {
+                Some(account) => Some(GitLogin::new(account, account.token(crate::hosting::keys())?)),
+                None => None,
+            };
+            gitxium_core::remote::clone_as(&url, &target, &options, login.as_ref(), &stop, &mut |progress| {
                 let _ = sender.unbounded_send(progress);
             })
         });
@@ -347,6 +372,14 @@ impl Render for Home {
                                 cx,
                                 |window, cx| perform(&registry::CREATE, None, window, cx),
                             )),
+                    )
+                    .child(
+                        h_flex().child(
+                            Button::new("home-accounts")
+                                .small()
+                                .label(t!("hosting.home"))
+                                .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
+                        ),
                     )
                     .children(cloning)
                     .child(list),

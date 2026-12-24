@@ -28,7 +28,7 @@ use crate::{
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
     blocks, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
-    handover, history,
+    explain, handover, history, hosting,
     mcp::edits::steps_of,
     ops::{self, Operation},
     output,
@@ -199,6 +199,11 @@ pub fn run(cli: &Cli) -> Outcome {
     }
     if let Command::Capabilities = &cli.command {
         return paged(capabilities::command_line(&directory(cli)));
+    }
+    match &cli.command {
+        Command::Account { command } => return hosting::account(cli, command),
+        Command::Ssh { command } => return hosting::ssh(cli, command),
+        _ => {}
     }
     let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
     match &cli.command {
@@ -813,9 +818,18 @@ pub fn run(cli: &Cli) -> Outcome {
             }
             reply(&json!({ "findings": findings, "blocks_commit": blocked }), text)
         }
-        Command::Mcp(_) | Command::Open { .. } | Command::CompareFiles(_) | Command::Capabilities => {
-            Err(GitError::invalid("handled before opening a repository").into())
-        }
+        Command::Pr { remote, command } => hosting::pr(cli, &repo, remote.as_deref(), command),
+        Command::Issue { remote, command } => hosting::issue(cli, &repo, remote.as_deref(), command),
+        Command::Web(target) => hosting::web(&repo, target),
+        Command::Proxy { remote, value } => hosting::proxy(cli, &repo, remote, value.as_deref()),
+        Command::Explain { command } => explain::run(cli, &repo, command),
+        Command::Annotations => explain::annotations(&repo),
+        Command::Mcp(_)
+        | Command::Open { .. }
+        | Command::CompareFiles(_)
+        | Command::Capabilities
+        | Command::Account { .. }
+        | Command::Ssh { .. } => Err(GitError::invalid("handled before opening a repository").into()),
     }
 }
 

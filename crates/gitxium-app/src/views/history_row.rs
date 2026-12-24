@@ -292,6 +292,9 @@ pub fn commit_menu(
                 &export,
                 cx,
             ))
-        });
+        })
+        .separator()
+        .item(item(&registry::EXPLAIN_COMMIT, &target, cx))
+        .item(item(&registry::WEB_COMMIT, &target, cx));
     custom_items(menu, &target, cx)
 }

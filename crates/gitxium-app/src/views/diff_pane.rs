@@ -4,6 +4,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gitxium_core::{
     content::is_missing_object,
+    index::LineEdit,
     model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
 };
 use gitxium_i18n::t;
@@ -268,16 +269,23 @@ impl DiffPane {
             return;
         };
         let path = target.path.clone();
+        // Another action may still be waiting for the repository, so what is on screen goes along
+        let Some(seen) = self.content.value.clone() else {
+            return;
+        };
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         let (op, repo) = match action {
             Partial::Stage => (Op::quiet("stage.lines"), &self.repo),
             Partial::Unstage => (Op::quiet("unstage.lines"), &self.repo),
             Partial::Discard => (Op::new("discard.lines"), &self.repo),
         };
-        commands::run(repo, op, cx, move |repo| match action {
-            Partial::Stage => repo.stage_lines(&path, &selection),
-            Partial::Unstage => repo.unstage_lines(&path, &selection),
-            Partial::Discard => repo.discard_lines(&path, &selection),
+        let edit = match action {
+            Partial::Stage => LineEdit::Stage,
+            Partial::Unstage => LineEdit::Unstage,
+            Partial::Discard => LineEdit::Discard,
+        };
+        commands::run(repo, op, cx, move |repo| {
+            repo.edit_seen_lines(edit, &path, &selection, &seen.file.hunks)
         });
     }
 

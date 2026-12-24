@@ -1,5 +1,7 @@
 //! Changes as patch files: writing them, checking whether one fits, and applying it as a whole or not at all.
 
+use std::{collections::HashSet, path::Path};
+
 use serde::Serialize;
 
 use crate::{
@@ -84,6 +86,13 @@ impl Repository {
         Ok(patch)
     }
 
+    /// Writes a patch to a file outside the repository, where nothing of the user's work can be in the way.
+    pub fn save_patch(&self, source: &PatchSource, target: &Path) -> Result<()> {
+        self.export_folder(target)?;
+        std::fs::write(target, self.export_patch(source)?)?;
+        Ok(())
+    }
+
     /// Tells for every file whether its part fits. Changes nothing.
     pub fn check_patch(&self, patch: &[u8], staged: bool) -> Result<PatchCheck> {
         let output = apply(self.git(), staged)
@@ -97,7 +106,7 @@ impl Repository {
             )
             .with_hint("Choose a file made by git diff or git format-patch."));
         }
-        let mut files = parse_numstat(&lossy(&output.stdout));
+        let (mut files, sources) = parse_numstat(&lossy(&output.stdout));
         let output = apply(self.git(), staged).arg("--check").stdin(patch).output()?;
         let mut problems = vec![];
         if output.code != 0 {
@@ -115,6 +124,25 @@ impl Repository {
                 problems.push(text.trim().to_owned());
             }
         }
+        // Snapshots have no ignored files, so undo could not bring back what the patch changes there
+        let output = self
+            .git()
+            .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])
+            .run()?;
+        let ignored: HashSet<String> = lossy(&output.stdout).split('\0').map(str::to_owned).collect();
+        for file in &mut files {
+            if ignored.contains(&file.path) {
+                file.problem.get_or_insert_with(|| {
+                    format!("{}: the file is ignored, so undo does not cover it", file.path)
+                });
+            }
+        }
+        problems.extend(
+            sources
+                .into_iter()
+                .filter(|path| ignored.contains(path))
+                .map(|path| format!("{path}: the file is ignored, so undo does not cover it")),
+        );
         Ok(PatchCheck { files, problems })
     }
 
@@ -152,8 +180,10 @@ fn is_about(line: &str, path: &str) -> bool {
 }
 
 /// `added TAB deleted TAB path NUL`; for renames the path is empty and both names follow, each ended by NUL.
-fn parse_numstat(text: &str) -> Vec<PatchFile> {
+/// The second list has the old names of renamed files.
+fn parse_numstat(text: &str) -> (Vec<PatchFile>, Vec<String>) {
     let mut files = vec![];
+    let mut sources = vec![];
     let mut records = text.split('\0');
     while let Some(record) = records.next() {
         let mut fields = record.splitn(3, '\t');
@@ -162,7 +192,8 @@ fn parse_numstat(text: &str) -> Vec<PatchFile> {
             continue;
         };
         let path = if path.is_empty() {
-            records.nth(1).unwrap_or_default()
+            sources.extend(records.next().map(str::to_owned));
+            records.next().unwrap_or_default()
         } else {
             path
         };
@@ -173,7 +204,7 @@ fn parse_numstat(text: &str) -> Vec<PatchFile> {
             problem: None,
         });
     }
-    files
+    (files, sources)
 }
 
 #[cfg(test)]
@@ -266,5 +297,25 @@ mod tests {
         repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
         repo.repo.apply_patch(&patch, true).unwrap();
         assert_eq!(repo.git(&["status", "--porcelain"]), "M  a");
+    }
+
+    #[test]
+    fn ignored_files_and_the_repository_itself_are_out_of_reach() {
+        let repo = TestRepo::new();
+        repo.commit(".env", "old\n", "one");
+        repo.write(".env", "new\n");
+        let patch = repo.repo.export_patch(&all(false)).unwrap();
+        let inside = repo.path().join(".env");
+        assert!(repo.repo.save_patch(&all(false), &inside).is_err());
+        repo.git(&["rm", "-q", "--cached", ".env"]);
+        repo.write(".env", "old\n");
+        repo.commit(".gitignore", ".env\n", "two");
+        let check = repo.repo.check_patch(&patch, false).unwrap();
+        assert!(
+            check.files[0].problem.as_ref().unwrap().contains("ignored"),
+            "{check:?}"
+        );
+        assert!(repo.repo.apply_patch(&patch, false).is_err());
+        assert_eq!(repo.read(".env"), "old\n");
     }
 }

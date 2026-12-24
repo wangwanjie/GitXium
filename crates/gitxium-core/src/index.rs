@@ -3,13 +3,13 @@
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use crate::{
     error::{ErrorCode, GitError, Result},
     journal::{Raw, nul_joined, nul_split, unsaveable},
-    model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileDiff, LineKind, LineSelection},
+    model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileDiff, Hunk, LineKind, LineSelection},
     repo::Repository,
     runner::Git,
 };
@@ -17,6 +17,14 @@ use crate::{
 /// Paths are file names, never patterns: a file called `[id].tsx` must not match anything else.
 pub(crate) const LITERAL: &str = "--literal-pathspecs";
 pub(crate) const FROM_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+
+/// What to do with chosen hunks or lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEdit {
+    Stage,
+    Unstage,
+    Discard,
+}
 
 impl Repository {
     /// Stages paths, including additions and deletions; an empty list means everything.
@@ -168,6 +176,33 @@ impl Repository {
         })
     }
 
+    /// Like the three above, provided the chosen hunks still are what was on screen. Positions alone would hit another
+    /// hunk as soon as one above is gone or new.
+    pub fn edit_seen_lines(
+        &self,
+        edit: LineEdit,
+        path: &str,
+        selection: &LineSelection,
+        seen: &[Hunk],
+    ) -> Result<()> {
+        let (action, source) = match edit {
+            LineEdit::Stage => ("stage.lines", DiffSource::Unstaged),
+            LineEdit::Unstage => ("unstage.lines", DiffSource::Staged),
+            LineEdit::Discard => ("discard.lines", DiffSource::Unstaged),
+        };
+        self.edit_lines(action, path, selection, |repo| {
+            let diff = repo.file_diff(&source, path, DiffOptions::default())?;
+            let chosen: BTreeSet<usize> = match selection {
+                LineSelection::Hunks(hunks) => hunks.iter().copied().collect(),
+                LineSelection::Lines(lines) => lines.iter().map(|(hunk, _)| *hunk).collect(),
+            };
+            if chosen.iter().any(|ix| diff.hunks.get(*ix) != seen.get(*ix)) {
+                return Err(GitError::stale(path));
+            }
+            Ok(diff)
+        })
+    }
+
     /// Applies the selected part of a diff to the index or the file on disk.
     fn edit_lines(
         &self,
@@ -290,8 +325,54 @@ impl Repository {
                 )
                 .with_hint("Move or delete this file yourself, then retry."));
             }
+            self.refuse_folder_in_place(path)?;
         }
         Ok(())
+    }
+
+    /// Git replaces a folder that stands where a tracked file belongs, with everything inside. Snapshots have neither
+    /// ignored files nor the history of a repository in there.
+    fn refuse_folder_in_place(&self, path: &Raw) -> Result<()> {
+        let full = path.under(self.root());
+        // With a slash at the end it is an untracked repository, which nothing here touches
+        if path.0.ends_with(b"/") || !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
+            return Ok(());
+        }
+        if self.is_submodule(path)? {
+            return Ok(());
+        }
+        let output = self
+            .git()
+            .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])
+            .run()?;
+        let own = std::slice::from_ref(path);
+        let ignored = nul_split(&output.stdout)
+            .find(|file| covers(own, file))
+            .map(|file| file.text());
+        // Git does not tell about a repository without commits
+        let lost = ignored.or_else(|| find_repository(&full).map(|place| place.display().to_string()));
+        match lost {
+            None => Ok(()),
+            Some(file) => Err(GitError::new(
+                ErrorCode::DirtyWorktree,
+                format!(
+                    "a folder stands where {} was, and {} in it could not be brought back",
+                    path.text(),
+                    file
+                ),
+            )
+            .with_hint(
+                "Move the folder away first; undo does not cover ignored files or other repositories.",
+            )),
+        }
+    }
+
+    fn is_submodule(&self, path: &Raw) -> Result<bool> {
+        let output = self
+            .git()
+            .args([LITERAL, "ls-files", "-s", "-z", "--", &path.text()])
+            .run()?;
+        Ok(output.stdout.starts_with(b"160000 "))
     }
 
     /// Same check for all tracked files with unstaged changes.
@@ -393,7 +474,15 @@ impl Repository {
 /// Deletes a file and the folders it leaves empty.
 pub(crate) fn remove_file(root: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        // "Not a directory": a file has taken the place of the folder it was in
+        Err(error)
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(error.into());
+        }
         _ => {}
     }
     let mut parent = path.parent();
@@ -436,6 +525,25 @@ pub(crate) fn covers(paths: &[Raw], file: &Raw) -> bool {
                     .strip_prefix(path)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
         })
+}
+
+/// The first repository in a folder, or the folder itself if it cannot be searched.
+fn find_repository(folder: &Path) -> Option<PathBuf> {
+    let mut open = vec![folder.to_owned()];
+    while let Some(folder) = open.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            return Some(folder);
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() == ".git" {
+                return Some(folder);
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                open.push(entry.path());
+            }
+        }
+    }
+    None
 }
 
 /// Names the affected files in the journal.
@@ -961,5 +1069,63 @@ mod tests {
             repo.repo.discard(&["missing".into()]).unwrap_err().code,
             ErrorCode::NotFound
         );
+    }
+
+    #[test]
+    fn a_folder_in_place_of_a_file_is_not_thrown_away() {
+        let repo = TestRepo::new();
+        repo.commit(".gitignore", "*.env\n", "one");
+        repo.commit("d", "file\n", "two");
+        let refused = |repo: &TestRepo| {
+            let discarded = repo.repo.discard(&["d".into()]).unwrap_err();
+            assert_eq!(discarded.code, ErrorCode::DirtyWorktree, "{discarded}");
+            assert!(repo.repo.discard(&[]).is_err());
+            assert!(repo.repo.stash_push(None, true).is_err());
+            let only = crate::stash::StashOptions {
+                paths: vec!["d".into()],
+                ..Default::default()
+            };
+            assert!(repo.repo.stash_with(&only).is_err());
+        };
+        std::fs::remove_file(repo.path().join("d")).unwrap();
+        repo.write("d/key.env", "secret\n");
+        refused(&repo);
+        assert_eq!(repo.read("d/key.env"), "secret\n");
+
+        std::fs::remove_file(repo.path().join("d/key.env")).unwrap();
+        let inner = Repository::init(repo.path().join("d")).unwrap();
+        std::fs::write(inner.root().join("work"), "w\n").unwrap();
+        refused(&repo);
+        assert_eq!(repo.read("d/work"), "w\n");
+
+        // Ordinary new files are in the snapshot
+        std::fs::remove_dir_all(repo.path().join("d")).unwrap();
+        repo.write("d/new", "n\n");
+        repo.repo.discard(&["d".into()]).unwrap();
+        assert_eq!(repo.read("d"), "file\n");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("d/new"), "n\n");
+    }
+
+    #[test]
+    fn a_hunk_is_only_changed_when_it_is_the_one_that_was_seen() {
+        let repo = TestRepo::new();
+        let text = |a: &str, b: &str, c: &str| format!("{a}\n{0}{b}\n{0}{c}\n", "same\n".repeat(10));
+        repo.commit("f", &text("a", "b", "c"), "one");
+        repo.write("f", text("A", "B", "C"));
+        let seen = repo
+            .repo
+            .file_diff(&DiffSource::Unstaged, "f", DiffOptions::default())
+            .unwrap()
+            .hunks;
+        assert_eq!(seen.len(), 3);
+        let edit = |edit, ix| {
+            repo.repo
+                .edit_seen_lines(edit, "f", &LineSelection::Hunks(vec![ix]), &seen)
+        };
+        edit(LineEdit::Stage, 0).unwrap();
+        // The second hunk is the first now; its old number belongs to the third
+        assert_eq!(edit(LineEdit::Discard, 1).unwrap_err().code, ErrorCode::StalePlan);
+        assert_eq!(repo.read("f"), text("A", "B", "C"));
     }
 }

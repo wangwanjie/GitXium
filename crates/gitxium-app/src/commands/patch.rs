@@ -37,8 +37,7 @@ pub fn export_patch(
             };
             let written = cx
                 .background_spawn(async move {
-                    let patch = core.export_patch(&source)?;
-                    std::fs::write(&path, patch)?;
+                    core.save_patch(&source, &path)?;
                     Ok::<_, gitxium_core::GitError>(path)
                 })
                 .await;

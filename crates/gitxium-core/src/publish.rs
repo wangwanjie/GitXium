@@ -126,22 +126,34 @@ impl Repository {
     /// What these full ref names point to on the remote right now, asked with `ls-remote`. Missing ones are left out.
     pub fn remote_refs(&self, remote: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
         self.check_remote(remote)?;
-        let push_url = self
+        let push_urls = self
             .git()
-            .args(["remote", "get-url", "--push", "--", remote])
+            .args(["remote", "get-url", "--push", "--all", "--", remote])
             .run()?
-            .line();
+            .text();
         let fetch_url = self.git().args(["remote", "get-url", "--", remote]).run()?.line();
-        // By name when possible, because settings such as a proxy belong to the name
-        let place = if push_url == fetch_url {
-            remote.to_owned()
-        } else {
-            push_url
-        };
+        let mut common: Option<HashMap<String, Oid>> = None;
+        for push_url in push_urls.lines() {
+            // By name when possible, because settings such as a proxy belong to the name
+            let place = if push_url == fetch_url { remote } else { push_url };
+            let there = self.refs_at(place, names, cancel)?;
+            // A push goes to every address, so only what all of them have counts as being there
+            common = Some(match common {
+                None => there,
+                Some(mut common) => {
+                    common.retain(|name, id| there.get(name) == Some(id));
+                    common
+                }
+            });
+        }
+        Ok(common.unwrap_or_default())
+    }
+
+    fn refs_at(&self, place: &str, names: &[&str], cancel: &Cancel) -> Result<HashMap<String, Oid>> {
         let mut git = self
             .git()
             .cancel(cancel)
-            .args(["ls-remote", "--refs", "--", &place]);
+            .args(["ls-remote", "--refs", "--", place]);
         git = match names {
             [only] => git.arg(only),
             _ => git.args(["refs/heads/*", "refs/tags/*"]),
@@ -610,5 +622,32 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_ref_counts_as_present_only_at_every_push_address() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        let origin = repo.add_origin();
+        let second = repo.sibling("second.git");
+        repo.git(&["init", "-q", "--bare", &second.to_string_lossy()]);
+        for place in [&origin, &second] {
+            repo.git(&[
+                "remote",
+                "set-url",
+                "--add",
+                "--push",
+                "origin",
+                &place.to_string_lossy(),
+            ]);
+        }
+        let there = || {
+            repo.repo
+                .remote_refs("origin", &["refs/heads/main"], &Cancel::new())
+                .unwrap()
+        };
+        assert!(there().is_empty());
+        repo.git(&["push", "-q", "origin", "main"]);
+        assert_eq!(there().len(), 1);
     }
 }

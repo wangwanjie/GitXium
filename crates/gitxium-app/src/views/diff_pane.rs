@@ -111,6 +111,8 @@ pub struct DiffPane {
     at_change: Option<usize>,
     /// The next file is entered from this direction.
     arriving: Option<bool>,
+    /// The workspace can show this diff alone.
+    can_fill: bool,
     /// The owner knows the neighbouring files.
     walks: bool,
     /// Files of the folder can be edited here.
@@ -186,6 +188,7 @@ impl DiffPane {
             pair_encoding: None,
             at_change: None,
             arriving: None,
+            can_fill: false,
             walks: false,
             editable: false,
             editing: false,
@@ -211,6 +214,12 @@ impl DiffPane {
     /// The owner goes on with the next file on `DiffPaneEvent::Leave`.
     pub fn walks(mut self) -> Self {
         self.walks = true;
+        self
+    }
+
+    /// The workspace finds this diff and can let it fill the window.
+    pub fn fills(mut self) -> Self {
+        self.can_fill = true;
         self
     }
 
@@ -447,6 +456,8 @@ impl DiffPane {
             return;
         };
         if before.as_ref().is_some_and(|before| Arc::ptr_eq(before, &after)) {
+            // Two versions of an image have the same diff, which only says that they differ
+            self.show_sides(&after, cx);
             return;
         }
         if let Some((bar, _)) = &self.find {

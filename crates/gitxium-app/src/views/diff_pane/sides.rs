@@ -184,6 +184,7 @@ impl SidesView {
         self.cancel.cancel();
         self.cancel = Cancel::new();
         let (generation, cancel) = (self.content.begin(), self.cancel.clone());
+        let shown = self.content.value.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -198,14 +199,21 @@ impl SidesView {
                         )?,
                         Reader::Nothing => RawSides::default(),
                     };
-                    Ok(Arc::new(Sides::new(raw)))
+                    Ok(match shown {
+                        Some(shown) if shown.raw == raw => shown,
+                        _ => Arc::new(Sides::new(raw)),
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.content.is_current(generation) {
+                let same = match (&this.content.value, &result) {
+                    (Some(shown), Ok(read)) => Arc::ptr_eq(shown, read),
+                    _ => false,
+                };
+                if this.content.is_current(generation) && !same {
                     this.drop_pictures(cx);
                 }
-                if this.content.finish(generation, result) {
+                if this.content.finish(generation, result) && !same {
                     this.at = None;
                     let pictures = this
                         .content
@@ -335,16 +343,17 @@ impl SidesView {
             .into_any_element()
     }
 
-    /// Both images in the same place. The slider uncovers the new one, or fades it in.
+    /// Both images in the same place. The slider moves the line between them, or fades the new one in.
     fn render_blend(&self, old: &Picture, new: &Picture, cx: &App) -> AnyElement {
         let amount = self.blend.read(cx).value().end() / 100.;
         let layer = || div().absolute().inset_0();
-        let new = if self.mode == Mode::Overlay {
-            layer().opacity(amount).child(show(new))
+        let (below, above) = if self.mode == Mode::Overlay {
+            (old, layer().opacity(amount).child(show(new)))
         } else {
-            // The image keeps the size of the whole area while less of it is uncovered
+            // Old on the left of the line, new on the right. The image keeps the size of the whole area while less of
+            // it is uncovered
             let part = amount.max(0.001);
-            div()
+            let above = div()
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -355,7 +364,14 @@ impl SidesView {
                 .when(amount > 0., |this| {
                     this.border_r_1().border_color(cx.theme().primary)
                 })
-                .child(div().h_full().w(relative(1. / part)).child(show(new)))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(1. / part))
+                        .bg(board(cx))
+                        .child(show(old)),
+                );
+            (new, above)
         };
         v_flex()
             .id(if self.mode == Mode::Overlay {
@@ -370,8 +386,8 @@ impl SidesView {
                     div()
                         .relative()
                         .size_full()
-                        .child(layer().child(show(old)))
-                        .child(new),
+                        .child(layer().child(show(below)))
+                        .child(above),
                 ),
             )
             .child(

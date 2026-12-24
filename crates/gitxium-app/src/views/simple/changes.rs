@@ -106,7 +106,13 @@ pub struct SimpleChanges {
 
 impl SimpleChanges {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().walks().editable());
+        let diff = cx.new(|cx| {
+            DiffPane::new(repo.clone(), cx)
+                .readonly()
+                .walks()
+                .fills()
+                .editable()
+        });
         let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
         let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("app.simple.filter")));

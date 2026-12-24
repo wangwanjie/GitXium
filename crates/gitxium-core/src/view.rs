@@ -196,9 +196,24 @@ impl Repository {
             ..reading
         };
         let find = |paths: &[&str]| -> Result<Option<FileDiff>> {
-            let found = self.diffs_within(source, whole, paths, reach.bytes())?;
+            let found = self.diffs_within(source, whole, paths, Some(reach.bytes()))?;
             Ok(found.and_then(|diffs| diffs.into_iter().find(|diff| diff.change.path == path)))
         };
+        let on_disk = matches!(
+            source,
+            DiffSource::Unstaged
+                | DiffSource::Worktree
+                | DiffSource::Local {
+                    staged: false,
+                    reverse: false,
+                    ..
+                }
+        );
+        let size = || self.root().join(path).symlink_metadata().map(|meta| meta.len());
+        if on_disk && size().is_ok_and(|size| size > reach.bytes()) {
+            // Told by the size alone, so nothing has to be started for it
+            return Ok(FileView::plain(self.read_diff(source, path, reading)?).with_whole(None, reach));
+        }
         // Both at once: the second one is nearly free that way
         let (diff, mut rest) = join(|| self.read_diff(source, path, reading), || find(&[path]));
         let view = FileView::plain(diff?);

@@ -129,7 +129,7 @@ impl HistoryView {
                 .clean_on_escape()
         });
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().fills());
         let subscriptions = vec![
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {

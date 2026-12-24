@@ -94,7 +94,7 @@ pub struct TimelineView {
 impl TimelineView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().fills());
         let subscriptions = vec![
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {

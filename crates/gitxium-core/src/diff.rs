@@ -197,32 +197,33 @@ impl Repository {
     }
 
     fn tracked_diffs(&self, source: &DiffSource, reading: Reading, paths: &[&str]) -> Result<Vec<FileDiff>> {
-        let diffs = self.diffs_within(source, reading, paths, u64::MAX)?;
+        let diffs = self.diffs_within(source, reading, paths, None)?;
         Ok(diffs.unwrap_or_default())
     }
 
-    /// Stops and returns nothing once git has written more than `max_bytes`.
+    /// With a limit in bytes, stops and returns nothing once git has written more than that, or more lines than the
+    /// options allow.
     pub(crate) fn diffs_within(
         &self,
         source: &DiffSource,
         reading: Reading,
         paths: &[&str],
-        max_bytes: u64,
+        limit: Option<u64>,
     ) -> Result<Option<Vec<FileDiff>>> {
         let context = format!("-U{}", reading.options.context);
         let mut args = vec!["--raw", "-p", "-z", &context];
         args.extend(whitespace_flag(reading.options.whitespace()));
         let mut parser = PatchParser::new(reading);
-        let mut bytes = 0;
+        let (mut bytes, mut over) = (0, false);
         self.diff_command(source, &args, paths)?.stream(b'\n', |line| {
-            bytes += line.len() as u64 + 1;
-            if bytes > max_bytes {
-                return false;
-            }
             parser.feed(line);
-            true
+            if let Some(limit) = limit {
+                bytes += line.len() as u64 + 1;
+                over = bytes > limit || parser.is_cut();
+            }
+            !over
         })?;
-        Ok((bytes <= max_bytes).then(|| parser.finish()))
+        Ok((!over).then(|| parser.finish()))
     }
 
     fn renames(&self, source: &DiffSource) -> Result<Vec<(String, String)>> {
@@ -929,6 +930,12 @@ impl PatchParser {
             kept: 0,
             last_kept: false,
         }
+    }
+
+    /// Lines of the current file were left out.
+    fn is_cut(&self) -> bool {
+        let file = self.current.and_then(|index| self.files.get(index));
+        file.is_some_and(|file| file.truncated)
     }
 
     /// Takes one line without its newline.

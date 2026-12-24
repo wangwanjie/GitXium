@@ -153,27 +153,24 @@ impl DiffPane {
                 )
             })
             .children(self.render_edit_button(cx))
-            .when(
-                self.repo.is_some() && self.elsewhere.is_none() && !self.offline,
-                |this| {
-                    this.child(
-                        common::icon_button(
-                            "diff-full",
-                            if self.full {
-                                IconName::Minimize2
-                            } else {
-                                IconName::Maximize2
-                            },
-                            if self.full {
-                                t!("diff.leave_full")
-                            } else {
-                                registry::FULL_DIFF.label()
-                            },
-                        )
-                        .on_click(|_, window, cx| perform(&registry::FULL_DIFF, None, window, cx)),
+            .when(self.can_fill, |this| {
+                this.child(
+                    common::icon_button(
+                        "diff-full",
+                        if self.full {
+                            IconName::Minimize2
+                        } else {
+                            IconName::Maximize2
+                        },
+                        if self.full {
+                            t!("diff.leave_full")
+                        } else {
+                            registry::FULL_DIFF.label()
+                        },
                     )
-                },
-            )
+                    .on_click(|_, window, cx| perform(&registry::FULL_DIFF, None, window, cx)),
+                )
+            })
             .child(self.render_more(cx))
             .into_any_element()
     }

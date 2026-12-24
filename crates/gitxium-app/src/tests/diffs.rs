@@ -263,6 +263,11 @@ async fn images_and_other_bytes_are_compared(cx: &mut TestAppContext) {
         ui.click(cx, tab);
         ui.wait_for(cx, shown).await;
     }
+    // A newer version of the image replaces the one on show
+    repo.write("a.png", picture([0, 255, 0, 255], 24));
+    ui.press(cx, primary!("r"));
+    ui.wait(cx, |window, _| label(window, "sides-facts").contains("24 × 8"))
+        .await;
     ui.open_change(cx, "unstaged:data.bin").await;
     ui.wait_for(cx, "sides-hex").await;
     ui.wait_gone(cx, "sides-beside").await;

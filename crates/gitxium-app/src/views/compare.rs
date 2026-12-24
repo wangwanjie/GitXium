@@ -82,7 +82,7 @@ impl CompareView {
                 .placeholder(t!("app.compare.filter"))
                 .clean_on_escape()
         });
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().walks());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().walks().fills());
         let subscriptions = vec![
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
                 let changed =

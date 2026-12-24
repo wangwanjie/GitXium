@@ -114,7 +114,7 @@ pub struct ChangesView {
 
 impl ChangesView {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().editable());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().fills().editable());
         let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
         let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
         let subscriptions = vec![

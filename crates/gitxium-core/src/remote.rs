@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    cloning::CloneOptions,
     error::{ErrorCode, GitError, HIDDEN_LOGIN, Result, redact},
     integrate::explain_fast_forward,
     model::Remote,
@@ -26,7 +27,34 @@ pub enum PullMode {
     #[default]
     FastForward,
     Merge,
+    /// Always records a merge commit, even when moving forward would do.
+    NoFastForward,
     Rebase,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PullOptions {
+    pub mode: PullMode,
+    /// Puts uncommitted changes aside meanwhile and brings them back afterwards.
+    pub autostash: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TagFetch {
+    /// Tags on the commits that are fetched, which is what Git does by itself.
+    #[default]
+    Auto,
+    All,
+    None,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FetchOptions {
+    /// `None` fetches all remotes.
+    pub remote: Option<String>,
+    /// Keeps the local record of branches that were deleted on the remote.
+    pub keep_deleted: bool,
+    pub tags: TagFetch,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -42,6 +70,8 @@ pub struct PushOptions {
     pub tags_only: bool,
     /// Sends this one tag and nothing else; every other option except `remote` is ignored.
     pub tag: Option<String>,
+    /// Sends exactly these local branches and tags, given by full name. Only `remote` counts besides; it is required.
+    pub refs: Vec<String>,
 }
 
 /// How fetching one remote ended.
@@ -97,7 +127,19 @@ pub fn clone(
     cancel: &Cancel,
     on_progress: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<Repository> {
+    clone_with(url, path, &CloneOptions::default(), cancel, on_progress)
+}
+
+/// Like `clone`, for a part of the history or of the files.
+pub fn clone_with(
+    url: &str,
+    path: &Path,
+    options: &CloneOptions,
+    cancel: &Cancel,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+) -> Result<Repository> {
     check_url(url)?;
+    options.check()?;
     // Git runs without a working directory here, so a relative path must be fixed first
     let path = std::path::absolute(path)?;
     let existed = path.exists();
@@ -119,9 +161,16 @@ pub fn clone(
     }
     let git = Git::bare()
         .writes()
-        .args(["clone", "--progress", "--", url])
+        .args(["clone", "--progress"])
+        .args(options.arguments())
+        .args(["--", url])
         .arg(&path);
-    let result = run_network(git, cancel, on_progress).and_then(|()| Repository::open(&path));
+    let result = run_network(git, cancel, on_progress)
+        .and_then(|()| Repository::open(&path))
+        .and_then(|repo| {
+            options.complete(&repo, cancel, on_progress)?;
+            Ok(repo)
+        });
     if result.is_err() {
         clean_up(&path, existed);
         // Only empty folders go away, so anything another program put there survives
@@ -268,16 +317,30 @@ impl Repository {
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<()> {
-        if let Some(remote) = remote.filter(|remote| !remote.is_empty()) {
+        let options = FetchOptions {
+            remote: remote.map(str::to_owned),
+            ..FetchOptions::default()
+        };
+        self.fetch_with(&options, cancel, on_progress)
+    }
+
+    /// Like `fetch`, with a say in what happens to deleted branches and to tags.
+    pub fn fetch_with(
+        &self,
+        options: &FetchOptions,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
+        if let Some(remote) = options.remote.as_deref().filter(|remote| !remote.is_empty()) {
             self.check_remote(remote)?;
             return self.mutate("fetch", remote, |git| {
-                self.fetch_one(git, remote, cancel, on_progress)
+                self.fetch_one(git, remote, options, cancel, on_progress)
             });
         }
         let mut reports = vec![];
         self.mutate("fetch", "", |git| {
             for remote in self.fetched_by_default()? {
-                let result = self.fetch_one(git.clone(), &remote, cancel, on_progress);
+                let result = self.fetch_one(git.clone(), &remote, options, cancel, on_progress);
                 if let Err(error) = &result
                     && error.code == ErrorCode::Cancelled
                 {
@@ -292,23 +355,26 @@ impl Repository {
         })
     }
 
-    fn fetch_one(
+    pub(crate) fn fetch_one(
         &self,
         git: Git,
         remote: &str,
+        options: &FetchOptions,
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<()> {
         let git = self
             .keep_snapshots(git)?
-            .args(["fetch", "--prune", "--progress", "--", remote]);
+            .args(["fetch", "--progress"])
+            .args(options.arguments())
+            .args(["--", remote]);
         run_network(git, cancel, on_progress)?;
         self.note_check(remote);
         Ok(())
     }
 
     /// The remotes `git fetch --all` would contact.
-    fn fetched_by_default(&self) -> Result<Vec<String>> {
+    pub(crate) fn fetched_by_default(&self) -> Result<Vec<String>> {
         let output = self
             .git()
             .args(["config", "-z", "--type=bool", "--get-regexp"])
@@ -330,7 +396,7 @@ impl Repository {
     }
 
     /// A mirror fetches `refs/*`, so pruning would delete the snapshots, which the remote does not have.
-    fn keep_snapshots(&self, mut git: Git) -> Result<Git> {
+    pub(crate) fn keep_snapshots(&self, mut git: Git) -> Result<Git> {
         let output = self
             .git()
             .args(["config", "-z", "--get-regexp", r"^remote\..*\.fetch$"])
@@ -353,6 +419,20 @@ impl Repository {
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<()> {
+        let options = PullOptions {
+            mode,
+            ..PullOptions::default()
+        };
+        self.pull_with(options, cancel, on_progress)
+    }
+
+    /// Like `pull`, optionally with uncommitted changes put aside.
+    pub fn pull_with(
+        &self,
+        PullOptions { mode, autostash }: PullOptions,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<()> {
         let no_upstream = |message: &str| {
             GitError::new(ErrorCode::NoUpstream, message).with_hint("Choose a remote branch to track.")
         };
@@ -365,7 +445,7 @@ impl Repository {
         self.mutate("pull", &branch, |git| {
             // `.` means the branch tracks another local branch
             if remote != "." {
-                self.fetch_one(git, &remote, cancel, on_progress)?;
+                self.fetch_one(git, &remote, &FetchOptions::default(), cancel, on_progress)?;
             }
             let output = self
                 .git()
@@ -380,21 +460,41 @@ impl Repository {
             let commit = self.resolve("@{upstream}")?;
             match mode {
                 PullMode::Rebase => self.guard_ignored(&commit)?,
-                PullMode::FastForward | PullMode::Merge => self.guard_ignored_merge(&commit)?,
+                _ => self.guard_ignored_merge(&commit)?,
             }
             let git = self
                 .git()
                 .writes()
                 .env("GIT_EDITOR", ":")
                 .env("GIT_SEQUENCE_EDITOR", ":");
-            match mode {
+            let stashes = self.stashes()?.len();
+            let git = match mode {
                 PullMode::FastForward => git.args(["merge", "--ff-only", "--no-overwrite-ignore"]),
                 PullMode::Merge => git.args(["merge", "--no-edit", "--ff", "--no-overwrite-ignore"]),
+                PullMode::NoFastForward => {
+                    git.args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore"])
+                }
                 PullMode::Rebase => git.arg("rebase"),
-            }
+            };
+            // Said either way, so that the user's configuration cannot decide it unseen
+            git.arg(if autostash {
+                "--autostash"
+            } else {
+                "--no-autostash"
+            })
             .arg(&upstream)
             .run()
             .map_err(explain_fast_forward)?;
+            // Git calls it a success when the changes put aside do not fit any more, and keeps them as a stash
+            if autostash && self.stashes()?.len() > stashes {
+                return Err(GitError::new(
+                    ErrorCode::Conflict,
+                    "the new commits are in, but your uncommitted changes conflict with them",
+                )
+                .with_hint(
+                    "Your changes are kept in the latest stash. Resolve the conflicts, then drop it.",
+                ));
+            }
             Ok(())
         })
     }
@@ -439,6 +539,23 @@ impl Repository {
                 })?;
             Ok(())
         })
+    }
+}
+
+impl FetchOptions {
+    fn arguments(&self) -> Vec<&'static str> {
+        let prune = if self.keep_deleted {
+            "--no-prune"
+        } else {
+            "--prune"
+        };
+        let mut arguments = vec![prune];
+        match self.tags {
+            TagFetch::Auto => {}
+            TagFetch::All => arguments.push("--tags"),
+            TagFetch::None => arguments.push("--no-tags"),
+        }
+        arguments
     }
 }
 
@@ -836,6 +953,99 @@ mod tests {
             .fetch(Some("origin"), &Cancel::new(), &mut quiet)
             .unwrap();
         assert!(repo.repo.resolve("origin/temp").is_err());
+    }
+
+    #[test]
+    fn pulls_with_a_merge_commit_and_with_changes_put_aside() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        let origin = repo.add_origin();
+        let other = colleague(&repo, &origin);
+        let publish = |text: &str| {
+            commit_file(&other, "a", text);
+            other
+                .push(&PushOptions::default(), &Cancel::new(), &mut quiet)
+                .unwrap();
+        };
+        let pull = |mode, autostash| {
+            repo.repo
+                .pull_with(PullOptions { mode, autostash }, &Cancel::new(), &mut quiet)
+        };
+        publish("2\n");
+        pull(PullMode::NoFastForward, false).unwrap();
+        assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+
+        repo.commit("b", "b\n", "mine");
+        publish("3\n");
+        repo.write("b", "draft\n");
+        assert_eq!(
+            pull(PullMode::Rebase, false).unwrap_err().code,
+            ErrorCode::DirtyWorktree
+        );
+        // The user's configuration does not decide it silently
+        repo.git(&["config", "rebase.autoStash", "true"]);
+        assert!(pull(PullMode::Rebase, false).is_err());
+        pull(PullMode::Rebase, true).unwrap();
+        assert_eq!(
+            (repo.read("a").as_str(), repo.read("b").as_str()),
+            ("3\n", "draft\n")
+        );
+        assert!(repo.repo.stashes().unwrap().is_empty());
+
+        // Changes that no longer fit are kept and reported
+        repo.write("a", "mine\n");
+        publish("4\n");
+        for mode in [PullMode::Merge, PullMode::Rebase] {
+            let error = pull(mode, true).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+            assert_eq!(repo.git(&["show", "HEAD:a"]), "4");
+            assert_eq!(repo.git(&["show", "stash@{0}:a"]), "mine");
+            repo.repo.undo().unwrap();
+            assert_eq!(repo.read("a"), "mine\n");
+        }
+    }
+
+    #[test]
+    fn deleted_branches_and_tags_are_fetched_as_asked() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        let there = |args: &[&str]| Git::at(&origin).writes().args(args).run().unwrap();
+        there(&["branch", "old"]);
+        repo.git(&["fetch", "-q"]);
+        there(&["branch", "-D", "old"]);
+        // Only `--tags` brings a tag on a commit that no branch has
+        let tree = there(&["rev-parse", "main^{tree}"]).line();
+        let lonely = there(&[
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@x",
+            "commit-tree",
+            "-m",
+            "x",
+            &tree,
+        ])
+        .line();
+        there(&["tag", "lonely", &lonely]);
+        there(&["tag", "v1", "main"]);
+        let fetch = |keep_deleted, tags| {
+            let options = FetchOptions {
+                remote: Some("origin".into()),
+                keep_deleted,
+                tags,
+            };
+            repo.repo
+                .fetch_with(&options, &Cancel::new(), &mut quiet)
+                .unwrap();
+        };
+        let has = |name: &str| repo.repo.resolve(name).is_ok();
+        fetch(true, TagFetch::None);
+        assert!(has("origin/old") && !has("v1"));
+        fetch(false, TagFetch::Auto);
+        assert!(!has("origin/old") && has("v1") && !has("lonely"));
+        fetch(false, TagFetch::All);
+        assert!(has("lonely"));
     }
 
     #[test]

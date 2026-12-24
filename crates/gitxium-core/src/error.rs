@@ -1,0 +1,232 @@
+//! 统一错误：稳定的错误码供 Agent 判断，`hint` 告诉用户下一步能做什么。
+
+use serde::Serialize;
+
+pub type Result<T> = std::result::Result<T, GitError>;
+
+/// 错误码属于对外接口（CLI / MCP），只增不改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    GitNotFound,
+    NotARepository,
+    InvalidArgument,
+    NotFound,
+    AlreadyExists,
+    DirtyWorktree,
+    Conflict,
+    NothingToCommit,
+    IdentityMissing,
+    AuthFailed,
+    Network,
+    NonFastForward,
+    NoUpstream,
+    HookFailed,
+    Locked,
+    Cancelled,
+    ConfirmationRequired,
+    SecretDetected,
+    Io,
+    CommandFailed,
+}
+
+#[derive(Debug, Clone, Serialize, thiserror::Error)]
+#[error("{message}")]
+pub struct GitError {
+    pub code: ErrorCode,
+    pub message: String,
+    /// 可执行的建议，英文；界面按 `code` 显示本地化文案。
+    pub hint: Option<String>,
+    /// 触发错误的 git 参数，凭据已脱敏。
+    pub command: Option<String>,
+}
+
+impl GitError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            hint: None,
+            command: None,
+        }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidArgument, message)
+    }
+
+    /// 根据 git 的 stderr 归类。git 以 `LC_ALL=C` 运行，文案稳定。
+    pub fn from_output(args: &str, output: &str) -> Self {
+        let text = output.to_ascii_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+        let (code, hint) = if has(&["not a git repository"]) {
+            (
+                ErrorCode::NotARepository,
+                "Open a folder that contains a Git repository, or create one.",
+            )
+        } else if has(&["index.lock", "cannot lock ref"]) {
+            (
+                ErrorCode::Locked,
+                "Another Git process is running. Wait for it to finish and retry.",
+            )
+        } else if has(&[
+            "please tell me who you are",
+            "empty ident name",
+            "unable to auto-detect email",
+        ]) {
+            (ErrorCode::IdentityMissing, "Set user.name and user.email first.")
+        } else if has(&[
+            "authentication failed",
+            "permission denied (publickey",
+            "could not read username",
+            "terminal prompts disabled",
+        ]) {
+            (
+                ErrorCode::AuthFailed,
+                "Check your credentials or SSH key for this remote.",
+            )
+        } else if has(&[
+            "could not resolve host",
+            "connection refused",
+            "connection timed out",
+            "unable to access",
+            "failed to connect",
+        ]) {
+            (
+                ErrorCode::Network,
+                "Check your network or proxy settings and retry.",
+            )
+        } else if has(&[
+            "non-fast-forward",
+            "fetch first",
+            "stale info",
+            "not possible to fast-forward",
+        ]) {
+            (
+                ErrorCode::NonFastForward,
+                "The remote has new commits. Pull first, then push again.",
+            )
+        } else if has(&["has no upstream branch", "no tracking information"]) {
+            (ErrorCode::NoUpstream, "Choose a remote branch to track.")
+        } else if has(&[
+            "would be overwritten",
+            "you have unstaged changes",
+            "contains uncommitted changes",
+            "contains modified or untracked",
+        ]) {
+            (ErrorCode::DirtyWorktree, "Commit or stash your changes first.")
+        } else if has(&["conflict (", "fix conflicts", "unmerged files", "could not apply"]) {
+            (
+                ErrorCode::Conflict,
+                "Resolve the conflicts, then continue or abort.",
+            )
+        } else if has(&["nothing to commit", "no changes added to commit"]) {
+            (ErrorCode::NothingToCommit, "Stage at least one change first.")
+        } else if has(&["already exists"]) {
+            (ErrorCode::AlreadyExists, "Choose another name.")
+        } else if has(&[
+            "unknown revision",
+            "bad revision",
+            "not a valid object name",
+            "pathspec",
+            "invalid reference",
+            "needed a single revision",
+        ]) {
+            (ErrorCode::NotFound, "Check that the name or path exists.")
+        } else if has(&["hook"]) {
+            (
+                ErrorCode::HookFailed,
+                "A repository hook rejected the operation. Read its output for details.",
+            )
+        } else {
+            (ErrorCode::CommandFailed, "Read the Git output for details.")
+        };
+        let message = redact(output.trim());
+        Self {
+            code,
+            message: if message.is_empty() {
+                "git command failed".into()
+            } else {
+                message
+            },
+            hint: Some(hint.into()),
+            command: Some(redact(args)),
+        }
+    }
+}
+
+impl From<std::io::Error> for GitError {
+    fn from(error: std::io::Error) -> Self {
+        Self::new(ErrorCode::Io, error.to_string())
+    }
+}
+
+/// 去掉 URL 中的用户名与密码，避免日志与界面泄露凭据。
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find("://") {
+        let (head, tail) = rest.split_at(position + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c.is_whitespace() || c == '\'' || c == '"')
+            .unwrap_or(tail.len());
+        match tail[..end].rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                out.push_str(&tail[at..end]);
+            }
+            None => out.push_str(&tail[..end]),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_credentials_everywhere() {
+        assert_eq!(
+            redact("a https://u:p@h.com/x b https://h.com/y@z"),
+            "a https://***@h.com/x b https://h.com/y@z"
+        );
+        assert_eq!(redact("https://tok@h"), "https://***@h");
+        assert_eq!(redact("无链接"), "无链接");
+    }
+
+    #[test]
+    fn classifies_common_failures() {
+        let cases = [
+            (
+                "fatal: not a git repository (or any parent)",
+                ErrorCode::NotARepository,
+            ),
+            (
+                "fatal: Unable to create '/x/.git/index.lock': File exists.",
+                ErrorCode::Locked,
+            ),
+            (
+                "! [rejected] main -> main (non-fast-forward)",
+                ErrorCode::NonFastForward,
+            ),
+            (
+                "fatal: Authentication failed for 'https://x'",
+                ErrorCode::AuthFailed,
+            ),
+            ("CONFLICT (content): Merge conflict in a", ErrorCode::Conflict),
+            ("weird", ErrorCode::CommandFailed),
+        ];
+        for (text, code) in cases {
+            assert_eq!(GitError::from_output("x", text).code, code, "{text}");
+        }
+    }
+}

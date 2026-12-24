@@ -1,0 +1,458 @@
+//! git 子进程的唯一入口。统一环境变量、超长参数、取消、流式读取与错误归类。
+
+use std::{
+    ffi::{OsStr, OsString},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use crate::error::{ErrorCode, GitError, Result};
+
+/// 可跨线程共享的取消标志。
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Output {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// 去掉末尾换行的单行输出。
+    pub fn line(&self) -> String {
+        self.text().trim_end_matches(['\r', '\n']).to_owned()
+    }
+}
+
+/// 一次 git 调用的构造器。
+#[derive(Debug, Clone)]
+pub struct Git {
+    dir: Option<PathBuf>,
+    args: Vec<OsString>,
+    envs: Vec<(OsString, OsString)>,
+    stdin: Option<Vec<u8>>,
+    writes: bool,
+    cancel: Option<Cancel>,
+}
+
+impl Git {
+    /// 在指定目录执行。
+    pub fn at(dir: impl AsRef<Path>) -> Self {
+        Self {
+            dir: Some(dir.as_ref().to_owned()),
+            ..Self::bare()
+        }
+    }
+
+    /// 不绑定目录，用于 `clone`、`version`。
+    pub fn bare() -> Self {
+        Self {
+            dir: None,
+            args: vec![],
+            envs: vec![],
+            stdin: None,
+            writes: false,
+            cancel: None,
+        }
+    }
+
+    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
+        self.args.push(arg.as_ref().to_owned());
+        self
+    }
+
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.args
+            .extend(args.into_iter().map(|arg| arg.as_ref().to_owned()));
+        self
+    }
+
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.envs
+            .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+
+    pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(data.into());
+        self
+    }
+
+    /// 标记为写操作。读操作带 `GIT_OPTIONAL_LOCKS=0`，不与用户的终端抢 index.lock。
+    pub fn writes(mut self) -> Self {
+        self.writes = true;
+        self
+    }
+
+    pub fn cancel(mut self, cancel: &Cancel) -> Self {
+        self.cancel = Some(cancel.clone());
+        self
+    }
+
+    fn describe(&self) -> String {
+        let args: Vec<_> = self.args.iter().map(|arg| arg.to_string_lossy()).collect();
+        format!("git {}", args.join(" "))
+    }
+
+    /// 需要自行管理长连接（如 `cat-file --batch`）时取出底层命令。
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(git_program());
+        // 路径原样输出，不做八进制转义；分页与颜色关闭，输出便于解析
+        command.args(["-c", "core.quotePath=false", "-c", "color.ui=false", "--no-pager"]);
+        command.args(&self.args);
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
+        // 继承到这些变量会指向错误的仓库（例如从 git 钩子里启动）
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_PREFIX",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            command.env_remove(key);
+        }
+        command.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+        if !self.writes {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        command.envs(self.envs.iter().map(|(key, value)| (key, value)));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW：避免每次调用闪出控制台窗口
+            command.creation_flags(0x0800_0000);
+        }
+        command
+    }
+
+    fn spawn(&self) -> Result<Child> {
+        let mut command = self.command();
+        command
+            .stdin(if self.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().map_err(|error| {
+            // 目录不存在同样报 NotFound，要与「未安装 git」区分开
+            if let Some(dir) = self.dir.as_ref().filter(|dir| !dir.is_dir()) {
+                return GitError::new(
+                    ErrorCode::NotFound,
+                    format!("folder not found: {}", dir.display()),
+                );
+            }
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return GitError::new(ErrorCode::GitNotFound, "git is not installed")
+                    .with_hint("Install Git from https://git-scm.com/downloads and restart GitXium.");
+            }
+            error.into()
+        })
+    }
+
+    /// 执行并返回结果，非零退出码也算正常返回。
+    pub fn output(self) -> Result<Output> {
+        let mut stdout = Vec::new();
+        let (code, stderr) = self.drive(|reader| {
+            reader.read_to_end(&mut stdout)?;
+            Ok(())
+        })?;
+        Ok(Output { code, stdout, stderr })
+    }
+
+    /// 执行并要求成功。
+    pub fn run(self) -> Result<Output> {
+        let describe = self.describe();
+        let output = self.output()?;
+        if output.code != 0 {
+            // 部分错误（合并冲突、空提交）写在 stdout
+            let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(&output.stdout));
+            return Err(GitError::from_output(&describe, &text));
+        }
+        Ok(output)
+    }
+
+    /// 流式读取以 `delimiter` 分隔的记录；回调返回 `false` 时提前结束并视为成功。
+    pub fn stream(self, delimiter: u8, mut on_record: impl FnMut(&[u8]) -> bool) -> Result<()> {
+        let describe = self.describe();
+        let mut stopped = false;
+        let (code, stderr) = self.drive(|reader| {
+            let mut record = Vec::new();
+            loop {
+                record.clear();
+                if reader.read_until(delimiter, &mut record)? == 0 {
+                    return Ok(());
+                }
+                if record.last() == Some(&delimiter) {
+                    record.pop();
+                }
+                if !on_record(&record) {
+                    stopped = true;
+                    return Ok(());
+                }
+            }
+        })?;
+        if code != 0 && !stopped {
+            return Err(GitError::from_output(
+                &describe,
+                &String::from_utf8_lossy(&stderr),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 按进度行回调 stderr（`\r` 或 `\n` 分隔），用于 clone / fetch / push。
+    pub fn run_with_progress(self, mut on_line: impl FnMut(&str) + Send) -> Result<Output> {
+        let describe = self.describe();
+        let cancel = self.cancel.clone();
+        let mut child = self.spawn()?;
+        let input = self.feed(&mut child);
+        let mut stdout_pipe = child.stdout.take();
+        let stdout_thread = thread::spawn(move || {
+            let mut data = Vec::new();
+            if let Some(pipe) = stdout_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut data);
+            }
+            data
+        });
+        let stderr_pipe = child.stderr.take();
+        let guard = Watchdog::start(child, cancel.clone());
+        let mut stderr = Vec::new();
+        if let Some(pipe) = stderr_pipe {
+            let mut line = Vec::new();
+            for byte in BufReader::new(pipe).bytes() {
+                let byte = byte?;
+                stderr.push(byte);
+                if byte == b'\r' || byte == b'\n' {
+                    if !line.is_empty() {
+                        on_line(&crate::error::redact(&String::from_utf8_lossy(&line)));
+                        line.clear();
+                    }
+                } else {
+                    line.push(byte);
+                }
+            }
+        }
+        let stdout = stdout_thread.join().unwrap_or_default();
+        let code = guard.finish()?;
+        join_input(input);
+        check_cancelled(&cancel)?;
+        if code != 0 {
+            let mut text = String::from_utf8_lossy(&stderr).into_owned();
+            text.push_str(&String::from_utf8_lossy(&stdout));
+            return Err(GitError::from_output(&describe, &text));
+        }
+        Ok(Output { code, stdout, stderr })
+    }
+
+    fn feed(&self, child: &mut Child) -> Option<thread::JoinHandle<()>> {
+        // 单独线程写入，避免输入与输出管道互相等待造成死锁
+        let data = self.stdin.clone()?;
+        let mut pipe = child.stdin.take()?;
+        Some(thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        }))
+    }
+
+    fn drive(
+        self,
+        read: impl FnOnce(&mut BufReader<std::process::ChildStdout>) -> std::io::Result<()>,
+    ) -> Result<(i32, Vec<u8>)> {
+        let mut child = self.spawn()?;
+        let input = self.feed(&mut child);
+        let stderr_pipe = child.stderr.take();
+        let stderr_thread = thread::spawn(move || {
+            let mut data = Vec::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut data);
+            }
+            data
+        });
+        let stdout = child.stdout.take();
+        let guard = Watchdog::start(child, self.cancel.clone());
+        let read_result = match stdout {
+            Some(pipe) => read(&mut BufReader::with_capacity(256 * 1024, pipe)),
+            None => Ok(()),
+        };
+        // 读取端此时已关闭；提前结束时 git 写管道会失败并自行退出
+        let code = guard.finish()?;
+        let stderr = stderr_thread.join().unwrap_or_default();
+        join_input(input);
+        check_cancelled(&self.cancel)?;
+        read_result?;
+        Ok((code, stderr))
+    }
+}
+
+fn join_input(input: Option<thread::JoinHandle<()>>) {
+    if let Some(handle) = input {
+        let _ = handle.join();
+    }
+}
+
+fn check_cancelled(cancel: &Option<Cancel>) -> Result<()> {
+    if cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+        return Err(GitError::new(ErrorCode::Cancelled, "operation cancelled"));
+    }
+    Ok(())
+}
+
+/// 等待子进程；提供取消标志时由独立线程监视并结束进程。
+struct Watchdog {
+    child: Arc<std::sync::Mutex<Child>>,
+    done: Arc<AtomicBool>,
+    watcher: Option<thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(child: Child, cancel: Option<Cancel>) -> Self {
+        let child = Arc::new(std::sync::Mutex::new(child));
+        let done = Arc::new(AtomicBool::new(false));
+        let watcher = cancel.map(|cancel| {
+            let (child, done) = (child.clone(), done.clone());
+            thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    if cancel.is_cancelled() {
+                        if let Ok(mut child) = child.lock() {
+                            let _ = child.kill();
+                        }
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })
+        });
+        Self { child, done, watcher }
+    }
+
+    fn finish(self) -> Result<i32> {
+        let status = if self.watcher.is_none() {
+            // 没有取消需求时直接阻塞等待，无轮询开销
+            lock(&self.child).wait()?
+        } else {
+            loop {
+                // 每次只短暂持锁，让监视线程有机会结束进程
+                if let Some(status) = lock(&self.child).try_wait()? {
+                    break status;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        self.done.store(true, Ordering::Relaxed);
+        Ok(status.code().unwrap_or(-1))
+    }
+}
+
+fn lock(child: &std::sync::Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 从访达或桌面启动时 PATH 很短，补查常见安装位置。
+fn git_program() -> &'static OsStr {
+    static PROGRAM: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        if let Some(custom) = std::env::var_os("GITXIUM_GIT") {
+            return custom;
+        }
+        let name = if cfg!(windows) { "git.exe" } else { "git" };
+        let in_path = std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()));
+        if in_path {
+            return name.into();
+        }
+        let fallbacks: &[&str] = if cfg!(windows) {
+            &[
+                "C:\\Program Files\\Git\\cmd\\git.exe",
+                "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
+            ]
+        } else {
+            &["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
+        };
+        fallbacks
+            .iter()
+            .find(|path| Path::new(path).is_file())
+            .map_or_else(|| name.into(), |path| (*path).into())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_failure_with_code() {
+        let error = Git::bare().args(["rev-parse", "--no-such"]).run();
+        assert!(error.is_err() || error.is_ok_and(|output| !output.stdout.is_empty()));
+        let missing = Git::at("/definitely/not/here").arg("status").run().unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn large_stdin_does_not_deadlock() {
+        let data = vec![b'a'; 4 * 1024 * 1024];
+        let dir = tempfile::tempdir().unwrap();
+        let output = Git::at(dir.path())
+            .args(["hash-object", "--stdin"])
+            .stdin(data)
+            .run()
+            .unwrap();
+        assert_eq!(output.line().len(), 40);
+    }
+
+    #[test]
+    fn stream_can_stop_early() {
+        let mut count = 0;
+        Git::bare()
+            .args(["help", "-a"])
+            .stream(b'\n', |_| {
+                count += 1;
+                count < 3
+            })
+            .unwrap();
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn cancelled_command_returns_quickly() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let error = Git::bare().arg("version").cancel(&cancel).output().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+}

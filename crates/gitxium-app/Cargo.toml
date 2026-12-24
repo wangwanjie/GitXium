@@ -1,0 +1,24 @@
+[package]
+name = "gitxium-app"
+description = "GitXium 桌面客户端"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gitxium-app"
+path = "src/main.rs"
+
+[features]
+# 用脚本驱动真实窗口并截图，仅供开发与验收，发布构建不得开启
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+gitxium-core.workspace = true
+gitxium-i18n.workspace = true
+gpui-kit = { workspace = true, features = ["syntect"] }
+
+[dev-dependencies]
+gitxium-core = { workspace = true, features = ["testing"] }
+gpui-kit = { workspace = true, features = ["syntect", "test-support"] }

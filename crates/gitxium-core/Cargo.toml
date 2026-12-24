@@ -1,0 +1,20 @@
+[package]
+name = "gitxium-core"
+description = "GitXium 的 Git 内核：读取、修改、快照撤销与风险检查"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# 提供临时仓库工具，供其他 crate 的测试使用
+testing = ["dep:tempfile"]
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

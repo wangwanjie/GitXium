@@ -32,37 +32,54 @@ pub(super) enum Mode {
 }
 
 /// `(mode, object)` of a tree entry.
-type Entry = (String, Oid);
+pub(super) type Entry = (String, Oid);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum IndexValue {
+pub(super) enum IndexValue {
     Normal(Entry),
     Special(Special),
 }
 
 /// `None` removes the item.
-type Changes<K, V> = BTreeMap<K, Option<V>>;
+pub(super) type Changes<K, V> = BTreeMap<K, Option<V>>;
 
+#[derive(Debug)]
 pub(super) struct Plan {
-    index: Changes<Raw, IndexValue>,
+    pub(super) index: Changes<Raw, IndexValue>,
     flags: BTreeMap<Raw, String>,
-    worktree: Option<WorktreePlan>,
-    refs: Changes<String, String>,
-    current_refs: BTreeMap<String, String>,
-    head: Option<String>,
+    pub(super) worktree: Option<WorktreePlan>,
+    pub(super) refs: Changes<String, String>,
+    pub(super) current_refs: BTreeMap<String, String>,
+    pub(super) head: Option<String>,
     stashes: Option<(Vec<Stashed>, Vec<Stashed>)>,
     ongoing: Option<BTreeMap<String, Raw>>,
     config: Option<ConfigPlan>,
-    linked: Changes<String, String>,
-    current_linked: BTreeMap<String, String>,
+    pub(super) linked: Changes<String, String>,
+    pub(super) current_linked: BTreeMap<String, String>,
     tags_from: Oid,
+    /// Branches that stay where they are, because another worktree has them checked out.
+    pub(super) kept: Vec<String>,
 }
 
-struct WorktreePlan {
-    from: Oid,
-    to: Oid,
+impl Plan {
+    /// Whether stashes, settings or an unfinished operation change as well.
+    pub(super) fn has_other_changes(&self) -> bool {
+        self.stashes.is_some() || self.ongoing.is_some() || self.config.is_some()
+    }
+
+    /// Everything besides files and branches, for telling whether two plans do the same.
+    pub(super) fn other_changes(&self) -> String {
+        format!("{:?}", (&self.flags, &self.stashes, &self.ongoing, &self.config))
+    }
 }
 
+#[derive(Debug)]
+pub(super) struct WorktreePlan {
+    pub(super) from: Oid,
+    pub(super) to: Oid,
+}
+
+#[derive(Debug)]
 enum ConfigPlan {
     Replace(String),
     Keys(Changes<String, Vec<String>>),
@@ -112,9 +129,9 @@ fn changed_since(names: impl IntoIterator<Item = String>) -> GitError {
     .with_hint("Undo would overwrite newer work. Restore the snapshot of this operation to go back anyway.")
 }
 
-type Delta = BTreeMap<Raw, (Option<Entry>, Option<Entry>)>;
+pub(super) type Delta = BTreeMap<Raw, (Option<Entry>, Option<Entry>)>;
 
-fn tree_delta(repo: &Repository, from: &str, to: &str) -> Result<Delta> {
+pub(super) fn tree_delta(repo: &Repository, from: &str, to: &str) -> Result<Delta> {
     let mut delta = Delta::new();
     if from == to {
         return Ok(delta);
@@ -266,7 +283,7 @@ pub(super) fn plan(
         return Err(changed_since(conflicts));
     }
 
-    protect_other_worktrees(repo, current, &linked, &mut refs, head.as_deref(), mode)?;
+    let kept = protect_other_worktrees(repo, current, &linked, &mut refs, head.as_deref(), mode)?;
     check_trash(repo, &linked, &current.linked)?;
     let worktree = plan_worktree(repo, current, files, mode)?;
     Ok(Plan {
@@ -282,10 +299,12 @@ pub(super) fn plan(
         linked,
         current_linked: current.linked.clone(),
         tags_from: before.commit.clone(),
+        kept,
     })
 }
 
 /// Branches checked out in other worktrees stay put: moving them would corrupt the view someone else is working in.
+/// Returns the ones a restore leaves alone for that reason.
 fn protect_other_worktrees(
     repo: &Repository,
     current: &State,
@@ -293,7 +312,8 @@ fn protect_other_worktrees(
     refs: &mut Changes<String, String>,
     head: Option<&str>,
     mode: Mode,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut kept = vec![];
     let mut heads: Vec<PathBuf> = current
         .linked
         .keys()
@@ -327,9 +347,10 @@ fn protect_other_worktrees(
                 return Err(busy());
             }
             refs.remove(name);
+            kept.push(name.to_owned());
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn check_trash(

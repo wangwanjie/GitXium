@@ -3,14 +3,19 @@
 use gitxium_core::{ErrorCode, model::JournalEntry};
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, Entity, Window,
-    component::{Sizable as _, WindowExt as _, button::Button, notification::Notification},
+    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, WeakEntity, Window,
+    component::{
+        Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        notification::Notification,
+    },
 };
 
 use crate::{
     commands, dialogs, format,
     state::{Completion, RepoState},
-    views::{journal::actor_name, toolbar},
+    views::{journal::actor_name, toolbar, workspace::Workspace},
 };
 
 /// Marks success notices, so a new one replaces the previous instead of piling up.
@@ -20,6 +25,7 @@ struct ExternalNotice;
 /// Reports how an operation ended, with "undo" or the details one click away.
 pub fn notify_finished(
     state: &Entity<RepoState>,
+    workspace: &WeakEntity<Workspace>,
     completion: &Completion,
     window: &mut Window,
     cx: &mut App,
@@ -53,12 +59,16 @@ pub fn notify_finished(
         return;
     }
     let repo = state.clone();
-    let notice = Notification::success(t!("app.notice.done", name = name)).id::<SuccessNotice>();
+    let mut notice = Notification::success(t!("app.notice.done", name = name)).id::<SuccessNotice>();
+    if let Some(entry) = completion.entry.clone() {
+        notice = notice.content(view_record(workspace.clone(), entry));
+    }
+    let entry = completion.entry.clone();
     let undo = completion.op.name != "undo";
     let notice = if completion.op.undoable && completion.op.name != "checkpoint" {
         notice
             .action(move |_, _, cx| {
-                let repo = repo.clone();
+                let (repo, entry) = (repo.clone(), entry.clone());
                 Button::new("notice-undo")
                     .small()
                     .label(if undo {
@@ -69,7 +79,11 @@ pub fn notify_finished(
                     .on_click(cx.listener(move |notice, _, window, cx| {
                         notice.dismiss(window, cx);
                         if undo {
-                            commands::undo(&repo, cx);
+                            // The step this notice is about, never a newer one by someone else
+                            match entry.clone() {
+                                Some(id) => commands::undo_entry(&repo, id, window, cx),
+                                None => commands::undo(&repo, window, cx),
+                            }
                         } else {
                             commands::redo(&repo, cx);
                         }
@@ -81,6 +95,33 @@ pub fn notify_finished(
         notice
     };
     window.push_notification(notice, cx);
+}
+
+/// A link from a notice to the journal entry, where the step and everything around it can be taken back.
+fn view_record(
+    workspace: WeakEntity<Workspace>,
+    entry: String,
+) -> impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement + 'static {
+    move |_, _, cx| {
+        let (workspace, entry) = (workspace.clone(), entry.clone());
+        h_flex()
+            .child(
+                Button::new("notice-record")
+                    .xsmall()
+                    .link()
+                    .label(t!("app.notice.view_record"))
+                    .on_click(cx.listener(move |notice, _, window, cx| {
+                        notice.dismiss(window, cx);
+                        let (workspace, entry) = (workspace.clone(), entry.clone());
+                        window.defer(cx, move |window, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.reveal_entry(&entry, window, cx);
+                            });
+                        });
+                    })),
+            )
+            .into_any_element()
+    }
 }
 
 pub fn notify_external(entry: &JournalEntry, window: &mut Window, cx: &mut App) {

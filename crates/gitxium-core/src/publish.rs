@@ -61,7 +61,7 @@ pub struct PushPlan {
     pub checked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct PushCommit {
     pub id: Oid,
     pub subject: String,
@@ -373,7 +373,7 @@ impl Repository {
     }
 
     /// Full object ID a ref points to, without peeling tags.
-    fn object_of(&self, name: &str) -> Result<Oid> {
+    pub(crate) fn object_of(&self, name: &str) -> Result<Oid> {
         let output = self.git().args(["rev-parse", "--verify", "-q", name]).output()?;
         if output.code != 0 {
             return Err(GitError::new(

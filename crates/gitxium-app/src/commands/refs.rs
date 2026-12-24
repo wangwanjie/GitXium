@@ -1,6 +1,6 @@
 //! Branch and tag commands.
 
-use gitxium_core::GitError;
+use gitxium_core::{GitError, impact::Change};
 
 use super::*;
 
@@ -15,11 +15,17 @@ fn run_on_ref(
 ) {
     let info = info.clone();
     run(repo, op, cx, move |repo| {
-        if repo.resolve(&info.full_name).ok().as_ref() != Some(&info.target) {
-            return Err(GitError::stale(&info.name));
-        }
+        still_there(repo, &info)?;
         work(repo, &info.name)
     });
+}
+
+fn still_there(repo: &Repository, info: &RefInfo) -> Result<()> {
+    if repo.resolve(&info.full_name).ok().as_ref() == Some(&info.target) {
+        Ok(())
+    } else {
+        Err(GitError::stale(&info.name))
+    }
 }
 
 pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
@@ -111,41 +117,21 @@ pub fn set_upstream(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Windo
     );
 }
 
-/// Deletes a branch or tag. Local ones are recoverable, so only remote branches ask first.
+/// Deletes a branch or tag, after a question when commits exist nowhere else or the remote changes.
 pub fn delete_ref(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Window, cx: &mut App) {
     let name = info.name.clone();
-    match info.kind {
-        // The snapshot keeps the commits, so deleting an unmerged branch is safe to undo
-        RefKind::LocalBranch => run_on_ref(repo, Op::new("branch.delete"), info, cx, |repo, name| {
-            repo.delete_branch(name, true)
-        }),
-        RefKind::Tag => run(repo, Op::new("tag.delete"), cx, move |repo| {
-            repo.delete_tag(&name)
-        }),
+    let change = match info.kind {
+        RefKind::LocalBranch => Change::DeleteBranch { name },
+        RefKind::Tag => Change::DeleteTag { name },
         RefKind::RemoteBranch => {
             let Some((remote, branch)) = split_remote_branch(repo, &name, cx) else {
                 return;
             };
-            let repo = repo.clone();
-            confirm(
-                Confirmation {
-                    title: t!("app.branch.delete_remote_title", name = name),
-                    effect: t!("app.branch.delete_remote_effect", remote = remote),
-                    scope: t!("app.branch.delete_remote_scope"),
-                    undo: t!("app.confirm.remote_not_undoable"),
-                    confirm: t!("app.common.delete"),
-                },
-                window,
-                cx,
-                move |_, cx| {
-                    let (remote, branch) = (remote.clone(), branch.clone());
-                    run_network(&repo, "remote.branch.delete", cx, move |repo, _, _| {
-                        repo.delete_remote_branch(&remote, &branch)
-                    });
-                },
-            );
+            Change::DeleteRemoteBranch { remote, branch }
         }
-    }
+    };
+    let info = info.clone();
+    request_if(repo, change, window, cx, move |repo| still_there(repo, &info));
 }
 
 /// Remote names may contain slashes, so the configured remotes decide where the name splits.

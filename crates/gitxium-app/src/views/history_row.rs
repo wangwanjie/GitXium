@@ -120,6 +120,7 @@ pub fn commit_menu(
         &registry::CHECKOUT_COMMIT,
         &registry::COMMIT_BRANCH,
         &registry::COMMIT_TAG,
+        &registry::BISECT_FROM,
     ]
     .into_iter()
     .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {

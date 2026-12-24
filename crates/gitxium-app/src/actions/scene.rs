@@ -1,14 +1,17 @@
 //! The situation a command would run in, and why it cannot run right now.
 
-use gitxium_core::model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status};
+use gitxium_core::{
+    journal::{next_redo, next_undo, sent_since},
+    model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status},
+};
 use gitxium_i18n::t;
 use gpui_kit::App;
 
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
+    impact::entry_name_in,
     settings::{Settings, settings},
     state::RepoState,
-    views::journal,
 };
 
 pub struct Scene<'a> {
@@ -53,6 +56,8 @@ pub enum Need {
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
+    /// The entry is the step that undo takes back next.
+    NextEntry,
     OtherTabs,
     /// The recent list is not empty.
     Recent,
@@ -111,10 +116,15 @@ impl<'a> Scene<'a> {
             Need::Unstaged => require(!self.status()?.unstaged.is_empty(), || {
                 t!("app.reason.nothing_unstaged")
             }),
-            Need::CanUndo => require(self.next_undo().is_some(), || t!("app.reason.nothing_to_undo")),
-            Need::CanRedo => require(self.entries().is_some_and(journal::can_redo), || {
-                t!("app.reason.nothing_to_redo")
-            }),
+            Need::CanUndo => match self.next_undo() {
+                Some(entry) if entry.undoable => Ok(()),
+                Some(_) => Err(t!("app.reason.no_snapshot")),
+                None => Err(t!("app.reason.nothing_to_undo")),
+            },
+            Need::CanRedo => require(
+                self.entries().is_some_and(|entries| next_redo(entries).is_some()),
+                || t!("app.reason.nothing_to_redo"),
+            ),
             Need::CanAbort => require(self.status()?.ongoing.is_some(), || {
                 t!("app.reason.nothing_ongoing")
             }),
@@ -142,7 +152,20 @@ impl<'a> Scene<'a> {
 
     /// The operation "undo" would take back.
     pub fn next_undo(&self) -> Option<&'a JournalEntry> {
-        journal::next_undo(self.entries()?)
+        next_undo(self.entries()?)
+    }
+
+    /// Names the operation, and says when what was sent since then stays on the remote.
+    pub fn undo_label(&self) -> Option<String> {
+        let entry = self.next_undo()?;
+        let name = entry_name_in(entry, self.settings.simple);
+        Some(if !entry.undoable {
+            t!("app.undo.unavailable", name = name)
+        } else if sent_since(self.entries()?, &entry.id) {
+            t!("app.undo.named_local", name = name)
+        } else {
+            t!("app.undo.named", name = name)
+        })
     }
 
     fn entries(&self) -> Option<&'a [JournalEntry]> {
@@ -200,6 +223,13 @@ impl<'a> Scene<'a> {
                 require(
                     entry.is_some_and(|entry| entry.undoable || entry.action == "checkpoint"),
                     t!("app.reason.no_snapshot"),
+                )
+            }
+            (Need::NextEntry, Object::Entry(id)) => {
+                let next = self.next_undo();
+                require(
+                    next.is_some_and(|entry| entry.undoable && entry.id == *id),
+                    t!("app.reason.not_latest"),
                 )
             }
             _ => None,

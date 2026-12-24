@@ -37,8 +37,12 @@ macro_rules! primary {
     };
 }
 
+// Below the macro, which they use
 mod actions;
+mod commits;
 mod menus;
+mod recovery;
+mod rescue;
 
 struct Ui {
     handle: AnyWindowHandle,
@@ -394,12 +398,11 @@ async fn suspicious_content_asks_before_committing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_failed_check_asks_before_committing(cx: &mut TestAppContext) {
+async fn a_failed_check_stops_the_commit(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("one.txt", "1\n", "First");
     repo.write("one.txt", "2\n");
     repo.repo.stage(&[]).unwrap();
-    // Simple mode would already fail while staging
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait(cx, |_, cx| {
         let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
@@ -413,10 +416,13 @@ async fn a_failed_check_asks_before_committing(cx: &mut TestAppContext) {
     // Makes every diff fail, and with it the check
     repo.git(&["config", "diff.orderFile", "missing-order-file"]);
     ui.press(cx, primary!("enter"));
-    ui.wait_for(cx, "ok").await;
+    ui.wait_for(cx, "close-error").await;
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "First");
     repo.git(&["config", "--unset", "diff.orderFile"]);
-    ui.click(cx, "ok");
+    ui.click(cx, "close-error");
+    ui.wait_gone(cx, "close-error").await;
+    // The message is still there
+    ui.press(cx, primary!("enter"));
     ui.wait_subject(cx, &repo, "Unchecked").await;
 }
 

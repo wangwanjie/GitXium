@@ -23,7 +23,7 @@ use crate::{
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
     state::RepoState,
-    views::{settings_dialog, sidebar::Page, workspace::Workspace},
+    views::{rescue::Section, settings_dialog, sidebar::Page, workspace::Workspace},
 };
 
 /// Where a command makes sense. Keys only conflict within overlapping scopes.
@@ -213,10 +213,7 @@ impl Command {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
                 translate(key, &[("name", &name), ("count", &count), ("branch", &branch)])
             }
-            _ if self.id == UNDO.id => match scene.next_undo() {
-                Some(entry) => t!("app.undo.named", name = gitxium_i18n::action_name(&entry.action)),
-                None => self.label(),
-            },
+            _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
             _ => self.label(),
         }
     }
@@ -358,7 +355,7 @@ commands! {
         Run::Workspace(Workspace::commit))
         .on(|| Box::new(Commit)).keys(&["secondary-enter"]);
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
-        Run::Repo(commands::ask_undo))
+        Run::Repo(commands::undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).needs(&[Need::CanUndo]);
     REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
         Run::Repo(|repo, _, cx| commands::redo(repo, cx)))
@@ -369,9 +366,21 @@ commands! {
     SHOW_HISTORY = command("view.history", "app.nav.history", IconName::GitCommitHorizontal, "history log",
         Run::Workspace(|view, window, cx| view.show(Page::History, window, cx)))
         .on(|| Box::new(ShowHistory)).keys(&["secondary-2"]).reads();
-    SHOW_JOURNAL = command("view.journal", "app.nav.journal", IconName::Clock, "journal operations reflog",
+    SHOW_JOURNAL = command("view.journal", "app.nav.journal", IconName::Clock, "journal operations",
         Run::Workspace(|view, window, cx| view.show(Page::Journal, window, cx)))
         .on(|| Box::new(ShowJournal)).keys(&["secondary-3"]).reads();
+    RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Commits, window, cx)))
+        .on(|| Box::new(ShowRescue)).reads();
+    BISECT = command("view.bisect", "app.command.bisect", IconName::Search, "bisect find bad commit",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Bisect, window, cx)))
+        .on(|| Box::new(ShowBisect)).reads();
+    WORKTREES = command("view.worktrees", "app.command.worktrees", IconName::FolderTree, "worktrees overview",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Worktrees, window, cx)))
+        .on(|| Box::new(ShowWorktrees)).reads();
+    STORAGE = command("view.storage", "app.command.storage", IconName::Archive, "snapshot storage clean",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Storage, window, cx)))
+        .on(|| Box::new(ShowStorage)).reads();
     SEARCH = command("view.search", "app.command.search", IconName::Search, "search find",
         Run::Workspace(Workspace::search))
         .on(|| Box::new(Search)).keys(&["secondary-f"]).reads();
@@ -459,6 +468,9 @@ commands! {
         .reads().keys(&["secondary-shift-c"]);
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
+    BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
+        Run::Commit(|repo, id, window, cx| commands::start_bisect(repo, Some(id), window, cx)))
+        .advanced();
     COMMIT_TAG = command("commit.tag", "app.history.tag_here", IconName::Tag, "tag commit",
         Run::Commit(|repo, id, window, cx| commands::create_tag(repo, Some(id), window, cx)));
     CHECKOUT_COMMIT = command("commit.checkout", "app.history.checkout", IconName::Check, "checkout detached head",
@@ -477,17 +489,17 @@ commands! {
         Run::Commit(|repo, id, _, cx| commands::rebase(repo, id, cx)))
         .needs(&[Need::Settled, Need::NotHead]).advanced();
     RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
-        Run::Commit(|repo, id, _, cx| commands::reset(repo, id, ResetMode::Soft, cx)))
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
         .advanced();
     RESET_MIXED = command("commit.reset_mixed", "app.history.reset_mixed", IconName::Undo2, "reset mixed",
-        Run::Commit(|repo, id, _, cx| commands::reset(repo, id, ResetMode::Mixed, cx)))
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Mixed, window, cx)))
         .advanced();
     RESET_HARD = command("commit.reset_hard", "app.history.reset_hard", IconName::Undo2, "reset hard",
-        Run::Commit(commands::confirm_hard_reset))
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Hard, window, cx)))
         .danger().advanced();
     RESTORE_VERSION = command("commit.restore_version", "app.history.restore_version", IconName::ArchiveRestore,
         "restore version checkout files",
-        Run::Commit(|repo, id, _, cx| commands::restore_version(repo, id, cx)))
+        Run::Commit(commands::restore_version))
         .needs(&[Need::Settled]);
 
     // ---- One branch, remote branch or tag ----
@@ -609,11 +621,18 @@ commands! {
         .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::OtherWorktree]).danger().advanced();
 
     // ---- The operation journal ----
+    UNDO_ENTRY = command("journal.undo", "app.journal.undo_step", IconName::Undo2, "undo step",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Entry(id) = object {
+                commands::undo_entry(repo, id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Entry).needs(&[Need::NextEntry]).menu_only();
     RESTORE_ENTRY = command("journal.restore", "app.journal.restore_before", IconName::ArchiveRestore,
         "restore snapshot checkpoint reset",
-        Run::Object(|repo, object, _, cx| {
+        Run::Object(|repo, object, window, cx| {
             if let Object::Entry(id) = object {
-                commands::restore_snapshot(repo, id.clone(), cx);
+                commands::restore_snapshot(repo, id.clone(), window, cx);
             }
         }))
         .wants(Kind::Entry).needs(&[Need::UndoableEntry]);
@@ -626,7 +645,9 @@ commands! {
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::unstage(repo, files.paths(), cx))))
         .wants(Kind::Files).named("app.changes.unstage_files").needs(&[Need::FromStaged]).advanced();
     DISCARD_FILES = command("changes.discard", "app.changes.discard", IconName::Trash, "discard restore checkout",
-        Run::Object(|repo, object, _, cx| with_files(object, |files| commands::discard(repo, files.paths(), cx))))
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
+        }))
         .wants(Kind::Files).named("app.changes.discard_files").needs(&[Need::FromUnstaged]).advanced();
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))

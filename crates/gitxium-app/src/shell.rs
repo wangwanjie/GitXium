@@ -289,27 +289,30 @@ impl Shell {
     fn install(&mut self, ix: usize, repo: Repository, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.new(|cx| Workspace::new(repo, window, cx));
         let state = workspace.read(cx).state.clone();
-        let mut subscriptions = vec![cx.subscribe_in(
-            &state,
-            window,
-            |_, state, event: &RepoEvent, window, cx| match event {
-                RepoEvent::Finished(completion) => notices::notify_finished(state, completion, window, cx),
-                RepoEvent::External(entry) => notices::notify_external(entry, window, cx),
-                _ => {}
-            },
-        )];
-        subscriptions.push(cx.observe_in(&state, window, |this, _, window, cx| {
-            this.refresh_menus(window, cx)
-        }));
-        subscriptions.push(cx.subscribe_in(
-            &workspace,
-            window,
-            |this, _, _: &SelectionChanged, window, cx| this.refresh_menus(window, cx),
-        ));
-        // The page in front decides what is selected
-        subscriptions.push(cx.observe_in(&workspace, window, |this, _, window, cx| {
-            this.refresh_menus(window, cx);
-        }));
+        let target = workspace.downgrade();
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &state,
+                window,
+                move |_, state, event: &RepoEvent, window, cx| match event {
+                    RepoEvent::Finished(completion) => {
+                        notices::notify_finished(state, &target, completion, window, cx)
+                    }
+                    RepoEvent::External(entry) => notices::notify_external(entry, window, cx),
+                    _ => {}
+                },
+            ),
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                this.refresh_menus(window, cx)
+            }),
+            cx.subscribe_in(&workspace, window, |this, _, _: &SelectionChanged, window, cx| {
+                this.refresh_menus(window, cx)
+            }),
+            // The page in front decides what is selected
+            cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.refresh_menus(window, cx);
+            }),
+        ];
         let tab = &mut self.tabs[ix];
         tab.content = Content::Ready(workspace);
         tab._subscriptions = subscriptions;

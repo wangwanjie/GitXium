@@ -236,7 +236,9 @@ impl DiffPane {
             DiffSource::Unstaged => FileSource::Unstaged,
             DiffSource::Staged => FileSource::Staged,
             DiffSource::Worktree => FileSource::Worktree,
-            DiffSource::Commit { id } | DiffSource::Range { to: id, .. } => FileSource::Commit(id.clone()),
+            DiffSource::Commit { id } | DiffSource::Range { to: id, .. } | DiffSource::Restoring { id } => {
+                FileSource::Commit(id.clone())
+            }
         };
         let files = vec![self.content.value.as_ref()?.file.change.clone()];
         Some(Target::new(&self.repo, Object::Files(Files { source, files })))

@@ -1,6 +1,9 @@
 //! Toolbar, the banner for unfinished operations, and the status bar.
 
-use gitxium_core::model::{Ongoing, RefKind};
+use gitxium_core::{
+    journal::next_undo,
+    model::{Ongoing, RefKind},
+};
 use gitxium_i18n::{t, translate};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -23,6 +26,7 @@ use crate::{
     actions::{
         perform, plain_item,
         registry::{self, Command},
+        scene::Scene,
         target::{Object, Target},
     },
     format,
@@ -145,16 +149,10 @@ pub fn toolbar(
     let simple = settings(cx).simple;
     let state = repo.read(cx);
     let busy = state.is_busy();
-    let undo_target = state
-        .journal
-        .value
-        .as_ref()
-        .and_then(|entries| journal::next_undo(entries).map(|entry| format::action(&entry.action, cx)));
-    let can_redo = state
-        .journal
-        .value
-        .as_ref()
-        .is_some_and(|entries| journal::can_redo(entries));
+    let scene = Scene::of(Some(state), cx);
+    let undo_label = scene.undo_label().unwrap_or_else(|| t!("app.common.undo"));
+    let can_undo = registry::UNDO.check(&scene, None).is_ok();
+    let can_redo = registry::REDO.check(&scene, None).is_ok();
     let label = sync_label(state, simple);
     let has_changes = state.change_count() > 0;
     let (branch_repo, sync_repo) = (repo.clone(), repo.clone());
@@ -203,16 +201,9 @@ pub fn toolbar(
             )
         })
         .child(
-            common::icon_button(
-                "undo",
-                IconName::Undo2,
-                match &undo_target {
-                    Some(name) => t!("app.undo.named", name = name),
-                    None => t!("app.common.undo"),
-                },
-            )
-            .disabled(undo_target.is_none())
-            .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
+            common::icon_button("undo", IconName::Undo2, undo_label)
+                .disabled(!can_undo)
+                .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
         )
         .child(
             common::icon_button("redo", IconName::Redo2, t!("app.common.redo"))
@@ -361,8 +352,8 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
             )
         })
         .when_some(latest, |this, entry| {
-            let undoable = journal::next_undo(entries.as_deref().map_or(&[], Vec::as_slice))
-                .is_some_and(|next| next.id == entry.id);
+            let undoable = next_undo(entries.iter().flat_map(|entries| entries.iter()))
+                .is_some_and(|next| next.undoable && next.id == entry.id);
             let text = format!(
                 "{} · {} · {}",
                 journal::actor_name(entry.actor),

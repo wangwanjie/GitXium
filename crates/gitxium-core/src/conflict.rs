@@ -77,6 +77,38 @@ impl Repository {
         Ok(file)
     }
 
+    /// Identifies what resolving would replace: the three sides in the index and the file in the worktree.
+    pub fn conflict_version(&self, path: &str) -> Result<String> {
+        let mut data = Vec::new();
+        for stage in self.stages(path)? {
+            let line = stage.map_or_else(
+                || "-\n".to_owned(),
+                |stage| format!("{} {}\n", stage.mode, stage.oid),
+            );
+            data.extend_from_slice(line.as_bytes());
+        }
+        let full = self.root().join(path);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_symlink() => {
+                data.extend_from_slice(b"link\n");
+                data.extend_from_slice(fs::read_link(&full)?.as_os_str().as_encoded_bytes());
+            }
+            Ok(meta) if meta.is_file() => {
+                data.extend_from_slice(b"file\n");
+                data.extend(fs::read(&full)?);
+            }
+            Ok(_) => data.extend_from_slice(b"folder"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => data.extend_from_slice(b"absent"),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(self
+            .git()
+            .args(["hash-object", "--stdin"])
+            .stdin(data)
+            .run()?
+            .line())
+    }
+
     fn stages(&self, path: &str) -> Result<Stages> {
         clean_paths(&[path.to_owned()])?;
         let output = self
@@ -232,8 +264,24 @@ impl Repository {
 
     /// Writes the result and marks the file as resolved.
     pub fn resolve_conflict(&self, path: &str, resolution: &Resolution) -> Result<()> {
+        self.resolve_conflict_if(path, resolution, None)
+    }
+
+    /// Like `resolve_conflict`, but only while `conflict_version` still returns `expected`.
+    pub fn resolve_conflict_if(
+        &self,
+        path: &str,
+        resolution: &Resolution,
+        expected: Option<&str>,
+    ) -> Result<()> {
         self.stages(path)?;
         self.mutate("conflict.resolve", path, |git| {
+            // Checked here so that no other writer can get in between
+            if let Some(expected) = expected
+                && self.conflict_version(path)? != expected
+            {
+                return Err(GitError::stale(format!("the conflicted file {path}")));
+            }
             let [base, ours, theirs] = self.stages(path)?;
             let chosen = match resolution {
                 Resolution::Ours => ours,

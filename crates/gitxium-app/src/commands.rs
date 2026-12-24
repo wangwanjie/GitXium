@@ -1,8 +1,13 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
-//! Undoable commands run at once and offer "undo"; only the rest ask first.
+//! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
+mod bisect;
 mod publish;
+mod recover;
 mod refs;
+mod rescue;
+mod storage;
+mod worktrees;
 
 use std::path::PathBuf;
 
@@ -10,7 +15,7 @@ use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
     integrate::MergeMode,
-    model::{Actor, RefInfo, RefKind, Stash, Worktree},
+    model::{RefInfo, RefKind, Stash},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
 };
@@ -20,14 +25,15 @@ use gpui_kit::{App, Entity, PathPromptOptions, Window};
 use crate::{
     dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
     state::{Op, RepoState},
-    views::journal,
 };
 
+pub use bisect::*;
 pub use publish::*;
+pub use recover::*;
 pub use refs::*;
-
-/// Entries read to find the operation to undo; it is almost always among the first few.
-const UNDO_LOOKUP: usize = 100;
+pub use rescue::*;
+pub use storage::*;
+pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -229,40 +235,6 @@ pub fn revert(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
     run(repo, Op::new("revert"), cx, move |repo| repo.revert(&commits));
 }
 
-pub fn reset(repo: &Entity<RepoState>, id: String, mode: ResetMode, cx: &mut App) {
-    run(repo, Op::new("reset"), cx, move |repo| repo.reset(&id, mode));
-}
-
-/// Undoable, but it throws away work in progress, so it says first how much.
-pub fn confirm_hard_reset(repo: &Entity<RepoState>, id: String, window: &mut Window, cx: &mut App) {
-    let state = repo.read(cx);
-    let changes = state.change_count();
-    let branch = state
-        .status()
-        .and_then(|status| status.branch.clone())
-        .unwrap_or_else(|| "HEAD".into());
-    let short = crate::format::short_id(&id).to_owned();
-    let repo = repo.clone();
-    confirm(
-        Confirmation {
-            title: t!("app.reset.title", name = short),
-            effect: t!("app.reset.effect", branch = branch, name = short),
-            scope: t!("app.reset.scope", count = changes),
-            undo: t!("app.reset.undo"),
-            confirm: t!("app.reset.confirm"),
-        },
-        window,
-        cx,
-        move |_, cx| reset(&repo, id.clone(), ResetMode::Hard, cx),
-    );
-}
-
-pub fn restore_version(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore_version"), cx, move |repo| {
-        repo.restore_version(&id)
-    });
-}
-
 pub fn continue_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
     run(repo, Op::new("continue"), cx, Repository::continue_ongoing);
 }
@@ -283,35 +255,6 @@ pub fn stage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
 
 pub fn unstage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
     run(repo, Op::quiet("unstage"), cx, move |repo| repo.unstage(&paths));
-}
-
-/// Discarding is recoverable from the snapshot, so it runs at once and the notification offers undo.
-pub fn discard(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| repo.discard(&paths));
-}
-
-/// Simple mode has no index, so "discard" also covers files someone else staged.
-pub fn discard_everything(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| {
-        let status = repo.status()?;
-        let staged: Vec<String> = status
-            .staged
-            .iter()
-            .flat_map(|file| file.old_path.iter().chain([&file.path]))
-            .filter(|path| paths.contains(path))
-            .cloned()
-            .collect();
-        if !staged.is_empty() {
-            repo.unstage(&staged)?;
-        }
-        repo.discard(&paths)
-    });
 }
 
 pub fn stash(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
@@ -360,64 +303,6 @@ fn stash_index(repo: &Repository, id: &str) -> Result<usize> {
 }
 
 // ---- Journal ----
-
-pub fn undo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("undo"), cx, |repo| repo.undo().map(drop));
-}
-
-/// Undoes at once what the user did here. Work of an agent or of the command line may come as a surprise,
-/// so that names what would be taken back first.
-pub fn ask_undo(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    let state = repo.read(cx);
-    let entries = state.journal.value.clone().unwrap_or_default();
-    let Some(entry) = journal::next_undo(&entries).filter(|entry| entry.actor != Actor::User) else {
-        undo(repo, cx);
-        return;
-    };
-    let name = crate::format::action(&entry.action, cx);
-    let path = state.path();
-    let folder = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let (repo, expected) = (repo.clone(), entry.id.clone());
-    confirm(
-        Confirmation {
-            title: t!("app.undo.foreign_title", name = name),
-            effect: t!(
-                "app.undo.foreign_effect",
-                actor = journal::actor_name(entry.actor),
-                time = crate::format::relative(entry.time)
-            ),
-            scope: format!("{folder} · {}", entry.target),
-            undo: t!("app.undo.foreign_undo"),
-            confirm: t!("app.common.undo"),
-        },
-        window,
-        cx,
-        move |_, cx| {
-            let expected = expected.clone();
-            run(&repo, Op::new("undo"), cx, move |repo| {
-                // Something newer would be undone instead of what was agreed to
-                let entries = repo.journal(UNDO_LOOKUP)?;
-                if journal::next_undo(&entries).map(|entry| &entry.id) != Some(&expected) {
-                    return Err(gitxium_core::GitError::stale("the operation to undo"));
-                }
-                repo.undo().map(drop)
-            });
-        },
-    );
-}
-
-pub fn redo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("redo"), cx, |repo| repo.redo().map(drop));
-}
-
-pub fn restore_snapshot(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore"), cx, move |repo| {
-        repo.restore_snapshot(&id).map(drop)
-    });
-}
 
 pub fn create_checkpoint(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
@@ -479,28 +364,6 @@ fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     root.with_file_name(format!("{name}-{}", branch.replace(['/', '\\', ':'], "-")))
-}
-
-pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, window: &mut Window, cx: &mut App) {
-    let (repo, path) = (repo.clone(), worktree.path.clone());
-    confirm(
-        Confirmation {
-            title: t!("app.worktree.remove_title"),
-            effect: t!("app.worktree.remove_effect", path = path.display()),
-            scope: t!("app.worktree.remove_scope"),
-            undo: t!("app.worktree.remove_undo"),
-            confirm: t!("app.common.remove"),
-        },
-        window,
-        cx,
-        move |_, cx| {
-            let path = path.clone();
-            // Without force, Git itself refuses when the worktree has unsaved changes
-            run(&repo, Op::new("worktree.remove"), cx, move |repo| {
-                repo.remove_worktree(&path, false)
-            });
-        },
-    );
 }
 
 /// Asks the system for one folder; `None` when cancelled or the picker is unavailable.

@@ -21,14 +21,15 @@ use super::{
     changes::ChangesView,
     history::HistoryView,
     journal::JournalView,
+    rescue::{RescueEvent, RescueView, Section},
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
     toolbar,
 };
 use crate::{
     actions::{
-        Dismiss,
-        target::{Files, Kind, Object},
+        Dismiss, perform, registry,
+        target::{Files, Kind, Object, Target},
     },
     format,
     icons::IconName,
@@ -64,6 +65,7 @@ pub struct Workspace {
     professional: Option<Professional>,
     simple: Option<Simple>,
     journal: Entity<JournalView>,
+    rescue: Entity<RescueView>,
     file_page: Option<(String, FilePage)>,
     _file_subscriptions: Vec<Subscription>,
 }
@@ -80,12 +82,26 @@ impl Workspace {
         })
         .detach();
         let journal = cx.new(|cx| JournalView::new(state.clone(), cx));
+        let rescue = cx.new(|cx| RescueView::new(state.clone(), cx));
+        cx.subscribe_in(
+            &rescue,
+            window,
+            |this, _, event: &RescueEvent, window, cx| match event {
+                RescueEvent::OpenPath(path) => {
+                    let target = Target::outside(Object::Project(path.clone()));
+                    perform(&registry::OPEN_PROJECT, Some(target), window, cx);
+                }
+                RescueEvent::Reveal(id) => this.reveal(id, window, cx),
+            },
+        )
+        .detach();
         let mut this = Self {
             state,
             page: Page::Changes,
             professional: None,
             simple: None,
             journal,
+            rescue,
             file_page: None,
             _file_subscriptions: Vec::new(),
         };
@@ -130,6 +146,8 @@ impl Workspace {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.close_file_page();
+        self.rescue
+            .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -139,10 +157,18 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn show_rescue(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.rescue
+            .update(cx, |rescue, cx| rescue.set_section(section, cx));
+        self.show(Page::Rescue, window, cx);
+    }
+
     /// Gives the current page the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if self.page == Page::Journal {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
+        } else if self.page == Page::Rescue {
+            self.rescue.update(cx, |rescue, cx| rescue.focus(window, cx));
         } else if settings(cx).simple {
             if let Some(simple) = &self.simple {
                 match self.page {
@@ -176,6 +202,12 @@ impl Workspace {
                 .history
                 .update(cx, |history, cx| history.reveal(id, cx));
         }
+    }
+
+    /// Opens the journal at one entry.
+    pub fn reveal_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Page::Journal, window, cx);
+        self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
     }
 
     pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,6 +247,8 @@ impl Workspace {
         if self.close_file_page() {
             self.focus(window, cx);
             cx.notify();
+        } else if self.page == Page::Rescue {
+            self.show(Page::Journal, window, cx);
         }
     }
 
@@ -238,7 +272,15 @@ impl Workspace {
         if self.page != Page::Changes || self.file_page.is_some() {
             self.show(Page::Changes, window, cx);
         }
-        let commit_box = if settings(cx).simple {
+        let commit_box = self.commit_box(cx);
+        if let Some(commit_box) = commit_box {
+            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
+        }
+    }
+
+    /// The commit box of the current mode, once its page was opened.
+    fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+        if settings(cx).simple {
             self.simple
                 .as_ref()
                 .map(|simple| simple.changes.read(cx).commit_box.clone())
@@ -246,10 +288,14 @@ impl Workspace {
             self.professional
                 .as_ref()
                 .map(|views| views.changes.read(cx).commit_box.clone())
-        };
-        if let Some(commit_box) = commit_box {
-            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
         }
+    }
+
+    #[cfg(test)]
+    pub fn commit_message(&self, cx: &App) -> String {
+        self.commit_box(cx)
+            .map(|commit_box| commit_box.read(cx).message(cx))
+            .unwrap_or_default()
     }
 
     /// Texts copied into input fields must follow a language or mode change.
@@ -333,6 +379,7 @@ impl Workspace {
             Page::Changes => simple.changes.clone().into_any_element(),
             Page::History => simple.timeline.clone().into_any_element(),
             Page::Journal => self.journal.clone().into_any_element(),
+            Page::Rescue => self.rescue.clone().into_any_element(),
         }
     }
 
@@ -342,6 +389,7 @@ impl Workspace {
             (None, Page::Changes) => views.changes.clone().into_any_element(),
             (None, Page::History) => views.history.clone().into_any_element(),
             (None, Page::Journal) => self.journal.clone().into_any_element(),
+            (None, Page::Rescue) => self.rescue.clone().into_any_element(),
         };
         h_resizable("workspace-split")
             .on_resize(|state, _, cx| {
@@ -361,10 +409,14 @@ impl Workspace {
 
     fn render_simple_nav(&self, cx: &mut Context<Self>) -> AnyElement {
         let pages = [Page::Changes, Page::History, Page::Journal];
+        let shown = match self.page {
+            Page::Rescue => Page::Journal,
+            page => page,
+        };
         TabBar::new("simple-pages")
             .segmented()
             .small()
-            .selected_index(pages.iter().position(|page| *page == self.page).unwrap_or(0))
+            .selected_index(pages.iter().position(|page| *page == shown).unwrap_or(0))
             .child(Tab::new().label(t!("app.simple.changes")))
             .child(Tab::new().label(t!("app.simple.timeline")))
             .child(Tab::new().label(t!("app.nav.journal")))

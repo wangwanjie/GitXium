@@ -1,0 +1,306 @@
+//! Command line definition.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "gitxium",
+    version,
+    about = "Git with previews, undo and stable JSON output, for people and agents"
+)]
+pub struct Cli {
+    /// Run as if started in this directory.
+    #[arg(short = 'C', long = "directory", global = true, value_name = "PATH")]
+    pub directory: Option<PathBuf>,
+    /// Print `{ok, data | error}` JSON on standard output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Show what a change would affect without doing it.
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+    /// Confirm operations that affect a remote or cannot be fully undone.
+    #[arg(short, long, global = true)]
+    pub yes: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Paths, or an explicit request for everything.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct Paths {
+    pub paths: Vec<String>,
+    /// Every changed file.
+    #[arg(short = 'A', long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Branch, staged, unstaged and conflicted files.
+    Status,
+    /// Commit history of HEAD.
+    Log {
+        revisions: Vec<String>,
+        /// Only history touching this path.
+        #[arg(long)]
+        path: Option<String>,
+        /// All branches and tags.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        first_parent: bool,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        skip: usize,
+    },
+    /// One commit and its files.
+    Show {
+        #[arg(default_value = "HEAD")]
+        revision: String,
+        /// Include the diff.
+        #[arg(short, long)]
+        patch: bool,
+    },
+    /// Changes; unstaged by default.
+    Diff {
+        paths: Vec<String>,
+        /// HEAD to index.
+        #[arg(long)]
+        staged: bool,
+        /// HEAD to worktree.
+        #[arg(long)]
+        worktree: bool,
+        #[arg(long, value_name = "REVISION")]
+        commit: Option<String>,
+        /// `A..B` or `A...B`.
+        #[arg(long)]
+        range: Option<String>,
+        /// Only list files and line counts.
+        #[arg(long)]
+        stat: bool,
+        #[arg(short = 'U', long, default_value_t = 3)]
+        context: u32,
+        #[arg(short = 'w', long)]
+        ignore_whitespace: bool,
+    },
+    /// Who last changed each line.
+    Blame {
+        path: String,
+        #[arg(long)]
+        revision: Option<String>,
+        /// `start,end`, one-based and inclusive.
+        #[arg(short = 'L', long, value_name = "START,END")]
+        lines: Option<String>,
+    },
+    /// Stage files.
+    Stage(Paths),
+    /// Remove files from the index.
+    Unstage(Paths),
+    /// Throw away unstaged changes (restorable with undo).
+    Discard(Paths),
+    /// Commit staged changes after checking them for secrets.
+    Commit {
+        #[arg(short, long)]
+        message: Vec<String>,
+        #[arg(long)]
+        amend: bool,
+        #[arg(long)]
+        allow_empty: bool,
+        #[arg(short, long)]
+        signoff: bool,
+        /// Skip repository hooks.
+        #[arg(long)]
+        no_verify: bool,
+        /// Commit even though the secret check reported findings.
+        #[arg(long)]
+        allow_secrets: bool,
+    },
+    /// List or manage branches.
+    Branch {
+        #[command(subcommand)]
+        command: Option<BranchCommand>,
+    },
+    /// Switch to a branch.
+    Switch {
+        name: String,
+        /// Check out a commit without a branch.
+        #[arg(long)]
+        detach: bool,
+    },
+    /// Download from remotes.
+    Fetch { remote: Option<String> },
+    /// Fetch and integrate the current branch; fast-forward only by default.
+    Pull {
+        #[arg(long, conflicts_with = "rebase")]
+        merge: bool,
+        #[arg(long)]
+        rebase: bool,
+    },
+    /// Send commits to a remote; needs --yes.
+    Push {
+        remote: Option<String>,
+        branch: Option<String>,
+        /// Force with lease.
+        #[arg(short, long)]
+        force: bool,
+        #[arg(long)]
+        tags: bool,
+    },
+    /// Merge into the current branch.
+    Merge {
+        #[arg(required_unless_present_any = ["continue_", "abort"])]
+        revision: Option<String>,
+        #[arg(long, group = "mode")]
+        ff_only: bool,
+        #[arg(long, group = "mode")]
+        no_ff: bool,
+        #[arg(long, group = "mode")]
+        squash: bool,
+        #[arg(long = "continue", conflicts_with_all = ["revision", "abort", "mode"])]
+        continue_: bool,
+        #[arg(long, conflicts_with_all = ["revision", "mode"])]
+        abort: bool,
+    },
+    /// Rebase the current branch.
+    Rebase {
+        #[arg(required_unless_present_any = ["continue_", "skip", "abort"])]
+        onto: Option<String>,
+        #[arg(long = "continue", conflicts_with_all = ["onto", "skip", "abort"])]
+        continue_: bool,
+        #[arg(long, conflicts_with_all = ["onto", "abort"])]
+        skip: bool,
+        #[arg(long, conflicts_with = "onto")]
+        abort: bool,
+    },
+    /// List or manage stashes.
+    Stash {
+        #[command(subcommand)]
+        command: Option<StashCommand>,
+    },
+    /// List or manage worktrees.
+    Worktree {
+        #[command(subcommand)]
+        command: Option<WorktreeCommand>,
+    },
+    /// List conflicted files, or show both sides of one.
+    Conflicts { path: Option<String> },
+    /// Resolve one conflicted file.
+    Resolve {
+        path: String,
+        #[command(flatten)]
+        with: ResolveWith,
+    },
+    /// Save the whole current state so it can be restored later.
+    Checkpoint { name: String },
+    /// Recent operations, newest first.
+    Journal {
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        /// Restore the state saved by this entry.
+        #[arg(long, value_name = "ID")]
+        restore: Option<String>,
+    },
+    /// Undo the latest operation.
+    Undo,
+    /// Redo the latest undo.
+    Redo,
+    /// Check staged content for secrets, large files and build output.
+    Check,
+    /// Serve the Model Context Protocol on standard input and output.
+    Mcp {
+        /// Also allow repositories below this directory; repeatable.
+        #[arg(long = "allow-dir", value_name = "DIR")]
+        allow: Vec<PathBuf>,
+    },
+    /// Open the desktop app.
+    Open { path: Option<PathBuf> },
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct ResolveWith {
+    /// Keep our side.
+    #[arg(long)]
+    pub ours: bool,
+    /// Take their side.
+    #[arg(long)]
+    pub theirs: bool,
+    /// Delete the file.
+    #[arg(long)]
+    pub delete: bool,
+    /// Write this file's content as the result; `-` reads standard input.
+    #[arg(long, value_name = "FILE")]
+    pub content_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BranchCommand {
+    /// Local, remote branches and tags.
+    List,
+    Create {
+        name: String,
+        start: Option<String>,
+        /// Switch to it right away.
+        #[arg(long)]
+        switch: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    Delete {
+        name: String,
+        /// Even when not merged.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Delete a branch on a remote; needs --yes.
+    DeleteRemote {
+        remote: String,
+        branch: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StashCommand {
+    List,
+    Push {
+        #[arg(short, long)]
+        message: Option<String>,
+        #[arg(short = 'u', long)]
+        include_untracked: bool,
+    },
+    Apply {
+        #[arg(default_value_t = 0)]
+        index: usize,
+    },
+    Pop {
+        #[arg(default_value_t = 0)]
+        index: usize,
+    },
+    Drop {
+        index: usize,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorktreeCommand {
+    List,
+    Add {
+        path: PathBuf,
+        branch: String,
+        /// Create the branch.
+        #[arg(short = 'b', long)]
+        create: bool,
+    },
+    Remove {
+        path: PathBuf,
+        /// Even with uncommitted changes; needs --yes.
+        #[arg(short, long)]
+        force: bool,
+    },
+}

@@ -1,0 +1,516 @@
+//! Working tree changes: staged and unstaged files, the diff, conflicts and the commit box.
+
+use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+
+use gitxium_core::model::{DiffSource, FileChange, Status};
+use gitxium_i18n::t;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, Modifiers, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle,
+    Window,
+    component::{
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        button::Button,
+        h_flex,
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel},
+        scroll::Scrollbar,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, rems, uniform_list,
+};
+
+use super::{
+    commit_box::CommitBox,
+    common,
+    conflict::ConflictView,
+    diff_pane::{DiffPane, DiffPaneEvent, DiffTarget, file_items},
+};
+use crate::{
+    actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
+    commands,
+    icons::IconName,
+    settings::{settings, update_settings},
+    state::{RepoEvent, RepoState},
+};
+
+const ROW_HEIGHT: f32 = 1.87;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    Conflicts,
+    Staged,
+    Unstaged,
+}
+
+impl Group {
+    fn files(self, status: &Status) -> &[FileChange] {
+        match self {
+            Self::Conflicts => &status.conflicts,
+            Self::Staged => &status.staged,
+            Self::Unstaged => &status.unstaged,
+        }
+    }
+
+    fn title(self, count: usize) -> String {
+        match self {
+            Self::Conflicts => t!("app.changes.conflicts", count = count),
+            Self::Staged => t!("app.changes.staged", count = count),
+            Self::Unstaged => t!("app.changes.unstaged", count = count),
+        }
+    }
+}
+
+type Key = (Group, String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Header(Group),
+    File(Group, usize),
+}
+
+pub enum ChangesEvent {
+    Blame(String),
+    FileHistory(String),
+}
+
+pub struct ChangesView {
+    repo: Entity<RepoState>,
+    rows: Rc<Vec<Row>>,
+    status: Arc<Status>,
+    /// The file whose diff is shown.
+    current: Option<Key>,
+    /// Where the current file was, so staging it moves on to its neighbour.
+    current_row: usize,
+    selected: BTreeSet<Key>,
+    diff: Entity<DiffPane>,
+    conflict: Entity<ConflictView>,
+    pub commit_box: Entity<CommitBox>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ChangesEvent> for ChangesView {}
+
+impl ChangesView {
+    pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx));
+        let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
+        let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
+        let subscriptions = vec![
+            cx.observe(&repo, |_, _, cx| cx.notify()),
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
+                if matches!(event, RepoEvent::Status) {
+                    this.on_status(cx);
+                }
+            }),
+            cx.subscribe(&diff, |_, _, event: &DiffPaneEvent, cx| {
+                cx.emit(match event {
+                    DiffPaneEvent::Blame(path) => ChangesEvent::Blame(path.clone()),
+                    DiffPaneEvent::FileHistory(path) => ChangesEvent::FileHistory(path.clone()),
+                });
+            }),
+        ];
+        let mut this = Self {
+            repo,
+            rows: Rc::default(),
+            status: Arc::default(),
+            current: None,
+            current_row: 0,
+            selected: BTreeSet::new(),
+            diff,
+            conflict,
+            commit_box,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        this.on_status(cx);
+        this
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    fn key(&self, row: usize) -> Option<Key> {
+        match self.rows.get(row)? {
+            Row::Header(_) => None,
+            Row::File(group, ix) => Some((*group, group.files(&self.status).get(*ix)?.path.clone())),
+        }
+    }
+
+    fn row_of(&self, key: &Key) -> Option<usize> {
+        (0..self.rows.len()).find(|row| self.key(*row).as_ref() == Some(key))
+    }
+
+    fn on_status(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.repo.read(cx).status.value.clone() else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for group in [Group::Conflicts, Group::Staged, Group::Unstaged] {
+            let count = group.files(&status).len();
+            if count > 0 {
+                rows.push(Row::Header(group));
+                rows.extend((0..count).map(|ix| Row::File(group, ix)));
+            }
+        }
+        self.status = status;
+        self.rows = Rc::new(rows);
+        // One pass over the rows: checking each selected file separately would be quadratic
+        let present: std::collections::HashSet<Key> =
+            (0..self.rows.len()).filter_map(|row| self.key(row)).collect();
+        self.selected.retain(|key| present.contains(key));
+        let row = self.current.as_ref().and_then(|key| self.row_of(key));
+        match row {
+            Some(row) => self.current_row = row,
+            None => {
+                let next = self
+                    .file_row_from(self.current_row, true)
+                    .or_else(|| self.file_row_from(self.current_row, false));
+                self.current = next.and_then(|row| self.key(row));
+                self.current_row = next.unwrap_or(0);
+                self.selected = self.current.iter().cloned().collect();
+            }
+        }
+        self.show_current(true, cx);
+        cx.notify();
+    }
+
+    /// The nearest file row at or after (or before) a position, skipping headings.
+    fn file_row_from(&self, row: usize, forward: bool) -> Option<usize> {
+        let is_file = |row: &usize| matches!(self.rows.get(*row), Some(Row::File(..)));
+        if forward {
+            (row..self.rows.len()).find(is_file)
+        } else {
+            (0..=row.min(self.rows.len().saturating_sub(1)))
+                .rev()
+                .find(is_file)
+        }
+    }
+
+    fn show_current(&mut self, reload: bool, cx: &mut Context<Self>) {
+        let target = self.current.as_ref().and_then(|(group, path)| {
+            let source = match group {
+                Group::Conflicts => return None,
+                Group::Staged => DiffSource::Staged,
+                Group::Unstaged => DiffSource::Unstaged,
+            };
+            Some(DiffTarget {
+                source,
+                path: path.clone(),
+            })
+        });
+        let conflict = match &self.current {
+            Some((Group::Conflicts, path)) => Some(path.clone()),
+            _ => None,
+        };
+        self.diff.update(cx, |diff, cx| {
+            if diff.target() == target.as_ref() {
+                if reload {
+                    diff.reload(cx);
+                }
+            } else {
+                diff.show(target, cx);
+            }
+        });
+        self.conflict.update(cx, |view, cx| view.show(conflict, cx));
+    }
+
+    fn click(&mut self, row: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let Some(key) = self.key(row) else {
+            return;
+        };
+        if modifiers.shift {
+            let (low, high) = (self.current_row.min(row), self.current_row.max(row));
+            // Files of different groups have different commands, so a range stays in one group
+            self.selected = (low..=high)
+                .filter_map(|row| self.key(row))
+                .filter(|(group, _)| *group == key.0)
+                .collect();
+        } else if modifiers.secondary(cx) {
+            self.selected.retain(|(group, _)| *group == key.0);
+            if !self.selected.remove(&key) {
+                self.selected.insert(key.clone());
+            }
+        } else {
+            self.selected = BTreeSet::from([key.clone()]);
+        }
+        if !modifiers.shift {
+            self.current_row = row;
+        }
+        self.current = Some(key);
+        self.show_current(false, cx);
+        cx.notify();
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let row = if forward {
+            self.file_row_from(self.current_row + 1, true)
+        } else {
+            self.current_row
+                .checked_sub(1)
+                .and_then(|row| self.file_row_from(row, false))
+        };
+        if let Some(row) = row {
+            self.click(row, Modifiers::none(), cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Paths of the selected files in a group. Renames also cover the old path.
+    fn selected_paths(&self, group: Group) -> Vec<String> {
+        let files = group.files(&self.status).iter();
+        files
+            .filter(|file| self.selected.contains(&(group, file.path.clone())))
+            .flat_map(|file| file.old_path.iter().chain([&file.path]).cloned())
+            .collect()
+    }
+
+    fn toggle_stage(&mut self, cx: &mut Context<Self>) {
+        let Some((group, _)) = &self.current else {
+            return;
+        };
+        let paths = self.selected_paths(*group);
+        match group {
+            _ if paths.is_empty() => {}
+            Group::Conflicts => {}
+            Group::Staged => commands::unstage(&self.repo, paths, cx),
+            Group::Unstaged => commands::stage(&self.repo, paths, cx),
+        }
+    }
+
+    fn file_menu(&self, menu: PopupMenu, group: Group, path: &str, cx: &App) -> PopupMenu {
+        let paths = self.selected_paths(group);
+        let repo = self.repo.clone();
+        let count = self.selected.len();
+        let on = move |label: String, run: fn(&Entity<RepoState>, Vec<String>, &mut App)| {
+            let (repo, paths) = (repo.clone(), paths.clone());
+            PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, paths.clone(), cx))
+        };
+        let menu = match group {
+            Group::Conflicts => menu,
+            Group::Staged => menu
+                .item(on(
+                    t!("app.changes.unstage_files", count = count),
+                    commands::unstage,
+                ))
+                .separator(),
+            Group::Unstaged => menu
+                .item(on(t!("app.changes.stage_files", count = count), commands::stage))
+                .item(on(t!("app.changes.discard_files", count = count), commands::discard).danger())
+                .separator(),
+        };
+        let full_path = self.repo.read(cx).repo.root().join(path);
+        file_items(menu, path.to_owned(), Some(full_path))
+    }
+
+    fn render_header(&self, group: Group, cx: &App) -> AnyElement {
+        let count = group.files(&self.status).len();
+        let repo = self.repo.clone();
+        h_flex()
+            .h(rems(ROW_HEIGHT))
+            .w_full()
+            .px_3()
+            .gap_2()
+            .text_xs()
+            .bg(cx.theme().sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(group.title(count)),
+            )
+            .map(|this| match group {
+                Group::Conflicts => this,
+                Group::Staged => this.child(
+                    Button::new("unstage-all")
+                        .xsmall()
+                        .label(t!("app.changes.unstage_all"))
+                        .on_click(move |_, _, cx| commands::unstage(&repo, Vec::new(), cx)),
+                ),
+                Group::Unstaged => this.child(
+                    Button::new("stage-all")
+                        .xsmall()
+                        .label(t!("app.changes.stage_all"))
+                        .on_click(move |_, _, cx| commands::stage(&repo, Vec::new(), cx)),
+                ),
+            })
+            .into_any_element()
+    }
+
+    fn render_file(&self, row: usize, group: Group, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(file) = group.files(&self.status).get(ix) else {
+            return div().into_any_element();
+        };
+        let key = (group, file.path.clone());
+        let selected = self.selected.contains(&key);
+        let theme = cx.theme();
+        let (hover, active) = (theme.list_hover, common::selection(cx));
+        let owner = cx.entity().downgrade();
+        let path = file.path.clone();
+        let toggle_paths: Vec<String> = file.old_path.iter().chain([&file.path]).cloned().collect();
+        let repo = self.repo.clone();
+        let (group_name, action) = match group {
+            Group::Staged => ("staged", Some((IconName::Minus, t!("app.changes.unstage")))),
+            Group::Unstaged => ("unstaged", Some((IconName::Plus, t!("app.changes.stage")))),
+            Group::Conflicts => ("conflict", None),
+        };
+        h_flex()
+            .id(SharedString::from(format!("{group_name}:{path}")))
+            .test_support()
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(path.clone())
+            .aria_selected(selected)
+            .h(rems(ROW_HEIGHT))
+            .w_full()
+            .px_3()
+            .gap_2()
+            .text_sm()
+            .when(selected, |this| this.bg(active))
+            .when(!selected, |this| this.hover(|this| this.bg(hover)))
+            .child(common::change_badge(file.kind, cx))
+            .child(common::path_label(&file.path, cx))
+            .child(common::line_counts(file, cx))
+            .when_some(action, |this, (icon, label)| {
+                this.child(
+                    common::icon_button("toggle-stage", icon, label)
+                        .xsmall()
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if group == Group::Staged {
+                                commands::unstage(&repo, toggle_paths.clone(), cx);
+                            } else {
+                                commands::stage(&repo, toggle_paths.clone(), cx);
+                            }
+                        }),
+                )
+            })
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.click(row, event.modifiers(), cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    // A right click outside the selection acts on that file alone
+                    if !this.selected.contains(&key) {
+                        this.click(row, Modifiers::none(), cx);
+                    }
+                }),
+            )
+            .context_menu(move |menu, _, cx| match owner.upgrade() {
+                Some(owner) => owner.read(cx).file_menu(menu, group, &path, cx),
+                None => menu,
+            })
+            .into_any_element()
+    }
+
+    fn render_files(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.repo.read(cx);
+        if state.status.value.is_none() {
+            if let Some(error) = state.status.error.clone() {
+                let repo = self.repo.clone();
+                return common::error(
+                    "status-error",
+                    &error,
+                    move |_, cx| repo.update(cx, |repo, cx| repo.refresh_all(cx)),
+                    window,
+                    cx,
+                );
+            }
+            return if state.status.is_slow() {
+                common::loading_rows(cx)
+            } else {
+                div().into_any_element()
+            };
+        }
+        if self.rows.is_empty() {
+            return common::empty(
+                IconName::Check,
+                t!("app.changes.clean_title"),
+                t!("app.changes.clean_hint"),
+                cx,
+            );
+        }
+        let view = cx.entity();
+        uniform_list("changes", self.rows.len(), move |range, _, cx| {
+            view.update(cx, |this, cx| {
+                range
+                    .filter_map(|row| {
+                        Some(match *this.rows.get(row)? {
+                            Row::Header(group) => this.render_header(group, cx),
+                            Row::File(group, ix) => this.render_file(row, group, ix, cx),
+                        })
+                    })
+                    .collect()
+            })
+        })
+        .size_full()
+        .track_scroll(&self.scroll)
+        .into_any_element()
+    }
+}
+
+impl Render for ChangesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let conflict = matches!(self.current, Some((Group::Conflicts, _)));
+        let right = if conflict {
+            self.conflict.clone().into_any_element()
+        } else {
+            self.diff.clone().into_any_element()
+        };
+        let files_width = settings(cx).files_width;
+        h_resizable("changes-split")
+            .on_resize(|state, _, cx| {
+                if let Some(width) = state.read(cx).sizes().first().copied() {
+                    update_settings(cx, |settings| settings.files_width = width.into());
+                }
+            })
+            .child(
+                resizable_panel()
+                    .size(px(files_width))
+                    .size_range(px(240.)..px(640.))
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .child(
+                                div()
+                                    .id("changes-list")
+                                    .test_support()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .track_focus(&self.focus)
+                                    .key_context(LIST_CONTEXT)
+                                    .role(gpui_kit::Role::List)
+                                    .aria_label(t!("app.nav.changes"))
+                                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+                                    .on_action(
+                                        cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)),
+                                    )
+                                    .on_action(
+                                        cx.listener(|this, _: &ToggleStage, _, cx| this.toggle_stage(cx)),
+                                    )
+                                    .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                                        this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                    }))
+                                    .child(self.render_files(window, cx))
+                                    .child(Scrollbar::vertical(&self.scroll)),
+                            )
+                            .child(self.commit_box.clone()),
+                    ),
+            )
+            .child(resizable_panel().size_range(px(300.)..px(10_000.)).child(right))
+    }
+}

@@ -1,41 +1,923 @@
 //! Staging, unstaging and discarding.
 
-use crate::{error::Result, model::LineSelection, repo::Repository};
+use std::{collections::HashSet, fs, path::Path};
+
+use crate::{
+    error::{ErrorCode, GitError, Result},
+    journal::{Raw, nul_joined, nul_split, unsaveable},
+    model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileDiff, LineKind, LineSelection},
+    repo::Repository,
+    runner::Git,
+};
+
+/// Paths are file names, never patterns: a file called `[id].tsx` must not match anything else.
+const LITERAL: &str = "--literal-pathspecs";
+const FROM_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
 impl Repository {
     /// Stages paths, including additions and deletions; an empty list means everything.
     pub fn stage(&self, paths: &[String]) -> Result<()> {
-        let _ = (paths,);
-        Err(crate::pending("stage"))
+        let paths = clean_paths(paths)?;
+        self.mutate("stage", &summary(&paths), |git| {
+            let git = git.args([LITERAL, "add", "-A"]);
+            if paths.is_empty() {
+                git.run()?;
+            } else {
+                git.args(FROM_STDIN).stdin(nul_joined(&paths)).run()?;
+            }
+            Ok(())
+        })
     }
 
     /// Unstages paths; an empty list means everything. Works before the first commit.
     pub fn unstage(&self, paths: &[String]) -> Result<()> {
-        let _ = (paths,);
-        Err(crate::pending("unstage"))
+        let paths = clean_paths(paths)?;
+        self.mutate("unstage", &summary(&paths), |git| {
+            // Resetting by path keeps an unfinished merge, which a plain `git reset` would abandon
+            let paths = if paths.is_empty() {
+                vec![Raw::from(".")]
+            } else {
+                paths
+            };
+            git.args([LITERAL, "reset", "-q"])
+                .args(FROM_STDIN)
+                .stdin(nul_joined(&paths))
+                .run()?;
+            Ok(())
+        })
     }
 
     /// Discards unstaged changes; untracked files are deleted (recoverable from the snapshot).
     pub fn discard(&self, paths: &[String]) -> Result<()> {
-        let _ = (paths,);
-        Err(crate::pending("discard"))
+        let paths = clean_paths(paths)?;
+        self.mutate("discard", &summary(&paths), |git| {
+            // Filtering here instead of passing the paths avoids the command line length limit
+            let list = |args: &[&str]| -> Result<Vec<Raw>> {
+                let output = self.git().args(["ls-files", "-z"]).args(args).run()?;
+                Ok(nul_split(&output.stdout)
+                    .filter(|file| covers(&paths, file))
+                    .collect())
+            };
+            let conflicts = list(&["-u"])?;
+            if !conflicts.is_empty() {
+                return Err(
+                    GitError::new(ErrorCode::Conflict, "conflicted files cannot be discarded")
+                        .with_hint("Resolve the conflicts or abort the operation first."),
+                );
+            }
+            let modified: HashSet<Raw> = list(&["-m", "-d"])?.into_iter().collect();
+            let untracked = list(&["-o", "--exclude-standard"])?;
+            if modified.is_empty() && untracked.is_empty() {
+                if paths.is_empty() || !list(&["-c"])?.is_empty() {
+                    return Ok(());
+                }
+                return Err(
+                    GitError::new(ErrorCode::NotFound, format!("no changes in {}", summary(&paths)))
+                        .with_hint("Refresh the status; the file may have been changed already."),
+                );
+            }
+            self.refuse_unsaveable(modified.iter().chain(&untracked))?;
+            // Files added with `add -N` have no staged version to return to, so they count as untracked
+            let intents: Vec<Raw> = {
+                let output = self
+                    .git()
+                    .args(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"])
+                    .run()?;
+                nul_split(&output.stdout)
+                    .filter(|path| modified.contains(path))
+                    .collect()
+            };
+            let tracked: Vec<&Raw> = modified.iter().filter(|path| !intents.contains(path)).collect();
+            if !tracked.is_empty() {
+                git.args([LITERAL, "restore", "--worktree"])
+                    .args(FROM_STDIN)
+                    .stdin(nul_joined(tracked))
+                    .run()?;
+            }
+            if !intents.is_empty() {
+                self.git()
+                    .writes()
+                    .args(["update-index", "--force-remove", "-z", "--stdin"])
+                    .stdin(nul_joined(&intents))
+                    .run()?;
+            }
+            // A trailing slash marks a nested repository, whose history no snapshot covers
+            for path in intents
+                .iter()
+                .chain(untracked.iter().filter(|path| !path.0.ends_with(b"/")))
+            {
+                remove_file(self.root(), &path.under(self.root()))?;
+            }
+            Ok(())
+        })
     }
 
     /// Stages hunks or lines; indices refer to `file_diff(Unstaged, path)` with default options.
     pub fn stage_lines(&self, path: &str, selection: &LineSelection) -> Result<()> {
-        let _ = (path, selection);
-        Err(crate::pending("stage_lines"))
+        self.edit_lines("stage.lines", path, selection, |repo| {
+            repo.file_diff(&DiffSource::Unstaged, path, DiffOptions::default())
+        })
     }
 
     /// Unstages hunks or lines; indices refer to `file_diff(Staged, path)`.
     pub fn unstage_lines(&self, path: &str, selection: &LineSelection) -> Result<()> {
-        let _ = (path, selection);
-        Err(crate::pending("unstage_lines"))
+        self.edit_lines("unstage.lines", path, selection, |repo| {
+            repo.file_diff(&DiffSource::Staged, path, DiffOptions::default())
+        })
     }
 
     /// Discards hunks or lines; indices refer to `file_diff(Unstaged, path)`.
     pub fn discard_lines(&self, path: &str, selection: &LineSelection) -> Result<()> {
-        let _ = (path, selection);
-        Err(crate::pending("discard_lines"))
+        self.edit_lines("discard.lines", path, selection, |repo| {
+            repo.file_diff(&DiffSource::Unstaged, path, DiffOptions::default())
+        })
+    }
+
+    /// Applies the selected part of a diff to the index or the file on disk.
+    fn edit_lines(
+        &self,
+        action: &str,
+        path: &str,
+        selection: &LineSelection,
+        load: impl FnOnce(&Self) -> Result<FileDiff>,
+    ) -> Result<()> {
+        clean_paths(&[path.to_owned()])?;
+        self.mutate(action, path, |git| {
+            // Loaded under the lock, so the content cannot move below the selection
+            let diff = load(self)?;
+            check_editable(&diff)?;
+            let selected = Selected::new(&diff, selection)?;
+            match action {
+                "stage.lines" => self.edit_index(git, path, &diff, &selected, Side::Old),
+                "unstage.lines" => self.edit_index(git, path, &diff, &selected, Side::New),
+                _ => self.edit_file(path, &diff, &selected),
+            }
+        })
+    }
+
+    fn edit_index(
+        &self,
+        git: Git,
+        path: &str,
+        diff: &FileDiff,
+        selected: &Selected,
+        side: Side,
+    ) -> Result<()> {
+        let entry = self
+            .git()
+            .args([LITERAL, "ls-files", "-s", "-z", "--", path])
+            .run()?
+            .text();
+        // `mode object stage<TAB>path`
+        let current = entry.split('\0').next().and_then(|record| {
+            let mut fields = record.split(['\t', ' ']);
+            Some((
+                fields.next()?.to_owned(),
+                fields.next()?.to_owned(),
+                fields.next()? == "0",
+            ))
+        });
+        if matches!(current, Some((_, _, false))) {
+            return Err(
+                GitError::new(ErrorCode::Conflict, format!("{path} has conflicts"))
+                    .with_hint("Resolve the conflicts first."),
+            );
+        }
+        let base = match &current {
+            Some((_, oid, _)) => self.git().args(["cat-file", "blob", oid]).run()?.stdout,
+            None => vec![],
+        };
+        let content = splice(&base, diff, selected, side, false)?;
+        // Taking everything from an added or deleted file changes its existence, not just its content
+        let vanishes = match side {
+            Side::Old => diff.change.kind == ChangeKind::Deleted,
+            Side::New => diff.change.kind == ChangeKind::Added,
+        };
+        if vanishes && selected.all && content.is_empty() {
+            git.args(["update-index", "--force-remove", "--", path]).run()?;
+            return Ok(());
+        }
+        let wanted = match side {
+            Side::Old => &diff.new_mode,
+            Side::New => &diff.old_mode,
+        };
+        let mode = match current {
+            Some((mode, _, _)) => mode,
+            None => wanted.clone().unwrap_or_else(|| "100644".into()),
+        };
+        let oid = git
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(content)
+            .run()?
+            .line();
+        self.git()
+            .writes()
+            .args(["update-index", "--add", "-z", "--index-info"])
+            .stdin(format!("{mode} {oid} 0\t{path}\0"))
+            .run()?;
+        // Exits with 1 when files differ, which is the normal case here
+        self.git()
+            .writes()
+            .args(["update-index", "-q", "--refresh"])
+            .output()?;
+        Ok(())
+    }
+
+    fn edit_file(&self, path: &str, diff: &FileDiff, selected: &Selected) -> Result<()> {
+        let full = self.root().join(path);
+        self.refuse_unsaveable([&Raw::from(path)])?;
+        let deleted = diff.change.kind == ChangeKind::Deleted;
+        let base = if deleted { vec![] } else { fs::read(&full)? };
+        let content = splice(&base, diff, selected, Side::New, true)?;
+        let created = matches!(diff.change.kind, ChangeKind::Added | ChangeKind::Untracked);
+        if created && selected.all && content.is_empty() {
+            return remove_file(self.root(), &full);
+        }
+        if deleted && let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&full, content)?;
+        #[cfg(unix)]
+        if deleted && diff.old_mode.as_deref() == Some("100755") {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
+    /// Refuses to destroy files that snapshots leave out, since undo could not bring them back.
+    pub(crate) fn refuse_unsaveable<'a>(&self, paths: impl IntoIterator<Item = &'a Raw>) -> Result<()> {
+        for path in paths {
+            if unsaveable(&path.under(self.root())).is_some() {
+                return Err(GitError::new(
+                    ErrorCode::ConfirmationRequired,
+                    format!("{} is too large or unreadable to be saved for undo", path.text()),
+                )
+                .with_hint("Move or delete this file yourself, then retry."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Same check for all tracked files with unstaged changes.
+    pub(crate) fn refuse_unsaveable_changes(&self) -> Result<()> {
+        let output = self.git().args(["ls-files", "-z", "-m"]).run()?;
+        let modified: Vec<Raw> = nul_split(&output.stdout).collect();
+        self.refuse_unsaveable(&modified)
+    }
+
+    /// Git silently overwrites ignored files when the target version contains the same path. Snapshots leave ignored
+    /// files out, so this must be refused up front.
+    pub(crate) fn guard_ignored(&self, revision: &str) -> Result<()> {
+        self.guard_ignored_since(None, revision)
+    }
+
+    /// Like `guard_ignored`, for operations that only bring in the changes between `base` and `revision`. A file both
+    /// have in common but we stopped tracking is not written, so it must not block a merge.
+    pub(crate) fn guard_ignored_since(&self, base: Option<&str>, revision: &str) -> Result<()> {
+        if self.is_bare() {
+            return Ok(());
+        }
+        let written: Option<HashSet<Raw>> = match base {
+            Some(base) => {
+                let output = self
+                    .git()
+                    .args(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"])
+                    .args(["--diff-filter=d", base, revision, "--"])
+                    .run()?;
+                Some(nul_split(&output.stdout).collect())
+            }
+            None => None,
+        };
+        if written.as_ref().is_some_and(HashSet::is_empty) {
+            return Ok(());
+        }
+        let output = self
+            .git()
+            .args([
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+            ])
+            .args(["--diff-filter=D", revision, "--"])
+            .run()?;
+        let mut existing = vec![];
+        for path in nul_split(&output.stdout) {
+            if written.as_ref().is_some_and(|written| !written.contains(&path)) {
+                continue;
+            }
+            // Either the file itself or a file standing where a folder is needed
+            let mut name = path.0.as_slice();
+            loop {
+                let candidate = Raw::from(name);
+                if let Ok(metadata) = fs::symlink_metadata(candidate.under(self.root())) {
+                    if name.len() == path.0.len() || !metadata.is_dir() {
+                        existing.push(candidate);
+                    }
+                    break;
+                }
+                match name.iter().rposition(|byte| *byte == b'/') {
+                    Some(slash) => name = &name[..slash],
+                    None => break,
+                }
+            }
+        }
+        if existing.is_empty() {
+            return Ok(());
+        }
+        let output = self
+            .git()
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(nul_joined(&existing))
+            .output()?;
+        let ignored: Vec<String> = nul_split(&output.stdout)
+            .take(5)
+            .map(|path| path.text())
+            .collect();
+        if ignored.is_empty() {
+            return Ok(());
+        }
+        Err(GitError::new(
+            ErrorCode::DirtyWorktree,
+            format!("ignored files would be overwritten: {}", ignored.join(", ")),
+        )
+        .with_hint("Move these files away first; they are not part of any version."))
+    }
+}
+
+/// Deletes a file and the folders it leaves empty.
+fn remove_file(root: &Path, path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut parent = path.parent();
+    while let Some(dir) = parent.filter(|dir| *dir != root) {
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        parent = dir.parent();
+    }
+    Ok(())
+}
+
+pub(crate) fn clean_paths(paths: &[String]) -> Result<Vec<Raw>> {
+    paths
+        .iter()
+        .map(|path| {
+            let escapes = Path::new(path).components().any(|part| {
+                !matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            });
+            if path.is_empty() || path.contains('\0') || escapes {
+                return Err(GitError::invalid(format!("invalid path: {path:?}"))
+                    .with_hint("Use paths relative to the repository root."));
+            }
+            Ok(Raw::from(path.as_str()))
+        })
+        .collect()
+}
+
+/// Whether the selection names the file or one of its parent folders; an empty selection covers everything.
+fn covers(paths: &[Raw], file: &Raw) -> bool {
+    paths.is_empty()
+        || paths.iter().any(|path| {
+            let path = path.0.strip_suffix(b"/").unwrap_or(&path.0);
+            path == b"."
+                || file
+                    .0
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        })
+}
+
+/// Names the affected files in the journal.
+fn summary(paths: &[Raw]) -> String {
+    match paths {
+        [] => String::new(),
+        [only] => only.text(),
+        [first, rest @ ..] => format!("{} +{}", first.text(), rest.len()),
+    }
+}
+
+fn check_editable(diff: &FileDiff) -> Result<()> {
+    let special = |mode: &Option<String>| matches!(mode.as_deref(), Some("120000" | "160000"));
+    let reason = if diff.binary {
+        "the file is binary"
+    } else if diff.lossy {
+        "the file is not valid UTF-8"
+    } else if diff.truncated {
+        "the diff is incomplete"
+    } else if diff.change.is_submodule || special(&diff.old_mode) || special(&diff.new_mode) {
+        "links and submodules have no lines"
+    } else {
+        match diff.change.kind {
+            ChangeKind::TypeChanged => "the file type changed",
+            ChangeKind::Conflicted => "the file has conflicts",
+            _ => return Ok(()),
+        }
+    };
+    Err(
+        GitError::invalid(format!("cannot select lines in {}: {reason}", diff.change.path))
+            .with_hint("Apply the operation to the whole file instead."),
+    )
+}
+
+/// Which side of the diff the edited content is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
+}
+
+/// Selected changed lines.
+struct Selected {
+    lines: HashSet<(usize, usize)>,
+    /// Every change of the file is selected.
+    all: bool,
+}
+
+impl Selected {
+    fn new(diff: &FileDiff, selection: &LineSelection) -> Result<Self> {
+        let missing = || {
+            GitError::invalid("the selection does not match the current diff")
+                .with_hint("The file changed in the meantime. Refresh and select again.")
+        };
+        let changes = |hunk: usize| {
+            diff.hunks[hunk]
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.kind != LineKind::Context)
+                .map(move |(line, _)| (hunk, line))
+        };
+        let mut lines = HashSet::new();
+        match selection {
+            LineSelection::Hunks(hunks) => {
+                for hunk in hunks {
+                    if *hunk >= diff.hunks.len() {
+                        return Err(missing());
+                    }
+                    lines.extend(changes(*hunk));
+                }
+            }
+            LineSelection::Lines(chosen) => {
+                for (hunk, line) in chosen {
+                    let found = diff.hunks.get(*hunk).and_then(|hunk| hunk.lines.get(*line));
+                    // Context lines may be part of a dragged selection and mean nothing
+                    if found.ok_or_else(missing)?.kind != LineKind::Context {
+                        lines.insert((*hunk, *line));
+                    }
+                }
+            }
+        }
+        if lines.is_empty() {
+            return Err(GitError::invalid("no changed lines are selected"));
+        }
+        let total: usize = (0..diff.hunks.len()).map(|hunk| changes(hunk).count()).sum();
+        let all = lines.len() == total;
+        Ok(Self { lines, all })
+    }
+}
+
+/// Rewrites `base`, which is one side of the diff, so the selected lines match the other side.
+///
+/// Working on the content instead of feeding a patch to `git apply` avoids its trouble with missing final newlines and
+/// keeps untouched lines byte for byte. With `on_disk`, line endings may differ from the diff, because git converts
+/// them when reading files.
+fn splice(base: &[u8], diff: &FileDiff, selected: &Selected, side: Side, on_disk: bool) -> Result<Vec<u8>> {
+    let stale = || {
+        GitError::invalid(format!("{} does not match the diff", diff.change.path)).with_hint(
+            "The file changed in the meantime, or a filter rewrites it. Refresh, or use the whole file.",
+        )
+    };
+    let lines: Vec<&[u8]> = base.split_inclusive(|byte| *byte == b'\n').collect();
+    let bare = |line: &[u8]| -> Vec<u8> {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        line.to_vec()
+    };
+    // Whether the disk uses CRLF where the diff shows LF
+    let mut converted = false;
+    let mut out: Vec<Vec<u8>> = vec![];
+    let mut position = 0;
+    for (hunk_index, hunk) in diff.hunks.iter().enumerate() {
+        let (start, count) = match side {
+            Side::Old => (hunk.old_start, hunk.old_count),
+            Side::New => (hunk.new_start, hunk.new_count),
+        };
+        // With a count of zero the hunk sits after the given line
+        let start = if count == 0 {
+            start as usize
+        } else {
+            (start as usize).saturating_sub(1)
+        };
+        if start < position || start > lines.len() {
+            return Err(stale());
+        }
+        out.extend(lines[position..start].iter().map(|line| line.to_vec()));
+        position = start;
+        let mut take = |line: &DiffLine, converted: &mut bool| -> Result<Vec<u8>> {
+            let actual = *lines.get(position).ok_or_else(stale)?;
+            let text = bare(actual);
+            if text != line.text.as_bytes() {
+                let without = text.strip_suffix(b"\r");
+                if !on_disk || without != Some(line.text.as_bytes()) {
+                    return Err(stale());
+                }
+                *converted = true;
+            }
+            position += 1;
+            Ok(actual.to_vec())
+        };
+        let mut index = 0;
+        while index < hunk.lines.len() {
+            if hunk.lines[index].kind == LineKind::Context {
+                out.push(take(&hunk.lines[index], &mut converted)?);
+                index += 1;
+                continue;
+            }
+            // A run of removals followed by additions. Pairing them up puts a selected replacement next to the line
+            // it replaces even when neighbours stay unselected
+            let run_of = |from: usize, kind: LineKind| {
+                hunk.lines[from..]
+                    .iter()
+                    .take_while(|line| line.kind == kind)
+                    .count()
+            };
+            let removed = index..index + run_of(index, LineKind::Removed);
+            let added = removed.end..removed.end + run_of(removed.end, LineKind::Added);
+            let (own, other) = match side {
+                Side::Old => (removed.clone(), added.clone()),
+                Side::New => (added.clone(), removed.clone()),
+            };
+            let mut kept = vec![];
+            for line in own {
+                let content = take(&hunk.lines[line], &mut converted)?;
+                kept.push((!selected.lines.contains(&(hunk_index, line))).then_some(content));
+            }
+            let mut brought = vec![];
+            for line in other {
+                let model = &hunk.lines[line];
+                brought.push(selected.lines.contains(&(hunk_index, line)).then(|| {
+                    let mut content = model.text.clone().into_bytes();
+                    if !model.no_newline {
+                        if converted && !content.ends_with(b"\r") {
+                            content.push(b'\r');
+                        }
+                        content.push(b'\n');
+                    }
+                    content
+                }));
+            }
+            for pair in 0..kept.len().max(brought.len()) {
+                let first = kept.get_mut(pair).and_then(Option::take);
+                let second = brought.get_mut(pair).and_then(Option::take);
+                out.extend(first.into_iter().chain(second));
+            }
+            index = added.end;
+        }
+    }
+    out.extend(lines[position..].iter().map(|line| line.to_vec()));
+    // Only the last line may lack a newline
+    let last = out.len().saturating_sub(1);
+    for (index, line) in out.iter_mut().enumerate() {
+        if index != last && !line.ends_with(b"\n") {
+            if converted {
+                line.push(b'\r');
+            }
+            line.push(b'\n');
+        }
+    }
+    Ok(out.concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        model::{FileChange, Hunk},
+        testing::TestRepo,
+    };
+
+    /// Builds the model from git's own patch, independent of the diff module.
+    fn model(repo: &TestRepo, staged: bool, path: &str) -> FileDiff {
+        let mut args = vec!["diff", "--no-ext-diff", "--no-renames"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        let mut patch = Git::at(repo.path()).args(&args).run().unwrap().stdout;
+        let untracked = patch.is_empty();
+        if untracked {
+            patch = Git::at(repo.path())
+                .args(["diff", "--no-index", "--", "/dev/null", path])
+                .output()
+                .unwrap()
+                .stdout;
+        }
+        let text = String::from_utf8(patch).unwrap();
+        let mut diff = FileDiff {
+            change: FileChange {
+                path: path.into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                additions: None,
+                deletions: None,
+                is_submodule: false,
+            },
+            old_mode: Some("100644".into()),
+            new_mode: Some("100644".into()),
+            binary: false,
+            truncated: false,
+            lossy: false,
+            hunks: vec![],
+        };
+        let (mut old, mut new) = (0, 0);
+        for line in text.split_terminator('\n') {
+            if let Some(mode) = line.strip_prefix("new file mode ") {
+                diff.change.kind = if untracked {
+                    ChangeKind::Untracked
+                } else {
+                    ChangeKind::Added
+                };
+                diff.old_mode = None;
+                diff.new_mode = Some(mode.into());
+            } else if let Some(mode) = line.strip_prefix("deleted file mode ") {
+                diff.change.kind = ChangeKind::Deleted;
+                diff.old_mode = Some(mode.into());
+                diff.new_mode = None;
+            } else if let Some(range) = line.strip_prefix("@@ -") {
+                let numbers = |text: &str| -> (u32, u32) {
+                    let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+                    (start.parse().unwrap(), count.parse().unwrap())
+                };
+                let mut fields = range.split(' ');
+                let (old_start, old_count) = numbers(fields.next().unwrap());
+                let (new_start, new_count) = numbers(fields.next().unwrap().trim_start_matches('+'));
+                (old, new) = (old_start, new_start);
+                diff.hunks.push(Hunk {
+                    old_start,
+                    old_count,
+                    new_start,
+                    new_count,
+                    section: String::new(),
+                    lines: vec![],
+                });
+            } else if let Some(hunk) = diff.hunks.last_mut() {
+                let kind = match line.as_bytes()[0] {
+                    b'+' => LineKind::Added,
+                    b'-' => LineKind::Removed,
+                    b' ' => LineKind::Context,
+                    _ => {
+                        hunk.lines.last_mut().unwrap().no_newline = true;
+                        continue;
+                    }
+                };
+                let old_line = (kind != LineKind::Added).then_some(old);
+                let new_line = (kind != LineKind::Removed).then_some(new);
+                old += u32::from(old_line.is_some());
+                new += u32::from(new_line.is_some());
+                hunk.lines.push(DiffLine {
+                    kind,
+                    old_line,
+                    new_line,
+                    text: line[1..].into(),
+                    no_newline: false,
+                });
+            }
+        }
+        diff
+    }
+
+    /// Uses the real diff once it exists and the hand-made model until then.
+    fn load(repo: &TestRepo, staged: bool, path: &str) -> FileDiff {
+        let source = if staged {
+            DiffSource::Staged
+        } else {
+            DiffSource::Unstaged
+        };
+        repo.repo
+            .file_diff(&source, path, DiffOptions::default())
+            .unwrap_or_else(|_| model(repo, staged, path))
+    }
+
+    fn edit(repo: &TestRepo, action: &str, path: &str, selection: &LineSelection) -> Result<()> {
+        repo.repo.edit_lines(action, path, selection, |_| {
+            Ok(load(repo, action == "unstage.lines", path))
+        })
+    }
+
+    /// Selects changed lines by their text, with the `+` or `-` marker in front.
+    fn pick(repo: &TestRepo, staged: bool, path: &str, wanted: &[&str]) -> LineSelection {
+        let mut lines = vec![];
+        for (hunk_index, hunk) in load(repo, staged, path).hunks.iter().enumerate() {
+            for (index, line) in hunk.lines.iter().enumerate() {
+                let marker = match line.kind {
+                    LineKind::Added => "+",
+                    LineKind::Removed => "-",
+                    LineKind::Context => continue,
+                };
+                if wanted.contains(&format!("{marker}{}", line.text).as_str()) {
+                    lines.push((hunk_index, index));
+                }
+            }
+        }
+        assert_eq!(lines.len(), wanted.len(), "{wanted:?}");
+        LineSelection::Lines(lines)
+    }
+
+    fn staged(repo: &TestRepo, path: &str) -> Vec<u8> {
+        Git::at(repo.path())
+            .args(["cat-file", "blob", &format!(":0:{path}")])
+            .run()
+            .unwrap()
+            .stdout
+    }
+
+    const FILE: &str = "目录/a b.txt";
+
+    #[test]
+    fn stages_unstages_and_discards_single_lines() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n4\n", "base");
+        repo.write(FILE, "1\nII\nIII\n4\n5\n");
+        let selection = pick(&repo, false, FILE, &["-3", "+III"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\nIII\n4\n");
+        let selection = pick(&repo, false, FILE, &["+5"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\nIII\n4\n5\n");
+        let selection = pick(&repo, true, FILE, &["-3", "+III"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n5\n");
+        let selection = pick(&repo, false, FILE, &["-2", "+II"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\n2\nIII\n4\n5\n");
+        // Each step can be undone
+        for _ in 0..4 {
+            repo.repo.undo().unwrap();
+        }
+        assert_eq!(repo.read(FILE), "1\nII\nIII\n4\n5\n");
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n");
+    }
+
+    #[test]
+    fn handles_hunks_separately() {
+        let repo = TestRepo::new();
+        let base: String = (1..=30).map(|line| format!("{line}\n")).collect();
+        repo.commit(FILE, &base, "base");
+        let changed = base.replace("\n5\n", "\nfive\nmore\n").replace("\n25\n", "\n");
+        repo.write(FILE, &changed);
+        assert_eq!(load(&repo, false, FILE).hunks.len(), 2);
+        edit(&repo, "stage.lines", FILE, &LineSelection::Hunks(vec![1])).unwrap();
+        assert_eq!(staged(&repo, FILE), base.replace("\n25\n", "\n").as_bytes());
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.read(FILE), base.replace("\n25\n", "\n"));
+    }
+
+    #[test]
+    fn handles_missing_final_newlines() {
+        // (old, new, selected, staged result)
+        let cases: [(&str, &str, &[&str], &str); 6] = [
+            ("a\nb", "a\nb\nc\n", &["+c"], "a\nb\nc\n"),
+            ("a\nb", "a\nb\n", &["-b", "+b"], "a\nb\n"),
+            ("a\nb\n", "a\nb", &["-b", "+b"], "a\nb"),
+            ("a\nb", "a\nB", &["-b", "+B"], "a\nB"),
+            ("a\nb", "a\nx\ny", &["+x"], "a\nb\nx\n"),
+            ("a", "b\na", &["+b"], "b\na"),
+        ];
+        for (old, new, wanted, expected) in cases {
+            let repo = TestRepo::new();
+            repo.commit(FILE, old, "base");
+            repo.write(FILE, new);
+            let selection = pick(&repo, false, FILE, wanted);
+            edit(&repo, "stage.lines", FILE, &selection).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&staged(&repo, FILE)),
+                expected,
+                "{old:?} -> {new:?} {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_crlf() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\r\n2\r\n3\r\n", "base");
+        repo.write(FILE, "1\r\nII\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["-2\r", "+II\r"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\r\nII\r\n3\r\n");
+        let selection = pick(&repo, false, FILE, &["+4\r"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\r\nII\r\n3\r\n");
+    }
+
+    #[test]
+    fn discards_lines_when_git_converts_line_endings() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n", "base");
+        repo.git(&["config", "core.autocrlf", "true"]);
+        repo.git(&["config", "core.safecrlf", "false"]);
+        repo.write(FILE, "1\r\nII\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["-2", "+II"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\r\n2\r\n3\r\n4\r\n");
+        let selection = pick(&repo, false, FILE, &["+4"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n2\n3\n4\n");
+    }
+
+    #[test]
+    fn handles_added_files() {
+        let repo = TestRepo::new();
+        repo.commit("x", "x", "base");
+        repo.write(FILE, "1\n2\n3");
+        let selection = pick(&repo, false, FILE, &["+1", "+3"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3");
+        let selection = pick(&repo, true, FILE, &["+1"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"3");
+        edit(&repo, "unstage.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.git(&["ls-files", "--", FILE]), "");
+        let selection = pick(&repo, false, FILE, &["+2"]);
+        edit(&repo, "discard.lines", FILE, &selection).unwrap();
+        assert_eq!(repo.read(FILE), "1\n3");
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert!(!repo.path().join(FILE).exists());
+        assert!(!repo.path().join("目录").exists());
+    }
+
+    #[test]
+    fn handles_deleted_files() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n2\n3\n", "base");
+        fs::remove_file(repo.path().join(FILE)).unwrap();
+        let selection = pick(&repo, false, FILE, &["-2"]);
+        edit(&repo, "stage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3\n");
+        edit(&repo, "stage.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.git(&["ls-files"]), "");
+        let selection = pick(&repo, true, FILE, &["-1", "-3"]);
+        edit(&repo, "unstage.lines", FILE, &selection).unwrap();
+        assert_eq!(staged(&repo, FILE), b"1\n3\n");
+        edit(&repo, "discard.lines", FILE, &LineSelection::Hunks(vec![0])).unwrap();
+        assert_eq!(repo.read(FILE), "1\n3\n");
+    }
+
+    #[test]
+    fn refuses_unsuitable_or_stale_selections() {
+        let repo = TestRepo::new();
+        repo.commit(FILE, "1\n", "base");
+        repo.write(FILE, "2\n");
+        let good = load(&repo, false, FILE);
+        let binary = FileDiff {
+            binary: true,
+            ..good.clone()
+        };
+        let lossy = FileDiff {
+            lossy: true,
+            ..good.clone()
+        };
+        let all = LineSelection::Hunks(vec![0]);
+        for diff in [binary, lossy] {
+            let result = repo.repo.edit_lines("stage.lines", FILE, &all, |_| Ok(diff));
+            assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument);
+        }
+        for selection in [LineSelection::Hunks(vec![7]), LineSelection::Lines(vec![])] {
+            assert!(edit(&repo, "stage.lines", FILE, &selection).is_err());
+        }
+        // The file moved on after the diff was shown
+        repo.write(FILE, "something else\n");
+        let result = repo.repo.edit_lines("discard.lines", FILE, &all, |_| Ok(good));
+        assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument);
+        assert_eq!(repo.read(FILE), "something else\n");
+    }
+
+    #[test]
+    fn treats_paths_literally() {
+        let repo = TestRepo::new();
+        repo.commit("a1.txt", "x\n", "base");
+        repo.write("a1.txt", "changed\n");
+        repo.write("a[1].txt", "new\n");
+        repo.repo.stage(&["a[1].txt".into()]).unwrap();
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a[1].txt");
+        repo.repo.unstage(&["a[1].txt".into()]).unwrap();
+        repo.repo.discard(&["a[1].txt".into()]).unwrap();
+        assert_eq!(repo.read("a1.txt"), "changed\n");
+        for path in ["../x", "/etc/passwd", ""] {
+            let error = repo.repo.discard(&[path.into()]).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        assert_eq!(
+            repo.repo.discard(&["missing".into()]).unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 }

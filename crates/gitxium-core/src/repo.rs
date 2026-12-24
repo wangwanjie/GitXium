@@ -137,15 +137,22 @@ impl Repository {
     /// Every repository mutation goes through here: serialized, snapshotted and journaled.
     /// `action` is a stable identifier; `target` is the object acted on.
     pub fn mutate<T>(&self, action: &str, target: &str, run: impl FnOnce(Git) -> Result<T>) -> Result<T> {
-        let _guard = self
-            .inner
-            .write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.exclusive();
         let entry = crate::journal::begin(self, action, target)?;
         let result = run(self.git().writes());
-        crate::journal::finish(self, entry, result.is_ok())?;
-        result
+        let recorded = crate::journal::finish(self, entry, result.is_ok());
+        // The error of the operation itself matters more than a journal failure
+        let value = result?;
+        recorded?;
+        Ok(value)
+    }
+
+    /// Blocks other writers in this process. Not reentrant.
+    pub(crate) fn exclusive(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

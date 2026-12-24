@@ -1,0 +1,228 @@
+//! Persistent preferences and window state, stored as one JSON file.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use gitxium_core::ai::AiSettings;
+use gitxium_i18n::Language;
+use gpui_kit::{App, AppContext as _, Global};
+use serde::{Deserialize, Serialize};
+
+/// Overrides the configuration folder, so tests and scripts never touch the user's own.
+pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
+const MAX_RECENT: usize = 20;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentRepo {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub dirty: bool,
+}
+
+impl RecentRepo {
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Locale code; `None` follows the system.
+    pub language: Option<String>,
+    pub appearance: Appearance,
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// Simple mode hides the graph, the index and rebasing.
+    pub simple: bool,
+    pub split_diff: bool,
+    pub wrap_diff: bool,
+    pub sidebar_width: f32,
+    pub detail_width: f32,
+    pub files_width: f32,
+    pub ai: AiSettings,
+    pub recent: Vec<RecentRepo>,
+    pub open_tabs: Vec<PathBuf>,
+    pub active_tab: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: None,
+            appearance: Appearance::System,
+            light_theme: crate::themes::DEFAULT_LIGHT.into(),
+            dark_theme: crate::themes::DEFAULT_DARK.into(),
+            simple: true,
+            split_diff: false,
+            wrap_diff: false,
+            sidebar_width: 220.,
+            detail_width: 380.,
+            files_width: 320.,
+            ai: AiSettings::default(),
+            recent: Vec::new(),
+            open_tabs: Vec::new(),
+            active_tab: 0,
+        }
+    }
+}
+
+/// Loaded settings plus where they are stored.
+pub struct AppSettings {
+    pub values: Settings,
+    dir: PathBuf,
+    /// Newest revision handed to a writer, so a slow older write can never win.
+    revision: Arc<AtomicU64>,
+    write_lock: Arc<Mutex<()>>,
+}
+
+impl Global for AppSettings {}
+
+impl AppSettings {
+    /// Reads settings before the first window opens. A broken file falls back to defaults
+    /// and is kept aside instead of being overwritten.
+    pub fn load(dir: PathBuf) -> Self {
+        let path = dir.join("settings.json");
+        let values = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        };
+        Self {
+            values,
+            dir,
+            revision: Arc::default(),
+            write_lock: Arc::default(),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn save(&self, cx: &App) {
+        let Ok(bytes) = serde_json::to_vec_pretty(&self.values) else {
+            return;
+        };
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let (latest, lock, dir) = (self.revision.clone(), self.write_lock.clone(), self.dir.clone());
+        cx.background_spawn(async move {
+            let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if latest.load(Ordering::SeqCst) != revision {
+                return;
+            }
+            // Losing a preference is harmless, so a failed write must not interrupt the user
+            let _ = write_atomically(&dir, &bytes);
+        })
+        .detach();
+    }
+}
+
+fn write_atomically(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let temporary = dir.join("settings.json.tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(temporary, dir.join("settings.json"))
+}
+
+/// The platform's configuration folder for GitXium.
+pub fn config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV).filter(|dir| !dir.is_empty()) {
+        return dir.into();
+    }
+    let home = || {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+    };
+    if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/GitXium")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map_or_else(home, PathBuf::from)
+            .join("GitXium")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| home().join(".config"), PathBuf::from)
+            .join("gitxium")
+    }
+}
+
+pub fn settings(cx: &App) -> &Settings {
+    &cx.global::<AppSettings>().values
+}
+
+/// Changes settings, notifies observers and saves in the background. Does nothing when unchanged.
+pub fn update_settings(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
+    let mut values = settings(cx).clone();
+    edit(&mut values);
+    if values == *settings(cx) {
+        return;
+    }
+    cx.global_mut::<AppSettings>().values = values;
+    cx.global::<AppSettings>().save(cx);
+}
+
+/// Puts a repository first in the recent list.
+pub fn remember_repo(cx: &mut App, repo: RecentRepo) {
+    update_settings(cx, |settings| {
+        settings.recent.retain(|other| other.path != repo.path);
+        settings.recent.insert(0, repo);
+        settings.recent.truncate(MAX_RECENT);
+    });
+}
+
+/// Applies the chosen language to our texts and to the component library's own texts.
+pub fn apply_language(cx: &App) {
+    match settings(cx).language.as_deref().and_then(Language::from_locale) {
+        Some(language) => gitxium_i18n::set_language(language),
+        None => gitxium_i18n::follow_system(),
+    }
+    gpui_kit::component::set_locale(match gitxium_i18n::current_language() {
+        Language::ZhHans => "zh-CN",
+        Language::ZhHant => "zh-TW",
+        Language::En => "en",
+        Language::Ja => "ja",
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_settings_fall_back_and_are_kept() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("settings.json"), "{ nope").expect("write");
+        let loaded = AppSettings::load(dir.path().into());
+        assert_eq!(loaded.values, Settings::default());
+        assert!(dir.path().join("settings.broken.json").exists());
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let loaded: Settings = serde_json::from_str(r#"{"split_diff": true}"#).expect("parse");
+        assert!(loaded.split_diff && loaded.simple);
+        assert_eq!(loaded.sidebar_width, 220.);
+    }
+}

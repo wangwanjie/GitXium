@@ -1,0 +1,287 @@
+//! Operation journal: what happened, who did it, and going back.
+
+use std::sync::Arc;
+
+use gitxium_core::model::{Actor, JournalEntry};
+use gitxium_i18n::{action_name, t};
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::{
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        scroll::Scrollbar,
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    rems, uniform_list,
+};
+
+use super::common;
+use crate::{actions::CreateCheckpoint, commands, format, icons::IconName, state::RepoState};
+
+pub struct JournalView {
+    repo: Entity<RepoState>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+impl JournalView {
+    pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&repo, |_, _, cx| cx.notify()).detach();
+        Self {
+            repo,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let journal = &self.repo.read(cx).journal;
+        let Some(entries) = journal.value.clone() else {
+            if let Some(error) = journal.error.clone() {
+                let repo = self.repo.clone();
+                return common::error(
+                    "journal-error",
+                    &error,
+                    move |_, cx| repo.update(cx, |repo, cx| repo.refresh_all(cx)),
+                    window,
+                    cx,
+                );
+            }
+            return if journal.is_slow() {
+                common::loading_rows(cx)
+            } else {
+                div().into_any_element()
+            };
+        };
+        if entries.is_empty() {
+            return common::empty(
+                IconName::Clock,
+                t!("app.journal.empty_title"),
+                t!("app.journal.empty_hint"),
+                cx,
+            );
+        }
+        let next_undo = next_undo(&entries).map(|entry| entry.id.clone());
+        let repo = self.repo.clone();
+        uniform_list("journal", entries.len(), move |range, _, cx| {
+            range
+                .map(|ix| render_entry(&entries, ix, next_undo.as_deref(), &repo, cx))
+                .collect::<Vec<_>>()
+        })
+        .size_full()
+        .track_scroll(&self.scroll)
+        .into_any_element()
+    }
+}
+
+/// The entry that "undo" would take back.
+pub fn next_undo(entries: &[JournalEntry]) -> Option<&JournalEntry> {
+    entries.iter().find(|entry| {
+        entry.success
+            && entry.undoable
+            && entry.undone_by.is_none()
+            && !matches!(entry.action.as_str(), "undo" | "redo" | "checkpoint")
+    })
+}
+
+pub fn actor_name(actor: Actor) -> String {
+    match actor {
+        Actor::User => t!("app.actor.user"),
+        Actor::Cli => t!("app.actor.cli"),
+        Actor::Agent => t!("app.actor.agent"),
+    }
+}
+
+pub fn actor_icon(actor: Actor) -> IconName {
+    match actor {
+        Actor::User => IconName::User,
+        Actor::Cli => IconName::SquareTerminal,
+        Actor::Agent => IconName::Bot,
+    }
+}
+
+fn render_entry(
+    entries: &Arc<Vec<JournalEntry>>,
+    ix: usize,
+    next_undo: Option<&str>,
+    repo: &Entity<RepoState>,
+    cx: &App,
+) -> AnyElement {
+    let entry = &entries[ix];
+    let theme = cx.theme();
+    let checkpoint = entry.action == "checkpoint";
+    let undone = entry.undone_by.is_some();
+    let (undo_repo, restore_repo, id) = (repo.clone(), repo.clone(), entry.id.clone());
+    let exact_time: SharedString = format::date_time(entry.time).into();
+    let note = if undone {
+        Some(t!("app.journal.undone"))
+    } else if !entry.success {
+        Some(t!("app.journal.failed"))
+    } else {
+        None
+    };
+    h_flex()
+        .id(SharedString::from(format!("journal:{}", entry.id)))
+        .test_support()
+        .role(gpui_kit::Role::ListItem)
+        .aria_label(format!("{} {}", action_name(&entry.action), target(entry)))
+        .h(rems(3.4))
+        .w_full()
+        .px_4()
+        .gap_3()
+        .border_b_1()
+        .border_color(theme.border.opacity(0.6))
+        .hover(|this| this.bg(theme.list_hover))
+        .child(
+            h_flex()
+                .size_8()
+                .flex_none()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.muted)
+                .text_color(if checkpoint {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                })
+                .child(Icon::new(if checkpoint {
+                    IconName::Save
+                } else {
+                    actor_icon(entry.actor)
+                })),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_medium()
+                                .when(undone, |this| {
+                                    this.line_through().text_color(theme.muted_foreground)
+                                })
+                                .child(action_name(&entry.action)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(target(entry)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(actor_name(entry.actor))
+                        .child("·")
+                        .child(
+                            div().id("time").child(format::relative(entry.time)).tooltip(
+                                move |window, cx| Tooltip::new(exact_time.clone()).build(window, cx),
+                            ),
+                        )
+                        .when_some(note, |this, note| {
+                            this.child("·").child(
+                                div()
+                                    .when(!entry.success, |this| this.text_color(theme.danger))
+                                    .child(note),
+                            )
+                        }),
+                ),
+        )
+        .when(next_undo == Some(entry.id.as_str()), |this| {
+            this.child(
+                Button::new("journal-undo")
+                    .small()
+                    .icon(IconName::Undo2)
+                    .label(t!("app.common.undo"))
+                    .on_click(move |_, _, cx| commands::undo(&undo_repo, cx)),
+            )
+        })
+        .when(entry.undoable || checkpoint, |this| {
+            this.child(
+                Button::new("journal-restore")
+                    .small()
+                    .ghost()
+                    .label(if checkpoint {
+                        t!("app.journal.restore_checkpoint")
+                    } else {
+                        t!("app.journal.restore_before")
+                    })
+                    .on_click(move |_, _, cx| commands::restore_snapshot(&restore_repo, id.clone(), cx)),
+            )
+        })
+        .into_any_element()
+}
+
+/// Undo and redo name the action they reversed; everything else names a branch, file or message.
+fn target(entry: &JournalEntry) -> String {
+    if matches!(entry.action.as_str(), "undo" | "redo") {
+        action_name(&entry.target)
+    } else {
+        entry.target.clone()
+    }
+}
+
+impl Render for JournalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("journal-view")
+            .test_support()
+            .test_support()
+            .size_full()
+            .track_focus(&self.focus)
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("app.journal.intro")),
+                    )
+                    .child(
+                        Button::new("checkpoint")
+                            .small()
+                            .icon(IconName::Save)
+                            .label(t!("app.command.checkpoint"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(CreateCheckpoint), cx);
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_list(window, cx))
+                    .child(Scrollbar::vertical(&self.scroll)),
+            )
+    }
+}

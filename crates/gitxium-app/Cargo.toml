@@ -18,7 +18,12 @@ driver = ["gpui-kit/driver"]
 gitxium-core.workspace = true
 gitxium-i18n.workspace = true
 gpui-kit = { workspace = true, features = ["syntect"] }
+futures = "0.3"
+jiff = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 gitxium-core = { workspace = true, features = ["testing"] }
 gpui-kit = { workspace = true, features = ["syntect", "test-support"] }
+tempfile = "3"

@@ -6,3 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json = "1"
+sys-locale = "0.3"
+
+[dev-dependencies]
+gitxium-core.workspace = true

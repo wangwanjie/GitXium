@@ -1,0 +1,84 @@
+{
+  "error": {
+    "git_not_found": {
+      "title": "Git not found",
+      "hint": "Install Git 2.30 or later, then restart GitXium."
+    },
+    "not_a_repository": {
+      "title": "Not a Git repository",
+      "hint": "Open a folder that contains a repository, or create one."
+    },
+    "invalid_argument": {
+      "title": "Invalid input",
+      "hint": "Check the name, path or option you entered and try again."
+    },
+    "not_found": {
+      "title": "Not found",
+      "hint": "Check that the name or path exists."
+    },
+    "already_exists": {
+      "title": "Already exists",
+      "hint": "Choose another name."
+    },
+    "dirty_worktree": {
+      "title": "Uncommitted changes",
+      "hint": "Commit or stash your changes first."
+    },
+    "conflict": {
+      "title": "Conflict",
+      "hint": "Resolve the conflicts, then continue or abort."
+    },
+    "nothing_to_commit": {
+      "title": "Nothing to commit",
+      "hint": "Stage at least one change first."
+    },
+    "identity_missing": {
+      "title": "Commit identity missing",
+      "hint": "Set user.name and user.email first."
+    },
+    "auth_failed": {
+      "title": "Authentication failed",
+      "hint": "Check your credentials or SSH key for this remote."
+    },
+    "network": {
+      "title": "Network error",
+      "hint": "Check your network or proxy settings and retry."
+    },
+    "non_fast_forward": {
+      "title": "The remote has new commits",
+      "hint": "Pull first, then push again."
+    },
+    "no_upstream": {
+      "title": "No upstream branch",
+      "hint": "Choose a remote branch to track."
+    },
+    "hook_failed": {
+      "title": "A repository hook rejected the operation",
+      "hint": "Read the hook output and fix what it reports."
+    },
+    "locked": {
+      "title": "The repository is busy",
+      "hint": "Another Git process is running. Wait for it to finish and retry."
+    },
+    "cancelled": {
+      "title": "Cancelled",
+      "hint": "Run it again when you are ready."
+    },
+    "confirmation_required": {
+      "title": "Confirmation required",
+      "hint": "Review the preview, then confirm to proceed."
+    },
+    "secret_detected": {
+      "title": "Possible secret detected",
+      "hint": "Remove the secret from the change and rotate it if it was exposed."
+    },
+    "io": {
+      "title": "File system error",
+      "hint": "Check disk space and file permissions."
+    },
+    "command_failed": {
+      "title": "Git command failed",
+      "hint": "Read the Git output for details."
+    }
+  }
+}

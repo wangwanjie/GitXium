@@ -1,1 +1,79 @@
-fn main() {}
+//! Entry point of the `gitxium` command line and MCP server.
+
+mod args;
+mod commands;
+mod mcp;
+mod ops;
+mod output;
+mod query;
+
+use std::{io::Write, process::ExitCode};
+
+use clap::{Parser, error::ErrorKind};
+use gitxium_core::GitError;
+
+use crate::{args::Cli, ops::Failure};
+
+/// A closed pipe, such as `gitxium log | head`, is a normal way to stop reading.
+fn emit(stream: &mut dyn Write, text: &str) {
+    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.flush();
+}
+
+fn fail(json: bool, failure: &Failure) -> ExitCode {
+    if json {
+        emit(&mut std::io::stdout(), &format!("{}\n", output::failure(failure)));
+    } else {
+        emit(&mut std::io::stderr(), &output::failure_text(failure));
+    }
+    ExitCode::from(output::exit_code(failure.error.code))
+}
+
+/// Follows the system language unless `GITXIUM_LANG` names one, such as `ja` or `zh-Hant`.
+fn choose_language() {
+    let chosen = std::env::var("GITXIUM_LANG")
+        .ok()
+        .and_then(|locale| gitxium_i18n::Language::from_locale(&locale));
+    if let Some(language) = chosen {
+        gitxium_i18n::set_language(language);
+    }
+}
+
+fn main() -> ExitCode {
+    choose_language();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let wants_json = std::env::args_os()
+                .take_while(|arg| arg != "--")
+                .any(|arg| arg == "--json");
+            let informational = matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
+            if wants_json && !informational {
+                let usage = GitError::invalid(error.render().to_string().trim().to_owned())
+                    .with_hint("Run `gitxium --help` to see the accepted commands and options.");
+                return fail(true, &usage.into());
+            }
+            let _ = error.print();
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+        }
+    };
+    if let args::Command::Mcp { allow } = &cli.command {
+        return match mcp::serve(cli.directory.clone(), allow) {
+            Ok(()) => ExitCode::SUCCESS,
+            // Standard output belongs to the protocol, so failures are always reported on stderr
+            Err(error) => fail(false, &error.into()),
+        };
+    }
+    match commands::run(&cli) {
+        Ok(reply) => {
+            let text = if cli.json {
+                format!("{}\n", output::success(reply.data))
+            } else {
+                reply.text
+            };
+            emit(&mut std::io::stdout(), &text);
+            ExitCode::SUCCESS
+        }
+        Err(failure) => fail(cli.json, &failure),
+    }
+}

@@ -207,6 +207,8 @@ pub struct Impact {
     pub worktrees: Vec<WorktreeImpact>,
     /// An unfinished merge or similar is dropped.
     pub ends_operation: bool,
+    /// Stashes, settings or an unfinished operation go back as well.
+    pub other: bool,
     pub remote: RemoteImpact,
     pub limits: Vec<Limit>,
 }
@@ -226,6 +228,7 @@ impl Impact {
             reverts: vec![],
             worktrees: vec![],
             ends_operation: false,
+            other: false,
             remote: RemoteImpact::default(),
             limits: vec![Limit::ThisComputer],
         }
@@ -245,6 +248,7 @@ impl Impact {
             && self.head.is_none()
             && self.reverts.is_empty()
             && !self.ends_operation
+            && !self.other
             && self.remote.deletes.is_none()
     }
 
@@ -286,6 +290,14 @@ impl Repository {
 
     /// Carries out a change, provided it still does what the impact with this `state` said.
     pub fn carry_out(&self, change: &Change, state: &str) -> Result<()> {
+        // These compare the plan itself under the lock, before anything is recorded
+        match change {
+            Change::Undo { id } => return self.undo_as(Some(id), Some(state)).map(drop),
+            Change::RestoreSnapshot { id } => {
+                return self.restore_snapshot_as(id, Some(state)).map(drop);
+            }
+            _ => {}
+        }
         // A stale preview should not even leave a trace in the journal
         let survey = self.survey(change)?;
         if survey.impact.state != state {
@@ -322,8 +334,7 @@ impl Repository {
             Change::RestoreVersion { .. } => known.restore_version(&survey.object),
             Change::RestoreFile { path, .. } => known.restore_file(&survey.object, path),
             Change::Reset { mode, .. } => known.reset(&survey.object, *mode),
-            Change::Undo { id } => self.undo_as(Some(id), Some(state)).map(|_| ()),
-            Change::RestoreSnapshot { id } => self.restore_snapshot_as(id, Some(state)).map(|_| ()),
+            Change::Undo { .. } | Change::RestoreSnapshot { .. } => Ok(()),
             // The impact named the commits that exist only there
             Change::DeleteBranch { name } => known.delete_branch(name, true),
             Change::DeleteTag { name } => known.delete_tag(name),
@@ -630,6 +641,7 @@ impl Repository {
             impact.refs.push(moved);
         }
         impact.remote.sent_since = outline.sent_since;
+        impact.other = outline.other;
         impact.head = outline.head;
         impact.worktrees = outline
             .kept

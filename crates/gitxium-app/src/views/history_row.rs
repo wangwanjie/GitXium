@@ -149,21 +149,21 @@ pub fn commit_menu(
         }))
         .separator()
         .submenu(t!("app.history.reset"), window, cx, move |menu, _, _| {
-            menu.item(reset(t!("app.history.reset_soft"), |repo, id, _, cx| {
-                commands::reset(repo, id, ResetMode::Soft, cx);
+            menu.item(reset(t!("app.history.reset_soft"), |repo, id, window, cx| {
+                commands::reset(repo, id, ResetMode::Soft, window, cx);
             }))
-            .item(reset(t!("app.history.reset_mixed"), |repo, id, _, cx| {
-                commands::reset(repo, id, ResetMode::Mixed, cx);
+            .item(reset(t!("app.history.reset_mixed"), |repo, id, window, cx| {
+                commands::reset(repo, id, ResetMode::Mixed, window, cx);
             }))
             .item(
-                reset(t!("app.history.reset_hard"), |repo, id, _, cx| {
-                    commands::reset(repo, id, ResetMode::Hard, cx);
+                reset(t!("app.history.reset_hard"), |repo, id, window, cx| {
+                    commands::reset(repo, id, ResetMode::Hard, window, cx);
                 })
                 .danger(),
             )
         })
-        .item(on(t!("app.history.restore_version"), |repo, id, _, cx| {
-            commands::restore_version(repo, id, cx);
+        .item(on(t!("app.history.restore_version"), |repo, id, window, cx| {
+            commands::restore_version(repo, id, window, cx);
         }))
         .separator()
         .item(on(t!("app.history.copy_id"), |_, id, _, cx| {

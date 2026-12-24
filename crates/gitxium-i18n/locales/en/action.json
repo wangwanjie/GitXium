@@ -45,5 +45,6 @@
   "action.checkpoint": "Checkpoint",
   "action.restore": "Restore snapshot",
   "action.undo": "Undo",
-  "action.redo": "Redo"
+  "action.redo": "Redo",
+  "action.restore_file": "Restore one file"
 }

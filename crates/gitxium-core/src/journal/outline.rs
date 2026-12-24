@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf};
 use super::{
     Record,
     apply::{Entry, Mode, Plan, WorktreePlan, tree_delta},
-    is_local,
+    is_local, is_sent,
     raw::Raw,
     state::State,
     worktree_key,
@@ -34,6 +34,8 @@ pub(crate) struct Outline {
     pub reverts: Vec<JournalEntry>,
     /// Where the remote branches were when the operation ended.
     pub remotes_then: Vec<String>,
+    /// Stashes, settings or an unfinished operation change as well.
+    pub other: bool,
     /// A push or a deletion on a remote happened since.
     pub sent_since: bool,
     pub digest: String,
@@ -153,9 +155,8 @@ pub(super) fn describe(
         removed,
         reverts,
         remotes_then,
-        sent_since: since
-            .iter()
-            .any(|entry| entry.success && matches!(entry.action.as_str(), "push" | "remote.branch.delete")),
+        other: plan.has_other_changes(),
+        sent_since: since.iter().any(|entry| is_sent(entry)),
         digest: digest(repo, record, plan)?,
     })
 }

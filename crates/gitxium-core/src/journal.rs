@@ -362,6 +362,16 @@ fn incomplete(repo: &Repository, before: &State, after: &State) -> Option<String
         .map(|(_, path)| format!("the files of the worktree {path} could not be kept"))
 }
 
+/// Whether the entry changed a remote, where undo does not reach.
+fn is_sent(entry: &JournalEntry) -> bool {
+    entry.success && matches!(entry.action.as_str(), "push" | "remote.branch.delete")
+}
+
+/// Whether something was sent to a remote since the entry; `entries` are the newest first.
+pub fn sent_since(entries: &[JournalEntry], id: &str) -> bool {
+    entries.iter().take_while(|entry| entry.id != id).any(is_sent)
+}
+
 fn is_local(entry: &JournalEntry) -> bool {
     entry.changed && !PASSIVE.contains(&entry.action.as_str())
 }

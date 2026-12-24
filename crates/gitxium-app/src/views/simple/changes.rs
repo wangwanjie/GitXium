@@ -185,19 +185,23 @@ impl SimpleChanges {
             .update(cx, |commit_box, cx| commit_box.set_scope(Scope::Paths(paths), cx));
     }
 
-    fn discard(&mut self, cx: &mut Context<Self>) {
-        // Renames are undone only when the old path is restored as well
-        let paths = self
-            .included()
+    /// Conflicts have to be resolved first, so they never count as something to discard.
+    fn discardable(&self) -> usize {
+        self.included()
             .filter(|file| file.kind != ChangeKind::Conflicted)
-            .flat_map(|file| file.old_path.iter().chain([&file.path]).cloned())
-            .collect();
-        commands::discard_everything(&self.repo, paths, cx);
+            .count()
+    }
+
+    /// Discards the ticked files. Conflicted ones go along, so that the question can name them as left alone.
+    fn discard_included(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.included().map(|file| file.path.clone()).collect();
+        commands::discard(&self.repo, paths, true, window, cx);
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = self.included().count();
         let all = count == self.files.len();
+        let discardable = self.discardable();
         h_flex()
             .h_10()
             .flex_none()
@@ -218,9 +222,9 @@ impl SimpleChanges {
                     .small()
                     .ghost()
                     .icon(IconName::Undo2)
-                    .label(t!("app.simple.discard"))
-                    .disabled(count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                    .label(t!("app.simple.discard_selected", count = discardable))
+                    .disabled(discardable == 0)
+                    .on_click(cx.listener(|this, _, window, cx| this.discard_included(window, cx))),
             )
             .into_any_element()
     }
@@ -268,6 +272,22 @@ impl SimpleChanges {
                         format::change_name(file.kind)
                     }),
             )
+            // Only for the highlighted file, whatever is ticked
+            .when(selected && !conflicted, |this| {
+                let (repo, path) = (self.repo.clone(), file.path.clone());
+                this.child(
+                    common::icon_button(
+                        "discard-file",
+                        IconName::Undo2,
+                        t!("app.simple.discard_file", name = path),
+                    )
+                    .xsmall()
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        commands::discard(&repo, vec![path.clone()], true, window, cx);
+                    }),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(ix, cx);

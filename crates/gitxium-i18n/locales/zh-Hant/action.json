@@ -45,5 +45,6 @@
   "action.checkpoint": "存檔點",
   "action.restore": "還原快照",
   "action.undo": "復原",
-  "action.redo": "重做"
+  "action.redo": "重做",
+  "action.restore_file": "還原單一檔案"
 }

@@ -193,6 +193,12 @@ impl Workspace {
         }
     }
 
+    /// Opens the journal at one entry.
+    pub fn reveal_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Page::Journal, window, cx);
+        self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
+    }
+
     fn show_blame(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), cx));
         self._file_subscriptions = vec![cx.subscribe_in(
@@ -318,8 +324,8 @@ impl Workspace {
         let element = on!(element, AddWorktree, |repo, window, cx| commands::add_worktree(
             repo, window, cx
         ));
-        let element = on!(element, UndoOperation, |repo, _window, cx| commands::undo(
-            repo, cx
+        let element = on!(element, UndoOperation, |repo, window, cx| commands::undo(
+            repo, window, cx
         ));
         let element = on!(element, RedoOperation, |repo, _window, cx| commands::redo(
             repo, cx

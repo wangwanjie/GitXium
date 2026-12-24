@@ -24,6 +24,7 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
+use super::compare::CompareView;
 use crate::{
     actions::Dismiss,
     commands, format,
@@ -57,6 +58,8 @@ pub struct TimelineView {
     file_counts: HashMap<String, usize>,
     requested: HashSet<String>,
     viewing: Option<String>,
+    /// A version next to the files as they are now.
+    comparing: Option<Entity<CompareView>>,
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
@@ -103,6 +106,7 @@ impl TimelineView {
             file_counts: HashMap::new(),
             requested: HashSet::new(),
             viewing: None,
+            comparing: None,
             detail,
             diff,
             focus: cx.focus_handle(),
@@ -154,8 +158,17 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    fn compare(&mut self, id: String, subject: String, window: &mut Window, cx: &mut Context<Self>) {
+        let compare = cx.new(|cx| CompareView::new(self.repo.clone(), id, subject, cx));
+        compare.update(cx, |compare, cx| compare.focus(window, cx));
+        self.comparing = Some(compare);
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.viewing = None;
+        self.comparing = None;
+        self.focus.focus(window, cx);
         self.diff.update(cx, |diff, cx| diff.show(None, cx));
         cx.notify();
     }
@@ -201,6 +214,7 @@ impl TimelineView {
         let commit = &row.commit;
         let theme = cx.theme();
         let (view_id, restore_id) = (commit.id.clone(), commit.id.clone());
+        let (compare_id, subject) = (commit.id.clone(), commit.subject.clone());
         let repo = self.repo.clone();
         let files = self
             .file_counts
@@ -266,11 +280,20 @@ impl TimelineView {
                     )
                     .when(!is_current, |this| {
                         this.child(
+                            Button::new("compare-version")
+                                .small()
+                                .ghost()
+                                .label(t!("app.compare.open"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.compare(compare_id.clone(), subject.clone(), window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("restore-version")
                                 .small()
                                 .label(t!("app.simple.restore_version"))
-                                .on_click(move |_, _, cx| {
-                                    commands::restore_version(&repo, restore_id.clone(), cx);
+                                .on_click(move |_, window, cx| {
+                                    commands::restore_version(&repo, restore_id.clone(), window, cx);
                                 }),
                         )
                     }),
@@ -337,6 +360,10 @@ impl TimelineView {
     }
 
     fn render_viewing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body = match &self.comparing {
+            Some(compare) => compare.clone().into_any_element(),
+            None => self.render_version_detail(),
+        };
         v_flex()
             .size_full()
             .child(
@@ -352,24 +379,25 @@ impl TimelineView {
                             .ghost()
                             .icon(IconName::ArrowLeft)
                             .label(t!("app.simple.back_to_timeline"))
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     ),
             )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn render_version_detail(&self) -> AnyElement {
+        h_resizable("version-split")
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("version-split")
-                        .child(
-                            resizable_panel()
-                                .size(px(340.))
-                                .size_range(px(260.)..px(640.))
-                                .child(self.detail.clone()),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(300.)..px(10_000.))
-                                .child(self.diff.clone()),
-                        ),
-                ),
+                resizable_panel()
+                    .size(px(340.))
+                    .size_range(px(260.)..px(640.))
+                    .child(self.detail.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(300.)..px(10_000.))
+                    .child(self.diff.clone()),
             )
             .into_any_element()
     }
@@ -426,7 +454,8 @@ impl Render for TimelineView {
         });
         let needed = top_version.unwrap_or(0) + READ_AHEAD;
         self.repo.update(cx, |repo, _| repo.history_needed = needed);
-        let body = if self.viewing.is_some() {
+        let open = self.viewing.is_some() || self.comparing.is_some();
+        let body = if open {
             self.render_viewing(cx)
         } else {
             div()
@@ -441,9 +470,9 @@ impl Render for TimelineView {
             .test_support()
             .size_full()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                if this.viewing.is_some() {
-                    this.close(cx);
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.viewing.is_some() || this.comparing.is_some() {
+                    this.close(window, cx);
                 } else {
                     cx.propagate();
                 }

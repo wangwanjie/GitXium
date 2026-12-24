@@ -62,6 +62,11 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// Whether stashes, settings or an unfinished operation change as well.
+    pub(super) fn has_other_changes(&self) -> bool {
+        self.stashes.is_some() || self.ongoing.is_some() || self.config.is_some()
+    }
+
     /// Everything besides files and branches, for telling whether two plans do the same.
     pub(super) fn other_changes(&self) -> String {
         format!("{:?}", (&self.flags, &self.stashes, &self.ongoing, &self.config))

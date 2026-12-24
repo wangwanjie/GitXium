@@ -1,7 +1,8 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
-//! Undoable commands run at once and offer "undo"; only the rest ask first.
+//! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod publish;
+mod recover;
 mod refs;
 
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ use crate::{
 };
 
 pub use publish::*;
+pub use recover::*;
 pub use refs::*;
 
 /// Runs work whose result only matters as success or failure.
@@ -225,16 +227,6 @@ pub fn revert(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
     run(repo, Op::new("revert"), cx, move |repo| repo.revert(&commits));
 }
 
-pub fn reset(repo: &Entity<RepoState>, id: String, mode: ResetMode, cx: &mut App) {
-    run(repo, Op::new("reset"), cx, move |repo| repo.reset(&id, mode));
-}
-
-pub fn restore_version(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore_version"), cx, move |repo| {
-        repo.restore_version(&id)
-    });
-}
-
 pub fn continue_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
     run(repo, Op::new("continue"), cx, Repository::continue_ongoing);
 }
@@ -255,35 +247,6 @@ pub fn stage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
 
 pub fn unstage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
     run(repo, Op::quiet("unstage"), cx, move |repo| repo.unstage(&paths));
-}
-
-/// Discarding is recoverable from the snapshot, so it runs at once and the notification offers undo.
-pub fn discard(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| repo.discard(&paths));
-}
-
-/// Simple mode has no index, so "discard" also covers files someone else staged.
-pub fn discard_everything(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| {
-        let status = repo.status()?;
-        let staged: Vec<String> = status
-            .staged
-            .iter()
-            .flat_map(|file| file.old_path.iter().chain([&file.path]))
-            .filter(|path| paths.contains(path))
-            .cloned()
-            .collect();
-        if !staged.is_empty() {
-            repo.unstage(&staged)?;
-        }
-        repo.discard(&paths)
-    });
 }
 
 pub fn stash(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
@@ -332,20 +295,6 @@ fn stash_index(repo: &Repository, id: &str) -> Result<usize> {
 }
 
 // ---- Journal ----
-
-pub fn undo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("undo"), cx, |repo| repo.undo().map(drop));
-}
-
-pub fn redo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("redo"), cx, |repo| repo.redo().map(drop));
-}
-
-pub fn restore_snapshot(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore"), cx, move |repo| {
-        repo.restore_snapshot(&id).map(drop)
-    });
-}
 
 pub fn create_checkpoint(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();

@@ -6,6 +6,7 @@ mod commands;
 mod dialogs;
 mod format;
 mod icons;
+mod impact;
 mod settings;
 mod shell;
 mod state;

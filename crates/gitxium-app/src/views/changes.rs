@@ -289,6 +289,7 @@ impl ChangesView {
         let paths = self.selected_paths(group);
         let repo = self.repo.clone();
         let count = self.selected.len();
+        let (discard_repo, discard_paths) = (repo.clone(), paths.clone());
         let on = move |label: String, run: fn(&Entity<RepoState>, Vec<String>, &mut App)| {
             let (repo, paths) = (repo.clone(), paths.clone());
             PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, paths.clone(), cx))
@@ -303,7 +304,13 @@ impl ChangesView {
                 .separator(),
             Group::Unstaged => menu
                 .item(on(t!("app.changes.stage_files", count = count), commands::stage))
-                .item(on(t!("app.changes.discard_files", count = count), commands::discard).danger())
+                .item(
+                    PopupMenuItem::new(t!("app.changes.discard_files", count = count))
+                        .on_click(move |_, window, cx| {
+                            commands::discard(&discard_repo, discard_paths.clone(), false, window, cx);
+                        })
+                        .danger(),
+                )
                 .separator(),
         };
         let full_path = self.repo.read(cx).repo.root().join(path);

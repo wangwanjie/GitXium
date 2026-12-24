@@ -204,13 +204,14 @@ impl Shell {
     fn install(&mut self, ix: usize, repo: Repository, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.new(|cx| Workspace::new(repo, window, cx));
         let state = workspace.read(cx).state.clone();
+        let target = workspace.downgrade();
         let subscriptions = vec![
             cx.subscribe_in(
                 &state,
                 window,
-                |_, state, event: &RepoEvent, window, cx| match event {
+                move |_, state, event: &RepoEvent, window, cx| match event {
                     RepoEvent::Finished(completion) => {
-                        notices::notify_finished(state, completion, window, cx)
+                        notices::notify_finished(state, &target, completion, window, cx)
                     }
                     RepoEvent::External(entry) => notices::notify_external(entry, window, cx),
                     _ => {}

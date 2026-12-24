@@ -37,6 +37,9 @@ macro_rules! primary {
     };
 }
 
+// After the macro, which the module uses
+mod recovery;
+
 struct Ui {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,

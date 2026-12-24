@@ -1,6 +1,8 @@
 //! Every command of the client, once. Menus, the palette, buttons and keys take the name, the condition, the reason
 //! and the execution from here, so that all of them agree.
 
+use std::path::PathBuf;
+
 use gitxium_core::{
     commit::ResetMode,
     integrate::MergeMode,
@@ -18,7 +20,7 @@ use super::{
 use crate::{
     commands,
     icons::IconName,
-    settings::update_settings,
+    settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
     state::RepoState,
     views::{settings_dialog, sidebar::Page, workspace::Workspace},
@@ -81,6 +83,8 @@ pub struct Command {
     pub advanced: bool,
     /// Offered only where its object is shown; for the project in front it would be pointless.
     pub menu_only: bool,
+    /// For switches: whether it is on.
+    checked: Option<fn(&Settings) -> bool>,
     /// Default keys; `secondary` is Command on macOS and Ctrl elsewhere.
     pub keys: &'static [&'static str],
     action: Option<fn() -> Box<dyn Action>>,
@@ -115,6 +119,7 @@ const fn command(
         risk: Risk::Write,
         advanced: false,
         menu_only: false,
+        checked: None,
         keys: &[],
         action: None,
         run,
@@ -172,6 +177,15 @@ impl Command {
         self
     }
 
+    const fn checked(mut self, checked: fn(&Settings) -> bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    pub fn is_checked(&self, settings: &Settings) -> bool {
+        self.checked.is_some_and(|checked| checked(settings))
+    }
+
     /// What keys and the system menu dispatch.
     pub fn action(&'static self) -> Box<dyn Action> {
         match self.action {
@@ -199,8 +213,36 @@ impl Command {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
                 translate(key, &[("name", &name), ("count", &count), ("branch", &branch)])
             }
+            _ if self.id == UNDO.id => match scene.next_undo() {
+                Some(entry) => t!("app.undo.named", name = gitxium_i18n::action_name(&entry.action)),
+                None => self.label(),
+            },
             _ => self.label(),
         }
+    }
+
+    /// Whether the palette can ask for the object when nothing is selected.
+    pub fn can_ask(&self) -> bool {
+        self.wants.is_some_and(Kind::can_be_picked)
+    }
+
+    /// Like `check`, for entries that ask for a missing object when they are chosen.
+    pub fn check_offer(&self, scene: &Scene, object: Option<&Object>) -> Result<(), String> {
+        if object.is_none() && self.can_ask() {
+            self.check_situation(scene)?;
+            return self.needs.iter().try_for_each(|need| scene.check(*need, None));
+        }
+        self.check(scene, object)
+    }
+
+    fn check_situation(&self, scene: &Scene) -> Result<(), String> {
+        if self.scope == Scope::Repository && scene.repo.is_none() {
+            return Err(t!("app.reason.no_repository"));
+        }
+        if self.advanced && scene.settings.simple {
+            return Err(t!("app.reason.professional_only"));
+        }
+        Ok(())
     }
 
     /// Everyday words for what the command achieves, one text per language with entries split by "/".
@@ -231,12 +273,7 @@ impl Command {
 
     /// Whether the command can run now, or why not.
     pub fn check(&self, scene: &Scene, object: Option<&Object>) -> Result<(), String> {
-        if self.scope == Scope::Repository && scene.repo.is_none() {
-            return Err(t!("app.reason.no_repository"));
-        }
-        if self.advanced && scene.simple {
-            return Err(t!("app.reason.professional_only"));
-        }
+        self.check_situation(scene)?;
         if let Some(kind) = self.wants
             && object.is_none_or(|object| object.kind() != kind)
         {
@@ -285,6 +322,12 @@ impl Command {
     }
 }
 
+impl PartialEq for Command {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.id)
@@ -315,7 +358,7 @@ commands! {
         Run::Workspace(Workspace::commit))
         .on(|| Box::new(Commit)).keys(&["secondary-enter"]);
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
-        Run::Repo(|repo, _, cx| commands::undo(repo, cx)))
+        Run::Repo(commands::ask_undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).needs(&[Need::CanUndo]);
     REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
         Run::Repo(|repo, _, cx| commands::redo(repo, cx)))
@@ -332,6 +375,23 @@ commands! {
     SEARCH = command("view.search", "app.command.search", IconName::Search, "search find",
         Run::Workspace(Workspace::search))
         .on(|| Box::new(Search)).keys(&["secondary-f"]).reads();
+    SHOW_HEAD = command("view.head", "app.command.show_head", IconName::GitCommitHorizontal, "go to head current",
+        Run::Workspace(Workspace::reveal_head))
+        .needs(&[Need::Commits]).reads().advanced();
+    SHOW_COMMIT = command("commit.show", "app.command.show_commit", IconName::GitCommitHorizontal, "go to commit",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Commit(id) = object {
+                view.reveal(id, window, cx);
+            }
+        }))
+        .wants(Kind::Commit).reads().advanced();
+    SHOW_REF = command("branch.show", "app.command.show_ref", IconName::GitBranch, "go to branch tag",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Ref { info, .. } = object {
+                view.reveal(&info.target, window, cx);
+            }
+        }))
+        .wants(Kind::Ref).reads().advanced();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
@@ -672,6 +732,31 @@ commands! {
         Run::App(|_, _, cx| crate::themes::toggle_appearance(cx)))
         .on(|| Box::new(ToggleAppearance)).reads();
 
+    SPLIT_DIFF = command("view.split_diff", "app.command.split_diff", IconName::Columns2, "split unified diff",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.split_diff ^= true)))
+        .checked(|settings| settings.split_diff).reads();
+    WRAP_DIFF = command("view.wrap_diff", "app.command.wrap_diff", IconName::TextWrap, "wrap lines diff",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.wrap_diff ^= true)))
+        .checked(|settings| settings.wrap_diff).reads();
+    FORGET_ALL = command("project.forget_all", "app.command.forget_all", IconName::Close, "clear recent",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.recent.clear())))
+        .needs(&[Need::Recent]).reads();
+    MINIMIZE = command("window.minimize", "app.command.minimize", IconName::Minus, "minimize window",
+        Run::App(|_, window, _| window.minimize_window()))
+        .reads();
+    FULL_SCREEN = command("window.full_screen", "app.command.full_screen", IconName::Maximize, "full screen",
+        Run::App(|_, window, _| window.toggle_fullscreen()))
+        .reads();
+    MENU_BAR = command("app.menu_bar", "app.command.menu_bar", IconName::Menu, "menu bar",
+        Run::App(Shell::open_menu_bar))
+        .keys(&["f10"]).reads();
+    ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
+        Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
+        .reads();
+    QUIT = command("app.quit", "app.command.quit", IconName::Close, "quit exit",
+        Run::App(|_, _, cx| cx.quit()))
+        .on(|| Box::new(Quit)).keys(&["secondary-q"]).reads();
+
     // ---- Lists ----
     LIST_NEXT = command("list.next", "app.command.list_next", IconName::ArrowDown, "", Run::List)
         .on(|| Box::new(SelectNext)).keys(&["j", "down"]).reads();
@@ -694,6 +779,25 @@ fn copy(text: String, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     let notice = gpui_kit::component::notification::Notification::info(t!("app.history.copied"));
     window.push_notification(notice.id::<Copied>(), cx);
+}
+
+/// Recent repositories with a name for menus; the folder above tells repositories of the same name apart.
+pub fn project_names(settings: &Settings) -> Vec<(PathBuf, String)> {
+    let names: Vec<String> = settings.recent.iter().map(RecentRepo::name).collect();
+    settings
+        .recent
+        .iter()
+        .zip(&names)
+        .map(|(recent, name)| {
+            let shared = names.iter().filter(|other| *other == name).count() > 1;
+            let parent = recent.path.parent().filter(|_| shared);
+            let text = match parent {
+                Some(parent) => format!("{name} — {}", parent.display()),
+                None => name.clone(),
+            };
+            (recent.path.clone(), text)
+        })
+        .collect()
 }
 
 /// Whether a ref can be named as something to switch to, merge and so on.

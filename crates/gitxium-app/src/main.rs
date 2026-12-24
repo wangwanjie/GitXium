@@ -34,7 +34,6 @@ fn init(config: PathBuf, cx: &mut App) {
         let now = settings::settings(cx).clone();
         if now.language != applied.language {
             settings::apply_language(cx);
-            actions::set_menus(cx);
         }
         let look = |settings: &settings::Settings| {
             (

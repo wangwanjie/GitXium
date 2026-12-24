@@ -38,6 +38,7 @@ macro_rules! primary {
 }
 
 mod actions;
+mod menus;
 
 struct Ui {
     handle: AnyWindowHandle,

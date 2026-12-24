@@ -3,7 +3,7 @@
 use gitxium_core::Repository;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _,
@@ -36,6 +36,9 @@ use crate::{
     state::RepoState,
 };
 
+/// The files or the commit that commands act on by default are no longer the same.
+pub struct SelectionChanged;
+
 struct Professional {
     sidebar: Entity<Sidebar>,
     changes: Entity<ChangesView>,
@@ -64,6 +67,8 @@ pub struct Workspace {
     file_page: Option<(String, FilePage)>,
     _file_subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<SelectionChanged> for Workspace {}
 
 impl Workspace {
     pub fn new(repo: Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -101,14 +106,18 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_page(self.page, cx));
             let changes = cx.new(|cx| ChangesView::new(self.state.clone(), window, cx));
             let history = cx.new(|cx| HistoryView::new(self.state.clone(), None, window, cx));
-            let subscriptions = vec![cx.subscribe_in(
-                &sidebar,
-                window,
-                |this, _, event: &SidebarEvent, window, cx| match event {
-                    SidebarEvent::Open(page) => this.show(*page, window, cx),
-                    SidebarEvent::Reveal(id) => this.reveal(id, window, cx),
-                },
-            )];
+            let subscriptions = vec![
+                cx.subscribe_in(
+                    &sidebar,
+                    window,
+                    |this, _, event: &SidebarEvent, window, cx| match event {
+                        SidebarEvent::Open(page) => this.show(*page, window, cx),
+                        SidebarEvent::Reveal(id) => this.reveal(id, window, cx),
+                    },
+                ),
+                cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
+                cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
+            ];
             self.professional = Some(Professional {
                 sidebar,
                 changes,
@@ -149,7 +158,18 @@ impl Workspace {
         }
     }
 
-    fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self
+            .state
+            .read(cx)
+            .status()
+            .and_then(|status| status.head.clone());
+        if let Some(head) = head {
+            self.reveal(&head, window, cx);
+        }
+    }
+
+    pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Page::History, window, cx);
         if let Some(professional) = &self.professional {
             professional

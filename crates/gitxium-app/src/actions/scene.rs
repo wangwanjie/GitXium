@@ -1,15 +1,19 @@
 //! The situation a command would run in, and why it cannot run right now.
 
-use gitxium_core::model::{ChangeKind, FileChange, Ongoing, RefKind, Status};
+use gitxium_core::model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status};
 use gitxium_i18n::t;
 use gpui_kit::App;
 
 use super::target::{FileSource, Files, Kind, Object};
-use crate::{settings::settings, state::RepoState, views::journal};
+use crate::{
+    settings::{Settings, settings},
+    state::RepoState,
+    views::journal,
+};
 
 pub struct Scene<'a> {
     pub repo: Option<&'a RepoState>,
-    pub simple: bool,
+    pub settings: &'a Settings,
     pub tabs: usize,
 }
 
@@ -50,14 +54,16 @@ pub enum Need {
     LinkedWorktree,
     UndoableEntry,
     OtherTabs,
+    /// The recent list is not empty.
+    Recent,
 }
 
 impl<'a> Scene<'a> {
     /// A repository without its window, for menus of objects inside it.
-    pub fn of(repo: Option<&'a RepoState>, cx: &App) -> Self {
+    pub fn of(repo: Option<&'a RepoState>, cx: &'a App) -> Self {
         Self {
             repo,
-            simple: settings(cx).simple,
+            settings: settings(cx),
             tabs: 0,
         }
     }
@@ -105,11 +111,7 @@ impl<'a> Scene<'a> {
             Need::Unstaged => require(!self.status()?.unstaged.is_empty(), || {
                 t!("app.reason.nothing_unstaged")
             }),
-            Need::CanUndo => require(
-                self.entries()
-                    .is_some_and(|all| journal::next_undo(all).is_some()),
-                || t!("app.reason.nothing_to_undo"),
-            ),
+            Need::CanUndo => require(self.next_undo().is_some(), || t!("app.reason.nothing_to_undo")),
             Need::CanRedo => require(self.entries().is_some_and(journal::can_redo), || {
                 t!("app.reason.nothing_to_redo")
             }),
@@ -131,13 +133,19 @@ impl<'a> Scene<'a> {
                 );
                 require(skips, || t!("app.reason.nothing_to_skip"))
             }
+            Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }
     }
 
-    fn entries(&self) -> Option<&'a [gitxium_core::model::JournalEntry]> {
+    /// The operation "undo" would take back.
+    pub fn next_undo(&self) -> Option<&'a JournalEntry> {
+        journal::next_undo(self.entries()?)
+    }
+
+    fn entries(&self) -> Option<&'a [JournalEntry]> {
         self.repo?
             .journal
             .value

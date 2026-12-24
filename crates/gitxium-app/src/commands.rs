@@ -10,7 +10,7 @@ use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
     integrate::MergeMode,
-    model::{RefInfo, RefKind, Stash, Worktree},
+    model::{Actor, RefInfo, RefKind, Stash, Worktree},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
 };
@@ -20,10 +20,14 @@ use gpui_kit::{App, Entity, PathPromptOptions, Window};
 use crate::{
     dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
     state::{Op, RepoState},
+    views::journal,
 };
 
 pub use publish::*;
 pub use refs::*;
+
+/// Entries read to find the operation to undo; it is almost always among the first few.
+const UNDO_LOOKUP: usize = 100;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -359,6 +363,50 @@ fn stash_index(repo: &Repository, id: &str) -> Result<usize> {
 
 pub fn undo(repo: &Entity<RepoState>, cx: &mut App) {
     run(repo, Op::new("undo"), cx, |repo| repo.undo().map(drop));
+}
+
+/// Undoes at once what the user did here. Work of an agent or of the command line may come as a surprise,
+/// so that names what would be taken back first.
+pub fn ask_undo(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    let state = repo.read(cx);
+    let entries = state.journal.value.clone().unwrap_or_default();
+    let Some(entry) = journal::next_undo(&entries).filter(|entry| entry.actor != Actor::User) else {
+        undo(repo, cx);
+        return;
+    };
+    let name = crate::format::action(&entry.action, cx);
+    let path = state.path();
+    let folder = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let (repo, expected) = (repo.clone(), entry.id.clone());
+    confirm(
+        Confirmation {
+            title: t!("app.undo.foreign_title", name = name),
+            effect: t!(
+                "app.undo.foreign_effect",
+                actor = journal::actor_name(entry.actor),
+                time = crate::format::relative(entry.time)
+            ),
+            scope: format!("{folder} · {}", entry.target),
+            undo: t!("app.undo.foreign_undo"),
+            confirm: t!("app.common.undo"),
+        },
+        window,
+        cx,
+        move |_, cx| {
+            let expected = expected.clone();
+            run(&repo, Op::new("undo"), cx, move |repo| {
+                // Something newer would be undone instead of what was agreed to
+                let entries = repo.journal(UNDO_LOOKUP)?;
+                if journal::next_undo(&entries).map(|entry| &entry.id) != Some(&expected) {
+                    return Err(gitxium_core::GitError::stale("the operation to undo"));
+                }
+                repo.undo().map(drop)
+            });
+        },
+    );
 }
 
 pub fn redo(repo: &Entity<RepoState>, cx: &mut App) {

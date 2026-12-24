@@ -1,23 +1,24 @@
 //! Commands, key bindings and the system menu. Buttons, menus, the palette and keys all go through the registry,
 //! which decides whether a command can run and how.
 
+pub mod menus;
 pub mod registry;
 pub mod scene;
 pub mod target;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, Entity, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem,
-    OsAction, SystemMenuType, WeakEntity, Window, WindowId,
+    Action, App, Entity, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate, WeakEntity,
+    Window, WindowId,
     component::{WindowExt as _, menu::PopupMenuItem, notification::Notification},
 };
 
 use self::{
     registry::{Call, Command, Risk, Scope},
     scene::Scene,
-    target::Target,
+    target::{Object, Target},
 };
 use crate::{shell::Shell, state::RepoState};
 
@@ -76,6 +77,11 @@ impl PartialEq for Invoke {
     }
 }
 
+/// Opens a recent repository from the system menu.
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = gitxium, no_json)]
+pub struct OpenProject(pub PathBuf);
+
 /// The shell of each window, so that menus and dialogs outside its element tree reach it.
 #[derive(Default)]
 struct Shells(HashMap<WindowId, WeakEntity<Shell>>);
@@ -110,7 +116,8 @@ pub fn perform(command: &'static Command, target: Option<Target>, window: &mut W
             return;
         };
         match prepare(command, target, &shell, window, cx) {
-            Ok(call) => command.run(call, window, cx),
+            Ok(Some(call)) => command.run(call, window, cx),
+            Ok(None) => shell.update(cx, |shell, cx| shell.ask_object(command, window, cx)),
             Err(reason) => {
                 struct Refused;
                 #[cfg(test)]
@@ -121,13 +128,14 @@ pub fn perform(command: &'static Command, target: Option<Target>, window: &mut W
     });
 }
 
+/// `None` means that the object has to be asked for first.
 fn prepare(
     command: &'static Command,
     target: Option<Target>,
     shell: &Entity<Shell>,
     window: &Window,
     cx: &App,
-) -> Result<Call, String> {
+) -> Result<Option<Call>, String> {
     let view = shell.read(cx);
     let (workspace, object) = match target {
         Some(Target {
@@ -154,12 +162,16 @@ fn prepare(
         repo: state,
         ..view.scene(cx)
     };
+    if object.is_none() && command.can_ask() {
+        command.check_offer(&scene, None)?;
+        return Ok(None);
+    }
     command.check(&scene, object.as_ref())?;
-    Ok(Call {
+    Ok(Some(Call {
         shell: shell.clone(),
         workspace,
         object,
-    })
+    }))
 }
 
 /// A menu entry for a command on one object. A command that cannot run stays visible and says why.
@@ -199,8 +211,12 @@ fn entry(command: &'static Command, label: String, check: &Result<(), String>) -
 fn with_reason(label: String, check: &Result<(), String>) -> String {
     match check {
         Ok(()) => label,
-        Err(reason) => t!("app.menu.unavailable", name = label, reason = reason),
+        Err(reason) => unavailable(&label, reason),
     }
+}
+
+fn unavailable(label: &str, reason: &str) -> String {
+    t!("app.menu.unavailable", name = label, reason = reason)
 }
 
 /// Listens for the actions of all registered commands. Attached by the shell, so they work wherever the focus is.
@@ -214,15 +230,22 @@ pub fn attach<E: InteractiveElement>(mut element: E) -> E {
                 });
         }
     }
-    element.on_action(|action: &Invoke, window, cx| perform(action.0, None, window, cx))
+    element
+        .on_action(|action: &Invoke, window, cx| perform(action.0, None, window, cx))
+        .on_action(|action: &OpenProject, window, cx| {
+            let target = Target::outside(Object::Project(action.0.clone()));
+            perform(&registry::OPEN_PROJECT, Some(target), window, cx);
+        })
 }
 
 pub fn init(cx: &mut App) {
     let mut bindings = Vec::new();
     for command in registry::ALL {
         let context = match command.scope {
-            Scope::List => LIST_CONTEXT,
-            Scope::App | Scope::Repository => APP_CONTEXT,
+            // Dialogs are outside the shell, and quitting has to work there as well
+            _ if command.id == registry::QUIT.id => None,
+            Scope::List => Some(LIST_CONTEXT),
+            Scope::App | Scope::Repository => Some(APP_CONTEXT),
         };
         bindings.extend(
             command
@@ -231,70 +254,17 @@ pub fn init(cx: &mut App) {
                 .filter_map(|keys| bind(keys, command.action(), context, cx)),
         );
     }
-    bindings.extend(bind("escape", Box::new(Dismiss), APP_CONTEXT, cx));
-    cx.bind_keys(bindings);
-    if let Ok(quit) = KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx) {
-        cx.bind_keys([quit]);
+    bindings.extend(bind("escape", Box::new(Dismiss), Some(APP_CONTEXT), cx));
+    if !cfg!(target_os = "macos") {
+        // Pressed and released on its own, as in every other window there
+        bindings.extend(bind("alt", registry::MENU_BAR.action(), Some(APP_CONTEXT), cx));
     }
+    cx.bind_keys(bindings);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    set_menus(cx);
+    menus::install_empty(cx);
 }
 
-fn bind(keys: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Option<KeyBinding> {
-    let context = KeyBindingContextPredicate::parse(context).ok()?;
-    KeyBinding::load(keys, action, Some(context.into()), false, None, cx).ok()
-}
-
-/// Rebuilds the system menu. Must run after binding keys and after every language change,
-/// because titles and shortcuts are copied into the native menu.
-pub fn set_menus(cx: &mut App) {
-    use gpui_kit::component::input;
-    cx.set_menus([
-        Menu::new("GitXium").items([
-            MenuItem::action(t!("app.command.settings"), OpenSettings),
-            MenuItem::separator(),
-            MenuItem::os_submenu(t!("app.menu.services"), SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action(t!("app.command.quit"), Quit),
-        ]),
-        Menu::new(t!("app.menu.file")).items([
-            MenuItem::action(t!("app.command.open"), OpenRepository),
-            MenuItem::action(t!("app.command.clone"), CloneRepository),
-            MenuItem::action(t!("app.command.create"), CreateRepository),
-            MenuItem::separator(),
-            MenuItem::action(t!("app.command.close_tab"), CloseTab),
-        ]),
-        Menu::new(t!("app.menu.edit")).items([
-            MenuItem::action(t!("app.command.undo"), UndoOperation),
-            MenuItem::action(t!("app.command.redo"), RedoOperation),
-            MenuItem::separator(),
-            MenuItem::os_action(t!("app.menu.cut"), input::Cut, OsAction::Cut),
-            MenuItem::os_action(t!("app.menu.copy"), input::Copy, OsAction::Copy),
-            MenuItem::os_action(t!("app.menu.paste"), input::Paste, OsAction::Paste),
-            MenuItem::os_action(t!("app.menu.select_all"), input::SelectAll, OsAction::SelectAll),
-        ]),
-        Menu::new(t!("app.menu.view")).items([
-            MenuItem::action(t!("app.nav.changes"), ShowChanges),
-            MenuItem::action(t!("app.nav.history"), ShowHistory),
-            MenuItem::action(t!("app.nav.journal"), ShowJournal),
-            MenuItem::separator(),
-            MenuItem::action(t!("app.command.toggle_mode"), ToggleMode),
-            MenuItem::action(t!("app.command.toggle_appearance"), ToggleAppearance),
-            MenuItem::separator(),
-            MenuItem::action(t!("app.command.palette"), CommandPalette),
-            MenuItem::action(t!("app.command.refresh"), Refresh),
-        ]),
-        Menu::new(t!("app.menu.repository")).items([
-            MenuItem::action(t!("app.command.sync"), Sync),
-            MenuItem::action(t!("app.command.fetch"), Fetch),
-            MenuItem::action(t!("app.command.pull"), Pull),
-            MenuItem::action(t!("app.command.push"), Push),
-            MenuItem::separator(),
-            MenuItem::action(t!("app.command.commit"), Commit),
-            MenuItem::action(t!("app.command.stash"), StashChanges),
-            MenuItem::action(t!("app.command.branch"), CreateBranch),
-            MenuItem::action(t!("app.command.tag"), CreateTag),
-            MenuItem::action(t!("app.command.checkpoint"), CreateCheckpoint),
-        ]),
-    ]);
+fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
+    let context = context.map(KeyBindingContextPredicate::parse).transpose().ok()?;
+    KeyBinding::load(keys, action, context.map(Into::into), false, None, cx).ok()
 }

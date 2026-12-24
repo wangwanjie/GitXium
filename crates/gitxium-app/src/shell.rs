@@ -14,7 +14,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        menu::{AppMenuBar, ContextMenuExt as _},
+        menu::ContextMenuExt as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -25,7 +25,8 @@ use gpui_kit::{
 
 use crate::{
     actions::{
-        self, APP_CONTEXT, registry,
+        self, APP_CONTEXT, menus,
+        registry::{self, Command},
         scene::Scene,
         target::{Kind, Object, Target},
     },
@@ -37,8 +38,9 @@ use crate::{
     views::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
-        palette,
-        workspace::Workspace,
+        menu_bar::MenuBar,
+        palette::{self, Palette},
+        workspace::{SelectionChanged, Workspace},
     },
 };
 
@@ -79,7 +81,9 @@ pub struct Shell {
     active: Option<usize>,
     home: Entity<Home>,
     /// Drawn in the window only where the system has no global menu bar.
-    menu_bar: Option<Entity<AppMenuBar>>,
+    menu_bar: Option<Entity<MenuBar>>,
+    /// What the system menu shows now; setting it again rebuilds every native item.
+    menus: Vec<(String, Vec<menus::Entry>)>,
     focus: FocusHandle,
     /// Texts were last set for this language and mode.
     labels: (gitxium_i18n::Language, bool),
@@ -106,6 +110,12 @@ impl Shell {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            // Another window may have put its own menus there
+            this.menus.clear();
+            this.refresh_menus(window, cx);
+        })
+        .detach();
         // Removing the focused element would otherwise leave every shortcut without a receiver
         cx.on_focus_lost(window, |this, window, cx| this.focus_content(window, cx))
             .detach();
@@ -119,7 +129,8 @@ impl Shell {
             tabs,
             active: None,
             home,
-            menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
+            menu_bar: (!cfg!(target_os = "macos")).then(|| Self::own_menu_bar(cx)),
+            menus: Vec::new(),
             focus: cx.focus_handle(),
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
         };
@@ -132,6 +143,7 @@ impl Shell {
         for path in paths {
             this.open(path, window, cx);
         }
+        this.refresh_menus(window, cx);
         this
     }
 
@@ -149,6 +161,49 @@ impl Shell {
         })
     }
 
+    fn own_menu_bar(cx: &mut Context<Self>) -> Entity<MenuBar> {
+        let shell = cx.weak_entity();
+        cx.new(|_| MenuBar::new(shell))
+    }
+
+    /// Shows the menu bar of the other systems, so that it is tested on every one.
+    #[cfg(test)]
+    pub fn use_own_menu_bar(&mut self, cx: &mut Context<Self>) {
+        self.menu_bar = Some(Self::own_menu_bar(cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn system_menus(&self) -> &[(String, Vec<menus::Entry>)] {
+        &self.menus
+    }
+
+    /// Keeps the system menu in step with the repository, the selection, the mode and the language.
+    fn refresh_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other_window = cx
+            .active_window()
+            .is_some_and(|active| active != window.window_handle());
+        if self.menu_bar.is_some() || other_window && !self.menus.is_empty() {
+            return;
+        }
+        let menus = menus::resolve(&self.scene(cx), true, &|kind| self.selection(kind, window, cx));
+        if self.menus != menus {
+            self.menus = menus.clone();
+            menus::install(menus, cx);
+        }
+    }
+
+    pub fn open_menu_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu_bar) = self.menu_bar.clone() else {
+            // The system owns the menu bar; the palette offers the same commands
+            self.open_palette(window, cx);
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            menu_bar.update(cx, |menu_bar, cx| menu_bar.open(0, window, cx));
+        });
+    }
+
     fn active_state<'a>(&self, cx: &'a App) -> Option<&'a RepoState> {
         match &self.tabs.get(self.active?)?.content {
             Content::Ready(workspace) => Some(workspace.read(cx).state.read(cx)),
@@ -159,7 +214,7 @@ impl Shell {
     pub fn scene<'a>(&self, cx: &'a App) -> Scene<'a> {
         Scene {
             repo: self.active_state(cx),
-            simple: settings(cx).simple,
+            settings: settings(cx),
             tabs: self.tabs.len(),
         }
     }
@@ -188,12 +243,13 @@ impl Shell {
                 }
             }
             if let Some(menu_bar) = &self.menu_bar {
-                menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
+                menu_bar.update(cx, |_, cx| cx.notify());
             }
             window.refresh();
             // The views of the other mode are gone from the screen, and the focus with them
             self.focus_content(window, cx);
         }
+        self.refresh_menus(window, cx);
         cx.notify();
     }
 
@@ -233,7 +289,7 @@ impl Shell {
     fn install(&mut self, ix: usize, repo: Repository, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.new(|cx| Workspace::new(repo, window, cx));
         let state = workspace.read(cx).state.clone();
-        let subscriptions = vec![cx.subscribe_in(
+        let mut subscriptions = vec![cx.subscribe_in(
             &state,
             window,
             |_, state, event: &RepoEvent, window, cx| match event {
@@ -242,6 +298,18 @@ impl Shell {
                 _ => {}
             },
         )];
+        subscriptions.push(cx.observe_in(&state, window, |this, _, window, cx| {
+            this.refresh_menus(window, cx)
+        }));
+        subscriptions.push(cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, _: &SelectionChanged, window, cx| this.refresh_menus(window, cx),
+        ));
+        // The page in front decides what is selected
+        subscriptions.push(cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.refresh_menus(window, cx);
+        }));
         let tab = &mut self.tabs[ix];
         tab.content = Content::Ready(workspace);
         tab._subscriptions = subscriptions;
@@ -272,6 +340,7 @@ impl Shell {
                     if this.active == Some(ix) {
                         this.focus_content(window, cx);
                     }
+                    this.refresh_menus(window, cx);
                     cx.notify();
                 });
             })
@@ -279,6 +348,7 @@ impl Shell {
         }
         self.focus_content(window, cx);
         self.save_tabs(cx);
+        self.refresh_menus(window, cx);
         cx.notify();
     }
 
@@ -329,6 +399,7 @@ impl Shell {
         self.active = None;
         self.focus.focus(window, cx);
         self.save_tabs(cx);
+        self.refresh_menus(window, cx);
         cx.notify();
     }
 
@@ -426,20 +497,34 @@ impl Shell {
         if window.has_active_dialog(cx) {
             return;
         }
-        let owner = cx.entity().downgrade();
-        let repo = self
-            .active_workspace()
-            .map(|workspace| workspace.read(cx).state.clone());
+        let palette = self.palette(None, window, cx);
+        palette::show(palette, window, cx);
+    }
+
+    /// Lets the user pick what a command acts on. The first entry is never assumed.
+    pub fn ask_object(&mut self, command: &'static Command, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = self.palette(Some(command), window, cx);
+        palette::show(palette, window, cx);
+    }
+
+    fn palette(
+        &self,
+        command: Option<&'static Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Palette> {
         // What the palette offers depends on the selection, which must not change once it is open
         let objects: Vec<Object> = Kind::ALL
             .into_iter()
             .filter_map(|kind| self.selection(kind, window, cx))
             .collect();
-        let selection = |kind| objects.iter().find(|object| object.kind() == kind).cloned();
-        let commands = palette::commands(&self.scene(cx), selection);
-        palette::open(commands, repo, window, cx, move |path, window, cx| {
-            let _ = owner.update(cx, |this, cx| this.open(path, window, cx));
+        let offers = palette::offers(&self.scene(cx), &|kind| {
+            objects.iter().find(|object| object.kind() == kind).cloned()
         });
+        let repo = self
+            .active_workspace()
+            .map(|workspace| workspace.read(cx).state.clone());
+        cx.new(|cx| Palette::new(offers, command, repo, window, cx))
     }
 
     // ---- Rendering ----

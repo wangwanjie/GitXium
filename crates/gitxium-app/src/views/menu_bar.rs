@@ -1,0 +1,225 @@
+//! The menu bar inside the window, for systems without a global one. It can be used with the keyboard alone:
+//! Alt or F10 opens it, the arrow keys move, Escape returns to where the focus was.
+
+use gitxium_i18n::t;
+use gpui_kit::{
+    App, Context, DismissEvent, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, WeakEntity, Window, anchored,
+    base::actions::{SelectLeft, SelectRight},
+    component::{
+        ActiveTheme as _, h_flex,
+        menu::{PopupMenu, PopupMenuItem},
+    },
+    deferred, div,
+    prelude::FluentBuilder as _,
+    px,
+};
+
+use crate::{
+    actions::{
+        menus::{Entry, resolve},
+        perform,
+        registry::{self, Risk},
+        target::{Object, Target},
+    },
+    shell::Shell,
+};
+
+struct Open {
+    ix: usize,
+    popup: Entity<PopupMenu>,
+    _dismiss: Subscription,
+}
+
+pub struct MenuBar {
+    shell: WeakEntity<Shell>,
+    open: Option<Open>,
+    /// Where the focus was before the first menu opened. Text commands act there.
+    before: Option<FocusHandle>,
+}
+
+impl MenuBar {
+    pub fn new(shell: WeakEntity<Shell>) -> Self {
+        Self {
+            shell,
+            open: None,
+            before: None,
+        }
+    }
+
+    fn titles(&self, window: &Window, cx: &App) -> Vec<(String, Vec<Entry>)> {
+        let Some(shell) = self.shell.upgrade() else {
+            return Vec::new();
+        };
+        let shell = shell.read(cx);
+        resolve(&shell.scene(cx), false, &|kind| shell.selection(kind, window, cx))
+    }
+
+    /// Must not be called while the shell is being updated.
+    pub fn open(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            self.before = window.focused(cx);
+        }
+        let mut menus = self.titles(window, cx);
+        if ix >= menus.len() {
+            return;
+        }
+        let (title, entries) = menus.swap_remove(ix);
+        let before = self.before.clone();
+        let popup = PopupMenu::build(window, cx, |menu, window, cx| {
+            let menu = menu.accessibility_label(title);
+            let menu = match &before {
+                Some(focus) => menu.action_context(focus.clone()),
+                None => menu,
+            };
+            fill(menu, entries, before.as_ref(), window, cx)
+        });
+        let dismiss = cx.subscribe_in(&popup, window, |this, popup, _: &DismissEvent, _, cx| {
+            // Moving to the next menu dismisses the previous one after the new one is open
+            if this.open.as_ref().is_some_and(|open| open.popup == *popup) {
+                this.open = None;
+                cx.notify();
+            }
+        });
+        popup.focus_handle(cx).focus(window, cx);
+        self.open = Some(Open {
+            ix,
+            popup,
+            _dismiss: dismiss,
+        });
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        if let Some(before) = self.before.take() {
+            before.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let count = self.titles(window, cx).len().max(1);
+        let next = if forward { open.ix + 1 } else { open.ix + count - 1 };
+        self.open(next % count, window, cx);
+    }
+}
+
+fn fill(
+    menu: PopupMenu,
+    entries: Vec<Entry>,
+    focus: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    entries.into_iter().fold(menu, |menu, entry| match entry {
+        Entry::Command {
+            command,
+            label,
+            enabled,
+            checked,
+        } => {
+            let item = PopupMenuItem::new(label)
+                .action(command.action())
+                .disabled(!enabled)
+                .checked(checked)
+                .on_click(move |_, window, cx| perform(command, None, window, cx));
+            menu.item(if command.risk == Risk::Danger {
+                item.danger()
+            } else {
+                item
+            })
+        }
+        Entry::Text(edit) => {
+            let action = edit.action();
+            let usable = focus.is_some_and(|focus| window.is_action_available_in(&*action, focus, cx));
+            menu.item(PopupMenuItem::new(edit.label()).action(action).disabled(!usable))
+        }
+        Entry::Project(path, name) => {
+            let target = Target::outside(Object::Project(path));
+            menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                perform(&registry::OPEN_PROJECT, Some(target.clone()), window, cx);
+            }))
+        }
+        Entry::Separator => menu.separator(),
+        Entry::Services => menu,
+        Entry::Group(title, entries) => {
+            let focus = focus.cloned();
+            menu.submenu(title, window, cx, move |menu, window, cx| {
+                fill(menu, entries.clone(), focus.as_ref(), window, cx)
+            })
+        }
+    })
+}
+
+impl Render for MenuBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let titles: Vec<String> = self
+            .titles(window, cx)
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        let opened = self.open.as_ref().map(|open| open.ix);
+        let popup = self.open.as_ref().map(|open| open.popup.clone());
+        let theme = cx.theme();
+        let (hover, radius) = (theme.list_hover, theme.radius);
+        h_flex()
+            .id("menu-bar")
+            .test_support()
+            .role(gpui_kit::Role::MenuBar)
+            .aria_label(t!("app.command.menu_bar"))
+            .flex_none()
+            .text_sm()
+            .on_action(cx.listener(|this, _: &SelectLeft, window, cx| this.step(false, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectRight, window, cx| this.step(true, window, cx)))
+            // Pressing a menu must not start moving the window
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(titles.into_iter().enumerate().map(|(ix, title)| {
+                let open = opened == Some(ix);
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id(("menu-title", ix))
+                            .test_support()
+                            .role(gpui_kit::Role::MenuItem)
+                            .aria_label(title.clone())
+                            .aria_expanded(open)
+                            .px_2()
+                            .py_0p5()
+                            .rounded(radius)
+                            .when(open, |this| this.bg(hover))
+                            .hover(|this| this.bg(hover))
+                            .child(title)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    if this.open.as_ref().is_some_and(|open| open.ix == ix) {
+                                        this.close(window, cx);
+                                    } else {
+                                        this.open(ix, window, cx);
+                                    }
+                                }),
+                            )
+                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                                if *hovered && this.open.as_ref().is_some_and(|open| open.ix != ix) {
+                                    this.open(ix, window, cx);
+                                }
+                            })),
+                    )
+                    .when_some(popup.clone().filter(|_| open), |this, popup| {
+                        this.child(deferred(
+                            anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(div().occlude().pt_1().child(popup)),
+                        ))
+                    })
+            }))
+    }
+}

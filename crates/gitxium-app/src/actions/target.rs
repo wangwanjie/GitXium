@@ -46,8 +46,15 @@ impl Files {
     }
 
     fn is_current(&self, status: &Status) -> bool {
-        // Both lists can hold thousands of files, so each is walked once
         let present = |lists: &[&[FileChange]]| {
+            if self.files.len() < 8 {
+                // Asked at every change of the selection; a table of all files would cost more than this
+                return self.files.iter().all(|file| {
+                    let same = |now: &FileChange| now.path == file.path && now.old_path == file.old_path;
+                    lists.iter().any(|files| files.iter().any(same))
+                });
+            }
+            // Both lists can hold thousands of files, so each is walked once
             let known: HashSet<_> = lists
                 .iter()
                 .flat_map(|files| files.iter())
@@ -92,6 +99,14 @@ impl Kind {
         Self::Entry,
         Self::Project,
     ];
+
+    /// Files and journal entries only make sense where they are listed.
+    pub fn can_be_picked(self) -> bool {
+        matches!(
+            self,
+            Self::Commit | Self::Ref | Self::Remote | Self::Stash | Self::Worktree
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

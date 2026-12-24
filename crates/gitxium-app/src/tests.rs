@@ -37,6 +37,8 @@ macro_rules! primary {
     };
 }
 
+mod commits;
+
 struct Ui {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,

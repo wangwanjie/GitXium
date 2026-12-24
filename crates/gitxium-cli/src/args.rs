@@ -118,6 +118,12 @@ pub enum Command {
         /// Commit even though the secret check reported findings.
         #[arg(long)]
         allow_secrets: bool,
+        /// Commit only these paths as they are on disk; other staged files stay staged.
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+        /// Commit the staged files together with the paths.
+        #[arg(short, long, requires = "paths")]
+        include: bool,
     },
     /// List or manage branches.
     Branch {

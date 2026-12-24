@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod blame;
+pub mod candidate;
 pub mod commit;
 pub mod conflict;
 pub mod diff;

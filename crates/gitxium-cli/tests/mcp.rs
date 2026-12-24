@@ -202,6 +202,56 @@ fn reads_stages_and_commits_as_an_agent() {
 }
 
 #[test]
+fn a_commit_never_takes_or_drops_other_staged_files_silently() {
+    let t = seeded();
+    t.write("human.txt", "staged by a person\n");
+    t.git(&["add", "human.txt"]);
+    t.write("human.txt", "edited again\n");
+    t.write("agent.txt", "agent\n");
+    let mut client = Client::start(t.path(), &[]);
+    let call = json!({ "message": "Agent work", "paths": ["agent.txt"] });
+    for dry_run in [true, false] {
+        let mut call = call.clone();
+        call["dry_run"] = json!(dry_run);
+        let error = client.fails("commit_changes", call, "confirmation_required");
+        assert!(
+            error["message"].as_str().unwrap().contains("human.txt"),
+            "{error}"
+        );
+    }
+    assert_eq!(t.git(&["log", "--format=%s"]), "first");
+
+    let mut only = call.clone();
+    only["only_paths"] = json!(true);
+    let mut dry = only.clone();
+    dry["dry_run"] = json!(true);
+    let preview = &client.ok("commit_changes", dry)["preview"];
+    assert_eq!(preview["files"][0]["path"], "agent.txt");
+    assert_eq!(preview["candidate"]["left_out"][0]["path"], "human.txt");
+    let done = client.ok("commit_changes", only);
+    assert_eq!(done["left_staged"][0]["path"], "human.txt");
+    assert_eq!(t.git(&["show", "--format=", "--name-only", "HEAD"]), "agent.txt");
+    assert_eq!(t.git(&["show", ":human.txt"]), "staged by a person");
+    assert_eq!(t.read("human.txt"), "edited again\n");
+    client.fails(
+        "commit_changes",
+        json!({ "message": "x", "paths": ["typo.txt"], "only_paths": true }),
+        "not_found",
+    );
+}
+
+#[test]
+fn a_dry_run_checks_the_content_that_would_be_committed() {
+    let t = seeded();
+    t.write("config.txt", format!("key = {}\n", fake_key()));
+    let mut client = Client::start(t.path(), &[]);
+    let call = json!({ "message": "leak", "paths": ["config.txt"], "dry_run": true });
+    let preview = &client.ok("commit_changes", call)["preview"];
+    assert_eq!(preview["findings"][0]["kind"], "secret");
+    assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
 fn large_diffs_are_paged_within_bounds() {
     let t = seeded();
     let big: String = (0..900).map(|line| format!("line {line}\n")).collect();

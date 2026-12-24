@@ -247,7 +247,16 @@ impl Workspace {
         if self.page != Page::Changes || self.file_page.is_some() {
             self.show(Page::Changes, window, cx);
         }
-        let commit_box = if settings(cx).simple {
+        let commit_box = self.commit_box(cx);
+        if let Some(commit_box) = commit_box {
+            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
+        }
+    }
+
+    /// Texts copied into input fields must follow a language or mode change.
+    /// The commit box of the current mode, once its page was opened.
+    fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+        if settings(cx).simple {
             self.simple
                 .as_ref()
                 .map(|simple| simple.changes.read(cx).commit_box.clone())
@@ -255,13 +264,16 @@ impl Workspace {
             self.professional
                 .as_ref()
                 .map(|views| views.changes.read(cx).commit_box.clone())
-        };
-        if let Some(commit_box) = commit_box {
-            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
         }
     }
 
-    /// Texts copied into input fields must follow a language or mode change.
+    #[cfg(test)]
+    pub fn commit_message(&self, cx: &App) -> String {
+        self.commit_box(cx)
+            .map(|commit_box| commit_box.read(cx).message(cx))
+            .unwrap_or_default()
+    }
+
     pub fn relabel(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut boxes = Vec::new();
         if let Some(simple) = &self.simple {

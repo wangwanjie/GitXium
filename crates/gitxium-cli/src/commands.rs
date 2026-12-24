@@ -10,6 +10,7 @@ use std::{
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
+    candidate::CommitScope,
     commit::CommitOptions,
     conflict::Resolution,
     integrate::MergeMode,
@@ -287,10 +288,17 @@ pub fn run(cli: &Cli) -> Outcome {
             signoff,
             no_verify,
             allow_secrets,
+            paths,
+            include,
         } => mutate(
             cli,
             &repo,
             Operation::Commit {
+                scope: match (paths.is_empty(), include) {
+                    (true, _) => CommitScope::Index,
+                    (false, false) => CommitScope::Paths(paths.clone()),
+                    (false, true) => CommitScope::IndexAndPaths(paths.clone()),
+                },
                 message: message.join("\n\n"),
                 options: CommitOptions {
                     amend: *amend,

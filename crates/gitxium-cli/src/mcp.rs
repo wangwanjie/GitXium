@@ -248,9 +248,12 @@ pub struct CommitParams {
     /// Summary line, then optionally a blank line and details.
     #[serde(default)]
     message: String,
-    /// Stage these paths first; otherwise commit what is already staged.
+    /// Commit these paths as they are on disk; otherwise commit what is already staged.
     #[serde(default)]
     paths: Vec<String>,
+    /// With `paths`: true commits exactly these paths and leaves other staged files staged, false commits the other
+    /// staged files as well.
+    only_paths: Option<bool>,
     /// Replace the last commit; an empty message keeps the old one.
     #[serde(default)]
     amend: bool,
@@ -820,7 +823,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Commit staged changes, staging `paths` first when given. Staged content is checked for secrets and the commit is refused when any is found. Only commit when the user wants it.",
+        description = "Commit staged changes, or `paths` as they are on disk. Set only_paths=true to commit exactly those paths and leave whatever else is staged alone; when other files are staged and only_paths is not set, the call asks for a decision. The content is checked for secrets and the commit is refused when any is found. Only commit when the user wants it.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn commit_changes(
@@ -830,6 +833,7 @@ impl Server {
     ) -> CallToolResult {
         self.run(context, p.repository, move |_, repo, cancel| {
             let operation = Operation::Commit {
+                scope: ops::choose_scope(&repo, p.paths.clone(), p.only_paths, cancel)?,
                 message: p.message,
                 options: CommitOptions {
                     amend: p.amend,
@@ -839,12 +843,6 @@ impl Server {
             };
             operation.validate()?;
             let gate = gate(p.dry_run, false);
-            if !p.paths.is_empty() && !p.dry_run {
-                let stage = Operation::Stage {
-                    paths: p.paths.clone(),
-                };
-                ops::execute(&repo, &stage, gate, cancel, &mut |_| {})?;
-            }
             let mut data = ops::execute(&repo, &operation, gate, cancel, &mut |_| {})?;
             if p.dry_run && !p.paths.is_empty() {
                 let stage = Operation::Stage { paths: p.paths };

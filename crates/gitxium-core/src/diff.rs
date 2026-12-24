@@ -254,14 +254,18 @@ impl Repository {
     fn head_or_empty_tree(&self) -> Result<String> {
         match self.head_commit()? {
             Some(head) => Ok(head),
-            // Ask git instead of hard-coding the ID, which differs between SHA-1 and SHA-256
-            None => Ok(self
-                .git()
-                .args(["hash-object", "-t", "tree", "--stdin"])
-                .stdin(vec![])
-                .run()?
-                .line()),
+            None => self.empty_tree(),
         }
+    }
+
+    /// Asks git instead of hard-coding the ID, which differs between SHA-1 and SHA-256.
+    pub(crate) fn empty_tree(&self) -> Result<String> {
+        Ok(self
+            .git()
+            .args(["hash-object", "-t", "tree", "--stdin"])
+            .stdin(vec![])
+            .run()?
+            .line())
     }
 
     /// Untracked files below the given paths, or all of them. Embedded repositories end with `/`.

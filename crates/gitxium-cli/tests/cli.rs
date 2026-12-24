@@ -238,6 +238,24 @@ fn push_needs_confirmation_and_remote_branch_deletion_too() {
 }
 
 #[test]
+fn commits_only_the_named_paths() {
+    let t = seeded();
+    t.write("other.txt", "other\n");
+    t.git(&["add", "other.txt"]);
+    t.write("a.txt", "mine\n");
+    ok(t.path(), &["commit", "-m", "Mine", "a.txt"]);
+    assert_eq!(t.git(&["show", "--format=", "--name-only", "HEAD"]), "a.txt");
+    assert_eq!(t.git(&["status", "--porcelain"]), "A  other.txt");
+    t.write("a.txt", "again\n");
+    ok(t.path(), &["commit", "-m", "Both", "--include", "a.txt"]);
+    assert_eq!(
+        t.git(&["show", "--format=", "--name-only", "HEAD"]),
+        "a.txt\nother.txt"
+    );
+    fails(t.path(), &["commit", "-m", "Typo", "nope.txt"], "not_found", 4);
+}
+
+#[test]
 fn a_tag_is_pushed_without_the_branch() {
     let t = seeded();
     t.add_origin();

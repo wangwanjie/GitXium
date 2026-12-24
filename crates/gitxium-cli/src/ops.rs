@@ -5,11 +5,12 @@ use std::path::{Component, Path, PathBuf};
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
+    candidate::{Candidate, CandidateInfo, CommitScope},
     commit::CommitOptions,
     conflict::Resolution,
     history::HistoryQuery,
     integrate::MergeMode,
-    model::{DiffSource, FileChange, JournalEntry, RefKind, Risk},
+    model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
     publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
@@ -33,6 +34,7 @@ pub enum Operation {
         paths: Vec<String>,
     },
     Commit {
+        scope: CommitScope,
         message: String,
         options: CommitOptions,
         /// Only a person at the command line may set this; agents never can.
@@ -136,6 +138,9 @@ pub struct Preview {
     /// For a push: every ref that would be sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push: Option<PushPlan>,
+    /// For a commit: exactly what it would contain and what stays behind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<CandidateInfo>,
 }
 
 /// An error plus, when confirmation is missing, what the operation would have done.
@@ -383,11 +388,21 @@ impl Operation {
             Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
                 paths.iter().try_for_each(|path| check_path(path))
             }
-            Self::Commit { message, options, .. } => {
+            Self::Commit {
+                scope,
+                message,
+                options,
+                ..
+            } => {
                 if message.trim().is_empty() && !options.amend {
                     return Err(GitError::invalid("the commit message is empty"));
                 }
-                Ok(())
+                match scope {
+                    CommitScope::Index => Ok(()),
+                    CommitScope::Paths(paths) | CommitScope::IndexAndPaths(paths) => {
+                        paths.iter().try_for_each(|path| check_path(path))
+                    }
+                }
             }
             Self::BranchCreate { name, start, .. } => {
                 check_name(name)?;
@@ -446,6 +461,7 @@ impl Operation {
             findings: Vec::new(),
             notes: Vec::new(),
             push: None,
+            candidate: None,
         };
         match self {
             Self::Stage { paths } => {
@@ -464,11 +480,25 @@ impl Operation {
                     .notes
                     .push("Untracked files are deleted; the snapshot taken first can restore them.".into());
             }
-            Self::Commit { options, .. } => {
-                preview.files = repo.status()?.staged;
-                preview.findings = repo.check_staged()?;
+            Self::Commit { scope, options, .. } => {
+                let candidate = candidate(repo, scope, cancel)?;
+                let info = &candidate.info;
+                preview.files = info.files.clone();
+                preview.findings = candidate.check()?;
                 let verb = if options.amend { "amend with" } else { "commit" };
-                preview.summary = format!("{verb} {} staged file(s)", preview.files.len());
+                preview.summary = format!("{verb} {} file(s)", preview.files.len());
+                for path in &info.whole_files {
+                    preview
+                        .notes
+                        .push(format!("{path} was staged in part and is committed as a whole."));
+                }
+                if !info.left_out.is_empty() {
+                    preview.notes.push(format!(
+                        "{} other staged file(s) stay staged and are not committed.",
+                        info.left_out.len()
+                    ));
+                }
+                preview.candidate = Some(candidate.info);
                 if preview
                     .findings
                     .iter()
@@ -591,17 +621,41 @@ impl Operation {
             Self::Unstage { paths } => repo.unstage(paths)?,
             Self::Discard { paths } => repo.discard(paths)?,
             Self::Commit {
+                scope,
                 message,
                 options,
                 allow_secrets,
             } => {
+                let candidate = candidate(repo, scope, cancel)?;
                 // A failing check stops the commit: better to refuse than to leak a key
-                let findings = repo.check_staged()?;
+                let findings = candidate.check()?;
                 if !allow_secrets {
                     refuse_secrets(&findings)?;
                 }
-                let id = repo.commit(message, options)?;
-                return Ok(json!({ "action": self.action(), "commit": id, "warnings": findings }));
+                // Refuses when anything changed since the check
+                let done = repo.commit_candidate(scope, &candidate.info.id, message, options)?;
+                let mut reply = json!({
+                    "action": self.action(),
+                    "commit": done.id,
+                    "warnings": findings,
+                    "files": candidate.info.files,
+                    "left_staged": candidate.info.left_out,
+                });
+                let mut notes = vec![];
+                if !done.changed_by_hooks.is_empty() {
+                    notes.push("A hook changed files after the check; review the commit.");
+                    reply["changed_by_hooks"] = json!(done.changed_by_hooks);
+                }
+                if let Some(error) = done.index_error {
+                    notes.push(
+                        "The commit exists, but the index was not updated: its files still look changed.",
+                    );
+                    reply["index_error"] = json!(error);
+                }
+                if !notes.is_empty() {
+                    reply["note"] = json!(notes.join(" "));
+                }
+                return Ok(reply);
             }
             Self::BranchCreate { name, start, switch } => {
                 repo.create_branch(name, start.as_deref(), *switch)?;
@@ -649,6 +703,62 @@ impl Operation {
         }
         Ok(done)
     }
+}
+
+fn candidate(repo: &Repository, scope: &CommitScope, cancel: &Cancel) -> Result<Candidate> {
+    let candidate = repo.candidate(scope, cancel)?;
+    let missing = |path: &&String| repo.root().join(path).symlink_metadata().is_err();
+    // Leaving out a mistyped file silently would make an incomplete commit look complete
+    if let Some(path) = candidate.info.unmatched.iter().find(missing) {
+        return Err(
+            GitError::new(ErrorCode::NotFound, format!("no file or change named {path:?}"))
+                .with_hint("Check the path with `status`; it is relative to the repository root."),
+        );
+    }
+    Ok(candidate)
+}
+
+/// The scope for `paths` when the caller did not say what happens to other staged files. Neither committing them nor
+/// leaving them out may happen silently, so the caller has to choose when there are any.
+pub fn choose_scope(
+    repo: &Repository,
+    paths: Vec<String>,
+    only: Option<bool>,
+    cancel: &Cancel,
+) -> Result<CommitScope> {
+    if paths.is_empty() {
+        return match only {
+            Some(true) => Err(GitError::invalid("only_paths needs at least one path")),
+            _ => Ok(CommitScope::Index),
+        };
+    }
+    paths.iter().try_for_each(|path| check_path(path))?;
+    match only {
+        Some(true) => return Ok(CommitScope::Paths(paths)),
+        Some(false) => return Ok(CommitScope::IndexAndPaths(paths)),
+        None => {}
+    }
+    if matches!(
+        repo.status()?.ongoing,
+        Some(Ongoing::Merge | Ongoing::CherryPick | Ongoing::Revert)
+    ) {
+        // Such a commit always contains everything that is staged
+        return Ok(CommitScope::IndexAndPaths(paths));
+    }
+    let scope = CommitScope::Paths(paths.clone());
+    let others = candidate(repo, &scope, cancel)?.info.left_out;
+    if others.is_empty() {
+        return Ok(CommitScope::IndexAndPaths(paths));
+    }
+    let names: Vec<_> = others.iter().take(10).map(|file| file.path.as_str()).collect();
+    Err(GitError::new(
+        ErrorCode::ConfirmationRequired,
+        format!("{} other staged file(s): {}", others.len(), names.join(", ")),
+    )
+    .with_hint(
+        "They may belong to someone else. Repeat with only_paths=true to leave them staged, \
+or only_paths=false to commit them as well.",
+    ))
 }
 
 fn preview_push(

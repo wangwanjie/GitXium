@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    candidate::Overlay,
     error::{GitError, Result},
     model::{Actor, Oid},
     runner::Git,
@@ -27,6 +28,8 @@ struct Inner {
 pub struct Repository {
     inner: Arc<Inner>,
     actor: Actor,
+    /// Set for the view of a commit that has not been made; such a view is read-only.
+    overlay: Option<Arc<Overlay>>,
 }
 
 impl Repository {
@@ -73,6 +76,7 @@ impl Repository {
                 write_lock: Mutex::new(()),
             }),
             actor: Actor::User,
+            overlay: None,
         })
     }
 
@@ -120,7 +124,18 @@ impl Repository {
 
     /// A read-only command.
     pub fn git(&self) -> Git {
-        Git::at(self.root())
+        let git = Git::at(self.root());
+        match &self.overlay {
+            Some(overlay) => overlay.apply(git),
+            None => git,
+        }
+    }
+
+    pub(crate) fn with_overlay(&self, overlay: Overlay) -> Self {
+        Self {
+            overlay: Some(Arc::new(overlay)),
+            ..self.clone()
+        }
     }
 
     /// Resolves to a commit ID. Rejects input starting with `-` so it cannot be taken as an option.
@@ -137,6 +152,9 @@ impl Repository {
     /// Every repository mutation goes through here: serialized, snapshotted and journaled.
     /// `action` is a stable identifier; `target` is the object acted on.
     pub fn mutate<T>(&self, action: &str, target: &str, run: impl FnOnce(Git) -> Result<T>) -> Result<T> {
+        if self.overlay.is_some() {
+            return Err(GitError::invalid("a preview cannot be changed"));
+        }
         let _guard = self.exclusive();
         let entry = crate::journal::begin(self, action, target)?;
         let result = run(self.git().writes());

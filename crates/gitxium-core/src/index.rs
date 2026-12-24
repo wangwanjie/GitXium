@@ -11,8 +11,8 @@ use crate::{
 };
 
 /// Paths are file names, never patterns: a file called `[id].tsx` must not match anything else.
-const LITERAL: &str = "--literal-pathspecs";
-const FROM_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+pub(crate) const LITERAL: &str = "--literal-pathspecs";
+pub(crate) const FROM_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
 impl Repository {
     /// Stages paths, including additions and deletions; an empty list means everything.
@@ -384,7 +384,7 @@ pub(crate) fn clean_paths(paths: &[String]) -> Result<Vec<Raw>> {
 }
 
 /// Whether the selection names the file or one of its parent folders; an empty selection covers everything.
-fn covers(paths: &[Raw], file: &Raw) -> bool {
+pub(crate) fn covers(paths: &[Raw], file: &Raw) -> bool {
     paths.is_empty()
         || paths.iter().any(|path| {
             let path = path.0.strip_suffix(b"/").unwrap_or(&path.0);

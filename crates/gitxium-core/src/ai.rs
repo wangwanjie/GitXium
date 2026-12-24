@@ -5,6 +5,7 @@
 //! bound to the endpoint they were entered for.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     future::Future,
     io::{Read, Write},
@@ -562,6 +563,19 @@ fn unfence(text: &str) -> &str {
     inner.split_once('\n').map_or(inner, |(_, body)| body).trim()
 }
 
+/// Exactly what goes to the model for a commit message, already without secrets.
+#[derive(Debug, Clone)]
+pub struct DraftInput {
+    patch: String,
+    recent: String,
+    /// Files whose changes are sent.
+    pub sent: Vec<String>,
+    /// Files whose content stays here because it is sensitive or too long.
+    pub withheld: Vec<String>,
+    /// The end was cut to stay within the size limit.
+    pub truncated: bool,
+}
+
 pub struct Assistant<'a> {
     pub settings: &'a AiSettings,
     pub keys: &'a dyn KeyStore,
@@ -572,10 +586,13 @@ impl<'a> Assistant<'a> {
         Self { settings, keys }
     }
 
-    /// Writes a commit message for the staged changes, following the style of recent subjects.
-    pub fn commit_message(&self, repo: &Repository, language: &str, cancel: &Cancel) -> Result<String> {
+    /// Collects what a commit message is written from: the staged changes and the style of recent subjects.
+    /// Sends nothing.
+    pub fn draft_input(&self, repo: &Repository) -> Result<DraftInput> {
         self.provider()?;
-        let patch = repo.patch_text(&DiffSource::Staged, &[], self.settings.input_limit())?;
+        let limit = self.settings.input_limit();
+        // A little more than is sent, to notice when something is cut
+        let patch = repo.patch_text(&DiffSource::Staged, &[], limit + 4_096)?;
         if patch.trim().is_empty() {
             return Err(GitError::new(ErrorCode::NothingToCommit, "nothing is staged")
                 .with_hint("Stage at least one change first."));
@@ -588,7 +605,32 @@ impl<'a> Assistant<'a> {
             .ok()
             .filter(|output| output.code == 0)
             .map_or_else(String::new, |output| output.text());
-        self.commit_message_for(&patch, &recent, language, cancel)
+        let long = patch.len() > limit;
+        let patch = sanitize(&patch, limit);
+        let present: HashSet<&str> = patch.lines().filter_map(diff_path).collect();
+        let (mut sent, mut withheld) = (vec![], vec![]);
+        for file in repo.changed_files(&DiffSource::Staged)? {
+            if is_sensitive_file(&file.path) {
+                withheld.push(file.path);
+            } else if present.contains(file.path.as_str()) {
+                sent.push(file.path);
+            } else {
+                // Beyond the size limit
+                withheld.push(file.path);
+            }
+        }
+        Ok(DraftInput {
+            truncated: long || patch.ends_with("[truncated]\n"),
+            patch,
+            recent,
+            sent,
+            withheld,
+        })
+    }
+
+    /// Writes a commit message from what `draft_input` collected.
+    pub fn commit_message(&self, input: &DraftInput, language: &str, cancel: &Cancel) -> Result<String> {
+        self.commit_message_for(&input.patch, &input.recent, language, cancel)
     }
 
     pub fn commit_message_for(

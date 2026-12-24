@@ -2,7 +2,10 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use gitxium_core::model::{ChangeKind, DiffSource, FileChange, Status};
+use gitxium_core::{
+    candidate::CommitScope,
+    model::{ChangeKind, DiffSource, FileChange, Status},
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -29,7 +32,7 @@ use crate::{
     settings::{settings, update_settings},
     state::{RepoEvent, RepoState},
     views::{
-        commit_box::{CommitBox, Scope},
+        commit_box::CommitBox,
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
@@ -181,8 +184,9 @@ impl SimpleChanges {
 
     fn update_scope(&self, cx: &mut Context<Self>) {
         let paths = self.included().map(|file| file.path.clone()).collect();
-        self.commit_box
-            .update(cx, |commit_box, cx| commit_box.set_scope(Scope::Paths(paths), cx));
+        self.commit_box.update(cx, |commit_box, cx| {
+            commit_box.set_scope(CommitScope::Paths(paths), cx)
+        });
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {

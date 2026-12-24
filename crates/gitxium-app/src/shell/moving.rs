@@ -38,6 +38,7 @@ enum Cargo {
 pub struct Parcel {
     path: PathBuf,
     key: PathBuf,
+    pinned: bool,
     cargo: Cargo,
     view: TabView,
     waiting: Option<Show>,
@@ -52,6 +53,7 @@ impl Shell {
             .map(|tab| ShownTab {
                 key: tab.key.clone(),
                 path: tab.path.clone(),
+                pinned: tab.pinned,
             })
             .collect();
         windows::publish_tabs(self.window, tabs, cx);
@@ -338,6 +340,7 @@ impl Shell {
         Some(Parcel {
             path: tab.path,
             key: tab.key,
+            pinned: tab.pinned,
             cargo,
             view: tab.view,
             waiting: tab.waiting,
@@ -347,10 +350,10 @@ impl Shell {
     pub fn accept(&mut self, parcel: Parcel, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = Tab::new(parcel.path);
         tab.key = parcel.key;
+        tab.pinned = parcel.pinned;
         tab.view = parcel.view;
         tab.waiting = parcel.waiting;
-        self.tabs.push(tab);
-        let ix = self.tabs.len() - 1;
+        let ix = self.insert(tab, None);
         if let Cargo::Open(state, luggage) = parcel.cargo {
             let workspace = cx.new(|cx| Workspace::new(state, *luggage, window, cx));
             self.settle(ix, workspace, window, cx);

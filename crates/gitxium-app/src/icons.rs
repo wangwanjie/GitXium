@@ -30,6 +30,7 @@ gpui_kit::assets::icon_assets!(
         GripVertical,
         Languages,
         Pencil,
+        Pin,
         Rows2,
         Save,
         ShieldAlert,

@@ -29,6 +29,7 @@ const MIN_VISIBLE: f32 = 120.;
 #[serde(default)]
 pub struct TabSession {
     pub path: PathBuf,
+    pub pinned: bool,
     pub view: TabView,
 }
 

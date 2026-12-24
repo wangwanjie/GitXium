@@ -1,5 +1,7 @@
 //! The situation a command would run in, and why it cannot run right now.
 
+use std::path::Path;
+
 use gitxium_core::{
     journal::{next_redo, next_undo, sent_since},
     model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status},
@@ -14,7 +16,7 @@ use crate::{
     session,
     settings::{Settings, settings},
     state::RepoState,
-    windows::{self, OpenWindow},
+    windows::{self, OpenWindow, ShownTab},
 };
 
 pub struct Scene<'a> {
@@ -82,6 +84,10 @@ pub enum Need {
     /// The entry is the step that undo takes back next.
     NextEntry,
     OtherTabs,
+    /// The tab can be closed.
+    Unpinned,
+    /// Closing the other tabs would close at least one.
+    UnpinnedOthers,
     OtherWindows,
     /// The first side of a comparison has been chosen, and it is not this object.
     CompareBase,
@@ -281,8 +287,27 @@ impl<'a> Scene<'a> {
                     t!("app.reason.not_latest"),
                 )
             }
+            (Need::Unpinned, Object::Project(path)) => {
+                require(!self.is_pinned(path), t!("app.reason.pinned"))
+            }
+            (Need::UnpinnedOthers, Object::Project(path)) => {
+                let tabs = self.tabs_with(path)?;
+                let any = tabs.iter().any(|tab| tab.path != *path && !tab.pinned);
+                require(any, t!("app.reason.others_pinned"))
+            }
             _ => None,
         }
+    }
+
+    /// The tabs of the window that shows a repository.
+    fn tabs_with(&self, path: &Path) -> Option<&'a [ShownTab]> {
+        let shows = |window: &&OpenWindow| window.tabs.iter().any(|tab| tab.path == path);
+        Some(&self.windows.iter().find(shows)?.tabs)
+    }
+
+    pub fn is_pinned(&self, path: &Path) -> bool {
+        let tabs = self.tabs_with(path).unwrap_or_default();
+        tabs.iter().any(|tab| tab.path == path && tab.pinned)
     }
 
     fn check_files(&self, need: Need, files: &Files) -> Option<Result<(), String>> {

@@ -34,6 +34,7 @@ pub struct ShownTab {
     /// Tells worktrees apart whatever path they were opened by.
     pub key: PathBuf,
     pub path: PathBuf,
+    pub pinned: bool,
 }
 
 pub struct OpenWindow {

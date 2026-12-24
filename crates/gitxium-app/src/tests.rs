@@ -56,6 +56,7 @@ mod rescue;
 mod rewrite;
 mod session;
 mod sync;
+mod tabs;
 mod tidy;
 mod windows;
 

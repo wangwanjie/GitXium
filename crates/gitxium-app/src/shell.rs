@@ -1,5 +1,6 @@
 //! The window: repository tabs, the home page, global commands and notifications.
 
+mod arranging;
 mod moving;
 mod notices;
 
@@ -65,6 +66,8 @@ struct Tab {
     path: PathBuf,
     /// Tells worktrees apart whatever path they were opened by. The path itself until the repository is open.
     key: PathBuf,
+    /// Comes first, stays small and is not closed by accident.
+    pinned: bool,
     content: Content,
     /// Where the user was, for a tab that is not open yet.
     view: TabView,
@@ -78,6 +81,7 @@ impl Tab {
         Self {
             key: path.clone(),
             path,
+            pinned: false,
             content: Content::Idle,
             view: TabView::default(),
             waiting: None,
@@ -88,6 +92,7 @@ impl Tab {
     fn session(&self, cx: &App) -> TabSession {
         TabSession {
             path: self.path.clone(),
+            pinned: self.pinned,
             view: match &self.content {
                 Content::Ready(workspace) => workspace.read(cx).view(cx),
                 _ => self.view.clone(),
@@ -130,10 +135,11 @@ impl Shell {
             .into_iter()
             .map(|saved| Tab {
                 view: saved.view,
+                pinned: saved.pinned,
                 ..Tab::new(saved.path)
             })
             .collect();
-        let active = session.active.filter(|ix| *ix < tabs.len());
+        let (tabs, active) = arranging::pinned_first(tabs, session.active);
         let mut this = Self::with_tabs(tabs, window, cx);
         if let Some(active) = active {
             this.activate(active, window, cx);
@@ -554,7 +560,7 @@ impl Shell {
 
     pub fn close_others(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|tab| tab.path == path) {
-            let others = self.tabs.iter().filter(|tab| tab.path != path);
+            let others = self.tabs.iter().filter(|tab| tab.path != path && !tab.pinned);
             let keys = others.map(|tab| tab.key.clone()).collect();
             closing::request(What::Tabs(self.window, keys), cx);
         }
@@ -568,8 +574,12 @@ impl Shell {
         self.active_workspace()?.read(cx).selection(kind, window, cx)
     }
 
-    fn close_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(ix) {
+            if tab.pinned {
+                windows::refuse(t!("app.window.tab_pinned", name = tab.name()), window, cx);
+                return;
+            }
             closing::request(What::Tabs(self.window, vec![tab.key.clone()]), cx);
         }
     }
@@ -740,10 +750,13 @@ impl Shell {
             })
             .aria_selected(active)
             .h_7()
-            .min_w(rems(4.))
-            .max_w(rems(14.))
-            .pl_3()
-            .pr_1()
+            .map(|this| {
+                if tab.pinned {
+                    this.max_w(rems(7.)).px_2()
+                } else {
+                    this.min_w(rems(4.)).max_w(rems(14.)).pl_3().pr_1()
+                }
+            })
             .gap_1()
             .rounded(theme.radius)
             .text_sm()
@@ -763,18 +776,23 @@ impl Shell {
                         .text_color(theme.warning),
                 )
             })
+            .when(tab.pinned, |this| {
+                this.child(Icon::new(IconName::Pin).xsmall().flex_none())
+            })
             .child(div().min_w_0().truncate().child(name))
             .when(dirty, |this| {
                 this.child(div().size_1p5().flex_none().rounded_full().bg(theme.primary))
             })
-            .child(
-                common::icon_button("close-tab", IconName::Close, t!("app.command.close_tab"))
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(ix, window, cx);
-                    })),
-            )
+            .when(!tab.pinned, |this| {
+                this.child(
+                    common::icon_button("close-tab", IconName::Close, t!("app.command.close_tab"))
+                        .xsmall()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(ix, window, cx);
+                        })),
+                )
+            })
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
             .context_menu(move |menu, _, cx| {
@@ -785,6 +803,7 @@ impl Shell {
                 [
                     &registry::REVEAL_PROJECT,
                     &registry::COPY_PROJECT_PATH,
+                    &registry::PIN_TAB,
                     &registry::MOVE_TO_NEW_WINDOW,
                     &registry::MOVE_TO_WINDOW,
                     &registry::CLOSE_PROJECT,

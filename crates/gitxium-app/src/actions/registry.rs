@@ -273,6 +273,9 @@ impl Command {
                     ],
                 )
             }
+            (_, Some(Object::Project(path))) if self.id == PIN_TAB.id && scene.is_pinned(path) => {
+                t!("app.command.unpin_tab")
+            }
             _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
             _ => self.label(),
         }
@@ -993,14 +996,21 @@ commands! {
                 shell.close_path(path, window, cx);
             }
         }))
-        .reads().menu_only();
+        .needs(&[Need::Unpinned]).reads().menu_only();
+    PIN_TAB = command("tab.pin", "app.command.pin_tab", IconName::Pin, "pin unpin tab",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.toggle_pin(path, window, cx);
+            }
+        }))
+        .reads();
     CLOSE_OTHERS = command("tab.close_others", "app.command.close_other_tabs", IconName::Close, "close other tabs",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
                 shell.close_others(path, window, cx);
             }
         }))
-        .needs(&[Need::OtherTabs]).reads();
+        .needs(&[Need::OtherTabs, Need::UnpinnedOthers]).reads();
     OPEN_IN_NEW_WINDOW = command("project.open_in_new_window", "app.project.open_in_new_window", IconName::AppWindow,
         "open new window",
         Run::Tabs(|_, object, _, cx| {

@@ -4,22 +4,21 @@ use super::*;
 use crate::{
     actions::registry,
     session::{self, Session, TabSession, WindowSession},
-    views::luggage::TabView,
     windows,
 };
 
 impl Ui {
-    fn saved(&self) -> Session {
+    pub(super) fn saved(&self) -> Session {
         let bytes = std::fs::read(self.config.path().join("session.json")).unwrap_or_default();
         serde_json::from_slice(&bytes).unwrap_or_default()
     }
 
-    async fn wait_saved(&self, cx: &mut TestAppContext, ready: impl Fn(&Session) -> bool) {
+    pub(super) async fn wait_saved(&self, cx: &mut TestAppContext, ready: impl Fn(&Session) -> bool) {
         self.wait(cx, |_, _| ready(&self.saved())).await;
     }
 
     /// Ends the session without closing its windows one by one, and starts again from what is on disk.
-    async fn restart(&mut self, cx: &mut TestAppContext, paths: Vec<PathBuf>) {
+    pub(super) async fn restart(&mut self, cx: &mut TestAppContext, paths: Vec<PathBuf>) {
         let dir = self.config.path().to_owned();
         let old: Vec<AnyWindowHandle> =
             cx.update(|cx| windows::all(cx).iter().map(|window| window.handle).collect());
@@ -42,7 +41,7 @@ impl Ui {
 fn tab(repo: &TestRepo) -> TabSession {
     TabSession {
         path: repo.path().to_owned(),
-        view: TabView::default(),
+        ..TabSession::default()
     }
 }
 

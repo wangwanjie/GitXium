@@ -1,6 +1,14 @@
 //! Reading and resolving conflicts.
 
-use crate::{error::Result, model::ConflictFile, repo::Repository};
+use std::fs;
+
+use crate::{
+    error::{ErrorCode, GitError, Result},
+    index::clean_paths,
+    integrate::OngoingKind,
+    model::{ConflictFile, ConflictPart},
+    repo::Repository,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
@@ -12,16 +20,325 @@ pub enum Resolution {
     Delete,
 }
 
+struct Stage {
+    mode: String,
+    oid: String,
+}
+
+/// Base, ours and theirs; a missing stage means that side has no such file.
+type Stages = [Option<Stage>; 3];
+
 impl Repository {
     /// Three-way content rebuilt from the three index stages, unaffected by markers the user already edited.
     pub fn conflict(&self, path: &str) -> Result<ConflictFile> {
-        let _ = (path,);
-        Err(crate::pending("conflict"))
+        let stages = self.stages(path)?;
+        let (ours_label, theirs_label) = self.conflict_labels();
+        let mut file = ConflictFile {
+            path: path.to_owned(),
+            binary: false,
+            ours_label,
+            theirs_label,
+            ours_deleted: stages[1].is_none(),
+            theirs_deleted: stages[2].is_none(),
+            parts: vec![],
+        };
+        // Links and submodules have no text to merge
+        if stages
+            .iter()
+            .flatten()
+            .any(|stage| !stage.mode.starts_with("100"))
+        {
+            file.binary = true;
+            return Ok(file);
+        }
+        let mut contents: [Option<String>; 3] = [None, None, None];
+        for (content, stage) in contents.iter_mut().zip(&stages) {
+            let Some(stage) = stage else {
+                continue;
+            };
+            let data = self.git().args(["cat-file", "blob", &stage.oid]).run()?.stdout;
+            match String::from_utf8(data) {
+                Ok(text) if !text.contains('\0') => *content = Some(text),
+                _ => {
+                    file.binary = true;
+                    return Ok(file);
+                }
+            }
+        }
+        let [base, ours, theirs] = contents;
+        file.parts = match (ours, theirs) {
+            (Some(ours), Some(theirs)) => self.merge_texts(base, &ours, &theirs)?,
+            (ours, theirs) => vec![ConflictPart::Conflict {
+                ours: ours.unwrap_or_default(),
+                base,
+                theirs: theirs.unwrap_or_default(),
+            }],
+        };
+        Ok(file)
+    }
+
+    fn stages(&self, path: &str) -> Result<Stages> {
+        clean_paths(&[path.to_owned()])?;
+        let output = self
+            .git()
+            .args(["--literal-pathspecs", "ls-files", "-u", "-z", "--", path])
+            .run()?
+            .text();
+        let mut stages: Stages = [None, None, None];
+        let mut found = false;
+        for record in output.split('\0') {
+            let Some((head, name)) = record.split_once('\t') else {
+                continue;
+            };
+            let fields: Vec<&str> = head.split(' ').collect();
+            let [mode, oid, stage] = fields[..] else {
+                continue;
+            };
+            // A folder name would match files below it
+            if name != path {
+                continue;
+            }
+            if let Some(slot) = stage
+                .parse::<usize>()
+                .ok()
+                .and_then(|stage| stages.get_mut(stage.wrapping_sub(1)))
+            {
+                found = true;
+                *slot = Some(Stage {
+                    mode: mode.to_owned(),
+                    oid: oid.to_owned(),
+                });
+            }
+        }
+        if found {
+            Ok(stages)
+        } else {
+            Err(
+                GitError::new(ErrorCode::NotFound, format!("{path} has no conflict"))
+                    .with_hint("It may have been resolved already. Refresh the status."),
+            )
+        }
+    }
+
+    fn merge_texts(&self, base: Option<String>, ours: &str, theirs: &str) -> Result<Vec<ConflictPart>> {
+        // Longer than any similar run in the files, so content can never be mistaken for a marker
+        let longest = [base.as_deref().unwrap_or_default(), ours, theirs]
+            .iter()
+            .flat_map(|text| text.lines())
+            .map(marker_run)
+            .max()
+            .unwrap_or(0);
+        let size = longest.max(6) + 1;
+        let dir = self.git_dir().join("gitxium").join(format!(
+            "merge-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir)?;
+        let run = || -> Result<Vec<u8>> {
+            for (name, text) in [
+                ("ours", ours),
+                ("base", base.as_deref().unwrap_or_default()),
+                ("theirs", theirs),
+            ] {
+                fs::write(dir.join(name), text)?;
+            }
+            let output = self
+                .git()
+                .args(["merge-file", "-p", "-q", "--diff3"])
+                .arg(format!("--marker-size={size}"))
+                .args(["-L", "ours", "-L", "base", "-L", "theirs"])
+                .args([dir.join("ours"), dir.join("base"), dir.join("theirs")])
+                .output()?;
+            // The exit code counts conflicts up to 127; real failures are reported above that
+            if !(0..=127).contains(&output.code) {
+                return Err(GitError::from_output(
+                    "git merge-file",
+                    &String::from_utf8_lossy(&output.stderr),
+                ));
+            }
+            Ok(output.stdout)
+        };
+        let merged = run();
+        let _ = fs::remove_dir_all(&dir);
+        let merged = String::from_utf8_lossy(&merged?).into_owned();
+        let mut parts = parse_merged(&merged, size, base.is_some());
+        // Git completes unterminated last lines inside conflicts; take that back
+        if let Some(ConflictPart::Conflict {
+            ours: our_part,
+            base: base_part,
+            theirs: their_part,
+        }) = parts.last_mut()
+        {
+            trim_newline(our_part, ours);
+            trim_newline(their_part, theirs);
+            if let (Some(part), Some(base)) = (base_part, &base) {
+                trim_newline(part, base);
+            }
+        }
+        Ok(parts)
+    }
+
+    /// Names both sides the way the user knows them. During a rebase "ours" is the new base.
+    fn conflict_labels(&self) -> (String, String) {
+        let describe = |revision: &str| -> Option<String> {
+            let output = self
+                .git()
+                .args([
+                    "log",
+                    "-1",
+                    "--no-show-signature",
+                    "--format=%h (%s)",
+                    revision,
+                    "--",
+                ])
+                .output()
+                .ok()?;
+            (output.code == 0).then(|| output.line())
+        };
+        let branch_at = |revision: &str| -> Option<String> {
+            let output = self
+                .git()
+                .args(["for-each-ref", "--count=1", "--format=%(refname:short)"])
+                .args([&format!("--points-at={revision}"), "refs/heads", "refs/remotes"])
+                .output()
+                .ok()?;
+            Some(output.line()).filter(|name| output.code == 0 && !name.is_empty())
+        };
+        let current = self
+            .current_branch()
+            .ok()
+            .flatten()
+            .or_else(|| describe("HEAD"))
+            .unwrap_or_else(|| "HEAD".into());
+        let theirs = |revision: &str| describe(revision).unwrap_or_else(|| revision.to_owned());
+        match self.ongoing_kind() {
+            Some(OngoingKind::Merge) => {
+                let other = branch_at("MERGE_HEAD").unwrap_or_else(|| theirs("MERGE_HEAD"));
+                (current, other)
+            }
+            Some(OngoingKind::Rebase) => {
+                let onto = fs::read_to_string(self.git_dir().join("rebase-merge").join("onto"))
+                    .ok()
+                    .and_then(|onto| branch_at(onto.trim()))
+                    .unwrap_or(current);
+                (onto, theirs("REBASE_HEAD"))
+            }
+            Some(OngoingKind::CherryPick) => (current, theirs("CHERRY_PICK_HEAD")),
+            Some(OngoingKind::Revert) => (current, theirs("REVERT_HEAD^")),
+            _ => (current, "stash".into()),
+        }
     }
 
     /// Writes the result and marks the file as resolved.
     pub fn resolve_conflict(&self, path: &str, resolution: &Resolution) -> Result<()> {
-        let _ = (path, resolution);
-        Err(crate::pending("resolve_conflict"))
+        self.stages(path)?;
+        self.mutate("conflict.resolve", path, |git| {
+            let [base, ours, theirs] = self.stages(path)?;
+            let chosen = match resolution {
+                Resolution::Ours => ours,
+                Resolution::Theirs => theirs,
+                Resolution::Delete => None,
+                Resolution::Content(text) => {
+                    let mode = [ours, theirs, base]
+                        .into_iter()
+                        .flatten()
+                        .map(|stage| stage.mode)
+                        .find(|mode| mode.starts_with("100"))
+                        .unwrap_or_else(|| "100644".into());
+                    // Naming the path applies the line ending rules, like `git add` would
+                    let oid = self
+                        .git()
+                        .writes()
+                        .args(["hash-object", "-w", "--stdin", &format!("--path={path}")])
+                        .stdin(text.as_str())
+                        .run()?
+                        .line();
+                    Some(Stage { mode, oid })
+                }
+            };
+            let Some(Stage { mode, oid }) = chosen else {
+                git.args(["update-index", "--force-remove", "--", path]).run()?;
+                let full = self.root().join(path);
+                if fs::symlink_metadata(&full).is_ok_and(|metadata| !metadata.is_dir()) {
+                    fs::remove_file(full)?;
+                }
+                return Ok(());
+            };
+            git.args(["update-index", "--add", "-z", "--index-info"])
+                .stdin(format!("{mode} {oid} 0\t{path}\0"))
+                .run()?;
+            if mode != "160000" {
+                self.git()
+                    .writes()
+                    .args(["checkout-index", "-f", "-u", "--", path])
+                    .run()?;
+            }
+            Ok(())
+        })
     }
+}
+
+fn marker_run(line: &str) -> usize {
+    let Some(first) = line.bytes().next().filter(|byte| b"<=>|".contains(byte)) else {
+        return 0;
+    };
+    line.bytes().take_while(|byte| *byte == first).count()
+}
+
+fn trim_newline(part: &mut String, whole: &str) {
+    if whole.is_empty() || whole.ends_with('\n') || !part.ends_with('\n') {
+        return;
+    }
+    part.pop();
+    if part.ends_with('\r') && !whole.ends_with('\r') {
+        part.pop();
+    }
+}
+
+fn parse_merged(text: &str, size: usize, has_base: bool) -> Vec<ConflictPart> {
+    #[derive(PartialEq)]
+    enum In {
+        Common,
+        Ours,
+        Base,
+        Theirs,
+    }
+    let marker = |symbol: &str| symbol.repeat(size);
+    let (start, middle, split, end) = (marker("<"), marker("|"), marker("="), marker(">"));
+    let mut parts = vec![];
+    let mut place = In::Common;
+    let (mut common, mut ours, mut base, mut theirs) =
+        (String::new(), String::new(), String::new(), String::new());
+    for line in text.split_inclusive('\n') {
+        match place {
+            In::Common if line.starts_with(&start) => {
+                if !common.is_empty() {
+                    parts.push(ConflictPart::Common {
+                        text: std::mem::take(&mut common),
+                    });
+                }
+                place = In::Ours;
+            }
+            In::Common => common.push_str(line),
+            In::Ours if line.starts_with(&middle) => place = In::Base,
+            In::Ours => ours.push_str(line),
+            In::Base if line.starts_with(&split) => place = In::Theirs,
+            In::Base => base.push_str(line),
+            In::Theirs if line.starts_with(&end) => {
+                let base = std::mem::take(&mut base);
+                parts.push(ConflictPart::Conflict {
+                    ours: std::mem::take(&mut ours),
+                    base: has_base.then_some(base),
+                    theirs: std::mem::take(&mut theirs),
+                });
+                place = In::Common;
+            }
+            In::Theirs => theirs.push_str(line),
+        }
+    }
+    if !common.is_empty() {
+        parts.push(ConflictPart::Common { text: common });
+    }
+    parts
 }

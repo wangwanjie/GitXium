@@ -391,10 +391,13 @@ fn git_program() -> &'static OsStr {
             return custom;
         }
         let name = if cfg!(windows) { "git.exe" } else { "git" };
-        let in_path = std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()));
-        if in_path {
-            return name.into();
+        let in_path = std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())
+        });
+        if let Some(found) = in_path {
+            return behind_shim(&found).unwrap_or_else(|| name.into());
         }
         let fallbacks: &[&str] = if cfg!(windows) {
             &[
@@ -409,6 +412,26 @@ fn git_program() -> &'static OsStr {
             .find(|path| Path::new(path).is_file())
             .map_or_else(|| name.into(), |path| (*path).into())
     })
+}
+
+/// `/usr/bin/git` on macOS only looks up the selected developer tools and starts the real git, which adds about 10 ms to
+/// every call. This follows the same lookup order once.
+fn behind_shim(found: &Path) -> Option<OsString> {
+    if !cfg!(target_os = "macos") || found != Path::new("/usr/bin/git") {
+        return None;
+    }
+    let selected = std::env::var_os("DEVELOPER_DIR").map(PathBuf::from);
+    let known = [
+        "/var/db/xcode_select_link",
+        "/Applications/Xcode.app/Contents/Developer",
+        "/Library/Developer/CommandLineTools",
+    ];
+    selected
+        .into_iter()
+        .chain(known.map(PathBuf::from))
+        .map(|dir| dir.join("usr/bin/git"))
+        .find(|path| path.is_file())
+        .map(PathBuf::into_os_string)
 }
 
 #[cfg(test)]

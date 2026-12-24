@@ -103,7 +103,7 @@ impl Repository {
             ));
         }
         self.mutate("identity.clear", "", |git| {
-            for key in ["user.name", "user.email"] {
+            for key in ["user.name", "user.email", "author.name", "author.email"] {
                 let output = git
                     .clone()
                     .args(["config", "--local", "--unset-all", key])
@@ -115,6 +115,15 @@ impl Repository {
                         &String::from_utf8_lossy(&output.stderr),
                     ));
                 }
+            }
+            if self.identity_info()?.is_own() {
+                return Err(GitError::new(
+                    ErrorCode::InvalidArgument,
+                    "the author is set for this worktree only, or in a file the configuration includes",
+                )
+                .with_hint(
+                    "Remove it there; `git config --show-origin --get user.name` tells where it is.",
+                ));
             }
             Ok(())
         })
@@ -252,5 +261,20 @@ mod tests {
         assert!(repo.repo.clear_identity().is_err());
         repo.repo.undo().unwrap();
         assert_eq!(repo.git(&["config", "--local", "user.email"]), "me@work.example");
+    }
+
+    #[test]
+    fn every_kind_of_own_author_is_given_up_or_named() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.git(&["config", "author.name", "Work"]);
+        assert!(repo.repo.identity_info().unwrap().is_own());
+        repo.repo.clear_identity().unwrap();
+        assert!(!repo.repo.identity_info().unwrap().is_own());
+
+        repo.git(&["config", "extensions.worktreeConfig", "true"]);
+        repo.git(&["config", "--worktree", "user.name", "Only here"]);
+        assert!(repo.repo.clear_identity().is_err());
+        assert!(repo.repo.identity_info().unwrap().is_own());
     }
 }

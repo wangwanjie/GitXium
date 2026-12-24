@@ -104,9 +104,9 @@ pub fn files_text(files: &[FileChange]) -> String {
     for file in files {
         let _ = write!(text, "  {} ", letter(file.kind));
         if let Some(old) = &file.old_path {
-            let _ = write!(text, "{old} -> ");
+            let _ = write!(text, "{} -> ", one_line(old));
         }
-        text.push_str(&file.path);
+        text.push_str(&one_line(&file.path));
         if let (Some(additions), Some(deletions)) = (file.additions, file.deletions) {
             let _ = write!(text, "  +{additions} -{deletions}");
         }
@@ -131,7 +131,7 @@ pub fn preview_text(preview: &Preview) -> String {
         }
     }
     for commit in &preview.commits {
-        let _ = writeln!(text, "  {} {}", short(&commit.id), commit.subject);
+        let _ = writeln!(text, "  {} {}", short(&commit.id), one_line(&commit.subject));
     }
     for finding in &preview.findings {
         let _ = writeln!(text, "  ! {} {}", finding.path, finding.rule);
@@ -143,6 +143,11 @@ pub fn preview_text(preview: &Preview) -> String {
         let _ = writeln!(text, "  plan: {}", plan.plan_id);
     }
     text
+}
+
+/// Text by others without anything that a terminal takes as a command, such as going back to overwrite a line.
+pub fn one_line(text: &str) -> String {
+    text.chars().filter(|letter| !letter.is_control()).collect()
 }
 
 pub fn short(id: &str) -> &str {
@@ -183,5 +188,10 @@ mod tests {
         assert_eq!(date(0), "1970-01-01 00:00");
         assert_eq!(date(951_827_696), "2000-02-29 12:34");
         assert_eq!(date(-1), "1969-12-31 23:59");
+    }
+
+    #[test]
+    fn others_cannot_send_commands_to_the_terminal() {
+        assert_eq!(one_line("evil\r\u{1b}[2K ok\nnext"), "evil[2K oknext");
     }
 }

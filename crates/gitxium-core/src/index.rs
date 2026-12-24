@@ -63,23 +63,36 @@ impl Repository {
     pub fn discard(&self, paths: &[String]) -> Result<()> {
         let paths = clean_paths(paths)?;
         self.mutate("discard", &summary(&paths), |git| {
-            self.discard_unstaged(git, &paths)
+            self.discard_unstaged(git, &paths, vec![])
         })
     }
 
     /// Discards exactly these files, optionally with what is staged for them, as one step that one undo takes back.
     pub(crate) fn discard_files(&self, paths: &[Raw], staged: bool) -> Result<()> {
         self.mutate("discard", &summary(paths), |git| {
+            let mut added = vec![];
             if staged && !paths.is_empty() {
                 // Refused before the index changes, so a failure leaves nothing half done
                 self.refuse_unsaveable(paths)?;
+                let output = self
+                    .git()
+                    .args(["diff", "--cached", "--name-only", "-z", "--no-renames"])
+                    .arg("--diff-filter=A")
+                    .run()?;
+                // A folder here is another repository, which stays
+                let is_file = |path: &Raw| {
+                    fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| !entry.is_dir())
+                };
+                added = nul_split(&output.stdout)
+                    .filter(|path| covers(paths, path) && is_file(path))
+                    .collect();
                 git.clone()
                     .args([LITERAL, "reset", "-q"])
                     .args(FROM_STDIN)
                     .stdin(nul_joined(paths))
                     .run()?;
             }
-            self.discard_unstaged(git, paths)
+            self.discard_unstaged(git, paths, added)
         })
     }
 
@@ -95,7 +108,9 @@ impl Repository {
             .collect())
     }
 
-    fn discard_unstaged(&self, git: Git, paths: &[Raw]) -> Result<()> {
+    /// `added` are files that were staged as new until just now. An ignore rule may hide them from Git, but whoever
+    /// confirmed was told that they go.
+    fn discard_unstaged(&self, git: Git, paths: &[Raw], added: Vec<Raw>) -> Result<()> {
         // Filtering here instead of passing the paths avoids the command line length limit
         let list = |args: &[&str]| -> Result<Vec<Raw>> {
             let output = self.git().args(["ls-files", "-z"]).args(args).run()?;
@@ -110,7 +125,8 @@ impl Repository {
             );
         }
         let modified: HashSet<Raw> = list(&["-m", "-d"])?.into_iter().collect();
-        let untracked = list(&["-o", "--exclude-standard"])?;
+        let mut untracked: BTreeSet<Raw> = list(&["-o", "--exclude-standard"])?.into_iter().collect();
+        untracked.extend(added);
         if modified.is_empty() && untracked.is_empty() {
             if paths.is_empty() || !list(&["-c"])?.is_empty() {
                 return Ok(());
@@ -150,7 +166,11 @@ impl Repository {
             .iter()
             .chain(untracked.iter().filter(|path| !path.0.ends_with(b"/")))
         {
-            remove_file(self.root(), &path.under(self.root()))?;
+            let full = path.under(self.root());
+            // Restoring a tracked file has already put its folder where this file was
+            if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
+                remove_file(self.root(), &full)?;
+            }
         }
         Ok(())
     }
@@ -326,7 +346,7 @@ impl Repository {
                 .with_hint("Move or delete this file yourself, then retry."));
             }
             // With a slash at the end it is an untracked repository, which nothing here touches
-            if !path.0.ends_with(b"/") && !self.is_submodule(path)? {
+            if !path.0.ends_with(b"/") {
                 self.refuse_folder(path)?;
             }
             self.refuse_file_above(path)?;
@@ -371,7 +391,8 @@ impl Repository {
     /// ignored files nor the history of a repository in there.
     pub(crate) fn refuse_folder(&self, path: &Raw) -> Result<()> {
         let full = path.under(self.root());
-        if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
+        // Only a folder is worth asking Git about: there may be thousands of files
+        if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) || self.is_submodule(path)? {
             return Ok(());
         }
         let output = self

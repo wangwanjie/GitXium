@@ -147,9 +147,14 @@ impl ConflictView {
             }
             known => {
                 // Work on another conflict in the same file is not thrown away without a word
-                let earlier = known
-                    .filter(|draft| draft.read(cx).touched)
-                    .map(|draft| draft.read(cx).result(cx).to_string().into());
+                let earlier = known.and_then(|draft| {
+                    let draft = draft.read(cx);
+                    if draft.touched {
+                        Some(draft.result(cx).to_string().into())
+                    } else {
+                        draft.earlier.clone()
+                    }
+                });
                 let draft = cx.new(|_| ConflictDraft::new(prepared, earlier));
                 self.repo.update(cx, |state, _| {
                     state.conflict_drafts.insert(path, draft.clone());

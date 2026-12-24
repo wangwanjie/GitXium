@@ -1820,4 +1820,35 @@ mod tests {
             newer
         );
     }
+
+    #[test]
+    fn a_file_in_place_of_a_folder_is_discarded_together_with_the_rest() {
+        let repo = TestRepo::new();
+        repo.commit("a/b", "tracked\n", "one");
+        std::fs::remove_dir_all(repo.path().join("a")).unwrap();
+        repo.write("a", "in the way\n");
+        repo.write("z", "new\n");
+        run(&repo, &discard(&[], false));
+        assert_eq!(repo.read("a/b"), "tracked\n");
+        assert!(!repo.path().join("z").exists());
+        repo.repo.undo().unwrap();
+        assert_eq!(
+            (repo.read("a"), repo.read("z")),
+            ("in the way\n".into(), "new\n".into())
+        );
+    }
+
+    #[test]
+    fn a_staged_file_that_a_rule_hides_is_discarded_as_announced() {
+        let repo = TestRepo::new();
+        repo.commit("kept", "1\n", "one");
+        repo.write("x.log", "log\n");
+        repo.git(&["add", "x.log"]);
+        repo.write(".git/info/exclude", "*.log\n");
+        let impact = run(&repo, &discard(&["x.log"], true));
+        assert_eq!(effects(&impact)[0].1, FileEffect::Deleted);
+        assert!(!repo.path().join("x.log").exists());
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("x.log"), "log\n");
+    }
 }

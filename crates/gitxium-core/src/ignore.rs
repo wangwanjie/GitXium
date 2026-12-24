@@ -93,11 +93,51 @@ impl Repository {
             .list_files(&["--others", "--ignored", &exclude])?
             .into_iter()
             .collect();
+        let mut hidden: Vec<String> = new.into_iter().filter(|path| matching.contains(path)).collect();
+        let folder = (kind == IgnoreKind::Folder)
+            .then(|| path.rsplit_once('/'))
+            .flatten()
+            .map(|(folder, _)| folder.to_owned());
+        if let Some(folder) = folder {
+            // Git does not look into an ignored folder, so only rules above it count
+            if !self.kept_by_folders(&[folder])?.is_empty() {
+                hidden.clear();
+            }
+        } else {
+            let kept = self.kept_by_folders(&hidden)?;
+            hidden.retain(|path| !kept.contains(path));
+        }
         Ok(IgnorePreview {
-            hidden: new.into_iter().filter(|path| matching.contains(path)).collect(),
+            hidden,
             tracked: self.list_files(&["--cached", "--ignored", &exclude])?,
             rule,
         })
+    }
+
+    /// Those that a `!` rule further down keeps, which wins over anything written at the top.
+    fn kept_by_folders(&self, paths: &[String]) -> Result<HashSet<String>> {
+        if paths.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let output = self
+            .git()
+            .args(["check-ignore", "--verbose", "-z", "--stdin"])
+            .stdin(paths.join("\0"))
+            .output()?;
+        // 1 means that no rule is about any of them
+        if !matches!(output.code, 0 | 1) {
+            return Err(GitError::from_output(
+                "git check-ignore",
+                &String::from_utf8_lossy(&output.stderr),
+            ));
+        }
+        let text = output.text();
+        let fields: Vec<&str> = text.split('\0').collect();
+        Ok(fields
+            .chunks_exact(4)
+            .filter(|rule| rule[0].ends_with("/.gitignore") && rule[2].starts_with('!'))
+            .map(|rule| rule[3].to_owned())
+            .collect())
     }
 
     fn list_files(&self, options: &[&str]) -> Result<Vec<String>> {
@@ -263,5 +303,32 @@ mod tests {
         repo.repo.add_ignore_rule("/three").unwrap();
         repo.repo.add_ignore_rule("two").unwrap();
         assert_eq!(repo.read(".gitignore"), "one\r\ntwo\r\n/three\r\n");
+    }
+
+    #[test]
+    fn a_folder_that_keeps_its_files_is_respected() {
+        let repo = TestRepo::new();
+        repo.write("sub/.gitignore", "!*.log\n!deep/\n");
+        for path in ["a.log", "sub/b.log", "sub/deep/c.txt"] {
+            repo.write(path, "x");
+        }
+        let hidden = |path: &str, kind| {
+            let preview = repo.repo.preview_ignore(path, kind).unwrap();
+            repo.repo.add_ignore_rule(&preview.rule).unwrap();
+            let left = repo.repo.list_files(&["--others", "--exclude-standard"]).unwrap();
+            repo.write(".gitignore", "");
+            (preview.hidden, left)
+        };
+        let (gone, left) = hidden("a.log", IgnoreKind::Ending);
+        assert_eq!(gone, ["a.log"]);
+        assert!(left.contains(&"sub/b.log".to_owned()));
+        let (gone, left) = hidden("sub/b.log", IgnoreKind::File);
+        assert!(gone.is_empty() && left.contains(&"sub/b.log".to_owned()));
+        let (gone, left) = hidden("sub/deep/c.txt", IgnoreKind::Folder);
+        assert!(gone.is_empty() && left.contains(&"sub/deep/c.txt".to_owned()));
+        // Inside a folder that is left out, nobody asks its rules
+        let (gone, left) = hidden("sub/b.log", IgnoreKind::Folder);
+        assert_eq!(gone.len(), 3);
+        assert!(!left.iter().any(|path| path.starts_with("sub/")));
     }
 }

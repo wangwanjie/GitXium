@@ -239,8 +239,8 @@ pub fn run(cli: &Cli) -> Outcome {
                     "{} {} UTC {}  {}",
                     output::short(&commit.id),
                     output::date(commit.time),
-                    commit.author,
-                    commit.subject
+                    output::one_line(&commit.author),
+                    output::one_line(&commit.subject)
                 );
             }
             if let Some(cursor) = &page.next_cursor {
@@ -273,7 +273,7 @@ pub fn run(cli: &Cli) -> Outcome {
                 commit.author.name,
                 commit.author.email,
                 output::date(commit.author.time),
-                commit.subject
+                output::one_line(&commit.subject)
             );
             if !commit.body.trim().is_empty() {
                 let _ = write!(text, "\n{}\n", commit.body.trim_end());

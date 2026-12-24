@@ -63,6 +63,8 @@ async fn an_upload_is_named_and_confirmed(cx: &mut TestAppContext) {
     ui.wait_label(cx, "sync-state", "origin not checked yet").await;
     ui.click(cx, "sync");
     ui.wait_for(cx, "ok").await;
+    // It appears after a while, so a key meant for something else must not publish anything
+    assert!(ui.is_focused(cx, "cancel"));
     ui.click(cx, "cancel");
     ui.wait_gone(cx, "ok").await;
     ui.settle(cx).await;

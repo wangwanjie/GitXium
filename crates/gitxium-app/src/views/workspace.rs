@@ -269,8 +269,8 @@ impl Workspace {
         let open = state.status().map(|status| status.conflicts.as_slice());
         all.extend(open.unwrap_or_default().iter().filter_map(|file| {
             let draft = state.conflict_drafts.get(&file.path)?;
-            let touched = draft.read(cx).touched;
-            touched.then(|| Work::unsaved(t!("app.closing.conflict", name = file.path)))
+            let written = draft.read(cx).is_written();
+            written.then(|| Work::unsaved(t!("app.closing.conflict", name = file.path)))
         }));
         if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
             all.push(Work::unsaved(t!("app.closing.plan")));

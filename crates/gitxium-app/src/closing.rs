@@ -64,7 +64,7 @@ impl Work {
 
 /// The question that is open, so that pressing the close button again does not ask twice.
 #[derive(Default)]
-struct Asking(Option<WeakEntity<Closing>>);
+struct Asking(Option<(WindowId, WeakEntity<Closing>)>);
 
 impl Global for Asking {}
 
@@ -116,8 +116,12 @@ fn carry_out(what: &What, cx: &mut App) {
 
 fn ask(what: What, cx: &mut App) {
     let open = cx.default_global::<Asking>().0.clone();
-    let open = open.and_then(|open| open.upgrade());
-    if open.is_some_and(|open| !open.read(cx).answered) {
+    let open = open.and_then(|(id, open)| Some((id, open.upgrade()?)));
+    if let Some((id, _)) = open.filter(|(_, open)| !open.read(cx).answered) {
+        // It may be in a window behind this one, and then nothing would seem to happen
+        if let Some(window) = windows::all(cx).iter().find(|window| window.id() == id) {
+            let _ = window.handle.update(cx, |_, window, _| window.activate_window());
+        }
         return;
     }
     let front = cx.active_window().map(|window| window.window_id());
@@ -131,7 +135,7 @@ fn ask(what: What, cx: &mut App) {
     let _ = window.handle.update(cx, |_, window, cx| {
         window.activate_window();
         let view = cx.new(|cx| Closing::new(what, window, cx));
-        cx.default_global::<Asking>().0 = Some(view.downgrade());
+        cx.default_global::<Asking>().0 = Some((window.window_handle().window_id(), view.downgrade()));
         let (keep, shown) = (view.read(cx).keep.clone(), view.clone());
         let focus_once = std::cell::Cell::new(true);
         let dialog = window.open_dialog(cx, move |dialog, window, cx| {

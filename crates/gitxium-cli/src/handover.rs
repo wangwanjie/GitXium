@@ -97,7 +97,12 @@ fn summary_text(task: &TaskSummary) -> String {
 fn task_text(task: &Task) -> String {
     let mut text = summary_text(&task.summary);
     if let Some(base) = &task.base {
-        let _ = writeln!(text, "from {} {}", output::short(&base.id), base.subject);
+        let _ = writeln!(
+            text,
+            "from {} {}",
+            output::short(&base.id),
+            output::one_line(&base.subject)
+        );
     }
     for commit in &task.commits {
         let origin = commit
@@ -113,7 +118,7 @@ fn task_text(task: &Task) -> String {
             text,
             "  {} {}  ({origin}{taken})",
             output::short(&commit.id),
-            commit.subject
+            output::one_line(&commit.subject)
         );
     }
     if !task.uncommitted.is_empty() {

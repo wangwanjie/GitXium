@@ -9,6 +9,7 @@ use std::{
     ffi::OsString,
     future::Future,
     io::{Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -437,44 +438,62 @@ fn redact_tokens(line: &str) -> String {
     out
 }
 
-/// Masks the value in `name = value` or `"name": "value"` when the name suggests a secret.
+/// Masks every value in `name = value` or `"name": "value"` whose name suggests a secret.
 fn redact_assignment(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
-    for name in SECRET_NAMES {
-        let Some(at) = lower.find(name) else {
-            continue;
-        };
-        let after = &line[at + name.len()..];
-        // Allow a longer identifier and a closing quote between the name and the separator
-        let skipped = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '"' | '\'' | ' ')))
-            .unwrap_or(after.len());
-        let tail = &after[skipped..];
-        if !tail.starts_with([':', '=']) {
-            continue;
-        }
-        let value = tail.trim_start_matches([':', '=', ' ', '>']);
-        let literal = value.trim_start_matches(['"', '\'']);
-        let quoted = literal.len() < value.len();
-        let end = literal
-            .find(|c: char| {
-                if quoted {
-                    matches!(c, '"' | '\'')
-                } else {
-                    c.is_whitespace() || matches!(c, ',' | ';')
-                }
-            })
-            .unwrap_or(literal.len());
-        let candidate = &literal[..end];
-        // Calls and variables are code, not values. A dot is not enough: passwords have them, too
-        let code = !quoted && candidate.contains(['(', '{', '<', '[']) || candidate.starts_with('$');
-        if candidate.len() < 6 || code {
+    let mut names: Vec<(usize, usize)> = SECRET_NAMES
+        .iter()
+        .flat_map(|name| lower.match_indices(name).map(|(at, name)| (at, at + name.len())))
+        .collect();
+    names.sort_unstable();
+    let mut out = String::with_capacity(line.len());
+    let mut done = 0;
+    for (at, end) in names {
+        // What is masked already may look like a name, too
+        if at < done {
             continue;
         }
-        let start = line.len() - literal.len();
-        return format!("{}{MASK}{}", &line[..start], &line[start + end..]);
+        if let Some(value) = secret_value(line, end) {
+            out.push_str(&line[done..value.start]);
+            out.push_str(MASK);
+            done = value.end;
+        }
     }
-    line.to_owned()
+    out.push_str(&line[done..]);
+    out
+}
+
+/// Where the value is that is assigned to the name ending at `from`.
+fn secret_value(line: &str, from: usize) -> Option<Range<usize>> {
+    let after = &line[from..];
+    // Allow a longer identifier and a closing quote between the name and the separator
+    let skipped = after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '"' | '\'' | ' ')))
+        .unwrap_or(after.len());
+    let tail = &after[skipped..];
+    if !tail.starts_with([':', '=']) {
+        return None;
+    }
+    let value = tail.trim_start_matches([':', '=', ' ', '>']);
+    let literal = value.trim_start_matches(['"', '\'']);
+    let quoted = literal.len() < value.len();
+    let end = literal
+        .find(|c: char| {
+            if quoted {
+                matches!(c, '"' | '\'')
+            } else {
+                c.is_whitespace() || matches!(c, ',' | ';')
+            }
+        })
+        .unwrap_or(literal.len());
+    let candidate = &literal[..end];
+    // Calls and variables are code, not values. A dot is not enough: passwords have them, too
+    let code = !quoted && candidate.contains(['(', '{', '<', '[']) || candidate.starts_with('$');
+    if candidate.len() < 6 || code {
+        return None;
+    }
+    let start = line.len() - literal.len();
+    Some(start..start + end)
 }
 
 fn is_binary(line: &str) -> bool {
@@ -1353,6 +1372,13 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
 
     #[test]
     fn dotted_passwords_and_renamed_secrets_stay_here() {
+        let command = "+run -e MYSQL_PASSWORD=Xk29dkqP -e MYSQL_ROOT_PASSWORD=Zq81mmsL -e DEBUG=true";
+        let clean = sanitize(command, 1000);
+        assert!(!clean.contains("Xk29") && !clean.contains("Zq81"), "{clean}");
+        assert!(
+            clean.contains("MYSQL_ROOT_PASSWORD=") && clean.contains("DEBUG=true"),
+            "{clean}"
+        );
         assert!(!sanitize("+password: abc.def123", 1000).contains("def123"));
         assert!(sanitize("+password = read(file)", 1000).contains("read(file)"));
         let renamed = "diff --git a/.env b/settings.txt\n+PLAIN=hello-there\n";

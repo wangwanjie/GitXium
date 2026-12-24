@@ -304,6 +304,10 @@ impl RepoState {
                     }));
                 }
             });
+            // Something may have changed between the first look and the moment the watch was in place
+            if this.update(cx, |this, cx| this.refresh_all(cx)).is_err() {
+                return;
+            }
             while let Some(change) = receiver.next().await {
                 if this.update(cx, |this, cx| this.refresh(change, cx)).is_err() {
                     return;

@@ -323,6 +323,23 @@ struct Staged {
     /// The content before; all zeros for a new file.
     old: String,
     added: bool,
+    /// It was a link before, or is one now.
+    retyped: bool,
+}
+
+/// The files in the order of a patch, which shows a changed type as a removal and an addition.
+fn sections(files: &[Staged]) -> Vec<Staged> {
+    files
+        .iter()
+        .flat_map(|file| {
+            let removal = file.retyped.then(|| file.clone());
+            let addition = Staged {
+                retyped: false,
+                ..file.clone()
+            };
+            removal.into_iter().chain([addition])
+        })
+        .collect()
 }
 
 /// Git looks at as many bytes to tell text from binary content.
@@ -507,12 +524,12 @@ impl<'a> Scanner<'a> {
 impl Repository {
     /// Checks only content added in the index.
     pub fn check_staged(&self) -> Result<Vec<Finding>> {
-        // Added and modified files only; the patch below then lists the same files in the same order
+        // Files with new content only; the patch below then lists the same files in the same order
         let diff = || {
             self.git().args(["diff", "--cached", "--no-renames"]).args([
                 "--no-ext-diff",
                 "--no-textconv",
-                "--diff-filter=AM",
+                "--diff-filter=AMT",
                 "--ignore-submodules=all",
             ])
         };
@@ -530,13 +547,15 @@ impl Repository {
                 oid: oid.to_owned(),
                 old: old.to_owned(),
                 added: status == "A",
+                retyped: status == "T",
             });
         }
         if files.is_empty() {
             return Ok(vec![]);
         }
         let mut findings = self.check_files(&files)?;
-        let mut scanner = Scanner::new(&files);
+        let listed = sections(&files);
+        let mut scanner = Scanner::new(&listed);
         diff()
             .args(["-p", "-U0", "--submodule=short"])
             .stream(b'\n', |line| {
@@ -547,7 +566,9 @@ impl Repository {
         let binary: Vec<Staged> = scanner
             .binary
             .iter()
-            .filter_map(|ix| files.get(*ix).cloned())
+            .filter_map(|ix| listed.get(*ix).cloned())
+            // What is left of a file whose type changed is only its removal
+            .filter(|file| !file.retyped)
             .collect();
         found.extend(self.check_binary(binary)?);
         findings.splice(0..0, found);
@@ -636,10 +657,11 @@ impl Repository {
             // In the order in which Git lists them
             let mut files = files.to_vec();
             files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
-            let mut scanner = Scanner::new(&files);
+            let listed = sections(&files);
+            let mut scanner = Scanner::new(&listed);
             self.git()
                 .args([LITERAL, "diff", "--cached", "--no-renames", "--no-ext-diff"])
-                .args(["--no-textconv", "--diff-filter=AM", "--ignore-submodules=all"])
+                .args(["--no-textconv", "--diff-filter=AMT", "--ignore-submodules=all"])
                 .args(["-p", "-U0", "--submodule=short", "--text", "--"])
                 .args(files.iter().map(|file| &file.path))
                 .stream(b'\n', |line| {
@@ -909,6 +931,26 @@ mod tests {
         repo.write("a.txt", "clean\n");
         repo.git(&["add", "-A"]);
         assert_eq!(repo.repo.check_staged().unwrap(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_became_a_file_is_read() {
+        let repo = TestRepo::new();
+        let key = format!("AKIA{}", noise(16, UPPER));
+        std::os::unix::fs::symlink("elsewhere", repo.path().join("b.txt")).unwrap();
+        repo.commit("z.txt", "z\n", "one");
+        std::fs::remove_file(repo.path().join("b.txt")).unwrap();
+        repo.write("b.txt", format!("first\nkey {key}\n"));
+        repo.write("a.txt", "clean\n");
+        repo.write("z.txt", format!("z\nkey {key}\n"));
+        repo.git(&["add", "-A"]);
+        let findings = repo.repo.check_staged().unwrap();
+        let found: Vec<_> = findings
+            .iter()
+            .map(|finding| (finding.path.as_str(), finding.line))
+            .collect();
+        assert_eq!(found, [("b.txt", Some(2)), ("z.txt", Some(2))]);
     }
 
     #[test]

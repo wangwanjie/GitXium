@@ -386,6 +386,7 @@ impl CommitBox {
         let identity_missing = Arc::new(AtomicBool::new(false));
         let missing = identity_missing.clone();
         let content = checked.clone();
+        let sent = message.clone();
         let work = self.repo.update(cx, |state, cx| {
             state.run(Op::new(name), cx, move |repo, _, _| {
                 repo.commit_candidate(&content.scope, &content.id, &message, &options)
@@ -404,8 +405,11 @@ impl CommitBox {
                     this.draft_input = None;
                     this.proposal = None;
                     this.saved = Some(checked.files);
-                    this.message
-                        .update(cx, |message, cx| message.set_value("", window, cx));
+                    // Hooks take their time, and someone may have begun the next message meanwhile
+                    if this.message.read(cx).value() == sent.as_str() {
+                        this.message
+                            .update(cx, |message, cx| message.set_value("", window, cx));
+                    }
                     report_differences(&done, window, cx);
                 } else if identity_missing.load(Ordering::SeqCst) {
                     this.ask_identity(checked, window, cx);

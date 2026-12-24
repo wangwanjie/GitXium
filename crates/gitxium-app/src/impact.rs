@@ -33,7 +33,6 @@ pub struct Question {
     /// Ruled out; the facts say why.
     pub blocked: bool,
     /// Enter confirms. Only for questions where nothing is taken away.
-    pub focus_confirm: bool,
     /// A second way to go on, with its label.
     pub other: Option<(String, Run)>,
 }
@@ -64,7 +63,6 @@ pub fn ask(
         confirm,
         danger,
         blocked,
-        focus_confirm,
         other,
     } = question;
     let title = windows::question_title(title, window, cx);
@@ -80,12 +78,9 @@ pub fn ask(
     let focus_once = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus_once.replace(false) {
-            let first = if focus_confirm {
-                &confirm_focus
-            } else {
-                &cancel_focus
-            };
-            first.focus(window, cx);
+            // Questions also appear after waiting for a remote, when someone may be typing somewhere else. Whatever key
+            // comes next must not confirm anything.
+            cancel_focus.focus(window, cx);
         }
         let ok = Button::new("ok")
             .track_focus(&confirm_focus)
@@ -298,7 +293,6 @@ pub fn question(impact: &Impact, cx: &App) -> Question {
         confirm,
         danger: true,
         blocked: impact.blocked_by().is_some(),
-        focus_confirm: false,
         other: None,
     }
 }

@@ -212,3 +212,21 @@ async fn a_closed_tab_lets_go_of_its_repository(cx: &mut TestAppContext) {
     // Watching it would otherwise go on, and the system only allows so many
     ui.wait(cx, |_, _| state.upgrade().is_none()).await;
 }
+
+#[gpui_kit::test]
+async fn an_open_question_comes_back_to_the_front(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.type_message(cx, "In the first window");
+    let first = ui.handle;
+    ui.act(cx, |window, _| window.activate_window());
+    ui.perform(cx, &registry::QUIT);
+    ui.wait_for(cx, "discard-and-close").await;
+    ui.open_beside(cx, &b).await;
+    ui.act(cx, |window, _| window.activate_window());
+    assert!(cx.update(|cx| cx.active_window()) != Some(first));
+    ui.perform(cx, &registry::QUIT);
+    ui.settle(cx).await;
+    assert!(cx.update(|cx| cx.active_window()) == Some(first));
+}

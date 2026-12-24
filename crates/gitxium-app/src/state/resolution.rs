@@ -296,9 +296,18 @@ impl ConflictDraft {
     /// Whether this still is about the same three versions.
     pub fn is_about(&self, details: &ConflictDetails) -> bool {
         let same = |now: &ConflictDetails| (now.kind, now.base.clone(), now.ours.clone(), now.theirs.clone());
-        self.details.file == details.file
+        // The names of the two sides are only for show: they change when a branch moves
+        let mut file = details.file.clone();
+        file.ours_label.clone_from(&self.details.file.ours_label);
+        file.theirs_label.clone_from(&self.details.file.theirs_label);
+        self.details.file == file
             && self.details.rename == details.rename
             && same(&self.details) == same(details)
+    }
+
+    /// Whether something would be lost without this.
+    pub fn is_written(&self) -> bool {
+        self.touched || self.earlier.is_some()
     }
 
     /// The conflict was read again. The result stays, but what happened to the file in the meantime is noted.

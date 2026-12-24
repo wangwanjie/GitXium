@@ -474,6 +474,10 @@ impl Shell {
         };
         self.active = Some(ix);
         self.tab_scroll.scroll_to_item(ix);
+        if let Content::Ready(workspace) = &tab.content {
+            let state = workspace.read(cx).state.clone();
+            state.update(cx, |state, cx| state.refresh_unwatched(cx));
+        }
         if matches!(tab.content, Content::Idle | Content::Failed(_)) {
             tab.content = Content::Opening;
             let path = tab.path.clone();

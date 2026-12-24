@@ -430,3 +430,30 @@ async fn everything_fits_the_smallest_window(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui_kit::test]
+async fn choices_survive_a_branch_that_moves_on(cx: &mut TestAppContext) {
+    let repo = diverged();
+    let topic = repo.git(&["rev-parse", "topic"]);
+    stops(&repo, &["merge", "topic"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_part(cx, "use-ours", 1).await;
+    ui.click_part(cx, "use-ours", 1);
+    let chosen = ui.result(cx, "a.txt");
+    let label = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.draft(cx, "a.txt", |draft, _| draft.details.file.theirs_label.clone())
+    };
+    let before = label(&ui, cx);
+    let next = repo.git(&["commit-tree", "-p", &topic, "-m", "More", "topic^{tree}"]);
+    repo.git(&["update-ref", "refs/heads/topic", &next]);
+    ui.wait(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        let draft = state.read(cx).conflict_drafts["a.txt"].clone();
+        draft.read(cx).details.file.theirs_label != before
+    })
+    .await;
+    assert_eq!(ui.result(cx, "a.txt"), chosen);
+    ui.draft(cx, "a.txt", |draft, _| {
+        assert!(draft.is_written() && draft.earlier.is_none());
+    });
+}

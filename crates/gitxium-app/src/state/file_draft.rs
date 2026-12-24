@@ -9,6 +9,7 @@ use gitxium_core::{
     edit::EditableFile,
     model::{DiffOptions, LineKind},
     pairs::{Pair, PairSide},
+    view::Reach,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Hsla, SharedString, Subscription, Task, Window,
@@ -279,7 +280,7 @@ fn changed_rows(base: &str, text: String) -> Vec<Range<usize>> {
         ..DiffOptions::default()
     };
     // Only colors depend on it
-    let Ok(view) = pair.view(options, Some("UTF-8")) else {
+    let Ok(view) = pair.view(options, Some("UTF-8"), Reach::Short) else {
         return vec![];
     };
     let mut rows: Vec<Range<usize>> = vec![];

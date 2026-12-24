@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use gitxium_core::{ErrorCode, pairs::Pair};
+use gitxium_core::{ErrorCode, pairs::Pair, view::Reach};
 use gpui_kit::{ClipboardItem, test::TestQueryExt as _};
 
 use super::{preview::label, *};
@@ -138,6 +138,32 @@ async fn unchanged_lines_unfold_and_a_hunk_is_still_staged_alone(cx: &mut TestAp
     // Folding is a choice about the view, so it outlives the refresh
     ui.wait(cx, |window, _| window.try_find(("expand", 0usize)).is_none())
         .await;
+}
+
+#[gpui_kit::test]
+async fn the_rest_of_a_long_file_is_read_on_request(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("file.txt", &numbered(6000), "Base");
+    repo.write("file.txt", numbered(6000).replace("line 3000\n", "changed\n"));
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.open_change(cx, "unstaged:file.txt").await;
+    ui.wait_for(cx, "diff-unread").await;
+    let fold = ("expand-up", 0usize);
+    ui.act(cx, |window, _| assert!(window.try_find(fold).is_none()));
+    ui.click(cx, "read-rest");
+    ui.wait(cx, |window, _| window.try_find(fold).is_some()).await;
+    ui.wait_gone(cx, "diff-unread").await;
+    // Another file starts over
+    repo.commit("other.txt", "1\n", "Other");
+    repo.write("other.txt", "2\n");
+    ui.press(cx, primary!("r"));
+    ui.open_change(cx, "unstaged:other.txt").await;
+    ui.open_change(cx, "unstaged:file.txt").await;
+    ui.wait_for(cx, "diff-unread").await;
+    // The button in the header reads and unfolds in one go
+    ui.click(cx, "diff-unfold");
+    ui.wait_gone(cx, "diff-unread").await;
+    ui.act(cx, |window, _| assert!(window.try_find(fold).is_none()));
 }
 
 #[gpui_kit::test]
@@ -478,7 +504,9 @@ async fn a_file_is_compared_with_the_clipboard(cx: &mut TestAppContext) {
     // A file that is gone is explained instead of shown as empty
     let gone = Pair::files(repo.path().join("one.txt"), repo.path().join("gone"));
     assert_eq!(
-        gone.view(Default::default(), None).unwrap_err().code,
+        gone.view(Default::default(), None, Reach::Short)
+            .unwrap_err()
+            .code,
         ErrorCode::NotFound
     );
 }

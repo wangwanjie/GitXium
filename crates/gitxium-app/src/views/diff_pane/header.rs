@@ -29,8 +29,8 @@ impl DiffPane {
     /// Why the unchanged lines cannot be shown.
     fn unfold_check(&self) -> Result<(), String> {
         match &self.content.value {
-            Some(content) if content.read.whole.is_some() => Ok(()),
-            Some(content) if content.read.too_large => Err(t!("diff.unfold_too_large")),
+            Some(content) if content.read.whole.is_some() || content.read.rest == Rest::Unread => Ok(()),
+            Some(content) if content.read.rest == Rest::TooLarge => Err(t!("diff.unfold_too_large")),
             Some(_) => Err(t!("diff.unfold_nothing")),
             None => Err(t!("app.reason.loading")),
         }
@@ -91,7 +91,8 @@ impl DiffPane {
 
     fn render_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let split = settings(cx).split_diff;
-        let unfolded = self.is_unfolded(cx);
+        let unread = self.has_unread();
+        let unfolded = self.is_unfolded(cx) && !unread;
         let unfold = self.unfold_check();
         let has_text = self.has_text();
         let step = |id: &'static str, icon: IconName, label: String, forward: bool| {
@@ -127,7 +128,12 @@ impl DiffPane {
                         },
                     )
                     .disabled(unfold.is_err())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_unfolded(!unfolded, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_unfolded(!unfolded, cx);
+                        if unread {
+                            this.read_rest(cx);
+                        }
+                    })),
                 )
                 .child(
                     common::icon_button(
@@ -287,6 +293,14 @@ impl DiffPane {
                 None,
                 cx,
             ));
+        }
+        if self.has_unread() {
+            let read = Button::new("read-rest")
+                .xsmall()
+                .label(t!("diff.read_rest"))
+                .loading(self.content.is_loading())
+                .on_click(cx.listener(|this, _, _, cx| this.read_rest(cx)));
+            notices.push(notice("diff-unread", t!("diff.unread"), Some(read), cx));
         }
         if self.whitespace != Whitespace::Exact {
             let text = if staged {

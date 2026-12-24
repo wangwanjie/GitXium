@@ -17,17 +17,55 @@ use crate::{
 
 /// More context than any file that is shown as a whole has lines.
 const EVERYTHING: u32 = 10_000_000;
-/// Larger files are only shown around their changes.
+/// Even larger files are only ever shown around their changes.
 pub const WHOLE_LINES: usize = 100_000;
 pub(crate) const WHOLE_BYTES: u64 = 16 << 20;
+/// Files up to this size come with all their lines at once. Longer ones would keep the colors waiting for seconds,
+/// although hardly anybody looks at lines so far from the changes.
+pub const SHORT_LINES: usize = 5_000;
+const SHORT_BYTES: u64 = 1 << 20;
+
+/// How much is read beyond the changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// The whole file if it is short.
+    #[default]
+    Short,
+    /// The whole file unless it is huge.
+    Whole,
+}
+
+impl Reach {
+    fn lines(self) -> usize {
+        match self {
+            Self::Short => SHORT_LINES,
+            Self::Whole => WHOLE_LINES,
+        }
+    }
+
+    pub(crate) fn bytes(self) -> u64 {
+        match self {
+            Self::Short => SHORT_BYTES,
+            Self::Whole => WHOLE_BYTES,
+        }
+    }
+}
+
+/// Unchanged lines that are not at hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    Nothing,
+    /// `Reach::Whole` has them.
+    Unread,
+    TooLarge,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileView {
     pub diff: FileDiff,
     /// The same change with every unchanged line around it.
     pub whole: Option<Vec<Hunk>>,
-    /// There are unchanged lines, but too many to have them at hand.
-    pub too_large: bool,
+    pub rest: Rest,
     /// The encoding the text was read in, unless it is plain UTF-8.
     pub encoding: Option<&'static str>,
     /// Nobody named the encoding: it follows from the content.
@@ -44,14 +82,14 @@ impl FileView {
         Self {
             diff,
             whole: None,
-            too_large: false,
+            rest: Rest::Nothing,
             encoding: None,
             guessed: false,
         }
     }
 
     /// Adds the version with all lines, provided it still is the same change.
-    pub(crate) fn with_whole(mut self, whole: Option<FileDiff>) -> Self {
+    pub(crate) fn with_whole(mut self, whole: Option<FileDiff>, reach: Reach) -> Self {
         if !has_rest(&self.diff) {
             return self;
         }
@@ -62,7 +100,12 @@ impl FileView {
                     self.whole = Some(whole.hunks);
                 }
             }
-            _ => self.too_large = true,
+            _ => {
+                self.rest = match reach {
+                    Reach::Short => Rest::Unread,
+                    Reach::Whole => Rest::TooLarge,
+                }
+            }
         }
         self
     }
@@ -83,10 +126,10 @@ fn changed(hunks: &[Hunk]) -> impl Iterator<Item = &DiffLine> {
 }
 
 /// The same options, but for the whole file.
-pub(crate) fn whole_options(options: DiffOptions) -> DiffOptions {
+pub(crate) fn whole_options(options: DiffOptions, reach: Reach) -> DiffOptions {
     DiffOptions {
         context: EVERYTHING,
-        max_lines: WHOLE_LINES,
+        max_lines: reach.lines(),
         ..options
     }
 }
@@ -99,6 +142,7 @@ impl Repository {
         path: &str,
         options: DiffOptions,
         encoding: Option<&str>,
+        reach: Reach,
     ) -> Result<FileView> {
         let chosen = encoding.map(encoding::find).transpose()?;
         let bytewise = chosen.filter(|encoding| *encoding != encoding_rs::UTF_8 && !is_wide(encoding));
@@ -109,12 +153,13 @@ impl Repository {
                 options,
                 encoding: bytewise,
             },
+            reach,
         )?;
         if view.diff.change.is_submodule {
             return Ok(view);
         }
         if view.diff.binary || chosen.is_some_and(is_wide) {
-            let wide = self.converted_view(source, &view.diff, options, chosen)?;
+            let wide = self.converted_view(source, &view.diff, options, chosen, reach)?;
             return Ok(wide.unwrap_or(view));
         }
         if chosen.is_some() || !view.diff.lossy {
@@ -134,18 +179,24 @@ impl Repository {
         Ok(FileView {
             encoding: Some(guess.name()),
             guessed: true,
-            ..self.bytewise_view(source, path, reading)?
+            ..self.bytewise_view(source, path, reading, reach)?
         })
     }
 
     /// Git splits the lines and only their text is decoded, which works for every encoding that keeps ASCII.
-    fn bytewise_view(&self, source: &DiffSource, path: &str, reading: Reading) -> Result<FileView> {
+    fn bytewise_view(
+        &self,
+        source: &DiffSource,
+        path: &str,
+        reading: Reading,
+        reach: Reach,
+    ) -> Result<FileView> {
         let whole = Reading {
-            options: whole_options(reading.options),
+            options: whole_options(reading.options, reach),
             ..reading
         };
         let find = |paths: &[&str]| -> Result<Option<FileDiff>> {
-            let found = self.diffs_within(source, whole, paths, WHOLE_BYTES)?;
+            let found = self.diffs_within(source, whole, paths, reach.bytes())?;
             Ok(found.and_then(|diffs| diffs.into_iter().find(|diff| diff.change.path == path)))
         };
         // Both at once: the second one is nearly free that way
@@ -158,7 +209,7 @@ impl Repository {
             // Asked about one name only, Git takes a renamed file for a new one
             rest = find(&[old, path]);
         }
-        Ok(view.with_whole(rest?))
+        Ok(view.with_whole(rest?, reach))
     }
 
     /// For encodings Git takes for binary data: both sides are converted first. `None` when they are no text.
@@ -168,6 +219,7 @@ impl Repository {
         diff: &FileDiff,
         options: DiffOptions,
         chosen: Option<&'static Encoding>,
+        reach: Reach,
     ) -> Result<Option<FileView>> {
         let change = &diff.change;
         let sides = self.raw_sides(
@@ -183,7 +235,8 @@ impl Repository {
             Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let Some(view) = pairs::converted(sides.old.as_ref(), sides.new.as_ref(), options, chosen)? else {
+        let Some(view) = pairs::converted(sides.old.as_ref(), sides.new.as_ref(), options, chosen, reach)?
+        else {
             return Ok(None);
         };
         let mut converted = diff.clone();
@@ -230,7 +283,7 @@ mod tests {
 
     fn view(repo: &TestRepo, source: DiffSource, path: &str) -> FileView {
         repo.repo
-            .file_view(&source, path, DiffOptions::default(), None)
+            .file_view(&source, path, DiffOptions::default(), None, Reach::Short)
             .unwrap()
     }
 
@@ -303,18 +356,28 @@ mod tests {
         assert_eq!(renamed.diff.change.kind, ChangeKind::Renamed);
         assert_eq!(sides(renamed.whole.as_deref().unwrap()), (old, new));
         let added = view(&repo, DiffSource::Staged, "added");
-        assert_eq!((added.whole, added.too_large), (None, false));
+        assert_eq!((added.whole, added.rest), (None, Rest::Nothing));
     }
 
     #[test]
-    fn huge_files_only_show_their_changes_and_say_so() {
-        let repo = TestRepo::new();
-        let old = numbered(WHOLE_LINES + 10, "\n");
-        repo.commit("f", &old, "one");
-        repo.write("f", old.replace("line 50\n", "fifty\n"));
-        let view = view(&repo, DiffSource::Unstaged, "f");
-        assert_eq!((view.whole.is_none(), view.too_large), (true, true));
-        assert_eq!(view.hunks().len(), 1);
+    fn long_files_are_read_on_request_and_huge_ones_never() {
+        for (count, whole) in [(SHORT_LINES + 10, true), (WHOLE_LINES + 10, false)] {
+            let repo = TestRepo::new();
+            let old = numbered(count, "\n");
+            repo.commit("f", &old, "one");
+            repo.write("f", old.replace("line 50\n", "fifty\n"));
+            let short = view(&repo, DiffSource::Unstaged, "f");
+            assert_eq!((short.whole.is_none(), short.rest), (true, Rest::Unread));
+            assert_eq!(short.hunks().len(), 1);
+            let options = DiffOptions::default();
+            let read = repo
+                .repo
+                .file_view(&DiffSource::Unstaged, "f", options, None, Reach::Whole)
+                .unwrap();
+            assert_eq!(read.diff, short.diff);
+            assert_eq!(read.whole.is_some(), whole);
+            assert_eq!(read.rest == Rest::TooLarge, !whole);
+        }
     }
 
     #[test]
@@ -327,7 +390,9 @@ mod tests {
                 whitespace,
                 ..DiffOptions::default()
             };
-            let view = repo.repo.file_view(&DiffSource::Unstaged, "f", options, None);
+            let view = repo
+                .repo
+                .file_view(&DiffSource::Unstaged, "f", options, None, Reach::Short);
             view.unwrap().diff.change.additions
         };
         assert_eq!(count(Whitespace::Exact), Some(4));
@@ -343,7 +408,7 @@ mod tests {
         };
         let view = nothing
             .repo
-            .file_view(&DiffSource::Unstaged, "f", options, None)
+            .file_view(&DiffSource::Unstaged, "f", options, None, Reach::Short)
             .unwrap();
         assert!(view.diff.hunks.is_empty());
     }
@@ -385,7 +450,13 @@ mod tests {
             assert_eq!(added(&guessed)[0].trim_end_matches('\r'), expected, "{name}");
             let chosen = repo
                 .repo
-                .file_view(&DiffSource::Unstaged, "f", DiffOptions::default(), Some(name))
+                .file_view(
+                    &DiffSource::Unstaged,
+                    "f",
+                    DiffOptions::default(),
+                    Some(name),
+                    Reach::Short,
+                )
                 .unwrap();
             assert_eq!(chosen.diff, guessed.diff);
             assert!(!chosen.guessed);
@@ -405,6 +476,7 @@ mod tests {
                 "f",
                 DiffOptions::default(),
                 Some("utf-16le"),
+                Reach::Short,
             )
             .unwrap();
         assert_eq!(added(&read), ["one", "two"]);

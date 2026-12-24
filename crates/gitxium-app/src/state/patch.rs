@@ -303,7 +303,10 @@ pub fn select_lines(hunks: &[Hunk], shown: &[Hunk], range: &DiffLineRange) -> Li
 
 #[cfg(test)]
 mod tests {
-    use gitxium_core::model::{ChangeKind, DiffLine, FileChange};
+    use gitxium_core::{
+        model::{ChangeKind, DiffLine, FileChange},
+        view::Rest,
+    };
 
     use super::*;
 
@@ -344,7 +347,7 @@ mod tests {
         FileView {
             diff,
             whole: None,
-            too_large: false,
+            rest: Rest::Nothing,
             encoding: None,
             guessed: false,
         }

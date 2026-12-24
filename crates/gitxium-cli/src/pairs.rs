@@ -7,6 +7,7 @@ use gitxium_core::{
     model::FileDiff,
     pairs::{self, Pair, PairSide},
     runner::Cancel,
+    view::Reach,
 };
 use serde_json::json;
 
@@ -59,7 +60,11 @@ pub fn run(base: &Path, args: &CompareArgs, dry_run: bool) -> Outcome {
         }
         let mut diffs: Vec<FileDiff> = vec![];
         for change in &mut comparison.files {
-            let view = pairs::in_folders(&old, &new, change).view(options, args.encoding.as_deref())?;
+            let view = pairs::in_folders(&old, &new, change).view(
+                options,
+                args.encoding.as_deref(),
+                Reach::Short,
+            )?;
             change.additions = view.diff.change.additions;
             change.deletions = view.diff.change.deletions;
             diffs.push(view.diff);
@@ -76,7 +81,7 @@ pub fn run(base: &Path, args: &CompareArgs, dry_run: bool) -> Outcome {
         new: side(base, &args.new)?,
         name: pairs::file_name(named),
     };
-    let view = pair.view(options, args.encoding.as_deref())?;
+    let view = pair.view(options, args.encoding.as_deref(), Reach::Short)?;
     let same = view.diff.hunks.is_empty() && !view.diff.binary;
     let text = if same {
         String::new()

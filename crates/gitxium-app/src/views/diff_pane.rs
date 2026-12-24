@@ -19,6 +19,7 @@ use gitxium_core::{
     index::LineEdit,
     model::{DiffLine, DiffOptions, DiffSource, Hunk, LineKind, LineSelection, Whitespace},
     pairs::Pair,
+    view::{Reach, Rest},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -102,6 +103,8 @@ pub struct DiffPane {
     /// Both sides of a file without text.
     sides: Option<Entity<SidesView>>,
     whitespace: Whitespace,
+    /// Long files show the lines around their changes until more is asked for.
+    reach: Reach,
     /// The encoding chosen for a pair; that of files in a repository is in the settings.
     pair_encoding: Option<String>,
     /// The change that was gone to last, until the user scrolls away.
@@ -179,6 +182,7 @@ impl DiffPane {
             diff,
             sides: None,
             whitespace: Whitespace::Exact,
+            reach: Reach::Short,
             pair_encoding: None,
             at_change: None,
             arriving: None,
@@ -273,6 +277,7 @@ impl DiffPane {
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.found = None;
         self.at_change = None;
+        self.reach = Reach::Short;
         self.sides = None;
         self.content.clear();
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
@@ -339,16 +344,20 @@ impl DiffPane {
             ..DiffOptions::default()
         };
         let shown = self.content.value.clone();
-        let encoding = self.chosen_encoding(cx);
+        let (encoding, reach) = (self.chosen_encoding(cx), self.reach);
         let reader = self.reader(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let view = match reader {
-                        Reader::Pair(pair) => pair.view(options, encoding.as_deref())?,
-                        Reader::Repo(open, target) => {
-                            open()?.file_view(&target.source, &target.path, options, encoding.as_deref())?
-                        }
+                        Reader::Pair(pair) => pair.view(options, encoding.as_deref(), reach)?,
+                        Reader::Repo(open, target) => open()?.file_view(
+                            &target.source,
+                            &target.path,
+                            options,
+                            encoding.as_deref(),
+                            reach,
+                        )?,
                         Reader::Nothing => return Err(GitError::invalid("nothing to read")),
                     };
                     match shown {
@@ -527,6 +536,18 @@ impl DiffPane {
             }
         };
         (next < changes.len()).then_some(next)
+    }
+
+    /// Reads the unchanged lines of a long file as well.
+    fn read_rest(&mut self, cx: &mut Context<Self>) {
+        self.reach = Reach::Whole;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn has_unread(&self) -> bool {
+        let content = self.content.value.as_ref();
+        content.is_some_and(|content| content.read.rest == Rest::Unread)
     }
 
     /// Whether all unchanged lines are shown.

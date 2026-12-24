@@ -17,7 +17,7 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     model::{ChangeKind, DiffOptions, FileChange, FileDiff},
     runner::{Cancel, Git},
-    view::{FileView, WHOLE_BYTES, whole_options},
+    view::{FileView, Reach, WHOLE_BYTES, whole_options},
 };
 
 /// Folders with more files than this are only compared in part.
@@ -86,7 +86,7 @@ impl Pair {
     }
 
     /// The diff for reading, like `Repository::file_view`. Sides that are equal have no hunks.
-    pub fn view(&self, options: DiffOptions, encoding: Option<&str>) -> Result<FileView> {
+    pub fn view(&self, options: DiffOptions, encoding: Option<&str>, reach: Reach) -> Result<FileView> {
         let chosen = encoding.map(encoding::find).transpose()?;
         let scratch = Scratch::new()?;
         let old = scratch.place(&self.old, "old")?;
@@ -94,14 +94,16 @@ impl Pair {
         let bytewise = chosen.filter(|encoding| *encoding != encoding_rs::UTF_8 && !is_wide(encoding));
         let read = |encoding| {
             let reading = Reading { options, encoding };
-            view_files(scratch.dir.path(), old.as_deref(), new.as_deref(), reading)
+            view_files(scratch.dir.path(), old.as_deref(), new.as_deref(), reading, reach)
         };
         let mut view = read(bytewise)?;
         let mut shown = chosen;
         if view.diff.binary || view.diff.lossy && chosen.is_none() || chosen.is_some_and(is_wide) {
             let sides = self.raw_sides(WHOLE_BYTES)?;
             if view.diff.binary || chosen.is_some_and(is_wide) {
-                if let Some(converted) = converted(sides.old.as_ref(), sides.new.as_ref(), options, chosen)? {
+                if let Some(converted) =
+                    converted(sides.old.as_ref(), sides.new.as_ref(), options, chosen, reach)?
+                {
                     view = converted;
                     shown = None;
                 }
@@ -208,16 +210,22 @@ fn empty_diff() -> FileDiff {
     }
 }
 
-fn view_files(dir: &Path, old: Option<&Path>, new: Option<&Path>, reading: Reading) -> Result<FileView> {
+fn view_files(
+    dir: &Path,
+    old: Option<&Path>,
+    new: Option<&Path>,
+    reading: Reading,
+    reach: Reach,
+) -> Result<FileView> {
     let size = |path: Option<&Path>| {
         let meta = path.and_then(|path| path.metadata().ok());
         meta.map_or(0, |meta| meta.len())
     };
     let whole = Reading {
-        options: whole_options(reading.options),
+        options: whole_options(reading.options, reach),
         ..reading
     };
-    let small = size(old).max(size(new)) <= WHOLE_BYTES;
+    let small = size(old).max(size(new)) <= reach.bytes();
     let (diff, rest) = join(
         || diff_files(dir, old, new, reading),
         || small.then(|| diff_files(dir, old, new, whole)).transpose(),
@@ -226,7 +234,7 @@ fn view_files(dir: &Path, old: Option<&Path>, new: Option<&Path>, reading: Readi
     if old.is_none() || new.is_none() {
         return Ok(FileView::plain(diff));
     }
-    Ok(FileView::plain(diff).with_whole(rest?))
+    Ok(FileView::plain(diff).with_whole(rest?, reach))
 }
 
 fn diff_files(dir: &Path, old: Option<&Path>, new: Option<&Path>, reading: Reading) -> Result<FileDiff> {
@@ -259,6 +267,7 @@ pub(crate) fn converted(
     new: Option<&RawContent>,
     options: DiffOptions,
     chosen: Option<&'static Encoding>,
+    reach: Reach,
 ) -> Result<Option<FileView>> {
     let scratch = Scratch::new()?;
     let mut found = None;
@@ -283,7 +292,13 @@ pub(crate) fn converted(
     let (Some(old), Some(new)) = (place(old, "old")?, place(new, "new")?) else {
         return Ok(None);
     };
-    let mut view = view_files(scratch.dir.path(), old.as_deref(), new.as_deref(), options.into())?;
+    let mut view = view_files(
+        scratch.dir.path(),
+        old.as_deref(),
+        new.as_deref(),
+        options.into(),
+        reach,
+    )?;
     if view.diff.binary {
         return Ok(None);
     }
@@ -477,7 +492,7 @@ mod tests {
             ("b c.txt", changed.as_bytes()),
         ]);
         let pair = Pair::files(dir.path().join("-a \"中文\".txt"), dir.path().join("b c.txt"));
-        let view = pair.view(DiffOptions::default(), None).unwrap();
+        let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert_eq!(view.diff.change.path, "b c.txt");
         assert_eq!(
             changes(&view),
@@ -494,11 +509,11 @@ mod tests {
     fn line_endings_and_missing_newlines_count() {
         let dir = folder(&[("a", b"one\ntwo"), ("b", b"one\r\ntwo\n")]);
         let pair = Pair::files(dir.path().join("a"), dir.path().join("b"));
-        let view = pair.view(DiffOptions::default(), None).unwrap();
+        let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert_eq!(changes(&view).len(), 4);
         assert_eq!(changes(&view)[2], (LineKind::Added, "one\r"));
         let same = Pair::files(dir.path().join("a"), dir.path().join("a"));
-        let view = same.view(DiffOptions::default(), None).unwrap();
+        let view = same.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert!(view.diff.hunks.is_empty() && !view.diff.binary);
     }
 
@@ -512,20 +527,25 @@ mod tests {
             new: PairSide::Text("x\n".into()),
             name: "a.txt".into(),
         };
-        let view = pair.view(DiffOptions::default(), None).unwrap();
+        let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert_eq!((view.encoding, view.guessed), (Some("gb18030"), true));
         assert_eq!(changes(&view)[0], (LineKind::Removed, "第一行文字"));
         pair.old = PairSide::File(dir.path().join("bin"));
-        assert!(pair.view(DiffOptions::default(), None).unwrap().diff.binary);
+        assert!(
+            pair.view(DiffOptions::default(), None, Reach::Short)
+                .unwrap()
+                .diff
+                .binary
+        );
         assert_eq!(pair.raw_sides(1).unwrap().old.unwrap().size, 2);
         pair.old = PairSide::Nothing;
-        let view = pair.view(DiffOptions::default(), None).unwrap();
+        let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert_eq!(view.diff.change.kind, ChangeKind::Added);
         pair.old = PairSide::File(dir.path().join("gone"));
-        let error = pair.view(DiffOptions::default(), None).unwrap_err();
+        let error = pair.view(DiffOptions::default(), None, Reach::Short).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
         pair.old = PairSide::File(dir.path().to_owned());
-        assert!(pair.view(DiffOptions::default(), None).is_err());
+        assert!(pair.view(DiffOptions::default(), None, Reach::Short).is_err());
     }
 
     #[test]
@@ -561,7 +581,7 @@ mod tests {
         assert_eq!((comparison.same, comparison.truncated), (1, false));
         for file in &comparison.files {
             let pair = in_folders(old.path(), new.path(), file);
-            let view = pair.view(DiffOptions::default(), None).unwrap();
+            let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
             assert_eq!(view.diff.change.kind, file.kind);
             assert!(!view.diff.hunks.is_empty());
         }

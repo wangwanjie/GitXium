@@ -35,7 +35,9 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
 };
 use crate::{
-    actions::{Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectNext, SelectPrevious},
+    actions::{
+        Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectNext, SelectPrevious, keymap, registry,
+    },
     format,
     icons::IconName,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
@@ -201,6 +203,17 @@ impl QuickPreview {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    /// Finds in what is on show: the text or the diff.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).target().is_some() {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            let back = self.focus.clone();
+            self.content
+                .update(cx, |content, cx| content.search(back, window, cx));
+        }
     }
 
     fn file(&self) -> Option<PreviewFile> {
@@ -786,7 +799,10 @@ impl Render for QuickPreview {
                     .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(PreviewEvent::Close)))
                     .on_action(cx.listener(|this, _: &ClosePreview, window, cx| {
                         if this.owns_focus(window, cx) {
-                            cx.emit(PreviewEvent::Close);
+                            // Still held since it opened the preview
+                            if !keymap::is_repeat(&registry::PREVIEW, cx) {
+                                cx.emit(PreviewEvent::Close);
+                            }
                         } else {
                             cx.propagate();
                         }

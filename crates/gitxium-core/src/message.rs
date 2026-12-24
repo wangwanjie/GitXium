@@ -51,7 +51,7 @@ impl Repository {
             .unwrap_or_else(|| "#".into());
         // Git would drop these lines after editing; here nothing else does
         let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with(&comment)).collect();
-        Ok(Some(lines.join("\n").trim_end().to_owned()))
+        Ok(Some(lines.join("\n").trim_end().to_owned()).filter(|text| !text.trim().is_empty()))
     }
 
     /// Full messages of the latest commits on this branch, newest first and without repetitions.
@@ -111,6 +111,11 @@ mod tests {
     #[test]
     fn templates_lose_their_comments() {
         let repo = TestRepo::new();
+        // Hides a template of the person running the test
+        repo.git(&["config", "commit.template", ""]);
+        assert_eq!(repo.repo.commit_template().unwrap(), None);
+        repo.write("empty.txt", "# only a comment\n");
+        repo.git(&["config", "commit.template", "empty.txt"]);
         assert_eq!(repo.repo.commit_template().unwrap(), None);
         repo.write("docs/message.txt", "Why:\n\n# explain\nTicket:\n\n");
         repo.git(&["config", "commit.template", "docs/message.txt"]);

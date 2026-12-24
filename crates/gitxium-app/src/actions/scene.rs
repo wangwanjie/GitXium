@@ -19,6 +19,8 @@ pub struct Scene<'a> {
     pub repo: Option<&'a RepoState>,
     pub settings: &'a Settings,
     pub tabs: usize,
+    /// Tabs that can be opened again.
+    pub closed_tabs: usize,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -64,6 +66,11 @@ pub enum Need {
     InVersion,
     /// Picked as a change of a commit that replaced or deleted an earlier version.
     BeforeVersion,
+    /// Simple mode's list of changes.
+    FromWorktree,
+    /// None of the files is in conflict.
+    Unconflicted,
+    KnownLine,
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
@@ -72,6 +79,7 @@ pub enum Need {
     OtherTabs,
     /// The first side of a comparison has been chosen, and it is not this object.
     CompareBase,
+    ClosedTab,
     /// The recent list is not empty.
     Recent,
 }
@@ -83,6 +91,7 @@ impl<'a> Scene<'a> {
             repo,
             settings: settings(cx),
             tabs: 0,
+            closed_tabs: 0,
         }
     }
 
@@ -158,6 +167,7 @@ impl<'a> Scene<'a> {
             }
             Need::CompareBase => require(self.compare_base().is_some(), || t!("app.reason.no_compare_base")),
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
+            Need::ClosedTab => require(self.closed_tabs > 0, || t!("app.reason.no_closed_tab")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
@@ -325,6 +335,9 @@ impl<'a> Scene<'a> {
                 }
                 _ => Some(Err(t!("app.reason.pick_changed_file"))),
             },
+            Need::FromWorktree => require(files.source == FileSource::Worktree, t!("app.reason.simple_only")),
+            Need::Unconflicted => require(!any(ChangeKind::Conflicted), t!("app.reason.conflicted_files")),
+            Need::KnownLine => require(files.line.is_some(), t!("app.reason.line_unknown")),
             _ => None,
         }
     }

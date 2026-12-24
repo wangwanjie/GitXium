@@ -24,6 +24,10 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 预览带 `plan_id`：core 的 `fingerprint` 记录它依赖的状态，执行时经 `Repository::with_execution` 在日志锁内、写入前复核，变化就返回 `stale_plan`。撤销和恢复另外由 `impact` 在同一把锁内比较。权限、批准和请求去重只在 CLI crate 的 `execute` 这一条路径上处理；结果未知的推送由 core 的 `sync` 记录和核对，桌面与 Agent 共用。
 
+**D6 界面命令只登记一次**：`gitxium-app/src/actions/registry.rs` 登记每个命令的编号、名称、作用范围、对象种类、可用条件和默认按键；
+菜单栏、右键菜单、命令面板、按钮和快捷键都从这里取。对象用完整引用名、提交号或路径表示，不用行号；执行前重新检查对象还在、条件还满足。
+新命令加在这里即可出现在各入口；按键改绑在 `actions/keymap.rs`，用户的改动存在设置的 `keymap`。
+
 ## core 模块归属
 
 | 文件 | 内容 | 归属 |

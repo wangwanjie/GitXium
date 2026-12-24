@@ -45,8 +45,8 @@ pub struct BlameView {
     path: String,
     /// `None` is the file on disk.
     revision: Option<String>,
-    /// Line to show once loaded.
-    start: Option<u32>,
+    /// The line that was asked about.
+    line: Option<u32>,
     content: Load<Arc<Lines>>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -55,18 +55,19 @@ pub struct BlameView {
 impl EventEmitter<BlameEvent> for BlameView {}
 
 impl BlameView {
+    /// `None` for the revision is the file on disk. With a line, shows and marks it.
     pub fn new(
         repo: Entity<RepoState>,
         path: String,
-        at: Option<(String, u32)>,
+        revision: Option<String>,
+        line: Option<u32>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (revision, start) = at.unzip();
         let mut this = Self {
             repo,
             path,
             revision,
-            start,
+            line,
             content: Load::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -104,7 +105,7 @@ impl BlameView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.content.finish(generation, result) {
-                    if let (Some(line), Some(content)) = (this.start.take(), &this.content.value) {
+                    if let (Some(line), Some(content)) = (this.line, &this.content.value) {
                         // The file may have been shorter before
                         let ix = (line.max(1) as usize - 1).min(content.lines.len().saturating_sub(1));
                         this.scroll.scroll_to_item_strict(ix, ScrollStrategy::Center);
@@ -131,6 +132,8 @@ impl BlameView {
         }
         let owner = cx.entity().downgrade();
         let widest = content.widest;
+        let marked = self.line;
+        let mark = common::selection(cx);
         div()
             .relative()
             .size_full()
@@ -142,13 +145,16 @@ impl BlameView {
                             // Repeating the same commit on every line would only add noise
                             let first = ix == 0 || content.lines[ix - 1].commit != line.commit;
                             let owner = owner.clone();
-                            render_line(line, first, &owner, cx).when(!is_uncommitted(line), |this| {
-                                let id = line.commit.clone();
-                                this.on_click(move |_, _, cx| {
-                                    let _ = owner
-                                        .update(cx, |_, cx| cx.emit(BlameEvent::SelectCommit(id.clone())));
+                            render_line(line, first, &owner, cx)
+                                .when(marked == Some(line.line), |this| this.bg(mark))
+                                .when(!is_uncommitted(line), |this| {
+                                    let id = line.commit.clone();
+                                    this.on_click(move |_, _, cx| {
+                                        let _ = owner.update(cx, |_, cx| {
+                                            cx.emit(BlameEvent::SelectCommit(id.clone()))
+                                        });
+                                    })
                                 })
-                            })
                         })
                         .collect::<Vec<_>>()
                 })

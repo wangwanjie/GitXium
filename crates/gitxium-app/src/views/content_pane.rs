@@ -10,10 +10,10 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, ParentElement as _, Render, RenderImage, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, TestSupportExt as _,
-    UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, RenderImage, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _, button::Button, h_flex, notification::Notification,
         scroll::Scrollbar, v_flex,
@@ -24,7 +24,10 @@ use gpui_kit::{
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader, Limits};
 
-use super::common;
+use super::{
+    common,
+    find::{self, FindBar, FindEvent, Finder},
+};
 use crate::{
     format,
     icons::IconName,
@@ -103,13 +106,17 @@ impl TextLines {
         self.starts.len()
     }
 
-    fn line(&self, ix: usize) -> SharedString {
+    fn raw(&self, ix: usize) -> &str {
         let start = self.starts[ix] as usize;
         let end = self
             .starts
             .get(ix + 1)
             .map_or(self.text.len(), |end| *end as usize);
-        let line = self.text[start..end].trim_end_matches(['\n', '\r']);
+        self.text[start..end].trim_end_matches(['\n', '\r'])
+    }
+
+    fn line(&self, ix: usize) -> SharedString {
+        let line = self.raw(ix);
         let mut shown = String::with_capacity(line.len().min(MAX_COLUMNS));
         for (column, character) in line.chars().enumerate() {
             if column == MAX_COLUMNS {
@@ -189,6 +196,9 @@ pub struct ContentPane {
     limit: u64,
     cancel: Cancel,
     scroll: UniformListScrollHandle,
+    find: Finder,
+    /// The line of the match on show.
+    found: Option<usize>,
     _release: Subscription,
 }
 
@@ -201,6 +211,8 @@ impl ContentPane {
             limit: TEXT_LIMIT,
             cancel: Cancel::new(),
             scroll: UniformListScrollHandle::new(),
+            find: None,
+            found: None,
             _release: cx.on_release(|this, cx| {
                 this.cancel.cancel();
                 this.drop_image(cx);
@@ -218,6 +230,7 @@ impl ContentPane {
         self.content.clear();
         self.request = request;
         self.limit = TEXT_LIMIT;
+        self.found = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load(cx);
         cx.notify();
@@ -294,6 +307,9 @@ impl ContentPane {
                 {
                     cx.drop_image(image.clone(), None);
                 }
+                if let Some((bar, _)) = &this.find {
+                    bar.update(cx, |bar, cx| bar.refresh(cx));
+                }
                 cx.notify();
             });
         })
@@ -307,6 +323,36 @@ impl ContentPane {
             });
         })
         .detach();
+    }
+
+    /// Finds text in what has been read. `back` gets the keyboard afterwards.
+    pub fn search(&mut self, back: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        let on_find = move |this: &mut Self,
+                            bar: Entity<FindBar>,
+                            event: &FindEvent,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| match event {
+            FindEvent::Query(query) => {
+                let (shown, query) = (this.shown().cloned(), query.clone());
+                let work = move || match shown.as_deref().map(|shown| &shown.display) {
+                    Some(Display::Text(lines)) => (0..lines.len())
+                        .filter(|ix| find::contains(lines.raw(*ix), &query))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let from = this.found.unwrap_or(0);
+                bar.update(cx, |bar, cx| bar.search(from, work, cx));
+            }
+            FindEvent::Go(ix) => {
+                this.found = Some(*ix);
+                this.scroll.scroll_to_item(*ix, ScrollStrategy::Center);
+            }
+            FindEvent::Close => {
+                this.found = None;
+                back.focus(window, cx);
+            }
+        };
+        find::show(|this: &mut Self| &mut this.find, self, on_find, window, cx);
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -462,7 +508,7 @@ impl ContentPane {
         if lines.len() == 0 {
             return common::empty(IconName::File, t!("app.preview.empty"), "", cx);
         }
-        let (count, widest) = (lines.len(), lines.widest);
+        let (count, widest, found) = (lines.len(), lines.widest, self.found);
         let gutter = rems(0.6 * count.to_string().len() as f32 + 1.2);
         div()
             .relative()
@@ -482,6 +528,7 @@ impl ContentPane {
                                 .aria_label(line.clone())
                                 .h(rems(1.35))
                                 .min_w_full()
+                                .when(found == Some(ix), |this| this.bg(common::selection(cx)))
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .child(
@@ -627,7 +674,9 @@ impl Render for ContentPane {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(cx.theme().background);
+            .bg(cx.theme().background)
+            // Also while the file is still being read: a field that is not on screen loses the keyboard
+            .children(self.find.iter().map(|(bar, _)| bar.clone()));
         let body = match (&self.content.value, &self.content.error) {
             (Some(Some(shown)), _) => {
                 let shown = shown.clone();

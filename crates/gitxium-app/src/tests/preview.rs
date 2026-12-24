@@ -18,11 +18,8 @@ fn line(window: &Window, ix: usize) -> Option<String> {
 }
 
 impl Ui {
-    /// The command has no key of its own yet.
     pub(super) fn toggle_preview(&self, cx: &mut TestAppContext) {
-        self.act(cx, |window, cx| {
-            window.dispatch_action(Box::new(crate::actions::QuickPreview), cx);
-        });
+        self.press(cx, "space");
     }
 
     async fn wait_title(&self, cx: &mut TestAppContext, title: &str) {
@@ -35,7 +32,7 @@ impl Ui {
             .await;
     }
 
-    fn selected(&self, cx: &mut TestAppContext, name: &str) -> bool {
+    fn is_selected(&self, cx: &mut TestAppContext, name: &str) -> bool {
         let name = id(name.to_owned());
         self.act(cx, |window, _| window.find(name).selected() == Some(true))
     }
@@ -67,13 +64,13 @@ async fn files_are_previewed_without_moving_the_list(cx: &mut TestAppContext) {
     ui.press(cx, "up");
     ui.wait_title(cx, &format!("two.txt · {} · 1/4", &head[..8]))
         .await;
-    assert!(ui.selected(cx, "unstaged:one.txt"));
+    assert!(ui.is_selected(cx, "unstaged:one.txt"));
 
     // The list has the keyboard again and goes on where it was
     ui.press(cx, "escape");
     ui.wait_gone(cx, "quick-preview").await;
     ui.press(cx, "j");
-    assert!(ui.selected(cx, "unstaged:new.txt"));
+    assert!(ui.is_selected(cx, "unstaged:new.txt"));
     ui.toggle_preview(cx);
     ui.wait_line(cx, 0, "new").await;
     ui.press(cx, "space");
@@ -150,13 +147,13 @@ async fn a_preview_stays_with_its_repository(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_letter_stays_a_letter_in_the_search_field(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
-    let pick = repo.commit("a", "1\n", "pppp");
+    let pick = repo.commit("a", "1\n", "p p");
     let other = repo.commit("a", "2\n", "Other");
     let ui = Ui::repo(cx, &repo, false).await;
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &other).await;
     ui.press(cx, primary!("f"));
-    ui.press(cx, "p");
+    ui.act(cx, |window, cx| window.input("p p", cx));
     ui.wait_gone(cx, &other).await;
     ui.wait_for(cx, &pick).await;
     assert!(ui.act(cx, |window, _| window.try_find("quick-preview").is_none()));
@@ -206,7 +203,7 @@ async fn commits_merges_and_stashes_are_previewed(cx: &mut TestAppContext) {
         .await;
     ui.press(cx, "escape");
     ui.wait_gone(cx, "quick-preview").await;
-    assert!(ui.selected(cx, &merge));
+    assert!(ui.is_selected(cx, &merge));
 
     // From the menu, which has to give the keyboard to the preview
     let row = id(format!("stash:{stash}"));

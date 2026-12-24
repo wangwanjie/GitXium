@@ -207,6 +207,22 @@ impl CommitBox {
             .update(cx, |message, cx| message.set_placeholder(text, window, cx));
     }
 
+    /// An input method still offers candidates, so the text is not what the user will have written.
+    pub fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::EntityInputHandler as _;
+        self.message
+            .update(cx, |message, cx| message.marked_text_range(window, cx).is_some())
+    }
+
+    /// Text an input method still offers candidates for.
+    #[cfg(test)]
+    pub fn compose(&self, text: &str, window: &mut Window, cx: &mut App) {
+        use gpui_kit::EntityInputHandler as _;
+        self.message.update(cx, |message, cx| {
+            message.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.message.update(cx, |message, cx| message.focus(window, cx));
     }

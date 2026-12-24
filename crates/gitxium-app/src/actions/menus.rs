@@ -6,7 +6,7 @@ use gitxium_i18n::{t, translate};
 use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, component::input};
 
 use super::{
-    OpenProject,
+    Invoke, OpenProject,
     registry::{self as all, Command},
     scene::Scene,
     target::{Kind, Object},
@@ -101,6 +101,8 @@ const FILE: &[Node] = &[
     C(&all::COPY_PROJECT_PATH),
     Separator,
     C(&all::CLOSE_TAB),
+    C(&all::REOPEN_TAB),
+    C(&all::CLOSE_WINDOW),
 ];
 
 const EDIT: &[Node] = &[
@@ -273,7 +275,7 @@ const WINDOW: &[Node] = &[
     C(&all::CLOSE_OTHERS),
 ];
 
-const HELP: &[Node] = &[C(&all::MENU_BAR), C(&all::ABOUT)];
+const HELP: &[Node] = &[C(&all::SHORTCUTS), C(&all::MENU_BAR), Separator, C(&all::ABOUT)];
 
 /// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
 const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
@@ -329,6 +331,7 @@ fn entries<'a>(
     let mut out = Vec::new();
     for node in nodes {
         match node {
+            Node::Command(command) if command.is_hidden(scene.settings) => {}
             Node::Command(command) => out.push(command_entry(command, scene, selection)),
             Node::Text(edit) => out.push(Entry::Text(*edit)),
             Node::Separator => out.push(Entry::Separator),
@@ -397,7 +400,12 @@ fn native(entry: Entry) -> MenuItem {
             checked,
         } => MenuItem::Action {
             name: label.into(),
-            action: command.action(),
+            // Shown as a menu shortcut, this key would reach the command even while text is typed
+            action: if command.not_in_text {
+                Box::new(Invoke(command))
+            } else {
+                command.action()
+            },
             os_action: None,
             checked,
             disabled: !enabled,

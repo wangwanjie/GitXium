@@ -5,15 +5,15 @@ use std::{rc::Rc, sync::Arc};
 use gitxium_core::model::{CommitDetail, DiffSource, FileChange};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
-        menu::{ContextMenuExt as _, PopupMenu},
+        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         scroll::Scrollbar,
         v_flex,
     },
@@ -24,11 +24,12 @@ use gpui_kit::{
 
 use super::{
     common,
+    list::{self, RowAnchor},
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
     actions::{
-        item, perform, registry,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
     format,
@@ -46,18 +47,25 @@ pub struct CommitDetailView {
     id: Option<String>,
     detail: Load<Arc<CommitDetail>>,
     open_file: Option<String>,
+    /// The file the keyboard is on, which need not be open.
+    current: Option<String>,
+    anchor: RowAnchor,
+    focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
 
 impl EventEmitter<CommitDetailEvent> for CommitDetailView {}
 
 impl CommitDetailView {
-    pub fn new(repo: Entity<RepoState>, _: &mut Context<Self>) -> Self {
+    pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         Self {
             repo,
             id: None,
             detail: Load::default(),
             open_file: None,
+            current: None,
+            anchor: RowAnchor::default(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -68,6 +76,7 @@ impl CommitDetailView {
         }
         self.id = id;
         self.open_file = None;
+        self.current = None;
         // The previous commit stays visible until the next one is ready, so moving with the
         // arrow keys does not flicker; `load` drops results that arrive out of order
         self.load(cx);
@@ -75,6 +84,9 @@ impl CommitDetailView {
     }
 
     pub fn set_open_file(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if path.is_some() {
+            self.current.clone_from(&path);
+        }
         self.open_file = path;
         cx.notify();
     }
@@ -85,11 +97,15 @@ impl CommitDetailView {
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
     }
 
-    /// The opened file as an object for commands.
+    /// The opened or highlighted file as an object for commands.
     pub fn selection(&self) -> Option<Object> {
         let detail = self.detail.value.as_ref()?;
         let current = Some(&detail.id) == self.id.as_ref();
-        let open = self.open_file.as_ref().filter(|_| current)?;
+        let open = self
+            .open_file
+            .as_ref()
+            .or(self.current.as_ref())
+            .filter(|_| current)?;
         let file = detail.files.iter().find(|file| file.path == *open)?;
         Some(changed_file(detail, file))
     }
@@ -103,6 +119,42 @@ impl CommitDetailView {
         let detail = self.detail.value.clone().filter(|detail| detail.id == commit)?;
         let ix = detail.files.iter().position(|file| file.path == path)?;
         Some(preview_from(&detail, ix))
+    }
+
+    /// The highlighted file.
+    fn current_file(&self) -> Option<Object> {
+        let detail = self.detail.value.as_ref()?;
+        Some(changed_file(detail, detail.files.get(self.current_ix()?)?))
+    }
+
+    fn current_ix(&self) -> Option<usize> {
+        let current = self.current.as_ref()?;
+        let files = &self.detail.value.as_ref()?.files;
+        files.iter().position(|file| file.path == *current)
+    }
+
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let next = match (self.current_ix(), forward) {
+            (Some(ix), true) => ix + 1,
+            (Some(ix), false) => ix.saturating_sub(1),
+            (None, _) => 0,
+        };
+        let files = self.detail.value.as_ref().map(|detail| &detail.files);
+        if let Some(file) = files.and_then(|files| files.get(next)) {
+            self.current = Some(file.path.clone());
+            self.scroll
+                .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn open_current(&mut self, cx: &mut Context<Self>) {
+        if let (Some(detail), Some(path)) = (&self.detail.value, self.current.clone()) {
+            cx.emit(CommitDetailEvent::OpenFile {
+                commit: detail.id.clone(),
+                path,
+            });
+        }
     }
 
     /// Moves the opened file up or down.
@@ -237,7 +289,8 @@ impl CommitDetailView {
 
     fn render_files(&self, detail: &Arc<CommitDetail>, cx: &mut Context<Self>) -> AnyElement {
         let (detail, open) = (detail.clone(), self.open_file.clone());
-        let (owner, repo) = (cx.entity().downgrade(), self.repo.clone());
+        let (current, anchor, repo) = (self.current.clone(), self.anchor.clone(), self.repo.clone());
+        let owner = cx.entity().downgrade();
         let (additions, deletions) = detail.files.iter().fold((0u32, 0u32), |(a, d), file| {
             (
                 a.saturating_add(file.additions.unwrap_or(0)),
@@ -266,6 +319,34 @@ impl CommitDetailView {
             )
             .child(
                 div()
+                    .id("commit-files-list")
+                    .test_support()
+                    .key_context(LIST_CONTEXT)
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                        if list::owns_key(&this.focus, window, cx) {
+                            this.open_current(cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                        let target = this.current_file().map(|file| Target::new(&this.repo, file));
+                        list::preview(&registry::PREVIEW_FILES, target, &this.focus, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                        if let Some(ix) = this.current_ix() {
+                            this.focus.focus(window, cx);
+                            this.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+                            this.anchor.open_menu(window, cx);
+                        }
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -276,9 +357,14 @@ impl CommitDetailView {
                                     let file = &detail.files[ix];
                                     let (commit, path) = (detail.id.clone(), file.path.clone());
                                     let owner = owner.clone();
-                                    let (menu_repo, menu_detail) = (repo.clone(), detail.clone());
+                                    let is_current = current.as_ref() == Some(&file.path);
+                                    let files =
+                                        Files::new(FileSource::Commit(detail.id.clone()), vec![file.clone()]);
+                                    let title = files.title();
+                                    let target = Target::new(&repo, Object::Files(files));
+                                    let (pressed, pressed_path) = (owner.clone(), path.clone());
                                     let row = ListItem::new(("commit-file", ix))
-                                        .selected(open.as_ref() == Some(&file.path))
+                                        .selected(is_current || open.as_ref() == Some(&file.path))
                                         .accessibility_label(file.path.clone())
                                         .h(rems(1.87))
                                         .w_full()
@@ -303,9 +389,19 @@ impl CommitDetailView {
                                     div()
                                         .id(("commit-file-row", ix))
                                         .test_support()
+                                        .relative()
+                                        .w_full()
                                         .child(row)
+                                        .when(is_current, |this| this.child(anchor.mark()))
+                                        .capture_any_mouse_down(move |_, window, cx| {
+                                            let _ = pressed.update(cx, |this, cx| {
+                                                this.focus.focus(window, cx);
+                                                this.current = Some(pressed_path.clone());
+                                                cx.notify();
+                                            });
+                                        })
                                         .context_menu(move |menu, _, cx| {
-                                            file_menu(menu, &menu_repo, &menu_detail, ix, cx)
+                                            file_menu(menu.label(title.clone()), &target, cx)
                                         })
                                 })
                                 .collect::<Vec<_>>()
@@ -334,24 +430,12 @@ fn preview_from(detail: &Arc<CommitDetail>, ix: usize) -> PreviewList {
 }
 
 fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
-    Object::Files(Files {
-        source: FileSource::Commit(detail.id.clone()),
-        files: vec![file.clone()],
-    })
+    let source = FileSource::Commit(detail.id.clone());
+    Object::Files(Files::new(source, vec![file.clone()]))
 }
 
-/// Commands for one file of a commit.
-fn file_menu(
-    menu: PopupMenu,
-    repo: &Entity<RepoState>,
-    detail: &Arc<CommitDetail>,
-    ix: usize,
-    cx: &App,
-) -> PopupMenu {
-    let Some(file) = detail.files.get(ix) else {
-        return menu;
-    };
-    let target = Target::new(repo, changed_file(detail, file));
+/// Opening is about the file on disk, so it is refused once that is gone or a new one of the same name.
+fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
     let groups: [&[&'static registry::Command]; 4] = [
         &[&registry::PREVIEW_FILES],
         &[
@@ -360,19 +444,18 @@ fn file_menu(
             &registry::RESTORE_FILE_INDEX,
             &registry::EXPORT_FILE,
         ],
-        &[&registry::BLAME, &registry::FILE_HISTORY],
-        &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+        &[&registry::FILE_HISTORY, &registry::BLAME],
+        &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
     ];
-    groups.iter().enumerate().fold(menu, |menu, (ix, commands)| {
-        let menu = if ix > 0 { menu.separator() } else { menu };
-        commands
-            .iter()
-            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-    })
+    let menu = groups
+        .iter()
+        .fold(menu, |menu, group| items(menu, group, target, cx).separator());
+    items(menu, &[&registry::COPY_PATH], target, cx)
 }
 
 impl Render for CommitDetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         let body = if self.id.is_none() {
             common::empty(
                 IconName::GitCommitHorizontal,

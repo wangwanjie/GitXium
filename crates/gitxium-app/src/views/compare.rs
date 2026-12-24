@@ -25,10 +25,11 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffTarget},
+    list,
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
-    actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious, perform, registry},
+    actions::{Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, perform, registry},
     commands::{self, CompareEnd},
     format,
     icons::IconName,
@@ -122,6 +123,15 @@ impl CompareView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    /// Finds in the diff while that has the keyboard, otherwise among the files.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).has_focus(window, cx) {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            self.filter.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     fn is_local(&self) -> bool {
@@ -704,6 +714,9 @@ impl Render for CompareView {
             .bg(cx.theme().background)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Activate, window, cx| {
                 this.diff.update(cx, |diff, cx| diff.focus(window, cx));
             }))

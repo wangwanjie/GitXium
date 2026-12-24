@@ -77,7 +77,8 @@ async fn an_old_file_is_found_across_a_rename_restored_and_undone(cx: &mut TestA
         ui.wait_for(cx, commit).await;
     }
     ui.click(cx, &written);
-    ui.menu_on_file(cx, "guide.md", "Restore to working folder").await;
+    ui.menu_on_file(cx, "guide.md", "Restore this file from here…")
+        .await;
     let restored = repo.path().join("guide.md");
     ui.wait(cx, |_, _| restored.exists()).await;
     assert_eq!(repo.read("guide.md"), "first\nsecond\nthird\nfourth\nfifth\n");

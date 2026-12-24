@@ -16,7 +16,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, h_flex,
         input::{InputEvent, InputState},
-        menu::ContextMenuExt as _,
+        menu::{ContextMenuExt as _, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -34,11 +34,13 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
+    list::{self, RowAnchor},
     preview::{Items, PreviewList},
 };
 use crate::{
     actions::{
-        Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious,
+        Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext,
+        SelectPrevious, registry,
         target::{Kind, Object},
     },
     icons::IconName,
@@ -104,6 +106,7 @@ pub struct HistoryView {
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
+    row_anchor: RowAnchor,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -179,6 +182,7 @@ impl HistoryView {
             detail,
             diff,
             focus: cx.focus_handle().tab_stop(true),
+            row_anchor: RowAnchor::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -202,8 +206,13 @@ impl HistoryView {
         self.focus.focus(window, cx);
     }
 
-    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        self.input.update(cx, |input, cx| input.focus(window, cx));
+    /// Finds in the open diff, otherwise in the list.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).target().is_some() {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// Texts copied into inputs must follow a language change.
@@ -555,7 +564,7 @@ impl HistoryView {
         let refs = self.repo.read(cx).refs.value.clone().unwrap_or_default();
         let head = self.repo.read(cx).status().and_then(|status| status.head.clone());
         let owner = cx.entity().downgrade();
-        let repo = self.repo.clone();
+        let (repo, anchor, current) = (self.repo.clone(), self.row_anchor.clone(), self.selected_ix);
         uniform_list("history", count, move |range, _, cx| {
             let commit_ix = |row: usize| matches.as_ref().map_or(Some(row), |rows| rows.get(row).copied());
             let visible: Vec<(usize, usize, &HistoryRow)> = range
@@ -588,6 +597,7 @@ impl HistoryView {
                             this.child(graph::cell(item.graph.clone(), lanes, is_head))
                         })
                         .child(render_columns(item, &refs, cx))
+                        .when(current == Some(ix), |this| this.child(anchor.mark()))
                         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                             let modifiers = event.modifiers;
                             let _ = owner.update(cx, |this, cx| {
@@ -595,8 +605,9 @@ impl HistoryView {
                                 this.click_row(row, modifiers, cx);
                             });
                         })
-                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                             let _ = press_owner.update(cx, |this, cx| {
+                                this.focus.focus(window, cx);
                                 // A click inside the selection is meant for all of it
                                 if !this.marks.contains(ix) {
                                     this.marks.clear();
@@ -627,6 +638,7 @@ impl Render for HistoryView {
             self.load_file_history(cx);
         }
         self.track_viewport(window, cx);
+        self.row_anchor.clear();
         let showing_diff = self.diff.read(cx).target().is_some();
         let main = if showing_diff {
             v_flex()
@@ -675,12 +687,36 @@ impl Render for HistoryView {
             .size_full()
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
-            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, cx)))
-            .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, cx)))
-            .on_action(cx.listener(|this, _: &Activate, _, cx| {
-                if this.diff.read(cx).target().is_none() {
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                // Away from a button in some row, which would keep Space and Enter
+                this.focus.focus(window, cx);
+                this.step(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendNext, window, cx| {
+                this.focus.focus(window, cx);
+                this.extend(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendPrevious, window, cx| {
+                this.focus.focus(window, cx);
+                this.extend(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                let row = this.selected_ix.and_then(|ix| this.row_of_commit(ix));
+                if let Some(row) = row.filter(|_| this.diff.read(cx).target().is_none()) {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                    this.row_anchor.open_menu(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                if list::owns_key(&this.focus, window, cx) && this.diff.read(cx).target().is_none() {
                     this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
                 }
             }))

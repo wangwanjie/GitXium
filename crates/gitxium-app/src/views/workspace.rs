@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use gitxium_core::{Repository, model::DiffSource};
 use gitxium_i18n::t;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel},
@@ -35,7 +36,7 @@ use super::{
     rescue::{RescueEvent, RescueView, Section},
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
-    simple::{SimpleChanges, TimelineView},
+    simple::{Include, SimpleChanges, TimelineView},
     sync_status, toolbar,
 };
 use crate::{
@@ -63,6 +64,7 @@ struct Professional {
 struct Simple {
     changes: Entity<SimpleChanges>,
     timeline: Entity<TimelineView>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A page about one file, shown over the current page until it is closed.
@@ -172,9 +174,16 @@ impl Workspace {
     fn ensure_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if settings(cx).simple {
             if self.simple.is_none() {
+                let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
+                let timeline = cx.new(|cx| TimelineView::new(self.state.clone(), cx));
+                let subscriptions = [
+                    cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
+                    cx.observe(&timeline, |_, _, cx| cx.emit(SelectionChanged)),
+                ];
                 self.simple = Some(Simple {
-                    changes: cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx)),
-                    timeline: cx.new(|cx| TimelineView::new(self.state.clone(), cx)),
+                    changes,
+                    timeline,
+                    _subscriptions: subscriptions,
                 });
             }
         } else if self.professional.is_none() {
@@ -296,6 +305,15 @@ impl Workspace {
         self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
     }
 
+    /// Ticks files in simple mode's list.
+    pub fn include(&mut self, files: &Files, include: Include, cx: &mut Context<Self>) {
+        if let Some(simple) = &self.simple {
+            simple
+                .changes
+                .update(cx, |changes, cx| changes.include(files, include, cx));
+        }
+    }
+
     fn open_file(
         &mut self,
         path: String,
@@ -317,19 +335,20 @@ impl Workspace {
 
     pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(file) = files.single() {
-            self.show_blame_at(file.path.clone(), None, window, cx);
+            self.show_blame_at(file.path.clone(), None, files.line, window, cx);
         }
     }
 
-    /// `at` is a commit and the line to start at; without it, the file on disk is shown.
+    /// Without a commit, the file on disk is shown.
     fn show_blame_at(
         &mut self,
         path: String,
-        at: Option<(String, u32)>,
+        commit: Option<String>,
+        line: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), at, cx));
+        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), commit, line, cx));
         let subscription =
             cx.subscribe_in(
                 &blame,
@@ -337,7 +356,7 @@ impl Workspace {
                 |this, _, event: &BlameEvent, window, cx| match event {
                     BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
                     BlameEvent::Before { commit, path, line } => {
-                        this.show_blame_at(path.clone(), Some((commit.clone(), *line)), window, cx);
+                        this.show_blame_at(path.clone(), Some(commit.clone()), Some(*line), window, cx);
                     }
                 },
             );
@@ -426,7 +445,11 @@ impl Workspace {
         let listed = match &files.source {
             FileSource::Commit(id) => self
                 .shown_history()
-                .and_then(|history| history.read(cx).preview_file(id, &first.path, cx)),
+                .and_then(|history| history.read(cx).preview_file(id, &first.path, cx))
+                .or_else(|| {
+                    self.selected_for_preview(cx)
+                        .filter(|list| list.starts_at(&first.path))
+                }),
             _ => self
                 .selected_for_preview(cx)
                 .filter(|list| list.starts_at(&first.path)),
@@ -448,7 +471,9 @@ impl Workspace {
     }
 
     pub fn filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search(window, cx);
+        if self.page != Page::History || self.preview.is_some() || self.file.is_some() {
+            self.show(Page::History, window, cx);
+        }
         if let Some(professional) = &self.professional {
             HistoryView::edit_filter(&professional.history, window, cx);
         }
@@ -522,36 +547,67 @@ impl Workspace {
         }
     }
 
+    /// Finds within the page on show; it never leads to another one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Simple mode has no search field; the palette covers what can be looked up there
-        if settings(cx).simple {
+        let simple = self.simple.as_ref().filter(|_| settings(cx).simple);
+        let professional = self.professional.as_ref().filter(|_| !settings(cx).simple);
+        if let Some(preview) = &self.preview {
+            preview.view.update(cx, |preview, cx| preview.search(window, cx));
             return;
         }
-        if self.page != Page::History || self.preview.is_some() || self.file.is_some() {
-            self.show(Page::History, window, cx);
+        match (self.file.as_ref().map(|file| &file.view), self.page) {
+            (Some(FilePage::Compare(view)), _) => view.update(cx, |view, cx| view.search(window, cx)),
+            (Some(FilePage::Browser(view)), _) => view.update(cx, |view, cx| view.search(window, cx)),
+            (Some(FilePage::History(history)), _) => {
+                history.update(cx, |history, cx| history.search(window, cx));
+            }
+            (None, Page::Changes) => {
+                if let Some(views) = simple {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                }
+            }
+            (None, Page::History) => {
+                if let Some(views) = simple {
+                    views
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.history.update(cx, |history, cx| history.search(window, cx));
+                }
+            }
+            (None, Page::Journal) => {
+                self.journal.update(cx, |journal, cx| journal.search(window, cx));
+            }
+            (Some(FilePage::Blame(_)), _) | (None, Page::Rescue) => {
+                struct NothingToFind;
+                let notice = Notification::info(t!("app.find.unavailable"));
+                window.push_notification(notice.id::<NothingToFind>(), cx);
+            }
         }
-        if let Some(professional) = &self.professional {
-            professional.history.update(cx, |history, cx| {
-                history.close_diff(cx);
-                history.focus_search(window, cx);
+    }
+
+    /// Commits from the changes page. Elsewhere it only leads there: a draft from earlier is not on screen,
+    /// so nobody could have agreed to it.
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = self.page != Page::Changes || self.file.is_some() || self.preview.is_some();
+        if elsewhere {
+            self.show(Page::Changes, window, cx);
+        }
+        if let Some(commit_box) = self.commit_box(cx) {
+            commit_box.update(cx, |commit_box, cx| {
+                if elsewhere {
+                    commit_box.focus(window, cx);
+                } else if !commit_box.is_composing(window, cx) {
+                    commit_box.commit(window, cx);
+                }
             });
         }
     }
 
-    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Nobody should commit while looking at something else
-        self.close_preview(window, cx);
-        if self.page != Page::Changes || self.file.is_some() {
-            self.show(Page::Changes, window, cx);
-        }
-        let commit_box = self.commit_box(cx);
-        if let Some(commit_box) = commit_box {
-            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
-        }
-    }
-
     /// The commit box of the current mode, once its page was opened.
-    fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
+    pub fn commit_box(&self, cx: &App) -> Option<Entity<crate::views::commit_box::CommitBox>> {
         if settings(cx).simple {
             self.simple
                 .as_ref()
@@ -597,18 +653,23 @@ impl Workspace {
 
     /// The object a command acts on when it is not started from a menu. `None` when nothing is selected.
     pub fn selection(&self, kind: Kind, _: &Window, cx: &App) -> Option<Object> {
-        if settings(cx).simple {
-            return None;
-        }
-        let object = match self.shown_history() {
-            Some(history) => history.read(cx).selection(kind, cx),
-            None if let Some(FilePage::Browser(view)) = self.file.as_ref().map(|file| &file.view) => {
-                view.read(cx).selection()
+        let object = if settings(cx).simple {
+            let simple = self.simple.as_ref()?;
+            match self.page {
+                Page::Changes => simple.changes.read(cx).selection(),
+                Page::History => simple.timeline.read(cx).selection(),
+                _ => None,
             }
-            None if self.page == Page::Changes && self.file.is_none() => {
-                self.professional.as_ref()?.changes.read(cx).selection()
+        } else if let Some(history) = self.shown_history() {
+            history.read(cx).selection(kind, cx)
+        } else {
+            match self.file.as_ref().map(|file| &file.view) {
+                Some(FilePage::Browser(view)) => view.read(cx).selection(),
+                None if self.page == Page::Changes => {
+                    self.professional.as_ref()?.changes.read(cx).selection()
+                }
+                _ => None,
             }
-            None => None,
         };
         object.filter(|object| object.kind() == kind)
     }

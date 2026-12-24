@@ -30,9 +30,41 @@ pub enum FileSource {
 pub struct Files {
     pub source: FileSource,
     pub files: Vec<FileChange>,
+    /// A line of the file on disk that is meant in particular.
+    pub line: Option<u32>,
+}
+
+impl FileSource {
+    /// Where the files are from, for the head of a menu.
+    fn name(&self) -> String {
+        match self {
+            Self::Conflicts => t!("app.source.conflicts"),
+            Self::Staged => t!("app.source.staged"),
+            Self::Unstaged => t!("app.source.unstaged"),
+            Self::Worktree => t!("app.source.worktree"),
+            Self::Commit(id) | Self::Tree(id) => format::short_id(id).to_owned(),
+        }
+    }
 }
 
 impl Files {
+    pub fn new(source: FileSource, files: Vec<FileChange>) -> Self {
+        Self {
+            source,
+            files,
+            line: None,
+        }
+    }
+
+    /// Says how many files a menu is about and where they are from.
+    pub fn title(&self) -> String {
+        let name = match self.single() {
+            Some(file) => format::split_path(&file.path).1.to_owned(),
+            None => t!("app.common.file_count", count = self.files.len()),
+        };
+        format!("{name} · {}", self.source.name())
+    }
+
     /// Renames cover the old path as well: staging or discarding half of one would leave a stray deletion.
     pub fn paths(&self) -> Vec<String> {
         self.files

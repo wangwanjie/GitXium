@@ -9,11 +9,11 @@ use crate::{
 };
 
 impl Ui {
-    fn copied(&self, cx: &mut TestAppContext) -> Option<String> {
+    pub(super) fn copied(&self, cx: &mut TestAppContext) -> Option<String> {
         self.act(cx, |_, cx| cx.read_from_clipboard()?.text())
     }
 
-    fn forget_copy(&self, cx: &mut TestAppContext) {
+    pub(super) fn forget_copy(&self, cx: &mut TestAppContext) {
         self.act(cx, |_, cx| {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
         });

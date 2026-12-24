@@ -13,7 +13,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
-        menu::{ContextMenuExt as _, PopupMenu},
+        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -28,11 +28,16 @@ use super::{
     common,
     conflict::ConflictView,
     diff_pane::{DiffPane, DiffTarget},
+    find::{self, FindBar, FindEvent, Finder},
+    list::{self, RowAnchor},
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage, item, perform,
+        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious,
+        StageSelected, ToggleStage, UnstageSelected, items,
+        keymap::is_repeat,
+        perform,
         registry::{self, Command},
         target::{FileSource, Files, Object, Target},
     },
@@ -97,6 +102,8 @@ pub struct ChangesView {
     diff: Entity<DiffPane>,
     conflict: Entity<ConflictView>,
     pub commit_box: Entity<CommitBox>,
+    find: Finder,
+    anchor: RowAnchor,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -125,6 +132,8 @@ impl ChangesView {
             diff,
             conflict,
             commit_box,
+            find: None,
+            anchor: RowAnchor::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -179,6 +188,9 @@ impl ChangesView {
             }
         }
         self.show_current(true, cx);
+        if let Some((bar, _)) = &self.find {
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
         cx.notify();
     }
 
@@ -263,6 +275,32 @@ impl ChangesView {
         }
     }
 
+    /// Row of the current file. After a range was selected that is its moving end, not `current_row`.
+    fn cursor(&self) -> usize {
+        let current = self.current.as_ref();
+        (0..self.rows.len())
+            .find(|row| current.is_some() && self.key(*row).as_ref() == current)
+            .unwrap_or(self.current_row)
+    }
+
+    /// Grows or shrinks the range, which stays in the group it began in.
+    fn extend(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let cursor = self.cursor();
+        let row = if forward {
+            Some(cursor + 1)
+        } else {
+            cursor.checked_sub(1)
+        };
+        let group = |row: usize| self.key(row).map(|(group, _)| group);
+        if let Some(row) = row
+            && group(row).is_some()
+            && group(row) == group(self.current_row)
+        {
+            self.click(row, Modifiers::shift(), cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     /// Paths of the selected files in a group. Renames also cover the old path.
     fn selected_paths(&self, group: Group) -> Vec<String> {
         let files = group.files(&self.status).iter();
@@ -276,6 +314,45 @@ impl ChangesView {
     pub fn preview(&self) -> Option<PreviewList> {
         let (group, path) = self.current.as_ref()?;
         Some(preview_from(&self.status, *group, path))
+    }
+
+    /// Finds in the diff while that has the keyboard, otherwise among the files.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.read(cx).has_focus(window, cx) {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+        }
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let (status, query) = (self.status.clone(), query.clone());
+                let from = self.current_row;
+                bar.update(cx, |bar, cx| {
+                    bar.search(from, move || matching_rows(&status, &query), cx);
+                });
+            }
+            FindEvent::Go(row) => {
+                self.click(*row, Modifiers::none(), cx);
+                self.scroll.scroll_to_item(*row, ScrollStrategy::Nearest);
+            }
+            FindEvent::Close => self.focus.focus(window, cx),
+        }
+    }
+
+    /// Stages or unstages, whatever the current file needs. `only` limits it to one direction.
+    fn stage_selected(&mut self, only: Group, cx: &mut Context<Self>) {
+        if self.current.as_ref().is_some_and(|(group, _)| *group == only) {
+            self.toggle_stage(cx);
+        }
     }
 
     fn toggle_stage(&mut self, cx: &mut Context<Self>) {
@@ -300,37 +377,54 @@ impl ChangesView {
             .filter(|file| self.selected.contains(&(*group, file.path.clone())))
             .cloned()
             .collect();
-        (!files.is_empty()).then(|| {
-            Object::Files(Files {
-                source: group.source(),
-                files,
-            })
-        })
+        (!files.is_empty()).then(|| Object::Files(Files::new(group.source(), files)))
     }
 
     fn file_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
         let Some(object) = self.selection() else {
             return menu;
         };
+        let title = match &object {
+            Object::Files(files) => files.title(),
+            _ => object.name(),
+        };
+        let menu = menu.label(title);
         let target = Target::new(&self.repo, object);
         let index: &[&'static Command] = match self.current {
-            Some((Group::Staged, _)) => &[&registry::UNSTAGE_FILES],
-            Some((Group::Unstaged, _)) => &[&registry::STAGE_FILES, &registry::DISCARD_FILES],
+            Some((Group::Staged, _)) => &[
+                &registry::UNSTAGE_FILES,
+                &registry::STASH_FILES,
+                &registry::EXPORT_FILES,
+            ],
+            Some((Group::Unstaged, _)) => &[
+                &registry::STAGE_FILES,
+                &registry::STASH_FILES,
+                &registry::EXPORT_FILES,
+                &registry::DISCARD_FILES,
+            ],
             _ => &[],
         };
-        let add = |menu: PopupMenu, commands: &[&'static Command]| {
-            commands
-                .iter()
-                .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-        };
-        let mut menu = add(menu, &[&registry::PREVIEW_FILES]).separator();
-        menu = add(menu, index);
+        let menu = items(menu, &[&registry::PREVIEW_FILES], &target, cx).separator();
+        let mut menu = items(menu, index, &target, cx);
         if !index.is_empty() {
             menu = menu.separator();
         }
-        add(
+        let menu = items(
             menu,
-            &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+            &[
+                &registry::OPEN_FILE,
+                &registry::REVEAL_FILE,
+                &registry::FILE_HISTORY,
+                &registry::BLAME,
+            ],
+            &target,
+            cx,
+        );
+        items(
+            menu.separator(),
+            &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
+            &target,
+            cx,
         )
     }
 
@@ -403,6 +497,9 @@ impl ChangesView {
             .child(common::change_badge(file.kind, cx))
             .child(common::path_label(&file.path, cx))
             .child(common::line_counts(file, cx))
+            .when(self.current.as_ref() == Some(&key), |this| {
+                this.child(self.anchor.mark())
+            })
             .when_some(action, |this, (icon, label)| {
                 this.child(
                     common::icon_button("toggle-stage", icon, label)
@@ -425,7 +522,9 @@ impl ChangesView {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    // The menu gives the focus back to where it was before
+                    this.focus.focus(window, cx);
                     // A right click outside the selection acts on that file alone
                     if !this.selected.contains(&key) {
                         this.click(row, Modifiers::none(), cx);
@@ -514,8 +613,29 @@ fn preview_from(status: &Arc<Status>, group: Group, path: &str) -> PreviewList {
     })
 }
 
+/// Rows of the files whose path contains the text, numbered as in `on_status`.
+fn matching_rows(status: &Status, query: &str) -> Vec<usize> {
+    let mut rows = Vec::new();
+    let mut row = 0;
+    for group in [Group::Conflicts, Group::Staged, Group::Unstaged] {
+        let files = group.files(status);
+        if files.is_empty() {
+            continue;
+        }
+        let first = row + 1;
+        let hits = files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| find::contains(&file.path, query));
+        rows.extend(hits.map(|(ix, _)| first + ix));
+        row = first + files.len();
+    }
+    rows
+}
+
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         let conflict = matches!(self.current, Some((Group::Conflicts, _)));
         let right = if conflict {
             self.conflict.clone().into_any_element()
@@ -536,6 +656,7 @@ impl Render for ChangesView {
                     .child(
                         v_flex()
                             .size_full()
+                            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
                             .child(
                                 div()
                                     .id("changes-list")
@@ -547,15 +668,51 @@ impl Render for ChangesView {
                                     .key_context(LIST_CONTEXT)
                                     .role(gpui_kit::Role::List)
                                     .aria_label(t!("app.nav.changes"))
-                                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+                                    .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(true, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                                        // Away from a button in some row, which would keep Space and Enter
+                                        this.focus.focus(window, cx);
+                                        this.step(false, cx);
+                                    }))
                                     .on_action(
-                                        cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)),
+                                        cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, cx)),
                                     )
                                     .on_action(
-                                        cx.listener(|this, _: &ToggleStage, _, cx| this.toggle_stage(cx)),
+                                        cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, cx)),
                                     )
+                                    .on_action(cx.listener(|this, _: &ToggleStage, window, cx| {
+                                        if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
+                                            this.toggle_stage(cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                                        list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &StageSelected, _, cx| {
+                                        if !is_repeat(&registry::LIST_STAGE, cx) {
+                                            this.stage_selected(Group::Unstaged, cx);
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &UnstageSelected, _, cx| {
+                                        if !is_repeat(&registry::LIST_UNSTAGE, cx) {
+                                            this.stage_selected(Group::Staged, cx);
+                                        }
+                                    }))
                                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
-                                        this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                        if list::owns_key(&this.focus, window, cx) {
+                                            this.diff.update(cx, |diff, cx| diff.focus(window, cx));
+                                        }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                                        if this.current.is_some() {
+                                            this.scroll
+                                                .scroll_to_item(this.cursor(), ScrollStrategy::Nearest);
+                                            this.anchor.open_menu(window, cx);
+                                        }
                                     }))
                                     .child(self.render_files(window, cx))
                                     .child(Scrollbar::vertical(&self.scroll)),

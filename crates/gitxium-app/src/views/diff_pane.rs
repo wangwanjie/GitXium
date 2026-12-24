@@ -1,31 +1,39 @@
 //! Diff of one file with staging by file, hunk and line.
 
-use std::sync::Arc;
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gitxium_core::{
     content::is_missing_object,
-    model::{DiffOptions, DiffSource, LineSelection},
+    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
+        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        diff::{Diff, DiffEvent, DiffGutterMarker, DiffMode, DiffSide, DiffState},
+        diff::{
+            Diff, DiffEvent, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
+            DiffSpanHighlight, DiffState,
+        },
         h_flex,
-        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        notification::Notification,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
 };
 
-use super::common;
+use super::{
+    common,
+    find::{self, FindBar, FindEvent, Finder},
+};
 use crate::{
     actions::{
-        item,
+        item, items, own_item,
         registry::{self, Command},
         target::{FileSource, Files, Object, Target},
     },
@@ -34,7 +42,7 @@ use crate::{
     settings::{settings, update_settings},
     state::{
         Load, Op, RepoState,
-        patch::{PreparedDiff, select_lines},
+        patch::{PreparedDiff, copy_lines, select_lines},
         repo::SLOW_AFTER,
     },
 };
@@ -60,6 +68,13 @@ pub struct DiffPane {
     readonly: bool,
     /// Reports missing objects instead of downloading them.
     offline: bool,
+    /// Keeps the keyboard here while there is no text to give it to.
+    focus: FocusHandle,
+    find: Finder,
+    /// The match on show.
+    found: Option<(DiffLinePosition, Range<usize>)>,
+    /// The line under the pointer.
+    hovered: Rc<RefCell<Option<DiffLinePosition>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,6 +104,10 @@ impl DiffPane {
             ignore_whitespace: false,
             readonly: false,
             offline: false,
+            focus: cx.focus_handle(),
+            find: None,
+            found: None,
+            hovered: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -119,7 +138,7 @@ impl DiffPane {
         content
             .flat_map(|content| &content.file.hunks)
             .flat_map(|hunk| &hunk.lines)
-            .filter(|line| line.kind != gitxium_core::model::LineKind::Context)
+            .filter(|line| line.kind != LineKind::Context)
             .map(|line| line.text.clone())
             .collect()
     }
@@ -130,6 +149,7 @@ impl DiffPane {
             return;
         }
         self.target = target;
+        self.found = None;
         self.content.clear();
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
         self.load(cx);
@@ -197,6 +217,10 @@ impl DiffPane {
         if before.as_ref().is_some_and(|before| Arc::ptr_eq(before, &after)) {
             return;
         }
+        if let Some((bar, _)) = &self.find {
+            self.found = None;
+            bar.update(cx, |bar, cx| bar.refresh(cx));
+        }
         self.diff.update(cx, |diff, cx| {
             let line = before.and_then(|_| diff.top_visible_line(DiffSide::Modified));
             diff.set_files(after.view.clone(), cx);
@@ -258,7 +282,66 @@ impl DiffPane {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+        if self.has_text() {
+            self.diff.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    fn has_text(&self) -> bool {
+        let content = self.content.value.as_ref();
+        content.is_some_and(|content| content.view.is_some())
+    }
+
+    /// Finds text in the shown diff.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
+    }
+
+    fn on_find(
+        &mut self,
+        bar: Entity<FindBar>,
+        event: &FindEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FindEvent::Query(query) => {
+                let Some(content) = self.content.value.clone() else {
+                    return;
+                };
+                let query = query.clone();
+                let work = move || {
+                    lines(&content)
+                        .enumerate()
+                        .filter(|(_, line)| find::contains(&line.text, &query))
+                        .map(|(ix, _)| ix)
+                        .collect()
+                };
+                bar.update(cx, |bar, cx| bar.search(0, work, cx));
+            }
+            FindEvent::Go(ix) => {
+                let query = bar.read(cx).query(cx);
+                let found = self.content.value.as_ref().and_then(|content| {
+                    let line = lines(content).nth(*ix)?;
+                    Some((position(content, line)?, span(&line.text, &query)))
+                });
+                if let Some((line, _)) = &found {
+                    self.diff
+                        .update(cx, |diff, cx| diff.scroll_to_line(line.clone(), cx));
+                }
+                self.found = found;
+            }
+            FindEvent::Close => {
+                self.found = None;
+                self.focus(window, cx);
+            }
+        }
     }
 
     /// The file on show, as an object for menus.
@@ -273,7 +356,7 @@ impl DiffPane {
             | DiffSource::Local { commit: Some(id), .. } => FileSource::Commit(id.clone()),
         };
         let files = vec![self.content.value.as_ref()?.file.change.clone()];
-        Some(Target::new(&self.repo, Object::Files(Files { source, files })))
+        Some(Target::new(&self.repo, Object::Files(Files::new(source, files))))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -385,6 +468,150 @@ impl DiffPane {
         )
     }
 
+    /// Why lines cannot be staged and so on right now.
+    fn partial_check(&self, cx: &App) -> Result<(), String> {
+        let content = self.content.value.as_ref();
+        let content = content.ok_or_else(|| t!("app.reason.loading"))?;
+        if self.content.is_loading() {
+            Err(t!("app.reason.loading"))
+        } else if self.ignore_whitespace {
+            Err(t!("app.reason.whitespace_ignored"))
+        } else if content.file.lossy {
+            Err(t!("app.reason.not_utf8"))
+        } else if content.file.truncated {
+            Err(t!("app.reason.truncated"))
+        } else if self.selection(cx).is_none() {
+            Err(t!("app.reason.no_lines"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A right click on another line is about that line, inside the selection about all of it.
+    fn point_at(&self, cx: &mut Context<Self>) {
+        let Some(line) = self.hovered.borrow().clone() else {
+            return;
+        };
+        self.diff.update(cx, |diff, cx| {
+            let single = DiffLineRange::new(line.path().clone(), line.side(), line.line(), line.line());
+            let covers = diff.selected_lines().is_some_and(|range| {
+                let (low, high) = (range.start().min(range.end()), range.start().max(range.end()));
+                range.side() != range.end_side()
+                    || range.side() == line.side() && (low..=high).contains(&line.line())
+            });
+            // Text picked within a line is a selection of its own
+            let has_text = diff.selected_lines().is_none() && !diff.selected_text(cx).is_empty();
+            if !covers && !has_text {
+                diff.set_selected_lines(Some(single), cx);
+            }
+        });
+    }
+
+    fn line_menu(&self, menu: PopupMenu, owner: &WeakEntity<Self>, cx: &App) -> PopupMenu {
+        let Some(content) = self.content.value.clone() else {
+            return menu;
+        };
+        let range = self.diff.read(cx).selected_lines();
+        let picked = self.diff.read(cx).selected_text(cx);
+        let has_lines = if range.is_some() {
+            Ok(())
+        } else {
+            Err(t!("app.reason.no_lines"))
+        };
+        let count = self.selection(cx).map_or(0, |selection| match selection {
+            LineSelection::Lines(lines) => lines.len(),
+            _ => 0,
+        });
+        let mut menu = menu;
+        if count > 0 {
+            menu = menu.label(t!("app.diff.selected", count = count));
+        }
+        if let Some(staged) = self.is_staged().filter(|_| !self.readonly) {
+            let check = self.partial_check(cx);
+            // A click on the entry may already clear the selection, so the menu keeps the lines it is about.
+            // They are indices into this very diff and mean nothing in a newer one.
+            let lines = self.selection(cx);
+            let run = |action: Partial| {
+                let (owner, lines, content) = (owner.clone(), lines.clone(), content.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    let _ = owner.update(cx, |this, cx| {
+                        let current = this.content.value.as_ref();
+                        let same = current.is_some_and(|current| Arc::ptr_eq(current, &content));
+                        if let Some(lines) = lines.clone().filter(|_| same && !this.content.is_loading()) {
+                            this.apply(action, lines, cx);
+                        } else {
+                            window.push_notification(Notification::warning(t!("app.reason.changed")), cx);
+                        }
+                    });
+                }
+            };
+            menu = if staged {
+                menu.item(own_item(
+                    t!("app.diff.unstage_lines"),
+                    &check,
+                    run(Partial::Unstage),
+                ))
+            } else {
+                menu.item(own_item(t!("app.diff.stage_lines"), &check, run(Partial::Stage)))
+                    .item(own_item(
+                        t!("app.diff.discard_lines"),
+                        &check,
+                        run(Partial::Discard),
+                    ))
+            }
+            .separator();
+        }
+        let text = if picked.is_empty() {
+            range
+                .as_ref()
+                .map(|range| copy_lines(&content.file, range, false))
+                .unwrap_or_default()
+        } else {
+            picked
+        };
+        let has_text = if text.is_empty() {
+            has_lines.clone()
+        } else {
+            Ok(())
+        };
+        let numbered = range
+            .as_ref()
+            .map(|range| copy_lines(&content.file, range, true))
+            .unwrap_or_default();
+        let write = |text: String| {
+            move |_: &mut Window, cx: &mut App| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
+        };
+        let menu = menu
+            .item(own_item(t!("app.diff.copy"), &has_text, write(text)))
+            .item(own_item(
+                t!("app.diff.copy_numbered"),
+                &has_lines,
+                write(numbered),
+            ));
+        let Some(mut target) = self.file_target().filter(|_| !self.readonly) else {
+            return menu;
+        };
+        if let Object::Files(files) = &mut target.object {
+            // Line numbers of the index or of a commit do not hold for the file on disk
+            let on_disk = matches!(files.source, FileSource::Unstaged | FileSource::Worktree);
+            files.line = range
+                .filter(|range| on_disk && range.side() == DiffSide::Modified)
+                .and_then(|range| u32::try_from(range.start().min(range.end())).ok());
+        }
+        items(
+            menu.separator(),
+            &[
+                &registry::BLAME_LINE,
+                &registry::OPEN_FILE,
+                &registry::REVEAL_FILE,
+            ],
+            &target,
+            cx,
+        )
+    }
+
     /// Commands for the selected lines, shown only while there is a selection.
     fn render_selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let staged = self.is_staged()?;
@@ -444,9 +671,16 @@ impl DiffPane {
     }
 
     fn render_text(&self, content: &PreparedDiff, cx: &mut Context<Self>) -> AnyElement {
+        let hovered = self.hovered.clone();
         let diff = Diff::new(&self.diff)
+            .on_line_hover(move |line, _, _| *hovered.borrow_mut() = line.cloned())
             .header_visible(false)
-            .soft_wrap(settings(cx).wrap_diff);
+            .soft_wrap(settings(cx).wrap_diff)
+            .span_highlights(
+                self.found
+                    .clone()
+                    .map(|(line, span)| DiffSpanHighlight::new(line, span)),
+            );
         let Some(staged) = self.is_staged().filter(|_| self.allows_partial()) else {
             return diff.into_any_element();
         };
@@ -543,6 +777,30 @@ enum Partial {
     Discard,
 }
 
+fn lines(content: &PreparedDiff) -> impl Iterator<Item = &DiffLine> {
+    content.file.hunks.iter().flat_map(|hunk| &hunk.lines)
+}
+
+fn position(content: &PreparedDiff, line: &DiffLine) -> Option<DiffLinePosition> {
+    let (side, number) = match line.kind {
+        LineKind::Removed => (DiffSide::Original, line.old_line?),
+        _ => (DiffSide::Modified, line.new_line?),
+    };
+    let path = content.view.as_ref()?.path().clone();
+    Some(DiffLinePosition::new(path, side, number as usize))
+}
+
+/// Where the text is in the line; the whole line when upper and lower case differ in length.
+fn span(text: &str, query: &str) -> Range<usize> {
+    let lower = text.to_lowercase();
+    match lower.find(query) {
+        Some(start) if lower.len() == text.len() && text.is_char_boundary(start) => {
+            start..(start + query.len()).min(text.len())
+        }
+        _ => 0..text.len(),
+    }
+}
+
 fn diff_mode(cx: &App) -> DiffMode {
     if settings(cx).split_diff {
         DiffMode::Split
@@ -553,6 +811,12 @@ fn diff_mode(cx: &App) -> DiffMode {
 
 impl Render for DiffPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus.is_focused(window) && self.has_text() {
+            // The text has arrived, and with it the keys to scroll and select
+            let text = self.diff.read(cx).focus_handle(cx);
+            window.defer(cx, move |window, cx| text.focus(window, cx));
+        }
+        let owner = cx.entity().downgrade();
         let truncated = self
             .content
             .value
@@ -562,11 +826,13 @@ impl Render for DiffPane {
             truncated.then(|| t!("app.diff.truncated", count = MAX_LINES).into());
         v_flex()
             .id("diff-pane")
+            .track_focus(&self.focus)
             .size_full()
             .min_w_0()
             .min_h_0()
             .bg(cx.theme().background)
             .child(self.render_header(cx))
+            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
             .children(self.render_selection_bar(cx))
             .when_some(notice, |this, notice| {
                 this.child(
@@ -580,6 +846,22 @@ impl Render for DiffPane {
                         .child(notice),
                 )
             })
-            .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
+            .child(
+                div()
+                    .id("diff-lines")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        if event.button == MouseButton::Right {
+                            this.point_at(cx);
+                        }
+                    }))
+                    .child(self.render_body(window, cx))
+                    .context_menu(move |menu, _, cx| match owner.upgrade() {
+                        Some(view) => view.read(cx).line_menu(menu, &owner, cx),
+                        None => menu,
+                    }),
+            )
     }
 }

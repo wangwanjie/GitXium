@@ -173,6 +173,15 @@ impl BrowserView {
         self.focus.focus(window, cx);
     }
 
+    /// Finds in the comparison while that has the keyboard, otherwise among all files.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comparing && self.diff.read(cx).has_focus(window, cx) {
+            self.diff.update(cx, |diff, cx| diff.search(window, cx));
+        } else {
+            self.filter.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
     /// The commit, with the branch or tag it was picked as.
     pub fn title(&self) -> String {
         let id = format::short_id(&self.commit);
@@ -610,9 +619,9 @@ const MENU: [&[&registry::Command]; 3] = [
 ];
 
 fn file_object(commit: &str, path: &str, kind: TreeKind) -> Object {
-    Object::Files(Files {
-        source: FileSource::Tree(commit.to_owned()),
-        files: vec![FileChange {
+    Object::Files(Files::new(
+        FileSource::Tree(commit.to_owned()),
+        vec![FileChange {
             path: path.to_owned(),
             old_path: None,
             // Not a change at all; nothing asks for the kind of a file from a tree
@@ -621,7 +630,7 @@ fn file_object(commit: &str, path: &str, kind: TreeKind) -> Object {
             deletions: None,
             is_submodule: kind == TreeKind::Submodule,
         }],
-    })
+    ))
 }
 
 impl Render for BrowserView {

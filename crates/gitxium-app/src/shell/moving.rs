@@ -41,6 +41,7 @@ pub struct Parcel {
     key: PathBuf,
     cargo: Cargo,
     view: TabView,
+    pinned: bool,
     waiting: Option<Show>,
 }
 
@@ -344,6 +345,7 @@ impl Shell {
             key: tab.key,
             cargo,
             view: tab.view,
+            pinned: tab.pinned,
             waiting: tab.waiting,
         })
     }
@@ -353,8 +355,16 @@ impl Shell {
         tab.key = parcel.key;
         tab.view = parcel.view;
         tab.waiting = parcel.waiting;
-        self.tabs.push(tab);
-        let ix = self.tabs.len() - 1;
+        tab.pinned = parcel.pinned;
+        let ix = if tab.pinned {
+            self.tabs.iter().take_while(|tab| tab.pinned).count()
+        } else {
+            self.tabs.len()
+        };
+        self.tabs.insert(ix, tab);
+        if let Some(active) = self.active.filter(|active| *active >= ix) {
+            self.active = Some(active + 1);
+        }
         if let Cargo::Open(state, luggage) = parcel.cargo {
             let workspace = cx.new(|cx| Workspace::new(state, *luggage, window, cx));
             self.settle(ix, workspace, window, cx);

@@ -43,6 +43,7 @@ fn tab(repo: &TestRepo) -> TabSession {
     TabSession {
         path: repo.path().to_owned(),
         view: TabView::default(),
+        ..TabSession::default()
     }
 }
 

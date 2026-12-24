@@ -20,7 +20,14 @@ use self::{
     scene::Scene,
     target::{Object, Target},
 };
-use crate::{closing, settings::AppSettings, shell::Shell, state::RepoState, windows};
+use crate::{
+    closing,
+    commands::{self, CustomId},
+    settings::AppSettings,
+    shell::Shell,
+    state::RepoState,
+    windows,
+};
 
 gpui_kit::actions!(
     gitxium,
@@ -104,6 +111,11 @@ impl PartialEq for Invoke {
 #[action(namespace = gitxium, no_json)]
 pub struct OpenProject(pub PathBuf);
 
+/// Runs a custom action on what is selected, from a key or the menu bar.
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = gitxium, no_json)]
+pub struct RunCustom(pub CustomId);
+
 /// Brings another window to the front, from the list in the menu.
 #[derive(Debug, Clone, PartialEq, Action)]
 #[action(namespace = gitxium, no_json)]
@@ -131,6 +143,26 @@ pub fn perform(command: &'static Command, target: Option<Target>, window: &mut W
             Ok(None) => shell.update(cx, |shell, cx| shell.ask_object(command, window, cx)),
             Err(reason) => windows::refuse(reason, window, cx),
         }
+    });
+}
+
+/// Runs a custom action on what is selected now.
+pub fn perform_custom(id: CustomId, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        let Some(shell) = windows::shell_of(window.window_handle().window_id(), cx) else {
+            return;
+        };
+        let Some(workspace) = shell.read(cx).workspace() else {
+            windows::refuse(t!("app.reason.no_repository"), window, cx);
+            return;
+        };
+        let repo = workspace.read(cx).state.clone();
+        let action = commands::custom_actions(Some(repo.read(cx)), cx)
+            .into_iter()
+            .find(|(known, _)| *known == id);
+        let kind = action.and_then(|(_, action)| commands::wanted(action.place));
+        let object = kind.and_then(|kind| shell.read(cx).selection(kind, window, cx));
+        commands::run_custom(&repo, &id, object, window, cx);
     });
 }
 
@@ -259,6 +291,7 @@ pub fn attach<E: InteractiveElement>(mut element: E) -> E {
     }
     element
         .on_action(|action: &Invoke, window, cx| perform(action.0, None, window, cx))
+        .on_action(|action: &RunCustom, window, cx| perform_custom(action.0.clone(), window, cx))
         .on_action(|action: &OpenProject, window, cx| {
             let target = Target::outside(Object::Project(action.0.clone()));
             perform(&registry::OPEN_PROJECT, Some(target), window, cx);

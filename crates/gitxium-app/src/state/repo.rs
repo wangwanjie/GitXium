@@ -12,6 +12,7 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc};
 use gitxium_core::{
     GitError, Repository, Result,
+    custom::Shared,
     graph::GraphBuilder,
     history::HistoryQuery,
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
@@ -182,6 +183,8 @@ pub struct RepoState {
     pub running: Vec<Running>,
     pub widths: Widths,
     pub terminals: Entity<Terminals>,
+    /// Custom actions that the repository brings along.
+    pub shared_actions: Load<Option<Arc<Shared>>>,
     /// Whether an open dialog holds a rearrangement of commits that is not carried out.
     pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -209,6 +212,7 @@ impl RepoState {
         let mut this = Self {
             repo,
             terminals,
+            shared_actions: Load::default(),
             status: Load::default(),
             refs: Load::default(),
             remotes: Load::default(),
@@ -340,6 +344,12 @@ impl RepoState {
     pub fn refresh(&mut self, change: RepoChange, cx: &mut Context<Self>) {
         if change.files || change.refs {
             self.load_status(cx);
+            self.load(
+                |this| &mut this.shared_actions,
+                |repo| Ok(repo.shared_actions()?.map(Arc::new)),
+                |_, _| {},
+                cx,
+            );
         }
         if change.refs {
             self.load(

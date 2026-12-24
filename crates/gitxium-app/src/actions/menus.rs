@@ -2,17 +2,21 @@
 
 use std::path::PathBuf;
 
+use gitxium_core::custom::Place;
 use gitxium_i18n::{t, translate};
 use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, WindowId, component::input};
 
 use super::{
-    Invoke, OpenProject, ShowWindow,
+    Invoke, OpenProject, RunCustom, ShowWindow,
     registry::{self as all, Command},
     scene::Scene,
     target::{Kind, Object},
     unavailable,
 };
-use crate::windows;
+use crate::{
+    commands::{self, CustomId},
+    windows,
+};
 
 /// Commands of the focused text field. The repository's own undo is in the repository menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,8 @@ enum Node {
     Recent,
     /// All open windows.
     Windows,
+    /// Custom actions for the repository as a whole.
+    Custom,
     /// Provided by macOS.
     Services,
     Group(Title, &'static [Node]),
@@ -191,6 +197,11 @@ const REPOSITORY: &[Node] = &[
     C(&all::ADD_REMOTE),
     C(&all::EDIT_REMOTE),
     C(&all::REMOVE_REMOTE),
+    Separator,
+    C(&all::OPEN_TERMINAL),
+    C(&all::OPEN_EDITOR),
+    Node::Custom,
+    C(&all::EDIT_ACTIONS),
 ];
 
 const BRANCH: &[Node] = &[
@@ -206,6 +217,7 @@ const BRANCH: &[Node] = &[
         Title::Commit,
         &[
             C(&all::COPY_COMMIT),
+            C(&all::COPY_LINK),
             C(&all::EXPORT_COMMIT),
             Separator,
             C(&all::COMMIT_BRANCH),
@@ -250,6 +262,8 @@ const CHANGES: &[Node] = &[
     C(&all::DISCARD_FILES),
     C(&all::STASH_FILES),
     C(&all::EXPORT_FILES),
+    C(&all::EDIT_FILE),
+    C(&all::EXTERNAL_DIFF),
     C(&all::IGNORE_FILE),
     C(&all::IGNORED),
     Separator,
@@ -283,6 +297,7 @@ const WINDOW: &[Node] = &[
     Separator,
     C(&all::NEXT_TAB),
     C(&all::PREVIOUS_TAB),
+    C(&all::PIN_TAB),
     C(&all::CLOSE_OTHERS),
     Separator,
     C(&all::MOVE_TO_NEW_WINDOW),
@@ -291,7 +306,13 @@ const WINDOW: &[Node] = &[
     Node::Windows,
 ];
 
-const HELP: &[Node] = &[C(&all::SHORTCUTS), C(&all::MENU_BAR), Separator, C(&all::ABOUT)];
+const HELP: &[Node] = &[
+    C(&all::SHORTCUTS),
+    C(&all::MENU_BAR),
+    C(&all::CRASH_REPORTS),
+    Separator,
+    C(&all::ABOUT),
+];
 
 /// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
 const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
@@ -307,6 +328,7 @@ pub enum Entry {
     },
     Text(TextEdit),
     Project(PathBuf, String),
+    Custom(CustomId, String),
     Window {
         id: WindowId,
         title: String,
@@ -362,6 +384,16 @@ fn entries<'a>(
                 all::project_names(scene.settings)
                     .into_iter()
                     .map(|(path, name)| Entry::Project(path, name)),
+            ),
+            Node::Custom if scene.repo.is_none() => {}
+            Node::Custom => out.extend(
+                commands::custom_actions_in(scene.repo, scene.settings)
+                    .into_iter()
+                    .filter(|(_, action)| action.place == Place::Repository)
+                    .map(|(id, action)| {
+                        let name = commands::custom_name(&id, &action);
+                        Entry::Custom(id, name)
+                    }),
             ),
             Node::Windows => {
                 let names = windows::names(scene.windows);
@@ -448,6 +480,7 @@ fn native(entry: Entry) -> MenuItem {
             disabled: false,
         },
         Entry::Project(path, name) => MenuItem::action(name, OpenProject(path)),
+        Entry::Custom(id, name) => MenuItem::action(name, RunCustom(id)),
         Entry::Window { id, title, current } => MenuItem::Action {
             name: title.into(),
             action: Box::new(ShowWindow(id)),

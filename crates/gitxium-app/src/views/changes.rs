@@ -462,6 +462,8 @@ impl ChangesView {
             menu,
             &[
                 &registry::OPEN_FILE,
+                &registry::EDIT_FILE,
+                &registry::EXTERNAL_DIFF,
                 &registry::REVEAL_FILE,
                 &registry::FILE_HISTORY,
                 &registry::BLAME,
@@ -469,12 +471,13 @@ impl ChangesView {
             &target,
             cx,
         );
-        items(
+        let menu = items(
             menu.separator(),
             &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
             &target,
             cx,
-        )
+        );
+        commands::custom_items(menu, &target, cx)
     }
 
     fn render_header(&self, group: Group, cx: &App) -> AnyElement {

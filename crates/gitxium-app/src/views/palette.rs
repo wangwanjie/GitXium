@@ -1,11 +1,12 @@
-//! Command palette: every command, branches to switch to and recent repositories. Commands that need an object
+//! Command palette: every command, branches to switch to, places to go to and recent repositories. Commands that need an object
 //! which is not selected ask for it in a second step.
 
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use gitxium_core::{
     history::Commit,
-    model::{RefInfo, RefKind},
+    model::{ChangeKind, FileChange, RefInfo, RefKind},
+    runner::Cancel,
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -26,11 +27,12 @@ use gpui_kit::{
 use super::common;
 use crate::{
     actions::{
-        APP_CONTEXT, perform,
+        APP_CONTEXT, perform, perform_custom,
         registry::{self, Command as Registered, Scope},
         scene::{Need, Scene},
-        target::{Kind, Object, Target},
+        target::{FileSource, Files, Kind, Object, Target},
     },
+    commands::{self, CustomId},
     format,
     icons::IconName,
     settings::settings,
@@ -41,6 +43,9 @@ use crate::{
 const MAX_FOUND: usize = 100;
 /// Without a query there is nothing to rank by, so only a few objects are shown.
 const MAX_SUGGESTED: usize = 20;
+/// Tags, commits and files share the list with everything else.
+const MAX_PLACES: usize = 8;
+const MIN_TYPED: usize = 2;
 
 /// A command as offered when the palette opened.
 pub struct Offer {
@@ -115,6 +120,9 @@ struct Results {
 enum Choice {
     Offer(usize),
     Object(Object),
+    /// Goes to a tag, a commit or a file.
+    Place(&'static Registered, Object),
+    Custom(CustomId),
     Project(PathBuf),
 }
 
@@ -126,6 +134,10 @@ pub struct Palette {
     repo: Option<Entity<RepoState>>,
     query: String,
     results: Results,
+    /// Tags, commits and files that match, in this order.
+    places: [Results; 3],
+    /// Files of the worktree, listed when they are first searched for.
+    files: Option<Arc<Vec<String>>>,
     generation: u64,
 }
 
@@ -144,6 +156,8 @@ impl Palette {
             repo,
             query: String::new(),
             results: Results::default(),
+            places: Default::default(),
+            files: None,
             generation: 0,
         };
         this.find(cx);
@@ -185,6 +199,7 @@ impl Palette {
             _ => return,
         };
         let asking = self.asking.is_some();
+        self.find_places(&words, cx);
         let limit = if words.is_empty() && !asking {
             MAX_SUGGESTED
         } else {
@@ -202,6 +217,73 @@ impl Palette {
                     found: this.describe(command, objects, cx),
                     more,
                 };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What to do with each kind of place. Simple mode has no list to find a commit in, so it is previewed there.
+    fn place_commands(cx: &App) -> [&'static Registered; 3] {
+        if settings(cx).simple {
+            [
+                &registry::PREVIEW_REF,
+                &registry::PREVIEW_COMMIT,
+                &registry::PREVIEW_FILES,
+            ]
+        } else {
+            [
+                &registry::SHOW_REF,
+                &registry::SHOW_COMMIT,
+                &registry::PREVIEW_FILES,
+            ]
+        }
+    }
+
+    /// Looks for tags, commits and files once something is typed: without a query there are only too many.
+    fn find_places(&mut self, words: &[String], cx: &mut Context<Self>) {
+        if self.asking.is_some() || words.iter().map(|word| word.chars().count()).sum::<usize>() < MIN_TYPED {
+            self.places = Default::default();
+            return;
+        }
+        let Some(repo) = &self.repo else {
+            return;
+        };
+        let state = repo.read(cx);
+        let refs = state.refs.value.clone().unwrap_or_default();
+        let commits = state.history.value.clone().unwrap_or_default();
+        let (repository, known) = (state.repo.clone(), self.files.clone());
+        let (generation, words) = (self.generation, words.to_vec());
+        cx.spawn(async move |this, cx| {
+            let (files, found) = cx
+                .background_spawn(async move {
+                    // A bare repository has none
+                    let files = known.unwrap_or_else(|| {
+                        let listed = repository.worktree_files(&Cancel::new());
+                        Arc::new(listed.unwrap_or_default())
+                    });
+                    let found = [
+                        Source::Tags(refs).search(&registry::SHOW_REF, &words, MAX_PLACES),
+                        Source::Commits(commits).search(&registry::SHOW_COMMIT, &words, MAX_PLACES),
+                        Source::Files(files.clone()).search(&registry::PREVIEW_FILES, &words, MAX_PLACES),
+                    ];
+                    (files, found)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.files = Some(files);
+                if this.generation != generation {
+                    return;
+                }
+                let commands = Self::place_commands(cx);
+                let mut commands = commands.into_iter();
+                this.places = found.map(|(objects, more)| Results {
+                    found: commands
+                        .next()
+                        .map(|command| this.describe(command, objects, cx))
+                        .unwrap_or_default(),
+                    more,
+                });
                 cx.notify();
             });
         })
@@ -231,6 +313,11 @@ impl Palette {
                     }
                     Object::Ref { info, .. } => {
                         (info.name.clone(), String::new(), common::ref_icon(info.kind))
+                    }
+                    Object::Files(files) => {
+                        let path = files.single().map_or("", |file| file.path.as_str());
+                        let (folder, name) = format::split_path(path);
+                        (name.to_owned(), folder.to_owned(), IconName::File)
                     }
                     Object::Remote(remote) => {
                         (remote.name.clone(), remote.fetch_url.clone(), IconName::Globe)
@@ -305,6 +392,20 @@ impl Palette {
             .collect();
         groups.push((title, found));
         if self.asking.is_none() {
+            groups.push((t!("desktop.custom.title"), self.custom(&words, cx)));
+            let titles = [
+                t!("desktop.palette.tags"),
+                t!("desktop.palette.commits"),
+                t!("desktop.palette.files"),
+            ];
+            let commands = Self::place_commands(cx);
+            for ((title, command), results) in titles.into_iter().zip(commands).zip(&self.places) {
+                let rows = results.found.iter().map(|found| {
+                    let item = row(found.icon, &found.label, found.note.clone(), None);
+                    (item, Choice::Place(command, found.object.clone()))
+                });
+                groups.push((title, rows.collect()));
+            }
             let projects = registry::project_names(settings(cx))
                 .into_iter()
                 .filter(|(path, name)| {
@@ -324,12 +425,38 @@ impl Palette {
         groups
     }
 
+    fn custom(&self, words: &[&str], cx: &App) -> Vec<(CommandItem, Choice)> {
+        let Some(repo) = &self.repo else {
+            return Vec::new();
+        };
+        commands::custom_actions(Some(repo.read(cx)), cx)
+            .into_iter()
+            .map(|(id, action)| (commands::custom_name(&id, &action), id))
+            .filter(|(name, _)| {
+                let name = name.to_lowercase();
+                words.iter().all(|word| name.contains(word))
+            })
+            .map(|(name, id)| {
+                (
+                    row(IconName::Command, &name, String::new(), None),
+                    Choice::Custom(id),
+                )
+            })
+            .collect()
+    }
+
     fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let target = |object: Object| match (&self.repo, object.kind()) {
             (Some(repo), kind) if kind != Kind::Project => Target::new(repo, object),
             _ => Target::outside(object),
         };
         let (command, target) = match choice {
+            Choice::Custom(id) => {
+                window.close_dialog(cx);
+                perform_custom(id, window, cx);
+                return;
+            }
+            Choice::Place(command, object) => (command, Some(target(object))),
             Choice::Project(path) => (&registry::OPEN_PROJECT, Some(target(Object::Project(path)))),
             Choice::Object(object) => (self.asking.unwrap_or(&registry::SWITCH), Some(target(object))),
             Choice::Offer(ix) => {
@@ -361,6 +488,9 @@ enum Source {
     Refs(Arc<RefIndex>),
     Commits(CommitList),
     Few(Vec<Object>),
+    Tags(Arc<RefIndex>),
+    /// Paths below the worktree.
+    Files(Arc<Vec<String>>),
 }
 
 impl Source {
@@ -407,6 +537,21 @@ impl Source {
                     }
                 }
             }
+            Self::Tags(refs) => {
+                let tags = refs.of_kind(RefKind::Tag);
+                tags.filter(|info| matches(&info.name))
+                    .for_each(|info| add(Object::of_ref(info)));
+            }
+            Self::Files(paths) => {
+                // A match in the name is meant more often than one in the folder
+                let name = |path: &str| format::split_path(path).1.to_lowercase();
+                let in_name = |path: &&String| words.iter().any(|word| name(path).contains(word.as_str()));
+                let hits: Vec<&String> = paths.iter().filter(|path| matches(path)).collect();
+                let (first, rest): (Vec<&String>, Vec<&String>) = hits.into_iter().partition(in_name);
+                for path in first.into_iter().chain(rest) {
+                    add(file_object(path));
+                }
+            }
             Self::Few(objects) => {
                 for object in objects {
                     if matches(&object.name()) {
@@ -417,6 +562,18 @@ impl Source {
         }
         (out, total.saturating_sub(limit))
     }
+}
+
+fn file_object(path: &str) -> Object {
+    let file = FileChange {
+        path: path.to_owned(),
+        old_path: None,
+        kind: ChangeKind::Modified,
+        additions: None,
+        deletions: None,
+        is_submodule: false,
+    };
+    Object::Files(Files::new(FileSource::Worktree, vec![file]))
 }
 
 fn subject(commit: &Commit) -> String {

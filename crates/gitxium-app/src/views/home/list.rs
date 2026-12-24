@@ -475,13 +475,21 @@ impl Home {
             )
             .children(badges)
             .child(
-                common::icon_button("favorite", IconName::Star, t!("desktop.home.favorite"))
-                    .xsmall()
-                    .when(favorite, |this| this.text_color(theme.warning))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        perform(&registry::FAVORITE_PROJECT, Some(star.clone()), window, cx);
-                    }),
+                common::icon_button(
+                    "favorite",
+                    if favorite {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    },
+                    t!("desktop.home.favorite"),
+                )
+                .xsmall()
+                .when(favorite, |this| this.text_color(theme.warning))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    perform(&registry::FAVORITE_PROJECT, Some(star.clone()), window, cx);
+                }),
             )
             // Taking an arranged one off the page loses more, so that is only in its menu
             .when(!arranged, |this| {

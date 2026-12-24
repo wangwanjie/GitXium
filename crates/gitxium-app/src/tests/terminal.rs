@@ -222,6 +222,26 @@ async fn closing_asks_only_while_something_runs_and_leaves_no_process(cx: &mut T
 }
 
 #[gpui_kit::test]
+async fn a_shell_moves_to_another_window_with_its_tab(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let paths = vec![b.path().to_owned(), a.path().to_owned()];
+    let mut ui = Ui::open(cx, paths, |_| {}).await;
+    ui.wait(cx, |_, cx| ui.shell.read(cx).tab_paths().len() == 2)
+        .await;
+    ui.wait_for(cx, "workspace").await;
+    let session = ui.open_terminal(cx).await;
+    ui.type_line(cx, "sleep 306");
+    ui.until(cx, "sleep", || session.job().is_some()).await;
+    // Nothing is lost by moving, so nothing is asked
+    ui.perform(cx, &registry::MOVE_TO_NEW_WINDOW);
+    ui.wait_windows(cx, 2).await;
+    ui.look_at(cx, 1);
+    ui.wait_for(cx, "terminal-screen").await;
+    assert!(std::rc::Rc::ptr_eq(&session, &ui.session(cx).unwrap()));
+    assert!(session.job().is_some());
+}
+
+#[gpui_kit::test]
 async fn quitting_ends_every_shell(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;

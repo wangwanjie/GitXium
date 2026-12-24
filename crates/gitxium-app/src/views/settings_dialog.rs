@@ -3,13 +3,14 @@
 use gitxium_core::ai::Provider;
 use gitxium_i18n::{Language, t};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
         button::Button,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
+        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -23,28 +24,39 @@ use crate::{
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Settings, SpaceKey, settings, update_settings},
     themes,
-    views::shortcuts,
+    views::{settings_desktop::DesktopSettings, shortcuts},
 };
 
-struct SettingsForm;
+struct SettingsForm {
+    desktop: Entity<DesktopSettings>,
+}
 
 /// One option of a setting: text, whether it is chosen, and how to choose it.
-struct Choice {
-    label: SharedString,
-    selected: bool,
-    apply: Box<dyn Fn(&mut Settings)>,
+pub(super) struct Choice {
+    pub label: SharedString,
+    pub selected: bool,
+    pub apply: Box<dyn Fn(&mut Settings)>,
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx: &mut Context<SettingsForm>| {
         cx.observe_global::<AppSettings>(|_, cx| cx.notify()).detach();
-        SettingsForm
+        SettingsForm {
+            desktop: cx.new(DesktopSettings::new),
+        }
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(t!("app.command.settings"))
-            .child(form.clone())
+            .child(
+                // More than fits on a small screen
+                div()
+                    .max_h(window.viewport_size().height * 0.7)
+                    .overflow_y_scrollbar()
+                    // Clear of the scroll bar, which lies over the content
+                    .child(div().pr_3().child(form.clone())),
+            )
     });
 }
 
@@ -199,7 +211,13 @@ fn configure_ai(window: &mut Window, cx: &mut App) {
     );
 }
 
-fn row(id: &'static str, title: String, hint: String, choices: Vec<Choice>, cx: &App) -> AnyElement {
+pub(super) fn row(
+    id: &'static str,
+    title: String,
+    hint: String,
+    choices: Vec<Choice>,
+    cx: &App,
+) -> AnyElement {
     let current = choices
         .iter()
         .find(|choice| choice.selected)
@@ -301,6 +319,7 @@ impl Render for SettingsForm {
                 ai_choices(&current),
                 cx,
             ))
+            .child(self.desktop.clone())
             .when(keymap::has_space_choice(), |this| {
                 this.child(row(
                     "setting-space",

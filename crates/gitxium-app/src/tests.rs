@@ -44,6 +44,8 @@ mod closing;
 mod commits;
 mod compare;
 mod conflicts;
+mod custom;
+mod desktop;
 mod first_use;
 mod handover;
 mod home;

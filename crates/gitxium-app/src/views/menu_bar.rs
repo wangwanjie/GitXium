@@ -146,6 +146,9 @@ fn fill(
                 perform(&registry::OPEN_PROJECT, Some(target.clone()), window, cx);
             }))
         }
+        Entry::Custom(id, name) => menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
+            crate::actions::perform_custom(id.clone(), window, cx);
+        })),
         Entry::Window { id, title, current } => menu.item(
             PopupMenuItem::new(title)
                 .checked(current)

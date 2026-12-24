@@ -30,6 +30,8 @@ const MIN_VISIBLE: f32 = 120.;
 pub struct TabSession {
     pub path: PathBuf,
     pub view: TabView,
+    /// Stays at the front of the tabs and is not closed by accident.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use gitxium_core::{
     commit::ResetMode,
+    link::Link,
     model::{FileChange, RefInfo, RefKind},
     patch::PatchSource,
     remote::PullMode,
     sequence::ReplayAction,
+    tools::ToolKind,
 };
 use gitxium_i18n::{Language, t, translate, translate_in};
 use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::WindowExt as _};
@@ -26,7 +28,8 @@ use crate::{
     shell::Shell,
     state::RepoState,
     views::{
-        rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
+        crash_reports, custom_actions, rescue::Section, settings_dialog, shortcuts, sidebar::Page,
+        simple::Include, workspace::Workspace,
     },
     windows,
 };
@@ -509,6 +512,14 @@ commands! {
         "terminal new shell tab",
         Run::Workspace(Workspace::new_terminal))
         .on(|| Box::new(NewTerminal)).keys(&["ctrl-shift-`"]).reads();
+    OPEN_TERMINAL = command("repository.open_terminal", "desktop.tools.open_terminal", IconName::ExternalLink,
+        "external terminal shell",
+        Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Terminal, repo.read(cx).path(), window, cx)))
+        .reads();
+    OPEN_EDITOR = command("repository.open_editor", "desktop.tools.open_editor", IconName::ExternalLink,
+        "external editor ide code",
+        Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Editor, repo.read(cx).path(), window, cx)))
+        .reads();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
@@ -622,6 +633,12 @@ commands! {
     COPY_SHORT_COMMIT = command("commit.copy_short_id", "app.history.copy_short_id", IconName::Copy,
         "copy short commit id hash sha",
         Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
+        .reads();
+    COPY_LINK = command("commit.copy_link", "desktop.link.copy", IconName::Link, "copy link url gitxium",
+        Run::Commit(|repo, id, window, cx| {
+            let link = Link { path: repo.read(cx).path(), commit: Some(id) };
+            copy(link.to_url(), window, cx);
+        }))
         .reads();
     EXPORT_COMMIT = command("commit.export", "app.command.export_commit", IconName::FileDiff, "format-patch export",
         Run::Commit(|repo, id, window, cx| {
@@ -965,6 +982,17 @@ commands! {
             files.files.iter().for_each(|file| cx.open_with_system(&root.join(&file.path)));
         })))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+    EDIT_FILE = command("file.edit", "desktop.tools.edit_file", IconName::ExternalLink, "external editor open ide",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::open_files_with(repo, files, window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+    EXTERNAL_DIFF = command("file.external_diff", "desktop.tools.external_diff", IconName::Columns2,
+        "external difftool compare",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            commands::compare_with_tool(repo, files, window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile]).reads().advanced();
     REVEAL_FILE = command("file.reveal", "app.file.reveal", IconName::FolderOpen, "reveal finder explorer folder",
         Run::Object(|repo, object, _, cx| with_files(object, |files| {
             if let Some(file) = files.files.first() {
@@ -1002,6 +1030,13 @@ commands! {
             }
         }))
         .reads().menu_only();
+    PIN_TAB = command("tab.pin", "desktop.tab.pin", IconName::Pin, "pin fix keep tab",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.toggle_pin(path, window, cx);
+            }
+        }))
+        .reads();
     CLOSE_OTHERS = command("tab.close_others", "app.command.close_other_tabs", IconName::Close, "close other tabs",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
@@ -1158,6 +1193,16 @@ commands! {
     MENU_BAR = command("app.menu_bar", "app.command.menu_bar", IconName::Menu, "menu bar",
         Run::App(Shell::open_menu_bar))
         .keys(&["f10"]).reads();
+    EDIT_ACTIONS = command("app.actions", "desktop.custom.edit", IconName::Command, "custom actions scripts own",
+        Run::App(|shell, window, cx| {
+            let repo = shell.workspace().map(|workspace| workspace.read(cx).state.clone());
+            custom_actions::open(repo, window, cx);
+        }))
+        .reads();
+    CRASH_REPORTS = command("app.crash_reports", "desktop.crash.title", IconName::TriangleAlert,
+        "crash report log panic",
+        Run::App(|_, window, cx| crash_reports::open(window, cx)))
+        .reads();
     ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
         Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
         .reads();

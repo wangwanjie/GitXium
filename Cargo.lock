@@ -2513,15 +2513,18 @@ name = "gitxium-app"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "getrandom 0.4.4",
  "gitxium-core",
  "gitxium-i18n",
  "gitxium-terminal",
  "gpui-kit",
  "image",
  "jiff 1.1.1",
+ "objc2-app-kit 0.3.2",
  "serde",
  "serde_json",
  "tempfile",
+ "windows-sys 0.59.0",
  "winresource",
 ]
 

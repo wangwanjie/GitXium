@@ -149,6 +149,7 @@ impl Settings {
             .map(|path| TabSession {
                 path: path.clone(),
                 view: TabView::default(),
+                pinned: false,
             })
             .collect();
         // Out of range meant the home page

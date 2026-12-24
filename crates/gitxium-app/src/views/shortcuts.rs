@@ -121,6 +121,7 @@ impl Shortcuts {
                     Problem::Reserved => t!("app.shortcuts.reserved"),
                     Problem::NeedsModifier => t!("app.shortcuts.needs_modifier"),
                     Problem::Taken(other) => t!("app.shortcuts.taken", name = name(other)),
+                    Problem::TakenByOwn => t!("desktop.custom.key_taken"),
                 };
                 self.problem = Some((command, text));
             }
@@ -245,9 +246,9 @@ impl Render for Shortcuts {
         let query = self.filter.read(cx).value().to_lowercase();
         let current = settings(cx);
         let matches = |command: &Command| {
-            let keys = keymap::keys(command, current).join(" ");
-            let text = format!("{} {keys}", command.search_text());
+            let text = command.search_text();
             query.split_whitespace().all(|word| text.contains(word))
+                || keymap::is_meant(&query, &keymap::keys(command, current))
         };
         let groups = [
             (Scope::App, t!("app.palette.general")),

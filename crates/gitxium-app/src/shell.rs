@@ -68,6 +68,7 @@ struct Tab {
     content: Content,
     /// Where the user was, for a tab that is not open yet.
     view: TabView,
+    pinned: bool,
     /// A question that came up while another tab was in front.
     waiting: Option<Show>,
     _subscriptions: Vec<Subscription>,
@@ -80,6 +81,7 @@ impl Tab {
             path,
             content: Content::Idle,
             view: TabView::default(),
+            pinned: false,
             waiting: None,
             _subscriptions: Vec::new(),
         }
@@ -92,6 +94,7 @@ impl Tab {
                 Content::Ready(workspace) => workspace.read(cx).view(cx),
                 _ => self.view.clone(),
             },
+            pinned: self.pinned,
         }
     }
 
@@ -130,6 +133,7 @@ impl Shell {
             .into_iter()
             .map(|saved| Tab {
                 view: saved.view,
+                pinned: saved.pinned,
                 ..Tab::new(saved.path)
             })
             .collect();
@@ -167,6 +171,10 @@ impl Shell {
             // Another window may have put its own menus there
             this.menus.clear();
             this.refresh_menus(window, cx);
+            if window.is_window_active() {
+                // The user may come back from the settings of the system
+                crate::motion::apply(cx);
+            }
             if window.is_window_active()
                 && let Some(workspace) = this.workspace()
             {
@@ -562,7 +570,7 @@ impl Shell {
 
     pub fn close_others(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|tab| tab.path == path) {
-            let others = self.tabs.iter().filter(|tab| tab.path != path);
+            let others = self.tabs.iter().filter(|tab| tab.path != path && !tab.pinned);
             let keys = others.map(|tab| tab.key.clone()).collect();
             closing::request(What::Tabs(self.window, keys), cx);
         }
@@ -576,7 +584,35 @@ impl Shell {
         self.active_workspace()?.read(cx).selection(kind, window, cx)
     }
 
-    fn close_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps a tab at the front, or lets it go again.
+    pub fn toggle_pin(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.path == path) else {
+            return;
+        };
+        let shown = self.active.map(|ix| self.tabs[ix].key.clone());
+        let mut tab = self.tabs.remove(from);
+        tab.pinned ^= true;
+        // Behind the last pinned one in either case
+        let to = self.tabs.iter().take_while(|tab| tab.pinned).count();
+        self.tabs.insert(to, tab);
+        self.active = shown.and_then(|key| self.tabs.iter().position(|tab| tab.key == key));
+        self.refresh_menus(window, cx);
+        cx.notify();
+    }
+
+    /// The tab of a worktree, once it is open.
+    pub fn workspace_at(&self, key: &Path) -> Option<Entity<Workspace>> {
+        self.tabs.iter().find_map(|tab| match &tab.content {
+            Content::Ready(workspace) if tab.key == key => Some(workspace.clone()),
+            _ => None,
+        })
+    }
+
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(ix).is_some_and(|tab| tab.pinned) {
+            windows::refuse(t!("desktop.tab.pinned"), window, cx);
+            return;
+        }
         if let Some(tab) = self.tabs.get(ix) {
             closing::request(What::Tabs(self.window, vec![tab.key.clone()]), cx);
         }
@@ -744,6 +780,7 @@ impl Shell {
         let name: SharedString = self.tab_name(tab, cx).into();
         let waiting = tab.waiting.is_some();
         let count = self.tabs.len();
+        let pinned = tab.pinned;
         let tooltip: SharedString = tab.path.display().to_string().into();
         let dirty = match &tab.content {
             Content::Ready(workspace) => workspace.read(cx).state.read(cx).change_count() > 0,
@@ -787,14 +824,27 @@ impl Shell {
             .when(dirty, |this| {
                 this.child(div().size_1p5().flex_none().rounded_full().bg(theme.primary))
             })
-            .child(
-                common::icon_button("close-tab", IconName::Close, t!("app.command.close_tab"))
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(ix, window, cx);
-                    })),
-            )
+            .map(|this| {
+                if pinned {
+                    let unpin = target.clone();
+                    return this.child(
+                        common::icon_button("unpin-tab", IconName::Pin, t!("desktop.tab.pin"))
+                            .xsmall()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                actions::perform(&registry::PIN_TAB, Some(unpin.clone()), window, cx);
+                            }),
+                    );
+                }
+                this.child(
+                    common::icon_button("close-tab", IconName::Close, t!("app.command.close_tab"))
+                        .xsmall()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(ix, window, cx);
+                        })),
+                )
+            })
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
             .context_menu(move |menu, _, cx| {
@@ -805,6 +855,7 @@ impl Shell {
                 [
                     &registry::REVEAL_PROJECT,
                     &registry::COPY_PROJECT_PATH,
+                    &registry::PIN_TAB,
                     &registry::MOVE_TO_NEW_WINDOW,
                     &registry::MOVE_TO_WINDOW,
                     &registry::CLOSE_PROJECT,

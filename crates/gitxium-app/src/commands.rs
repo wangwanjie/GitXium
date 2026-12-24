@@ -2,6 +2,7 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod custom;
 mod files;
 mod handover;
 mod identity;
@@ -17,6 +18,7 @@ mod rewrite;
 mod stash;
 mod storage;
 mod sync;
+mod tools;
 mod worktrees;
 
 use std::path::PathBuf;
@@ -29,7 +31,7 @@ use gitxium_core::{
     runner::Cancel,
 };
 use gitxium_i18n::t;
-use gpui_kit::{App, Entity, PathPromptOptions, Window};
+use gpui_kit::{App, AppContext as _, Entity, PathPromptOptions, Window};
 
 use crate::{
     dialogs::{Confirmation, Field, Prompt, choose, confirm, prompt},
@@ -38,6 +40,7 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use custom::*;
 pub use files::*;
 pub use handover::*;
 pub use identity::*;
@@ -53,6 +56,7 @@ pub use rewrite::*;
 pub use stash::*;
 pub use storage::*;
 pub use sync::*;
+pub use tools::*;
 pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.

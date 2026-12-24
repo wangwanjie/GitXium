@@ -32,6 +32,7 @@ use crate::{
         registry::{self, Command},
         target::{Object, Target},
     },
+    commands::custom_items,
     icons::IconName,
     state::{RepoEvent, RepoState},
 };
@@ -626,7 +627,7 @@ fn ref_menu(
         cx,
     )
     .separator();
-    add(menu, &target, &[&registry::DELETE_REF], cx)
+    custom_items(add(menu, &target, &[&registry::DELETE_REF], cx), &target, cx)
 }
 
 /// One entry per remote, so that the destination is always visible before the click.

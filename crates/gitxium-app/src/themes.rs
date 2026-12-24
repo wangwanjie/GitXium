@@ -1,15 +1,17 @@
 //! Built-in themes, user themes and switching between them.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gitxium_i18n::translate;
 use gpui_kit::{
     Anchor, App, Global, SharedString,
-    component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet},
+    component::{
+        ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet, highlighter::HighlightTheme,
+    },
     px,
 };
 
-use crate::settings::{AppSettings, Appearance, settings, update_settings};
+use crate::settings::{AppSettings, Appearance, Settings, settings, update_settings};
 
 pub const DEFAULT_LIGHT: &str = "GitXium Daylight";
 pub const DEFAULT_DARK: &str = "GitXium Midnight";
@@ -88,9 +90,78 @@ fn find(name: &str, mode: ThemeMode, cx: &App) -> Option<Rc<ThemeConfig>> {
         .cloned()
 }
 
+/// What of the look concerns code and sizes rather than the theme.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Code {
+    light: Option<String>,
+    dark: Option<String>,
+    font: Option<String>,
+    size: Option<f32>,
+    text_size: Option<f32>,
+}
+
+impl Code {
+    pub fn of(settings: &Settings) -> Self {
+        let desktop = &settings.desktop;
+        Self {
+            light: desktop.light_code.clone(),
+            dark: desktop.dark_code.clone(),
+            font: desktop.code_font.clone(),
+            size: desktop.code_size,
+            text_size: desktop.text_size,
+        }
+    }
+}
+
+/// The font for code when neither the user nor the theme names one.
+struct UsualFont(SharedString);
+
+impl Global for UsualFont {}
+
+/// Sizes outside of this make the interface unusable, also when they come from an edited file.
+pub const TEXT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=24.0;
+const TEXT_SIZE: f32 = 16.;
+const CODE_SIZE: f32 = 13.;
+
+/// Puts the user's fonts and code colors over those of the theme, which has just been applied.
+fn apply_code(code: &Code, mode: ThemeMode, cx: &mut App) {
+    if !cx.has_global::<UsualFont>() {
+        let font = cx.theme().mono_font_family.clone();
+        cx.set_global(UsualFont(font));
+    }
+    let usual = cx.global::<UsualFont>().0.clone();
+    let config = if mode.is_dark() {
+        cx.theme().dark_theme.clone()
+    } else {
+        cx.theme().light_theme.clone()
+    };
+    let name = if mode.is_dark() { &code.dark } else { &code.light };
+    let colors = name.as_ref().and_then(|name| find(name, mode, cx));
+    let limited = |size: f32| px(size.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end()));
+    Theme::update(cx, |theme| {
+        // A theme only sets what it mentions, so what an earlier choice left has to be replaced as well
+        theme.font_size = limited(code.text_size.or(config.font_size).unwrap_or(TEXT_SIZE));
+        theme.mono_font_size = limited(code.size.or(config.mono_font_size).unwrap_or(CODE_SIZE));
+        theme.mono_font_family = match (&code.font, &config.mono_font_family) {
+            (Some(font), _) => font.clone().into(),
+            (None, Some(font)) => font.clone(),
+            (None, None) => usual,
+        };
+        let style = colors.as_ref().and_then(|colors| colors.highlight.clone());
+        if let (Some(colors), Some(style)) = (&colors, style) {
+            let mut highlight = HighlightTheme::clone(&theme.highlight_theme);
+            highlight.name = colors.name.to_string();
+            highlight.appearance = colors.mode;
+            highlight.style = style;
+            theme.highlight_theme = Arc::new(highlight);
+        }
+    });
+}
+
 /// Applies the themes and appearance chosen in the settings.
 pub fn apply(cx: &mut App) {
     let chosen = settings(cx);
+    let code = Code::of(chosen);
     let light =
         find(&chosen.light_theme, ThemeMode::Light, cx).or_else(|| find(DEFAULT_LIGHT, ThemeMode::Light, cx));
     let dark =
@@ -112,6 +183,7 @@ pub fn apply(cx: &mut App) {
         theme.notification.margins.bottom = px(84.);
     });
     Theme::change(mode, None, cx);
+    apply_code(&code, mode, cx);
 }
 
 /// Built-in themes first, then the user's.

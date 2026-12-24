@@ -16,6 +16,7 @@ pub mod integrate;
 pub mod integration;
 pub mod journal;
 pub mod model;
+pub mod patch;
 pub mod publish;
 pub mod refs;
 pub mod remote;

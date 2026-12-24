@@ -1,0 +1,270 @@
+//! Changes as patch files: writing them, checking whether one fits, and applying it as a whole or not at all.
+
+use serde::Serialize;
+
+use crate::{
+    diff::lossy,
+    error::{ErrorCode, GitError, Result},
+    index::{LITERAL, clean_paths},
+    repo::Repository,
+    runner::Git,
+};
+
+/// What goes into a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchSource {
+    /// What is staged; no paths means all of it.
+    Staged { paths: Vec<String> },
+    /// Changes in the worktree that are not staged. New files have to be staged first.
+    Unstaged { paths: Vec<String> },
+    /// One commit with its message and author, for `git am`.
+    Commit { id: String },
+}
+
+/// One file of a patch, with the reason why it does not fit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PatchFile {
+    pub path: String,
+    pub additions: Option<u32>,
+    pub deletions: Option<u32>,
+    /// Git's own words; `None` when the part for this file fits.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PatchCheck {
+    pub files: Vec<PatchFile>,
+    /// Problems that belong to no single file.
+    pub problems: Vec<String>,
+}
+
+impl PatchCheck {
+    pub fn fits(&self) -> bool {
+        self.problems.is_empty() && self.files.iter().all(|file| file.problem.is_none())
+    }
+}
+
+impl Repository {
+    /// Writes changes as a patch that also covers binary files.
+    pub fn export_patch(&self, source: &PatchSource) -> Result<Vec<u8>> {
+        let options = [
+            "--binary",
+            "--full-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            // Settings may leave the prefixes out, and Git then takes away a folder when applying the patch
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ];
+        let git = match source {
+            PatchSource::Staged { paths } | PatchSource::Unstaged { paths } => {
+                clean_paths(paths)?;
+                let mut git = self.git().args([LITERAL, "diff"]).args(options);
+                if matches!(source, PatchSource::Staged { .. }) {
+                    git = git.arg("--cached");
+                }
+                git.arg("--").args(paths)
+            }
+            PatchSource::Commit { id } => {
+                let id = self.resolve(id)?;
+                self.git()
+                    .args(["format-patch", "--stdout", "-1"])
+                    .args(options)
+                    .args([&id, "--"])
+            }
+        };
+        let patch = git.run()?.stdout;
+        if patch.is_empty() {
+            return Err(
+                GitError::new(ErrorCode::NothingToCommit, "there is nothing to export")
+                    .with_hint("New files must be staged before they can be part of a patch."),
+            );
+        }
+        Ok(patch)
+    }
+
+    /// Tells for every file whether its part fits. Changes nothing.
+    pub fn check_patch(&self, patch: &[u8], staged: bool) -> Result<PatchCheck> {
+        let output = apply(self.git(), staged)
+            .args(["--numstat", "-z"])
+            .stdin(patch)
+            .output()?;
+        if output.code != 0 {
+            return Err(GitError::new(
+                ErrorCode::InvalidArgument,
+                format!("not a usable patch: {}", lossy(&output.stderr).trim()),
+            )
+            .with_hint("Choose a file made by git diff or git format-patch."));
+        }
+        let mut files = parse_numstat(&lossy(&output.stdout));
+        let output = apply(self.git(), staged).arg("--check").stdin(patch).output()?;
+        let mut problems = vec![];
+        if output.code != 0 {
+            let text = lossy(&output.stderr);
+            for line in text.lines().filter_map(|line| line.strip_prefix("error: ")) {
+                match files.iter_mut().find(|file| is_about(line, &file.path)) {
+                    // The first message has the line number
+                    Some(file) => {
+                        file.problem.get_or_insert_with(|| line.to_owned());
+                    }
+                    None => problems.push(line.to_owned()),
+                }
+            }
+            if problems.is_empty() && files.iter().all(|file| file.problem.is_none()) {
+                problems.push(text.trim().to_owned());
+            }
+        }
+        Ok(PatchCheck { files, problems })
+    }
+
+    /// Applies a patch to the worktree, or to the worktree and the index. Nothing changes unless all of it fits.
+    pub fn apply_patch(&self, patch: &[u8], staged: bool) -> Result<()> {
+        self.mutate("patch.apply", "", |git| {
+            let check = self.check_patch(patch, staged)?;
+            if !check.fits() {
+                let failing = check.files.iter().filter_map(|file| file.problem.as_deref());
+                let reasons: Vec<&str> = failing.chain(check.problems.iter().map(String::as_str)).collect();
+                return Err(GitError::new(
+                    ErrorCode::Conflict,
+                    format!("the patch does not fit: {}", reasons.join("; ")),
+                )
+                .with_hint(
+                    "Nothing was changed. Go to the version the patch was made for, or adjust the patch.",
+                ));
+            }
+            apply(git, staged).stdin(patch).run()?;
+            Ok(())
+        })
+    }
+}
+
+fn apply(git: Git, staged: bool) -> Git {
+    // Settings must not reject or rewrite what the patch says
+    let git = git.args(["apply", "--whitespace=nowarn"]);
+    if staged { git.arg("--index") } else { git }
+}
+
+/// `patch failed: <path>:<line>`, `<path>: <reason>`
+fn is_about(line: &str, path: &str) -> bool {
+    let line = line.strip_prefix("patch failed: ").unwrap_or(line);
+    line.strip_prefix(path).is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// `added TAB deleted TAB path NUL`; for renames the path is empty and both names follow, each ended by NUL.
+fn parse_numstat(text: &str) -> Vec<PatchFile> {
+    let mut files = vec![];
+    let mut records = text.split('\0');
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(additions), Some(deletions), Some(path)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            records.nth(1).unwrap_or_default()
+        } else {
+            path
+        };
+        files.push(PatchFile {
+            path: path.to_owned(),
+            additions: additions.parse().ok(),
+            deletions: deletions.parse().ok(),
+            problem: None,
+        });
+    }
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestRepo;
+
+    fn all(staged: bool) -> PatchSource {
+        let paths = vec![];
+        if staged {
+            PatchSource::Staged { paths }
+        } else {
+            PatchSource::Unstaged { paths }
+        }
+    }
+
+    #[test]
+    fn a_patch_travels_with_binary_files_and_is_undone() {
+        let repo = TestRepo::new();
+        repo.commit("text", "1\n2\n", "one");
+        repo.write("text", "1\n2 changed\n");
+        repo.write("图 [1].bin", [0u8, 1, 2, 255]);
+        repo.git(&["add", "-A"]);
+        // A user's settings must not change the format
+        repo.git(&["config", "diff.noprefix", "true"]);
+        let patch = repo.repo.export_patch(&all(true)).unwrap();
+        repo.git(&["reset", "-q", "--hard"]);
+        let check = repo.repo.check_patch(&patch, false).unwrap();
+        assert!(check.fits() && check.files.len() == 2, "{check:?}");
+        repo.repo.apply_patch(&patch, false).unwrap();
+        assert_eq!(repo.read("text"), "1\n2 changed\n");
+        assert_eq!(
+            std::fs::read(repo.path().join("图 [1].bin")).unwrap(),
+            [0, 1, 2, 255]
+        );
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_patch_that_fits_in_part_names_the_file_and_changes_nothing() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        repo.commit("b", "1\n", "two");
+        repo.write("a", "2\n");
+        repo.write("b", "2\n");
+        let patch = repo.repo.export_patch(&all(false)).unwrap();
+        repo.git(&["checkout", "-q", "--", "a"]);
+        repo.write("b", "something else\n");
+        let check = repo.repo.check_patch(&patch, false).unwrap();
+        assert!(check.files[0].problem.is_none());
+        assert!(
+            check.files[1].problem.as_ref().unwrap().contains("b:1"),
+            "{check:?}"
+        );
+        let error = repo.repo.apply_patch(&patch, false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            (repo.read("a").as_str(), repo.read("b").as_str()),
+            ("1\n", "something else\n")
+        );
+    }
+
+    #[test]
+    fn existing_files_and_unusable_input_are_refused() {
+        let repo = TestRepo::new();
+        repo.commit(".gitignore", "secret\n", "one");
+        repo.write("secret", "patch\n");
+        repo.git(&["add", "-f", "secret"]);
+        let patch = repo.repo.export_patch(&all(true)).unwrap();
+        repo.git(&["rm", "-q", "--cached", "secret"]);
+        repo.write("secret", "mine\n");
+        assert!(repo.repo.apply_patch(&patch, false).is_err());
+        assert_eq!(repo.read("secret"), "mine\n");
+        let error = repo.repo.check_patch(b"not a patch", false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            repo.repo.export_patch(&all(true)).unwrap_err().code,
+            ErrorCode::NothingToCommit
+        );
+    }
+
+    #[test]
+    fn a_commit_keeps_its_message() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        let id = repo.commit("a", "2\n", "Explain the change");
+        let patch = repo.repo.export_patch(&PatchSource::Commit { id }).unwrap();
+        assert!(String::from_utf8_lossy(&patch).contains("Subject: [PATCH] Explain the change"));
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        repo.repo.apply_patch(&patch, true).unwrap();
+        assert_eq!(repo.git(&["status", "--porcelain"]), "M  a");
+    }
+}

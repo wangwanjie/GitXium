@@ -640,6 +640,8 @@ mod tests {
         repo.repo.sync_push(plan, &Cancel::new(), &mut quiet)
     }
 
+    // Broken connections are only simulated on Unix
+    #[cfg(unix)]
     fn verify(repo: &TestRepo) -> Result<Option<PushOutcome>> {
         repo.repo.verify_pushes(None, &Cancel::new(), &mut quiet)
     }

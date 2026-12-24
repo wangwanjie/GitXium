@@ -159,6 +159,7 @@ fn scope(operation: &Operation, preview: &Preview) -> String {
         }
         Operation::Fetch { .. } => "remote-tracking branches and tags; no local branches or files".into(),
         Operation::Checkpoint { .. } => "a snapshot; nothing else changes".into(),
+        Operation::HandOver { .. } => "a note for the user; nothing else changes".into(),
         _ if files > 0 => format!("{files} file(s) in this worktree; nothing is pushed"),
         _ => "this repository only; nothing is pushed".into(),
     }
@@ -197,7 +198,9 @@ fn undo_limits(operation: &Operation, preview: &Preview) -> Vec<&'static str> {
         Operation::WorktreeRemove { force: true, .. } => {
             vec!["Uncommitted changes in that worktree are lost for good."]
         }
-        Operation::Checkpoint { .. } | Operation::Fetch { .. } => vec!["There is nothing to undo."],
+        Operation::Checkpoint { .. } | Operation::Fetch { .. } | Operation::HandOver { .. } => {
+            vec!["There is nothing to undo."]
+        }
         _ if preview.undoable => {
             vec!["Files too large to be saved, ignored files and other worktrees are not restored."]
         }
@@ -246,7 +249,10 @@ impl Plan {
             not_covered: not_covered(operation, preview),
             undo: Undo {
                 possible: preview.undoable
-                    && !matches!(operation, Operation::Checkpoint { .. } | Operation::Fetch { .. }),
+                    && !matches!(
+                        operation,
+                        Operation::Checkpoint { .. } | Operation::Fetch { .. } | Operation::HandOver { .. }
+                    ),
                 limits: undo_limits(operation, preview),
             },
             state: state.clone(),

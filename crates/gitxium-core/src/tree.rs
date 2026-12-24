@@ -70,6 +70,29 @@ impl Repository {
         Ok(Tree { commit, files })
     }
 
+    /// Every file of the worktree that is recorded or could be, as paths with "/". Ignored files are left out.
+    pub fn worktree_files(&self, cancel: &Cancel) -> Result<Vec<String>> {
+        let mut files: Vec<String> = vec![];
+        self.git()
+            .args([
+                "ls-files",
+                "-z",
+                "--full-name",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .cancel(cancel)
+            .stream(0, |record| {
+                files.push(lossy(record));
+                true
+            })?;
+        // A file with a conflict is listed once per version
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }
+
     /// Saves one file of a commit outside the repository, exactly as it was recorded. A file already at `target` is
     /// only replaced once the new one is complete.
     pub fn export_file(&self, revision: &str, path: &str, target: &Path, cancel: &Cancel) -> Result<()> {
@@ -225,6 +248,23 @@ mod tests {
         assert!(repo.repo.export_file(&old, "data", &target, &cancel).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"old\r\n");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn files_of_the_worktree_are_listed_once_without_ignored_ones() {
+        let repo = TestRepo::new();
+        repo.commit("dir/中文 a.txt", "a\n", "one");
+        repo.write(".gitignore", "*.log\n");
+        repo.write("new.txt", "new");
+        repo.write("noise.log", "noise");
+        let list = || repo.repo.worktree_files(&Cancel::new()).unwrap();
+        assert_eq!(list(), [".gitignore", "dir/中文 a.txt", "new.txt"]);
+        repo.git(&["checkout", "-q", "-b", "other"]);
+        repo.commit("dir/中文 a.txt", "theirs\n", "theirs");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.commit("dir/中文 a.txt", "ours\n", "ours");
+        assert!(repo.repo.merge("other", Default::default()).is_err());
+        assert_eq!(list(), [".gitignore", "dir/中文 a.txt", "new.txt"]);
     }
 
     #[test]

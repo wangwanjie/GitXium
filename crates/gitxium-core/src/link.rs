@@ -93,7 +93,8 @@ fn check_path(path: &Path) -> std::result::Result<(), &'static str> {
     Ok(())
 }
 
-fn decode(text: &str) -> Option<String> {
+/// Resolves `%20` and the like. `None` when that is broken or not text.
+pub fn decode(text: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.bytes();
     while let Some(byte) = rest.next() {

@@ -46,5 +46,8 @@
   "action.restore": "還原快照",
   "action.undo": "復原",
   "action.redo": "重做",
-  "action.rescue.branch": "新增救援分支"
+  "action.rescue.branch": "新增救援分支",
+  "action.bisect.start": "開始定位問題",
+  "action.bisect.mark": "標記測試結果",
+  "action.bisect.end": "結束定位問題"
 }

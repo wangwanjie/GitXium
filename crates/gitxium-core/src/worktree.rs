@@ -122,8 +122,18 @@ impl Repository {
     }
 }
 
+/// Counts files that differ from the last commit, including new ones. An error means that nobody can tell.
+pub(crate) fn uncommitted(path: &Path) -> Result<usize> {
+    let status = Git::at(path)
+        .args(["status", "--porcelain", "--untracked-files=normal"])
+        // Settings such as `diff.ignoreSubmodules` must not hide anything
+        .arg("--ignore-submodules=none")
+        .run()?;
+    Ok(status.text().lines().count())
+}
+
 /// Compares paths despite links such as `/tmp` on macOS; missing folders are compared by their parent.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     if let Ok(real) = dunce::canonicalize(path) {
         return real;
     }

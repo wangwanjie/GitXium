@@ -1,6 +1,7 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
 //! Undoable commands run at once and offer "undo"; only the rest ask first.
 
+mod bisect;
 mod publish;
 mod refs;
 mod rescue;
@@ -23,6 +24,7 @@ use crate::{
     state::{Op, RepoState},
 };
 
+pub use bisect::*;
 pub use publish::*;
 pub use refs::*;
 pub use rescue::*;

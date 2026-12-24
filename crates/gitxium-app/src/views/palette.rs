@@ -109,6 +109,12 @@ fn repository() -> Vec<Entry> {
             "rescue recover lost reflog",
             ShowRescue,
         ),
+        entry(
+            t!("app.command.bisect"),
+            IconName::Search,
+            "bisect find bad commit",
+            ShowBisect,
+        ),
         entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
         entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
         entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),

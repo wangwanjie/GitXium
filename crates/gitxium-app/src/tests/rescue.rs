@@ -84,3 +84,58 @@ async fn simple_mode_offers_lost_versions_once(cx: &mut TestAppContext) {
     ui.act(cx, |window, cx| window.click("rescue-branch", cx));
     ui.wait_for(cx, "prompt-submit").await;
 }
+
+#[gpui_kit::test]
+async fn the_commit_that_broke_something_is_found_step_by_step(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let commits: Vec<String> = (1..=6)
+        .map(|number| {
+            let state = if number >= 4 { "broken" } else { "works" };
+            repo.commit(
+                "app",
+                &format!("{state} {number}\n"),
+                &format!("Version {number}"),
+            )
+        })
+        .collect();
+    repo.write("app", "unsaved\n");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.act(cx, |window, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::start_bisect(&state, Some(commits[0].clone()), window, cx);
+    });
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.click(cx, "prompt-submit");
+    // The plan comes first; nothing exists before it is confirmed
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(repo.repo.worktrees().unwrap().len(), 1);
+    ui.click(cx, "ok");
+    ui.wait_for(cx, "bisect-good").await;
+    for _ in 0..5 {
+        let session = repo.repo.bisects().unwrap().remove(0);
+        if session.outcome.is_some() {
+            break;
+        }
+        let current = session.current.unwrap().id;
+        let broken = std::fs::read_to_string(session.path.join("app"))
+            .unwrap()
+            .starts_with("broken");
+        ui.click(cx, if broken { "bisect-bad" } else { "bisect-good" });
+        ui.wait(cx, |window, cx| {
+            let session = repo.repo.bisects().unwrap().remove(0);
+            let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+            let idle = !crate::commands::is_bisecting(state.read(cx));
+            let answered = session.outcome.is_some() || session.current.unwrap().id != current;
+            let shown = window.try_find("bisect-outcome").is_some() == session.outcome.is_some();
+            idle && answered && shown
+        })
+        .await;
+    }
+    ui.wait_for(cx, &format!("bisect-result:{}", commits[3])).await;
+    assert_eq!(repo.read("app"), "unsaved\n");
+    ui.click(cx, "bisect-end");
+    ui.wait_gone(cx, "bisect-end").await;
+    assert_eq!(repo.repo.worktrees().unwrap().len(), 1);
+    assert_eq!(repo.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), commits[5]);
+}

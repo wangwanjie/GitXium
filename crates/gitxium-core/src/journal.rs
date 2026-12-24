@@ -28,7 +28,7 @@ use self::{
     state::{Snapshot, State},
 };
 pub(crate) use self::{
-    inspect::traces,
+    inspect::{next_undo, traces},
     raw::{Raw, nul_joined, nul_split},
     shadow::unsaveable,
 };
@@ -94,6 +94,17 @@ struct Record {
     /// Why undo is impossible.
     reason: Option<String>,
     configs: Vec<String>,
+}
+
+impl Record {
+    /// Whether undo in this worktree could take the entry back, the latest one first.
+    fn can_be_undone(&self, worktree: &str) -> bool {
+        self.worktree == worktree
+            && self.changed
+            && self.entry.undone_by.is_none()
+            && !PASSIVE.contains(&self.entry.action.as_str())
+            && !matches!(self.entry.action.as_str(), "undo" | "redo")
+    }
 }
 
 pub(super) fn now() -> Duration {
@@ -496,13 +507,7 @@ impl Repository {
         let key = worktree_key(self)?;
         let record = records
             .iter()
-            .rfind(|record| {
-                record.worktree == key
-                    && record.changed
-                    && record.entry.undone_by.is_none()
-                    && !PASSIVE.contains(&record.entry.action.as_str())
-                    && !matches!(record.entry.action.as_str(), "undo" | "redo")
-            })
+            .rfind(|record| record.can_be_undone(&key))
             .ok_or_else(|| {
                 GitError::new(ErrorCode::NotFound, "nothing to undo")
                     .with_hint("Operations appear here once you change something.")

@@ -1,4 +1,4 @@
-//! Read-only views of the journal for finding lost commits. Nothing here writes, not even a worktree key.
+//! Read-only views of the journal for the rescue tools. Nothing here writes, not even a worktree key.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -116,6 +116,23 @@ pub(crate) fn traces(repo: &Repository) -> Result<Traces> {
         }
     }
     Ok(found)
+}
+
+/// The action undo would take back in this worktree.
+pub(crate) fn next_undo(repo: &Repository) -> Result<Option<String>> {
+    let key = if repo.git_dir() == repo.common_dir() {
+        "main".to_owned()
+    } else {
+        // No key yet means that nothing was ever recorded there
+        match std::fs::read_to_string(repo.git_dir().join("gitxium").join("key")) {
+            Ok(key) => key,
+            Err(_) => return Ok(None),
+        }
+    };
+    Ok(read(repo)?
+        .into_iter()
+        .rfind(|record| record.can_be_undone(&key))
+        .map(|record| record.entry.action))
 }
 
 /// Follows the tips from snapshot to snapshot, remembering the latest event for each commit.

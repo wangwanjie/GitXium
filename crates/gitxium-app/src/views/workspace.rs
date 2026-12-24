@@ -23,7 +23,7 @@ use super::{
     changes::{ChangesEvent, ChangesView},
     history::HistoryView,
     journal::JournalView,
-    rescue::RescueView,
+    rescue::{RescueEvent, RescueView, Section},
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
     toolbar,
@@ -83,6 +83,15 @@ impl Workspace {
         .detach();
         let journal = cx.new(|cx| JournalView::new(state.clone(), cx));
         let rescue = cx.new(|cx| RescueView::new(state.clone(), cx));
+        cx.subscribe_in(
+            &rescue,
+            window,
+            |this, _, event: &RescueEvent, window, cx| match event {
+                RescueEvent::OpenPath(path) => cx.emit(WorkspaceEvent::OpenPath(path.clone())),
+                RescueEvent::Reveal(id) => this.reveal(id, window, cx),
+            },
+        )
+        .detach();
         let mut this = Self {
             state,
             page: Page::Changes,
@@ -169,6 +178,12 @@ impl Workspace {
         }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    fn show_rescue(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.rescue
+            .update(cx, |rescue, cx| rescue.set_section(section, cx));
+        self.show(Page::Rescue, window, cx);
     }
 
     /// Gives the current page the keyboard.
@@ -359,8 +374,13 @@ impl Workspace {
             window,
             cx
         ));
-        let element = view!(element, ShowRescue, |this, window, cx| this.show(
-            Page::Rescue,
+        let element = view!(element, ShowRescue, |this, window, cx| this.show_rescue(
+            Section::Commits,
+            window,
+            cx
+        ));
+        let element = view!(element, ShowBisect, |this, window, cx| this.show_rescue(
+            Section::Bisect,
             window,
             cx
         ));

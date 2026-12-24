@@ -1,21 +1,27 @@
 //! Getting back lost work. Everything here only reads until a button says otherwise.
 
+mod bisect;
 mod commits;
+
+use std::path::PathBuf;
 
 use gitxium_core::{Repository, Result};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        tab::{Tab, TabBar},
+        v_flex,
     },
     div,
+    prelude::FluentBuilder as _,
 };
 
-use self::commits::CommitsView;
+use self::{bisect::BisectView, commits::CommitsView};
 use super::common;
 use crate::{
     actions::ShowJournal,
@@ -24,12 +30,40 @@ use crate::{
     state::{Load, RepoEvent, RepoState},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Commits,
+    Bisect,
+}
+
+impl Section {
+    const ALL: [Self; 2] = [Self::Commits, Self::Bisect];
+
+    fn title(self) -> String {
+        match self {
+            Self::Commits => t!("app.rescue.commits"),
+            Self::Bisect => t!("app.bisect.title"),
+        }
+    }
+}
+
+pub enum RescueEvent {
+    /// Open another worktree in its own tab.
+    OpenPath(PathBuf),
+    /// Show a commit in the history.
+    Reveal(String),
+}
+
 pub struct RescueView {
     focus: FocusHandle,
     /// Reading all this is not free, so it is only kept current while it is on screen.
     active: bool,
+    section: Section,
     commits: Entity<CommitsView>,
+    bisect: Entity<BisectView>,
 }
+
+impl EventEmitter<RescueEvent> for RescueView {}
 
 impl RescueView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
@@ -39,11 +73,22 @@ impl RescueView {
             }
         })
         .detach();
+        let bisect = cx.new(|cx| BisectView::new(repo.clone(), cx));
+        cx.subscribe(&bisect, Self::forward).detach();
         Self {
             focus: cx.focus_handle(),
             active: false,
+            section: Section::Commits,
             commits: cx.new(|cx| CommitsView::new(repo, cx)),
+            bisect,
         }
+    }
+
+    fn forward<V>(&mut self, _: Entity<V>, event: &RescueEvent, cx: &mut Context<Self>) {
+        cx.emit(match event {
+            RescueEvent::OpenPath(path) => RescueEvent::OpenPath(path.clone()),
+            RescueEvent::Reveal(id) => RescueEvent::Reveal(id.clone()),
+        });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -57,8 +102,38 @@ impl RescueView {
         }
     }
 
+    pub fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        if self.active {
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the shown section again; the others are read when they are opened.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.commits.update(cx, |view, cx| view.reload(cx));
+        match self.section {
+            Section::Commits => self.commits.update(cx, |view, cx| view.reload(cx)),
+            Section::Bisect => self.bisect.update(cx, |view, cx| view.reload(cx)),
+        }
+    }
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("rescue-sections")
+            .segmented()
+            .small()
+            .selected_index(
+                Section::ALL
+                    .iter()
+                    .position(|section| *section == self.section)
+                    .unwrap_or(0),
+            )
+            .children(Section::ALL.map(|section| Tab::new().label(section.title())))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                if let Some(section) = Section::ALL.get(*ix) {
+                    this.set_section(*section, cx);
+                }
+            }))
     }
 }
 
@@ -119,10 +194,15 @@ fn pending<T>(
 
 impl Render for RescueView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = if settings(cx).simple {
-            t!("app.rescue.title_simple")
-        } else {
-            t!("app.rescue.title")
+        let simple = settings(cx).simple;
+        let title = match self.section {
+            _ if !simple => t!("app.rescue.title"),
+            Section::Commits => t!("app.rescue.title_simple"),
+            section => section.title(),
+        };
+        let body = match self.section {
+            Section::Commits => self.commits.clone().into_any_element(),
+            Section::Bisect => self.bisect.clone().into_any_element(),
         };
         v_flex()
             .id("rescue-view")
@@ -146,8 +226,10 @@ impl Render for RescueView {
                             .label(t!("app.nav.journal"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowJournal), cx)),
                     )
-                    .child(div().text_sm().font_medium().child(title)),
+                    .child(div().text_sm().font_medium().child(title))
+                    // Simple mode only offers lost versions; the rest is still reachable by name
+                    .when(!simple, |this| this.child(self.render_tabs(cx))),
             )
-            .child(div().flex_1().min_h_0().child(self.commits.clone()))
+            .child(div().flex_1().min_h_0().child(body))
     }
 }

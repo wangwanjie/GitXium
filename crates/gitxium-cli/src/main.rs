@@ -11,6 +11,7 @@ mod mcp;
 mod ops;
 mod output;
 mod page;
+mod pairs;
 mod plan;
 mod policy;
 mod query;

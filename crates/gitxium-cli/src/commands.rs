@@ -28,7 +28,7 @@ use crate::{
     ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
-    plan,
+    pairs, plan,
     policy::Policy,
     query,
 };
@@ -175,6 +175,9 @@ pub fn run(cli: &Cli) -> Outcome {
     if let Command::Open { path } = &cli.command {
         return open_app(cli, path.as_deref());
     }
+    if let Command::Compare(args) = &cli.command {
+        return pairs::run(&directory(cli), args, cli.dry_run);
+    }
     if let Command::Capabilities = &cli.command {
         return paged(capabilities::command_line(&directory(cli)));
     }
@@ -299,6 +302,7 @@ pub fn run(cli: &Cli) -> Outcome {
             stat,
             context,
             ignore_whitespace,
+            whitespace,
             max_lines,
             limit,
             cursor,
@@ -316,6 +320,7 @@ pub fn run(cli: &Cli) -> Outcome {
             let options = DiffOptions {
                 context: *context,
                 ignore_whitespace: *ignore_whitespace,
+                whitespace: (*whitespace).into(),
                 max_lines: 0,
             };
             if max_lines.is_some() || cursor.is_some() {
@@ -597,13 +602,13 @@ pub fn run(cli: &Cli) -> Outcome {
             }
             reply(&json!({ "findings": findings, "blocks_commit": blocked }), text)
         }
-        Command::Mcp(_) | Command::Open { .. } | Command::Capabilities => {
+        Command::Mcp(_) | Command::Open { .. } | Command::Compare(_) | Command::Capabilities => {
             Err(GitError::invalid("handled before opening a repository").into())
         }
     }
 }
 
-fn patch_text(diffs: &[gitxium_core::model::FileDiff]) -> String {
+pub fn patch_text(diffs: &[gitxium_core::model::FileDiff]) -> String {
     let mut text = String::new();
     for diff in diffs {
         let old = diff.change.old_path.as_deref().unwrap_or(&diff.change.path);
@@ -730,9 +735,9 @@ fn worktree(cli: &Cli, repo: &Repository, command: Option<&WorktreeCommand>) -> 
 }
 
 /// How to start the desktop app: an explicit override, the binary shipped with this one, then the installed app.
-fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
+fn app_command(target: Vec<OsString>) -> (OsString, Vec<OsString>) {
     if let Some(custom) = std::env::var_os("GITXIUM_APP") {
-        return (custom, vec![target.into()]);
+        return (custom, target);
     }
     // Packaged layouts: Contents/Helpers beside Contents/MacOS, `cli\` below the Windows install folder,
     // and both binaries in one folder on Linux and in development builds
@@ -754,13 +759,13 @@ fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
             .find(|path| path.is_file())
     });
     if let Some(shipped) = shipped {
-        return (shipped.into(), vec![target.into()]);
+        return (shipped.into(), target);
     }
     if cfg!(target_os = "macos") {
         let args = ["-n", "-a", "GitXium", "--args"].map(OsString::from);
-        return ("open".into(), args.into_iter().chain([target.into()]).collect());
+        return ("open".into(), args.into_iter().chain(target).collect());
     }
-    ("gitxium-app".into(), vec![target.into()])
+    ("gitxium-app".into(), target)
 }
 
 fn open_app(cli: &Cli, path: Option<&Path>) -> Outcome {
@@ -772,15 +777,22 @@ fn open_app(cli: &Cli, path: Option<&Path>) -> Outcome {
             format!("folder not found: {}", target.display()),
         )
     })?;
-    let (program, args) = app_command(&target);
-    let data = json!({
-        "path": target,
-        "program": program.to_string_lossy(),
-        "args": args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
-        "dry_run": cli.dry_run,
-    });
-    let text = format!("Opening {}\n", target.display());
-    if !cli.dry_run {
+    start_app(
+        vec![target.clone().into()],
+        json!({ "path": target }),
+        cli.dry_run,
+    )
+}
+
+/// Starts the desktop app with these arguments; `data` is what the reply tells about them.
+pub fn start_app(target: Vec<OsString>, mut data: Value, dry_run: bool) -> Outcome {
+    let names: Vec<_> = target.iter().map(|arg| arg.to_string_lossy()).collect();
+    let text = format!("Opening {}\n", names.join(" "));
+    let (program, args) = app_command(target);
+    data["program"] = program.to_string_lossy().into();
+    data["args"] = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    data["dry_run"] = dry_run.into();
+    if !dry_run {
         let mut process = Process::new(&program);
         process
             .args(&args)

@@ -269,7 +269,27 @@ impl Repository {
     /// Git silently overwrites ignored files when the target version contains the same path. Snapshots leave ignored
     /// files out, so this must be refused up front.
     pub(crate) fn guard_ignored(&self, revision: &str) -> Result<()> {
+        self.guard_ignored_since(None, revision)
+    }
+
+    /// Like `guard_ignored`, for operations that only bring in the changes between `base` and `revision`. A file both
+    /// have in common but we stopped tracking is not written, so it must not block a merge.
+    pub(crate) fn guard_ignored_since(&self, base: Option<&str>, revision: &str) -> Result<()> {
         if self.is_bare() {
+            return Ok(());
+        }
+        let written: Option<HashSet<Raw>> = match base {
+            Some(base) => {
+                let output = self
+                    .git()
+                    .args(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"])
+                    .args(["--diff-filter=d", base, revision, "--"])
+                    .run()?;
+                Some(nul_split(&output.stdout).collect())
+            }
+            None => None,
+        };
+        if written.as_ref().is_some_and(HashSet::is_empty) {
             return Ok(());
         }
         let output = self
@@ -286,6 +306,9 @@ impl Repository {
             .run()?;
         let mut existing = vec![];
         for path in nul_split(&output.stdout) {
+            if written.as_ref().is_some_and(|written| !written.contains(&path)) {
+                continue;
+            }
             // Either the file itself or a file standing where a folder is needed
             let mut name = path.0.as_slice();
             loop {

@@ -76,7 +76,7 @@ impl Repository {
     /// Applies a stash; when `pop` is true, drops it on success.
     pub fn stash_apply(&self, index: usize, pop: bool) -> Result<()> {
         let stash = self.stash_at(index)?;
-        self.guard_ignored_stash(&stash.id)?;
+        self.guard_ignored_since(Some(&format!("{}^1", stash.id)), &stash.id)?;
         let action = if pop { "stash.pop" } else { "stash.apply" };
         self.mutate(action, &stash.message, |git| {
             self.same_stash(&stash)?;
@@ -135,25 +135,6 @@ impl Repository {
             GitError::new(ErrorCode::NotFound, "the stash list changed in the meantime")
                 .with_hint("Refresh the list and try again."),
         )
-    }
-
-    /// Files a stash adds must not replace ignored ones.
-    fn guard_ignored_stash(&self, id: &str) -> Result<()> {
-        let output = self
-            .git()
-            .args([
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--no-ext-diff",
-                "--diff-filter=A",
-            ])
-            .args([&format!("{id}^1"), id, "--"])
-            .run()?;
-        if output.stdout.is_empty() {
-            return Ok(());
-        }
-        self.guard_ignored(id)
     }
 }
 

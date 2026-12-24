@@ -57,7 +57,7 @@ fn quiet(git: Git) -> Git {
 impl Repository {
     /// Merges into the current branch.
     pub fn merge(&self, revision: &str, mode: MergeMode) -> Result<()> {
-        self.guard_ignored(&self.resolve(revision)?)?;
+        self.guard_ignored_merge(&self.resolve(revision)?)?;
         self.mutate("merge", revision, |git| {
             self.refuse_ongoing()?;
             let git = quiet(git).args(["merge", "--no-edit", "--no-overwrite-ignore"]);
@@ -291,8 +291,12 @@ impl Repository {
         let mut ids = vec![];
         for commit in commits {
             let id = self.resolve(commit)?;
-            if action == "cherry_pick" {
-                self.guard_ignored_changes(&id)?;
+            // Root commits have no parent; picking one brings in its whole tree
+            let parent = self.resolve(&format!("{id}^1")).ok();
+            match (action, parent) {
+                ("revert", Some(parent)) => self.guard_ignored_since(Some(&id), &parent)?,
+                ("revert", None) => {}
+                (_, parent) => self.guard_ignored_since(parent.as_deref(), &id)?,
             }
             ids.push(id);
         }
@@ -316,25 +320,11 @@ impl Repository {
             .line())
     }
 
-    /// Only files the commit adds can collide with ignored files; the rest of its tree is irrelevant.
-    fn guard_ignored_changes(&self, commit: &str) -> Result<()> {
-        let added = self
-            .git()
-            .args([
-                "diff-tree",
-                "-r",
-                "-z",
-                "--root",
-                "-m",
-                "--first-parent",
-                "--no-commit-id",
-            ])
-            .args(["--name-only", "--no-renames", "--diff-filter=A", commit])
-            .run()?;
-        if added.stdout.is_empty() {
-            return Ok(());
-        }
-        self.guard_ignored(commit)
+    /// Protects ignored files from a merge with the given commit.
+    pub(crate) fn guard_ignored_merge(&self, commit: &str) -> Result<()> {
+        let base = self.git().args(["merge-base", "HEAD", commit]).output()?;
+        let base = Some(base.line()).filter(|id| base.code == 0 && !id.is_empty());
+        self.guard_ignored_since(base.as_deref(), commit)
     }
 
     /// Continues the ongoing operation without opening an editor.
@@ -631,6 +621,30 @@ mod tests {
         assert_eq!(repo.git(&["ls-files"]), "a\nm");
         repo.repo.cherry_pick(&[merge]).unwrap();
         assert_eq!(repo.git(&["ls-files"]), "a\nm\nt");
+    }
+
+    #[test]
+    fn untracked_leftovers_do_not_block_merges() {
+        let repo = TestRepo::new();
+        repo.write("local.cfg", "shared");
+        repo.commit("a", "a", "one");
+        repo.git(&["add", "local.cfg"]);
+        repo.git(&["commit", "-qm", "tracked by mistake"]);
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.commit("t", "t", "topic");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["rm", "-q", "--cached", "local.cfg"]);
+        repo.commit(".gitignore", "local.cfg\n", "stop tracking");
+        repo.write("local.cfg", "my own");
+        repo.repo.merge("topic", MergeMode::Auto).unwrap();
+        assert_eq!(repo.read("local.cfg"), "my own");
+        // Reverting the removal would write the file again
+        let removal = repo.git(&["log", "--format=%H", "--grep=stop tracking"]);
+        assert_eq!(
+            repo.repo.revert(&[removal]).unwrap_err().code,
+            ErrorCode::DirtyWorktree
+        );
+        assert_eq!(repo.read("local.cfg"), "my own");
     }
 
     #[test]

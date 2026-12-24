@@ -182,7 +182,9 @@ impl Repository {
         let text = output.text();
         let fields: Vec<&str> = text.split('\0').collect();
         let ignored = fields
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|record| Ignored {
                 source: record[0].to_owned(),
                 line: record[1].parse().unwrap_or(0),

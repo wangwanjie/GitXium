@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -28,7 +29,7 @@ use gpui_kit::{
 use super::compare::CompareView;
 use crate::{
     actions::{
-        Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious, items, registry,
+        Activate, Dismiss, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, registry,
         target::{Object, Target},
     },
     commands, format,
@@ -40,6 +41,7 @@ use crate::{
         diff_pane::{DiffPane, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
+        preview::{Items, PreviewList},
     },
 };
 
@@ -53,9 +55,21 @@ enum Row {
     Version(usize),
 }
 
+impl Row {
+    fn version(&self) -> Option<usize> {
+        match self {
+            Self::Version(ix) => Some(*ix),
+            Self::Day(_) => None,
+        }
+    }
+}
+
 pub struct TimelineView {
     repo: Entity<RepoState>,
     rows: Arc<Vec<Row>>,
+    /// The versions among the rows, for walking through them without the headings.
+    order: Arc<Vec<usize>>,
+    top_version: Option<usize>,
     versions: CommitList,
     generation: u64,
     /// HEAD the rows were built for.
@@ -110,6 +124,8 @@ impl TimelineView {
         let mut this = Self {
             repo,
             rows: Arc::default(),
+            order: Arc::default(),
+            top_version: None,
             versions: CommitList::default(),
             generation: 0,
             head: None,
@@ -228,12 +244,17 @@ impl TimelineView {
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let grouped = list.clone();
-            let rows = cx
-                .background_spawn(async move { group_by_day(&grouped, head.as_deref()) })
+            let (rows, order) = cx
+                .background_spawn(async move {
+                    let rows = group_by_day(&grouped, head.as_deref());
+                    let order = rows.iter().filter_map(Row::version).collect();
+                    (rows, order)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.rows = Arc::new(rows);
+                    this.order = Arc::new(order);
                     this.versions = list;
                     if let Some((bar, _)) = &this.find {
                         bar.update(cx, |bar, cx| bar.refresh(cx));
@@ -243,6 +264,24 @@ impl TimelineView {
             });
         })
         .detach();
+    }
+
+    /// The files of the opened version, or the versions from the topmost one on screen.
+    pub fn preview(&self, cx: &App) -> Option<PreviewList> {
+        if self.viewing.is_some() {
+            return self.detail.read(cx).preview();
+        }
+        let (order, list) = (self.order.clone(), self.versions.clone());
+        let top = self.top_version.and_then(|ix| order.binary_search(&ix).ok());
+        let current = self.current.as_ref().and_then(|id| list.position(id));
+        let current = current.and_then(|ix| order.binary_search(&ix).ok());
+        (!order.is_empty()).then(|| {
+            PreviewList::Commits(Items {
+                count: order.len(),
+                ix: current.or(top).unwrap_or(0),
+                get: Rc::new(move |ix| Some(list.get(*order.get(ix)?)?.commit.id.clone())),
+            })
+        })
     }
 
     fn view(&mut self, id: String, cx: &mut Context<Self>) {
@@ -581,10 +620,8 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let offset = -self.scroll.0.borrow().base_handle.offset().y;
         let top = (offset / rems(ROW_HEIGHT).to_pixels(window.rem_size())).max(0.) as usize;
-        let top_version = self.rows.iter().skip(top).find_map(|row| match row {
-            Row::Version(ix) => Some(*ix),
-            Row::Day(_) => None,
-        });
+        let top_version = self.rows.iter().skip(top).find_map(Row::version);
+        self.top_version = top_version;
         let needed = top_version.unwrap_or(0) + READ_AHEAD;
         self.repo.update(cx, |repo, _| repo.history_needed = needed);
         let open = self.is_open();
@@ -621,6 +658,9 @@ impl Render for TimelineView {
                         // Away from a button in some row, which would keep Space and Enter
                         this.focus.focus(window, cx);
                         this.step(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                        list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                         if let Some(row) = this.current_row() {

@@ -22,11 +22,12 @@ use gpui_kit::{
 
 use super::{
     common,
+    history_row::compare_menu,
     list::{self, RowAnchor},
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, item, perform,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, item, perform,
         registry::{self, Command},
         target::{Object, Target},
     },
@@ -417,7 +418,7 @@ impl Sidebar {
                     cx.emit(SidebarEvent::Reveal(commit.clone()));
                 }
             }))
-            .context_menu(move |menu, _, cx| ref_menu(menu, &repo, &menu_info, cx))
+            .context_menu(move |menu, window, cx| ref_menu(menu, &repo, &menu_info, window, cx))
             .into_any_element()
     }
 
@@ -480,6 +481,7 @@ impl Sidebar {
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
             let menu = menu.label(stash_title(&target.object.name()));
+            let menu = add(menu, &target, &[&registry::PREVIEW_STASH], cx).separator();
             let menu = add(
                 menu,
                 &target,
@@ -580,21 +582,33 @@ fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App
         .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
-fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
+fn ref_menu(
+    menu: PopupMenu,
+    repo: &Entity<RepoState>,
+    info: &RefInfo,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let target = Target::new(repo, Object::of_ref(info));
     let checkout = if info.kind == RefKind::Tag {
         &registry::CHECKOUT_TAG
     } else {
         &registry::SWITCH
     };
+    let look = &[
+        &registry::PREVIEW_REF,
+        &registry::LOCATE_REF,
+        &registry::BROWSE_REF,
+    ];
+    let compare = [
+        &registry::COMPARE_BASE_REF,
+        &registry::COMPARE_REF,
+        &registry::COMPARE_REF_FOLDER,
+    ];
     let menu = menu.label(info.name.clone());
-    let menu = add(
-        menu,
-        &target,
-        &[checkout, &registry::LOCATE_REF, &registry::REF_BRANCH],
-        cx,
-    )
-    .separator();
+    let menu = add(menu, &target, look, cx);
+    let menu = compare_menu(menu, compare, &target, window, cx).separator();
+    let menu = add(menu, &target, &[checkout, &registry::REF_BRANCH], cx).separator();
     let menu = add(menu, &target, &[&registry::INTEGRATE], cx).separator();
     let menu = match info.kind {
         RefKind::LocalBranch => add(
@@ -662,6 +676,15 @@ impl Render for Sidebar {
                 if list::owns_key(&this.focus, window, cx) {
                     this.activate(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                let (command, object) = match this.rows.get(this.current_ix()) {
+                    Some(Row::Ref(info)) => (&registry::PREVIEW_REF, Object::of_ref(info)),
+                    Some(Row::Stash(stash)) => (&registry::PREVIEW_STASH, Object::Stash(stash.clone())),
+                    _ => return,
+                };
+                let target = Target::new(&this.repo, object);
+                list::preview(command, Some(target), &this.focus, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                 this.focus.focus(window, cx);

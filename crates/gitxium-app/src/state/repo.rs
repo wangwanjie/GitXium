@@ -121,6 +121,8 @@ pub enum RepoEvent {
     Finished(Completion),
     /// An agent or the command line changed the repository.
     External(JournalEntry),
+    /// A menu asks the workspace to show something.
+    Navigate(crate::commands::Navigate),
 }
 
 /// Work in progress, shown in the status bar.
@@ -151,6 +153,8 @@ pub struct RepoState {
     pub history_needed: usize,
     /// Changes with every completed status load, so open diffs know when to reload.
     pub status_revision: u64,
+    /// The first side of a comparison, chosen from a menu.
+    pub compare_base: Option<crate::commands::CompareEnd>,
     history_cancel: Cancel,
     /// Refs and HEAD the history was loaded for.
     history_tips: Option<u64>,
@@ -178,6 +182,7 @@ impl RepoState {
             running: Vec::new(),
             history_needed: 0,
             status_revision: 0,
+            compare_base: None,
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,

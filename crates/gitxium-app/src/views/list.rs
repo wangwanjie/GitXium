@@ -7,7 +7,11 @@ use gpui_kit::{
     MouseUpEvent, Pixels, Styled as _, Window, canvas, point, px,
 };
 
-use crate::actions::{keymap, registry::Command};
+use crate::actions::{
+    keymap, perform,
+    registry::{self, Command},
+    target::Target,
+};
 
 /// Whether Space, Enter and the like are meant for the list. A focused check box or button inside keeps them.
 pub fn owns_key(focus: &FocusHandle, window: &Window, cx: &mut App) -> bool {
@@ -21,6 +25,20 @@ pub fn owns_key(focus: &FocusHandle, window: &Window, cx: &mut App) -> bool {
 /// Like `owns_key`, for switches: a key held down flips them only once.
 pub fn flips(command: &Command, focus: &FocusHandle, window: &Window, cx: &mut App) -> bool {
     owns_key(focus, window, cx) && !keymap::is_repeat(command, cx)
+}
+
+/// Opens the preview of `target`, or of what is selected on the page, when the key is meant for the list.
+pub fn preview(
+    command: &'static Command,
+    target: Option<Target>,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // The same command for every list: a key held down must not close the preview it has just opened
+    if flips(&registry::PREVIEW, focus, window, cx) {
+        perform(command, target, window, cx);
+    }
 }
 
 /// Where the current row is on screen, so that the keyboard can open its menu.

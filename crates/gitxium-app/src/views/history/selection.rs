@@ -190,7 +190,7 @@ impl HistoryView {
     }
 
     /// All selected commits, or the focused one.
-    pub fn selection(&self) -> Option<Object> {
+    pub(super) fn selected_commits(&self) -> Option<Object> {
         if self.marks.commits.is_empty() {
             return self.selected.clone().map(Object::Commit);
         }
@@ -199,7 +199,7 @@ impl HistoryView {
 
     /// Commands for all selected commits; `None` when the clicked one is not part of a larger selection.
     pub(super) fn selection_menu(&self, ix: usize) -> Option<impl Fn(PopupMenu, &App) -> PopupMenu + use<>> {
-        let object = self.selection().filter(|_| self.marks.contains(ix))?;
+        let object = self.selected_commits().filter(|_| self.marks.contains(ix))?;
         let target = Target::new(&self.repo, object);
         Some(move |menu: PopupMenu, cx: &App| {
             menu.label(target.object.name())
@@ -215,7 +215,7 @@ impl HistoryView {
         if self.marks.commits.is_empty() {
             return None;
         }
-        let target = Target::new(&self.repo, self.selection()?);
+        let target = Target::new(&self.repo, self.selected_commits()?);
         let scene = Scene::of(Some(self.repo.read(cx)), cx);
         let button = |id: &'static str, command: &'static Command| {
             let reason = command.check(&scene, Some(&target.object)).err();

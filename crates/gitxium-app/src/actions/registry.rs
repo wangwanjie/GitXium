@@ -19,7 +19,7 @@ use super::{
     *,
 };
 use crate::{
-    commands,
+    commands::{self, Version},
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
@@ -73,7 +73,7 @@ pub struct Command {
     pub id: &'static str,
     /// Translation key of the name without an object.
     label: &'static str,
-    /// Translation key of the name with an object; may use `{name}`, `{count}` and `{branch}`.
+    /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}` and `{base}`.
     named: Option<&'static str>,
     /// Translation key of the name for several commits at once. Without it the command takes only one.
     many: Option<&'static str>,
@@ -94,6 +94,8 @@ pub struct Command {
     checked: Option<fn(&Settings) -> bool>,
     /// Its keys do nothing while text is typed, where they have a meaning of their own.
     pub not_in_text: bool,
+    /// Its keys only count in lists, where a focused control still comes first. Menus reach it from anywhere.
+    keys_in_lists: bool,
     /// Default keys; `secondary` is Command on macOS and Ctrl elsewhere.
     pub keys: &'static [&'static str],
     action: Option<fn() -> Box<dyn Action>>,
@@ -132,6 +134,7 @@ const fn command(
         menu_only: false,
         checked: None,
         not_in_text: false,
+        keys_in_lists: false,
         keys: &[],
         action: None,
         run,
@@ -229,6 +232,16 @@ impl Command {
         self.action.is_some()
     }
 
+    const fn keys_in_lists(mut self) -> Self {
+        self.keys_in_lists = true;
+        self
+    }
+
+    pub fn has_list_keys(&self) -> bool {
+        self.keys_in_lists || self.scope == Scope::List
+    }
+
+    #[cfg(test)]
     pub fn is_handled_by_lists(&self) -> bool {
         matches!(self.run, Run::List)
     }
@@ -245,7 +258,18 @@ impl Command {
         match (self.named, object) {
             (Some(key), Some(object)) => {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
-                translate(key, &[("name", &name), ("count", &count), ("branch", &branch)])
+                let base = scene
+                    .compare_base()
+                    .map_or_else(String::new, |base| base.label.clone());
+                translate(
+                    key,
+                    &[
+                        ("name", &name),
+                        ("count", &count),
+                        ("branch", &branch),
+                        ("base", &base),
+                    ],
+                )
             }
             _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
             _ => self.label(),
@@ -267,7 +291,7 @@ impl Command {
     }
 
     fn check_situation(&self, scene: &Scene) -> Result<(), String> {
-        if self.scope == Scope::Repository && scene.repo.is_none() {
+        if self.scope != Scope::App && scene.repo.is_none() {
             return Err(t!("app.reason.no_repository"));
         }
         if self.advanced && scene.settings.simple {
@@ -376,6 +400,15 @@ pub(super) struct Call {
     pub object: Option<Object>,
 }
 
+#[cfg(target_os = "macos")]
+const BACK_KEYS: &[&str] = &["cmd-["];
+#[cfg(target_os = "macos")]
+const FORWARD_KEYS: &[&str] = &["cmd-]"];
+#[cfg(not(target_os = "macos"))]
+const BACK_KEYS: &[&str] = &["alt-left"];
+#[cfg(not(target_os = "macos"))]
+const FORWARD_KEYS: &[&str] = &["alt-right"];
+
 macro_rules! commands {
     ($($name:ident = $command:expr;)*) => {
         $(pub static $name: Command = $command;)*
@@ -443,6 +476,24 @@ commands! {
             }
         }))
         .wants(Kind::Ref).reads().advanced();
+    PREVIEW = command("view.preview", "app.command.preview", IconName::Eye, "quick preview look",
+        Run::Workspace(Workspace::toggle_preview))
+        .on(|| Box::new(QuickPreview)).keys_in_lists().not_in_text().reads();
+    GO_BACK = command("view.back", "app.nav.back", IconName::ArrowLeft, "back previous",
+        Run::Workspace(|view, window, cx| view.step(true, window, cx)))
+        .on(|| Box::new(NavigateBack)).keys(BACK_KEYS).reads().advanced();
+    GO_FORWARD = command("view.forward", "app.nav.forward", IconName::ArrowRight, "forward next",
+        Run::Workspace(|view, window, cx| view.step(false, window, cx)))
+        .on(|| Box::new(NavigateForward)).keys(FORWARD_KEYS).reads().advanced();
+    BROWSE_COMMIT = command("commit.browse", "app.browse.commit", IconName::FolderTree, "browse files tree ls-tree",
+        Run::Page(Workspace::browse))
+        .wants(Kind::Commit).named("app.browse.files").reads().advanced();
+    BROWSE_REF = command("branch.browse", "app.browse.ref", IconName::FolderTree, "browse files tree branch tag",
+        Run::Page(Workspace::browse))
+        .wants(Kind::Ref).named("app.browse.files").reads().advanced();
+    FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
+        Run::Workspace(Workspace::filter))
+        .reads().advanced();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
@@ -481,6 +532,14 @@ commands! {
             commands::export_patch(repo, source, "staged", window, cx);
         }))
         .needs(&[Need::Staged]).reads().advanced();
+    REVIEW_STAGED = command("changes.review_staged", "app.changes.review_staged", IconName::Eye,
+        "review staged diff cached",
+        Run::Repo(commands::review_staged))
+        .needs(&[Need::Staged]).reads().advanced();
+    REVIEW_REST = command("changes.review_rest", "app.changes.review_rest", IconName::Eye,
+        "review unstaged diff",
+        Run::Repo(commands::review_rest))
+        .needs(&[Need::Unstaged]).reads().advanced();
     STAGE_ALL = command("changes.stage_all", "app.changes.stage_all", IconName::Plus, "stage add index",
         Run::Repo(|repo, _, cx| commands::stage(repo, Vec::new(), cx)))
         .needs(&[Need::Unstaged]).advanced();
@@ -513,7 +572,35 @@ commands! {
         Run::Repo(commands::add_worktree))
         .on(|| Box::new(AddWorktree)).needs(&[Need::Commits]).professional();
 
+    // ---- Comparing two places ----
+    COMPARE_BASE_COMMIT = command("compare.base_commit", "app.compare.choose_commit", IconName::Columns2, "compare diff base",
+        Run::Object(commands::choose_compare_base))
+        .wants(Kind::Commit).named("app.compare.set_base").reads().advanced();
+    COMPARE_BASE_REF = command("compare.base_ref", "app.compare.choose_ref", IconName::Columns2, "compare diff base",
+        Run::Object(commands::choose_compare_base))
+        .wants(Kind::Ref).named("app.compare.set_base").reads().advanced();
+    COMPARE_COMMIT = command("compare.commit", "app.compare.commit_with_base", IconName::Columns2, "compare diff commits",
+        Run::Object(commands::compare_with_base))
+        .wants(Kind::Commit).named("app.compare.with_base").needs(&[Need::CompareBase]).reads().advanced();
+    COMPARE_REF = command("compare.ref", "app.compare.ref_with_base", IconName::Columns2, "compare diff branches",
+        Run::Object(commands::compare_with_base))
+        .wants(Kind::Ref).named("app.compare.with_base").needs(&[Need::CompareBase]).reads().advanced();
+    COMPARE_COMMIT_FOLDER = command("compare.commit_folder", "app.compare.commit_with_folder", IconName::Columns2,
+        "compare diff commit worktree",
+        Run::Object(commands::compare_with_folder))
+        .wants(Kind::Commit).named("app.compare.with_folder").reads().advanced();
+    COMPARE_REF_FOLDER = command("compare.ref_folder", "app.compare.ref_with_folder", IconName::Columns2,
+        "compare diff branch worktree",
+        Run::Object(commands::compare_with_folder))
+        .wants(Kind::Ref).named("app.compare.with_folder").reads().advanced();
+    COMPARE_CLEAR = command("compare.clear", "app.compare.clear", IconName::Close, "compare clear base",
+        Run::Repo(|repo, _, cx| commands::set_compare_base(repo, None, cx)))
+        .needs(&[Need::CompareBase]).reads().advanced();
+
     // ---- One commit ----
+    PREVIEW_COMMIT = command("commit.preview", "app.command.preview", IconName::Eye, "preview commit",
+        Run::Commit(|repo, id, _, cx| commands::preview_commit(repo, id, cx)))
+        .reads().menu_only();
     COPY_COMMIT = command("commit.copy_id", "app.history.copy_id", IconName::Copy, "copy commit id hash sha",
         Run::Object(|_, object, window, cx| copy(object.commits().join("\n"), window, cx)))
         .wants(Kind::Commit).many("app.history.copy_ids").reads().keys(&["secondary-shift-c"]);
@@ -570,6 +657,9 @@ commands! {
         .needs(&[Need::Settled]);
 
     // ---- One branch, remote branch or tag ----
+    PREVIEW_REF = command("branch.preview", "app.command.preview", IconName::Eye, "preview branch tag",
+        Run::Ref(|repo, info, _, cx| commands::preview_commit(repo, info.target.clone(), cx)))
+        .reads().menu_only();
     SWITCH = command("branch.switch", "app.branch.switch", IconName::GitBranch, "switch checkout branch",
         Run::Ref(commands::switch_to))
         .needs(&[Need::Branch, Need::NotHead, Need::FreeBranch, Need::Settled]);
@@ -651,6 +741,13 @@ commands! {
         .wants(Kind::Remote).danger();
 
     // ---- One stash ----
+    PREVIEW_STASH = command("stash.preview", "app.command.preview", IconName::Eye, "preview stash",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Stash(stash) = object {
+                commands::preview_stash(repo, stash, cx);
+            }
+        }))
+        .wants(Kind::Stash).reads().menu_only();
     POP_STASH = command("stash.pop", "app.stash.pop", IconName::ArchiveRestore, "stash pop",
         Run::Object(|repo, object, _, cx| {
             if let Object::Stash(stash) = object {
@@ -753,6 +850,9 @@ commands! {
         .wants(Kind::Entry).reads().menu_only();
 
     // ---- Files ----
+    PREVIEW_FILES = command("file.preview", "app.command.preview", IconName::Eye, "preview file",
+        Run::Page(|view, object, window, cx| with_files(object, |files| view.preview_files(files, window, cx))))
+        .wants(Kind::Files).reads().menu_only();
     INCLUDE = command("changes.include", "app.simple.include_file", IconName::Check, "include in commit",
         Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::Yes, cx))))
         .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
@@ -769,14 +869,6 @@ commands! {
             with_files(object, |files| commands::discard(repo, files.paths(), true, window, cx));
         }))
         .wants(Kind::Files).needs(&[Need::FromWorktree, Need::Unconflicted]).menu_only();
-    RESTORE_FILE = command("file.restore", "app.file.restore", IconName::ArchiveRestore,
-        "restore checkout file from commit",
-        Run::Object(|repo, object, window, cx| with_files(object, |files| {
-            if let (FileSource::Commit(id), Some(file)) = (&files.source, files.single()) {
-                commands::restore_file(repo, id.clone(), file.path.clone(), window, cx);
-            }
-        })))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::InCommit, Need::Settled]).menu_only();
     BLAME_LINE = command("file.blame_line", "app.file.blame_line", IconName::User, "blame line",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk, Need::KnownLine])
@@ -821,6 +913,29 @@ commands! {
     FILE_HISTORY = command("file.history", "app.file.history", IconName::Clock, "file history log follow",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_file_history(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads().advanced();
+    RESTORE_FILE = command("file.restore", "app.file.restore", IconName::ArchiveRestore,
+        "restore checkout file from commit",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_from(repo, files, Version::This, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion, Need::Settled]);
+    RESTORE_FILE_BEFORE = command("file.restore_before", "app.file.restore_before", IconName::ArchiveRestore,
+        "restore file deleted parent",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_from(repo, files, Version::Before, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::BeforeVersion, Need::Settled]).advanced();
+    RESTORE_FILE_INDEX = command("file.restore_index", "app.file.restore_index", IconName::ArchiveRestore,
+        "restore file staged index",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::restore_staged(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).advanced();
+    EXPORT_FILE = command("file.export", "app.file.export", IconName::Save, "export file save as",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::export_file(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).reads().advanced();
     COPY_PATH = command("file.copy_path", "app.file.copy_path", IconName::Copy, "copy path",
         Run::Object(|_, object, window, cx| with_files(object, |files| {
             let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
@@ -1055,7 +1170,7 @@ mod tests {
                     let text = translate_in(language, &key, &[]);
                     assert_ne!(text, key, "{} lacks {key} in {}", command.id, language.code());
                     // Anything else would show up literally in a menu
-                    let rest = ["{name}", "{count}", "{branch}"]
+                    let rest = ["{name}", "{count}", "{branch}", "{base}"]
                         .iter()
                         .fold(text, |text, known| text.replace(known, ""));
                     assert!(!rest.contains(['{', '}']), "{key}: unknown placeholder in {rest}");

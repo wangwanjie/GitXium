@@ -8,8 +8,8 @@ use gpui_kit::{
 };
 
 use super::{
-    APP_CONTEXT, Dismiss,
-    registry::{self, Command, Scope},
+    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectNext, SelectPrevious,
+    registry::{self, Command},
 };
 use crate::settings::{Settings, SpaceKey, settings};
 
@@ -26,14 +26,16 @@ const RESERVED: &[&str] = &[
     "secondary-a",
 ];
 
+/// Opens the preview while Space stages.
+const CLASSIC_PREVIEW: &str = "p";
+
 /// A held key repeats well within this time. Only counts when the release went unseen, for example into a dialog.
 const REPEAT_SECONDS: f32 = 2.;
 
-/// What Space does in lists. Both schemes still stage or tick, as before the preview existed.
+/// What Space does in lists.
 pub fn space_command(scheme: SpaceKey) -> &'static Command {
     match scheme {
-        // The quick preview takes over here, and only here
-        SpaceKey::Preview => &registry::LIST_TOGGLE,
+        SpaceKey::Preview => &registry::PREVIEW,
         SpaceKey::Classic => &registry::LIST_TOGGLE,
     }
 }
@@ -86,6 +88,8 @@ pub fn default_keys(command: &Command, scheme: SpaceKey) -> Vec<String> {
     let mut keys: Vec<String> = command.keys.iter().map(|keys| (*keys).to_owned()).collect();
     if *space_command(scheme) == *command {
         keys.push("space".into());
+    } else if *command == registry::PREVIEW {
+        keys.push(CLASSIC_PREVIEW.into());
     }
     keys
 }
@@ -119,7 +123,7 @@ pub fn check(command: &Command, key: &Keystroke, settings: &Settings) -> Result<
     // Alt alone, and Ctrl with Alt on Windows, type characters
     let types = !(modifiers.platform || modifiers.control)
         || (!cfg!(target_os = "macos") && modifiers.control && modifiers.alt);
-    if command.scope != Scope::List && !function && types {
+    if !command.has_list_keys() && !function && types {
         return Err(Problem::NeedsModifier);
     }
     let taken = registry::ALL
@@ -164,6 +168,7 @@ pub fn apply(cx: &mut App) -> bool {
             bindings.extend(bind(&keys, command.action(), context, cx));
         }
     }
+    bindings.extend(preview_bindings(settings(cx), cx));
     let app = Some(APP_CONTEXT);
     bindings.extend(bind("escape", Box::new(Dismiss), app, cx));
     bindings.extend(bind("menu", Box::new(ShowContextMenu), None, cx));
@@ -179,14 +184,34 @@ pub fn apply(cx: &mut App) -> bool {
     true
 }
 
+/// Keys inside the open preview. What opened it closes it again, and so does Space in either scheme.
+fn preview_bindings(settings: &Settings, cx: &App) -> Vec<KeyBinding> {
+    let context = format!("{PREVIEW_CONTEXT} && !Input");
+    let mut closing = keys(&registry::PREVIEW, settings);
+    closing.push("space".into());
+    let moving: [(&str, Box<dyn Action>); 5] = [
+        ("j", Box::new(SelectNext)),
+        ("down", Box::new(SelectNext)),
+        ("k", Box::new(SelectPrevious)),
+        ("up", Box::new(SelectPrevious)),
+        ("enter", Box::new(Activate)),
+    ];
+    closing
+        .iter()
+        .map(|keys| (keys.as_str(), Box::new(ClosePreview) as Box<dyn Action>))
+        .chain(moving)
+        .filter_map(|(keys, action)| bind(keys, action, Some(&context), cx))
+        .collect()
+}
+
 /// Where the keys of a command count. Text being typed always comes first.
 fn context(command: &Command) -> Option<&'static str> {
     match command.scope {
         // Dialogs are outside the shell, and quitting has to work there as well
         _ if *command == registry::QUIT => None,
-        Scope::List => Some("GitXiumList && !Input"),
+        _ if command.has_list_keys() => Some("GitXiumList && !Input"),
         _ if command.not_in_text => Some("GitXium && !Input"),
-        Scope::App | Scope::Repository => Some(APP_CONTEXT),
+        _ => Some(APP_CONTEXT),
     }
 }
 

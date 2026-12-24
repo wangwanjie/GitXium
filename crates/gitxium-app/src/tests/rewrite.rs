@@ -11,6 +11,7 @@ use crate::{
         target::{Kind, Object},
     },
     commands,
+    settings::SpaceKey,
     state::RepoState,
 };
 
@@ -124,6 +125,36 @@ async fn dragging_reorders_and_cancelling_writes_nothing(cx: &mut TestAppContext
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(repo.git(&["count-objects"]), objects);
     assert_eq!(repo.repo.journal(5).unwrap(), vec![]);
+}
+
+/// In lists of files P previews while Space stages, but here it picks.
+#[gpui_kit::test]
+async fn the_plan_keeps_its_own_keys_in_both_schemes(cx: &mut TestAppContext) {
+    let repo = attempts();
+    let ui = Ui::repo(cx, &repo, false).await;
+    for space in [SpaceKey::Classic, SpaceKey::Preview] {
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.space = space);
+        });
+        organize(&ui, cx, "HEAD~3").await;
+        ui.wait_for(cx, "draft:2").await;
+        let label = |cx: &mut TestAppContext| {
+            ui.act(cx, |window, _| {
+                window.find("draft:1").label().unwrap_or_default().to_string()
+            })
+        };
+        let picked = label(cx);
+        ui.press(cx, "down");
+        ui.press(cx, "d");
+        assert_ne!(label(cx), picked);
+        ui.press(cx, "space");
+        assert_ne!(label(cx), picked);
+        ui.press(cx, "p");
+        assert_eq!(label(cx), picked);
+        assert!(ui.act(cx, |window, _| window.try_find("quick-preview").is_none()));
+        ui.press(cx, "escape");
+        ui.wait_gone(cx, "rewrite-view").await;
+    }
 }
 
 #[gpui_kit::test]

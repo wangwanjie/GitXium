@@ -1,5 +1,6 @@
 //! Data layer: one entity per repository. Views read it and never call git themselves.
 
+pub mod filter;
 pub mod history;
 pub mod load;
 pub mod patch;

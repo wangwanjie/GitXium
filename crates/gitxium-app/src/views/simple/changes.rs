@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -33,7 +34,8 @@ use gpui_kit::{
 
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected, ToggleStage, item, items,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, StageSelected, ToggleStage, item,
+        items,
         keymap::is_repeat,
         registry,
         target::{FileSource, Files, Object, Target},
@@ -49,6 +51,7 @@ use crate::{
         diff_pane::{DiffPane, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
+        preview::{Items, PreviewFile, PreviewList},
     },
 };
 
@@ -385,6 +388,11 @@ impl SimpleChanges {
         }
     }
 
+    /// Starts at the current file and walks through all of them.
+    pub fn preview(&self) -> Option<PreviewList> {
+        self.current_ix().map(|ix| preview_from(&self.files, ix))
+    }
+
     fn set_included(&mut self, path: &str, included: bool, cx: &mut Context<Self>) {
         self.include_all(vec![path.to_owned()], included, cx);
     }
@@ -422,7 +430,8 @@ impl SimpleChanges {
             &registry::LEAVE_OUT
         };
         [
-            &[toggle, &registry::INCLUDE_ONLY][..],
+            &[&registry::PREVIEW_FILES][..],
+            &[toggle, &registry::INCLUDE_ONLY],
             &[&registry::OPEN_FILE, &registry::REVEAL_FILE],
             &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
         ]
@@ -783,6 +792,15 @@ impl SimpleChanges {
     }
 }
 
+fn preview_from(files: &Arc<Vec<FileChange>>, ix: usize) -> PreviewList {
+    let files = files.clone();
+    PreviewList::Files(Items {
+        count: files.len(),
+        ix,
+        get: Rc::new(move |ix| Some(PreviewFile::new(DiffSource::Worktree, files.get(ix)?))),
+    })
+}
+
 /// One entry per path: simple mode does not tell staged from unstaged changes.
 fn merge_changes(status: &Status) -> Vec<FileChange> {
     let mut files = status.conflicts.clone();
@@ -853,6 +871,9 @@ impl Render for SimpleChanges {
                                         if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
                                             this.toggle_current(cx);
                                         }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                                        list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
                                     }))
                                     .on_action(cx.listener(|this, _: &StageSelected, _, cx| {
                                         if !is_repeat(&registry::LIST_STAGE, cx) {

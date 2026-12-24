@@ -20,7 +20,10 @@ pub enum FileSource {
     Unstaged,
     /// Simple mode's list, which does not tell staged from unstaged.
     Worktree,
+    /// Changed by a commit.
     Commit(Oid),
+    /// As it was in a commit, whether changed by it or not.
+    Tree(Oid),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +42,7 @@ impl FileSource {
             Self::Staged => t!("app.source.staged"),
             Self::Unstaged => t!("app.source.unstaged"),
             Self::Worktree => t!("app.source.worktree"),
-            Self::Commit(id) => format::short_id(id).to_owned(),
+            Self::Commit(id) | Self::Tree(id) => format::short_id(id).to_owned(),
         }
     }
 }
@@ -101,7 +104,7 @@ impl Files {
             FileSource::Staged => present(&[&status.staged]),
             FileSource::Unstaged => present(&[&status.unstaged]),
             FileSource::Worktree => present(&[&status.conflicts, &status.staged, &status.unstaged]),
-            FileSource::Commit(_) => true,
+            FileSource::Commit(_) | FileSource::Tree(_) => true,
         }
     }
 }

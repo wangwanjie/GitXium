@@ -30,11 +30,12 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     find::{self, FindBar, FindEvent, Finder},
     list::{self, RowAnchor},
+    preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
     actions::{
-        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious, StageSelected,
-        ToggleStage, UnstageSelected, items,
+        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious,
+        StageSelected, ToggleStage, UnstageSelected, items,
         keymap::is_repeat,
         perform,
         registry::{self, Command},
@@ -309,6 +310,12 @@ impl ChangesView {
             .collect()
     }
 
+    /// Starts at the current file and walks through all of them.
+    pub fn preview(&self) -> Option<PreviewList> {
+        let (group, path) = self.current.as_ref()?;
+        Some(preview_from(&self.status, *group, path))
+    }
+
     /// Finds in the diff while that has the keyboard, otherwise among the files.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.diff.read(cx).has_focus(window, cx) {
@@ -397,6 +404,7 @@ impl ChangesView {
             ],
             _ => &[],
         };
+        let menu = items(menu, &[&registry::PREVIEW_FILES], &target, cx).separator();
         let mut menu = items(menu, index, &target, cx);
         if !index.is_empty() {
             menu = menu.separator();
@@ -576,6 +584,35 @@ impl ChangesView {
     }
 }
 
+fn preview_from(status: &Arc<Status>, group: Group, path: &str) -> PreviewList {
+    const GROUPS: [Group; 3] = [Group::Conflicts, Group::Staged, Group::Unstaged];
+    let before: usize = GROUPS
+        .iter()
+        .take_while(|other| **other != group)
+        .map(|group| group.files(status).len())
+        .sum();
+    let in_group = group.files(status).iter().position(|file| file.path == path);
+    let status = status.clone();
+    PreviewList::Files(Items {
+        count: GROUPS.iter().map(|group| group.files(&status).len()).sum(),
+        ix: before + in_group.unwrap_or(0),
+        get: Rc::new(move |mut ix| {
+            for group in GROUPS {
+                let files = group.files(&status);
+                if let Some(file) = files.get(ix) {
+                    let source = match group {
+                        Group::Staged => DiffSource::Staged,
+                        Group::Conflicts | Group::Unstaged => DiffSource::Unstaged,
+                    };
+                    return Some(PreviewFile::new(source, file));
+                }
+                ix -= files.len();
+            }
+            None
+        }),
+    })
+}
+
 /// Rows of the files whose path contains the text, numbered as in `on_status`.
 fn matching_rows(status: &Status, query: &str) -> Vec<usize> {
     let mut rows = Vec::new();
@@ -651,6 +688,9 @@ impl Render for ChangesView {
                                         if list::flips(&registry::LIST_TOGGLE, &this.focus, window, cx) {
                                             this.toggle_stage(cx);
                                         }
+                                    }))
+                                    .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
+                                        list::preview(&registry::PREVIEW, None, &this.focus, window, cx);
                                     }))
                                     .on_action(cx.listener(|this, _: &StageSelected, _, cx| {
                                         if !is_repeat(&registry::LIST_STAGE, cx) {

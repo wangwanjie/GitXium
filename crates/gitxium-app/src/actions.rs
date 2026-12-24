@@ -75,12 +75,18 @@ gpui_kit::actions!(
         CreateCheckpoint,
         AddRemote,
         AddWorktree,
+        QuickPreview,
+        ClosePreview,
+        NavigateBack,
+        NavigateForward,
         Quit,
     ]
 );
 
 /// Key context of lists that move with J/K and the arrow keys.
 pub const LIST_CONTEXT: &str = "GitXiumList";
+/// Key context of the quick preview, whose keys are bound in `keymap`.
+pub const PREVIEW_CONTEXT: &str = "GitXiumPreview";
 pub const APP_CONTEXT: &str = "GitXium";
 
 /// Runs a command that has no action of its own, on the current selection where it needs an object.
@@ -259,7 +265,8 @@ fn unavailable(label: &str, reason: &str) -> String {
 /// Listens for the actions of all registered commands. Attached by the shell, so they work wherever the focus is.
 pub fn attach<E: InteractiveElement>(mut element: E) -> E {
     for command in registry::ALL.iter().copied() {
-        if command.has_own_action() && !command.is_handled_by_lists() {
+        // Lists handle their keys themselves, because a focused check box or button inside comes first
+        if command.has_own_action() && !command.has_list_keys() {
             element
                 .interactivity()
                 .on_boxed_action(&*command.action(), move |_, window, cx| {

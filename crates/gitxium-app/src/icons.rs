@@ -22,6 +22,7 @@ gpui_kit::assets::icon_assets!(
         FolderGit2,
         FolderPlus,
         FolderTree,
+        Funnel,
         GitBranch,
         GitCommitHorizontal,
         GitMerge,

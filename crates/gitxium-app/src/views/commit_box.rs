@@ -39,11 +39,12 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{OpenSettings, perform, registry},
+    actions::{OpenSettings, perform, registry, scene::Scene},
     ai, commands, dialogs, format,
     icons::IconName,
     settings::{KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
+    views::common,
 };
 
 mod message_menu;
@@ -766,6 +767,19 @@ fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
         })))
 }
 
+impl CommitBox {
+    /// A last look at exactly what will be committed.
+    fn render_review(&self, cx: &App) -> Button {
+        let scene = Scene::of(Some(self.repo.read(cx)), cx);
+        let command = &registry::REVIEW_STAGED;
+        let reason = command.check(&scene, None).err();
+        let hint = reason.clone().unwrap_or_else(|| command.label());
+        common::icon_button("review-staged", command.icon, hint)
+            .disabled(reason.is_some())
+            .on_click(move |_, window, cx| perform(command, None, window, cx))
+    }
+}
+
 impl Render for CommitBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let simple = settings(cx).simple;
@@ -843,6 +857,7 @@ impl Render for CommitBox {
                     )
                     .when(!simple, |this| this.child(self.render_message_menu(cx)))
                     .child(div().flex_1())
+                    .when(!simple, |this| this.child(self.render_review(cx)))
                     .child(
                         Button::new("commit")
                             .primary()

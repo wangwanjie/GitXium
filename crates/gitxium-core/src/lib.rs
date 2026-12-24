@@ -1,6 +1,7 @@
 //! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod ai;
+pub mod annotate;
 pub mod bisect;
 pub mod blame;
 pub mod candidate;

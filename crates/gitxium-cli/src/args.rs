@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use gitxium_core::handover::Check;
 
-use crate::{conflicts::Take, handover, plan, policy::Level};
+use crate::{blocks::Choice, conflicts::Take, handover, plan, policy::Level};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -379,6 +379,59 @@ pub enum StashCommand {
     },
 }
 
+/// Blocks or lines by the numbers a listing gave them.
+#[derive(Debug, Args)]
+pub struct Choose {
+    /// Version of the listing; refused when the blocks changed since.
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<String>,
+    /// Such as `0,2`.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "version")]
+    pub blocks: Vec<usize>,
+    /// `<block>:<line>` or `<block>:<first>-<last>`, such as `0:3,2:5-7`.
+    #[arg(long, value_name = "LIST", value_delimiter = ',', requires = "version", conflicts_with = "blocks", value_parser = parse_lines)]
+    pub lines: Vec<Lines>,
+}
+
+/// Neighbouring lines of one block.
+#[derive(Debug, Clone, Copy)]
+pub struct Lines {
+    block: usize,
+    first: usize,
+    last: usize,
+}
+
+/// More lines than any diff on screen has; a typing error must not take all memory.
+const MOST_LINES: usize = 100_000;
+
+fn parse_lines(text: &str) -> Result<Lines, String> {
+    let read = || {
+        let (block, lines) = text.split_once(':')?;
+        let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+        Some(Lines {
+            block: block.parse().ok()?,
+            first: first.parse().ok()?,
+            last: last.parse().ok()?,
+        })
+    };
+    read()
+        .filter(|lines| lines.first <= lines.last && lines.last - lines.first < MOST_LINES)
+        .ok_or_else(|| "expected <block>:<line> or <block>:<first>-<last>".to_owned())
+}
+
+impl Choose {
+    pub fn choice(&self) -> Choice {
+        let lines = self.lines.iter();
+        Choice {
+            version: self.version.clone(),
+            blocks: self.blocks.clone(),
+            lines: lines
+                .flat_map(|lines| (lines.first..=lines.last).map(|line| (lines.block, line)))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum HandoverCommand {
     /// Every folder or branch with work in it.
@@ -387,6 +440,51 @@ pub enum HandoverCommand {
     Show { task: String },
     /// Notes about the work in this folder.
     Notes,
+    /// Blocks and lines of one changed file of a task, with the numbers `accept` takes.
+    Blocks {
+        task: String,
+        path: String,
+        /// Look at the uncommitted changes in the folder of the task instead of its commits.
+        #[arg(long)]
+        uncommitted: bool,
+        /// Continue after a previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Take a whole task over, or some of its commits, files, blocks or lines. The task itself stays as it is.
+    ///
+    /// Preview it with the global --dry-run, then carry out exactly that with --plan. Without a choice, all commits
+    /// are brought in as `merge` does.
+    #[command(group = clap::ArgGroup::new("part").multiple(false))]
+    Accept {
+        task: String,
+        /// Copy only this commit; repeatable.
+        #[arg(long = "commit", value_name = "REVISION", group = "part")]
+        commits: Vec<String>,
+        /// The parent a merge commit is compared with, counted from 1.
+        #[arg(long, value_name = "N", requires = "commits")]
+        mainline: Option<usize>,
+        /// Take this file as an uncommitted change; repeatable.
+        #[arg(long = "file", value_name = "PATH", group = "part")]
+        files: Vec<String>,
+        /// Take only the chosen blocks or lines of this file.
+        #[arg(long, value_name = "PATH", group = "part", requires = "version")]
+        part_of: Option<String>,
+        #[command(flatten)]
+        choice: Choose,
+        /// Files, blocks and lines come from the uncommitted changes in the folder of the task.
+        #[arg(long, conflicts_with = "commits")]
+        uncommitted: bool,
+        /// Only move the branch forward, never create a merge commit.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        ff_only: bool,
+        /// Always create a merge commit.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        no_ff: bool,
+        /// Stage everything as one change and leave the commit to you.
+        #[arg(long, group = "mode", conflicts_with = "part")]
+        squash: bool,
+    },
     /// Leave a statement about the work in this folder. Nothing in it is checked.
     Submit {
         title: String,

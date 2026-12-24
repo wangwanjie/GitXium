@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    args::{BranchCommand, Cli, Command, Paths, ResolveWith, StashCommand, WorktreeCommand},
+    args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
     capabilities, conflicts,
     execute::{self, Call, Failure, Gate},
     handover,
@@ -531,6 +531,9 @@ pub fn run(cli: &Cli) -> Outcome {
             })
         }
         Command::Checkpoint { name } => mutate(cli, &repo, Operation::Checkpoint { name: name.clone() }),
+        Command::Handover {
+            command: Some(accept @ HandoverCommand::Accept { .. }),
+        } => change(cli, &repo, "handover.accept", || handover::accept(&repo, accept)),
         Command::Handover { command } => match handover::operation(command.as_ref()) {
             Some(operation) => mutate(cli, &repo, operation),
             None => handover::read(&repo, command.as_ref()),

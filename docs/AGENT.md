@@ -165,7 +165,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 情况 | 错误码 |
 | --- | --- |
 | 参数、仓库或工作树与预演时不同，或编号无法识别 | `invalid_argument` |
-| 已过期，或 `state` 里的任何一项变了 | `stale_plan`，没有做任何改动，重新预演 |
+| 已过期，`state` 里的任何一项变了，或预演时可行的操作现在做不了 | `stale_plan`，没有做任何改动，重新预演 |
 
 - 状态在拿到写锁之后、写入之前再核对一次，所以两个 Agent 用各自的计划同时提交，只有一个会成功。
 - 计划不是锁：不占用仓库，也挡不住别的程序。GitXium 之外的 git 进程恰好在核对之后写入时，本机操作仍可能受影响；远端更新由服务端的非快进检查和租约再保护一次。
@@ -266,7 +266,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
 - **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
-- **接收任务内容。** 按提交、文件或块接收只在桌面提供，命令行和 MCP 只能查看和留言。
+- **接收任务内容。** 由用户在桌面或命令行做（`handover accept`）。MCP 没有接收任务、代用户答复的工具：接收表示用户认可了这份工作，Agent 不能替用户认可。命令行的接收记为「命令行」，同样不会留下「已接收」的答复。
 - **高级历史操作。** 整理提交、批量拣选或还原、二分查找目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
@@ -296,12 +296,18 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
 | `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |
+| `handover blocks <任务> <路径> [--uncommitted] [--cursor C]` | 一个文件的改动块和行，带编号与 `version` |
+| `handover accept <任务> [--ff-only \| --no-ff \| --squash]` | 接收整个任务的提交 |
+| `handover accept <任务> --commit V…` | 只拣选这些提交（按历史顺序，必须属于该任务） |
+| `handover accept <任务> [--uncommitted] --file P… \| --part-of P --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 把文件、块或行写成未提交的改动 |
 | `check` | 检查暂存内容中的密钥、大文件等 |
 | `capabilities` | 接口版本、能力和各项上限 |
 | `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |
 | `open [目录]` | 打开桌面应用（`GITXIUM_APP` 可指定程序） |
 
 命令行默认仍返回完整结果；给出 `--limit`、`--max-lines` 或 `--cursor` 时返回与 MCP 相同结构的分页结果（文本模式下分页结果直接打印 JSON）。`conflicts <路径>` 显示完整内容，它给出的 `version` 可直接用于 `resolve`；`--take` 必须带 `--version`。
+
+`handover accept` 先用 `--dry-run` 看清范围，再用 `--plan` 原样执行。任务末端、所选内容或本地相关文件变化后得到 `stale_plan`；块和行还必须带 `version`，编号对应的内容变了同样拒绝。放不进来时返回 `conflict`，不改任何文件。任务的分支和文件夹不变，未提交的文件不会随整体接收一起带来，预演会写明数量。
 
 `--plan` 执行 `--dry-run` 给出的计划，`--request-id` 与 MCP 的 `request_id` 相同；两者跨进程有效。命令行没有权限选项和批准流程。
 

@@ -160,6 +160,10 @@ fn scope(operation: &Operation, preview: &Preview) -> String {
         Operation::Fetch { .. } => "remote-tracking branches and tags; no local branches or files".into(),
         Operation::Checkpoint { .. } => "a snapshot; nothing else changes".into(),
         Operation::HandOver { .. } => "a note for the user; nothing else changes".into(),
+        Operation::TakeParts { .. } => format!(
+            "{} file(s) in this worktree; no branch moves and nothing is staged or pushed",
+            preview.taken.len()
+        ),
         _ if files > 0 => format!("{files} file(s) in this worktree; nothing is pushed"),
         _ => "this repository only; nothing is pushed".into(),
     }
@@ -180,6 +184,8 @@ fn not_covered(operation: &Operation, preview: &Preview) -> Vec<&'static str> {
         Operation::Merge { .. }
         | Operation::Rebase { .. }
         | Operation::StashApply { .. }
+        | Operation::Integrate { .. }
+        | Operation::Replay { .. }
         | Operation::Continue
         | Operation::Skip => gaps.push("Conflicts were not worked out in advance."),
         _ => {}

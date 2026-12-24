@@ -1,5 +1,6 @@
 //! End-to-end tests of every command.
 
+mod accept;
 mod common;
 
 use common::{command, fails, fake_key, json, ok, paths, run};

@@ -156,6 +156,8 @@ impl Policy {
             | Operation::Merge { .. }
             | Operation::Rebase { .. }
             | Operation::Pull { .. }
+            | Operation::Replay { .. }
+            | Operation::Integrate { .. }
             | Operation::Continue
             | Operation::Skip
             | Operation::Abort => current(),

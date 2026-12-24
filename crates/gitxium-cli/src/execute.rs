@@ -190,16 +190,14 @@ pub fn execute(
         }
         None => None,
     };
-    let operation = build().map_err(|error| match (&token, error.code) {
-        // The plan was made when there was nothing to decide
-        (Some(_), ErrorCode::ConfirmationRequired) => GitError::stale("other staged files"),
-        _ => error,
-    })?;
+    // A plan was only made because everything worked then
+    let since_plan = |error| if token.is_some() { outdated(error) } else { error };
+    let operation = build().map_err(since_plan)?;
     operation.validate()?;
     call.policy.check_operation(&operation)?;
     let danger = operation.risk() == Risk::Danger;
     let prepared = if danger || token.is_some() || !call.policy.protected.is_empty() {
-        Some(prepare(repo, call, &operation, cancel)?)
+        Some(prepare(repo, call, &operation, cancel).map_err(since_plan)?)
     } else {
         None
     };
@@ -231,6 +229,26 @@ pub fn execute(
         }
     }
     carry_out(repo, call, &operation, prepared, claim, cancel, on_progress)
+}
+
+/// The same arguments were fine when the plan was made, so an error about them means that something else changed.
+fn outdated(error: GitError) -> GitError {
+    match error.code {
+        ErrorCode::ConfirmationRequired => GitError::stale("other staged files"),
+        ErrorCode::InvalidArgument
+        | ErrorCode::DirtyWorktree
+        | ErrorCode::NothingToCommit
+        | ErrorCode::NonFastForward
+        | ErrorCode::Conflict
+        | ErrorCode::NotFound
+        | ErrorCode::AlreadyExists => GitError {
+            code: ErrorCode::StalePlan,
+            message: format!("no longer possible as previewed: {}", error.message),
+            hint: Some("Nothing was changed. Look at the current state, then preview it again.".into()),
+            ..error
+        },
+        _ => error,
+    }
 }
 
 fn unconfirmed(call: &Call, operation: &Operation, prepared: &Prepared) -> Failure {
@@ -397,14 +415,19 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
             "Compare the new commit with what was asked for. It is not pushed; push only when the user wants it."
         }
         Operation::Fetch { .. } => "Look at the status for new commits; nothing was merged.",
-        Operation::Merge { .. } | Operation::Pull { .. } | Operation::Rebase { .. } => {
-            "Look at the history and run the project's tests before pushing."
-        }
+        Operation::Merge { .. }
+        | Operation::Pull { .. }
+        | Operation::Rebase { .. }
+        | Operation::Integrate { .. }
+        | Operation::Replay { .. } => "Look at the history and run the project's tests before pushing.",
         Operation::Continue | Operation::Skip | Operation::Resolve { .. } => {
             "Look at the status for remaining conflicts; continue when there are none."
         }
         Operation::HandOver { .. } => {
             "The user can look at it in GitXium. Their answer is in the task notes; it permits nothing beyond what it says."
+        }
+        Operation::TakeParts { .. } => {
+            "Look at the uncommitted changes. The task was left as it is and has no answer yet."
         }
         Operation::Push { .. } => "The remote accepted it. Undo does not take it back there.",
         _ => return None,

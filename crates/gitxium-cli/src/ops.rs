@@ -9,21 +9,24 @@ use gitxium_core::{
     commit::CommitOptions,
     conflict::Resolution,
     fingerprint::Watch,
-    handover::Statement,
+    handover::{Piece, Statement, TaskSource},
     history::HistoryQuery,
     impact::{Change, Impact},
     integrate::MergeMode,
+    integration::{IntegrationPlan, Strategy},
     journal::{next_redo, next_undo},
     model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
+    patch::PatchFile,
     publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
     safety::{Finding, FindingKind},
+    sequence::{ReplayAction, ReplayPlan},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::plan::Plan;
+use crate::{blocks, plan::Plan, rewriting};
 
 /// Commits listed in a preview; enough to recognize what is affected.
 const PREVIEW_COMMITS: usize = 20;
@@ -124,6 +127,25 @@ pub enum Operation {
     Restore {
         id: String,
     },
+    /// Copies or reverts commits, as core planned it.
+    Replay {
+        plan: Box<ReplayPlan>,
+        /// The parent a merge commit is compared with, from 1.
+        mainline: Option<usize>,
+    },
+    /// Brings in all commits of a task.
+    Integrate {
+        plan: Box<IntegrationPlan>,
+        strategy: Strategy,
+        left_out: usize,
+    },
+    /// Writes files, blocks or lines of a task into the files here.
+    TakeParts {
+        source: TaskSource,
+        pieces: Vec<Piece>,
+        /// The task as people call it.
+        from: String,
+    },
     Undo,
     Redo,
 }
@@ -159,6 +181,9 @@ pub struct Preview {
     /// Commands that contact a remote to work this out. They only ask; nothing is fetched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_queries: Vec<String>,
+    /// For parts of a task: every file that is written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub taken: Vec<PatchFile>,
     /// What is needed to carry out exactly this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
@@ -303,6 +328,12 @@ impl Operation {
             Self::Resolve { .. } => "conflict.resolve",
             Self::Checkpoint { .. } => "checkpoint",
             Self::HandOver { .. } => "handover",
+            Self::Replay { plan, .. } => match plan.action {
+                ReplayAction::CherryPick => "cherry_pick",
+                ReplayAction::Revert => "revert",
+            },
+            Self::Integrate { .. } => "merge",
+            Self::TakeParts { .. } => "handover.accept",
             Self::Restore { .. } => "restore",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -347,6 +378,17 @@ impl Operation {
         watched.extend(match self {
             Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
                 vec![index(paths), files(paths)]
+            }
+            // The plans of core have the rest, and are compared once more under the lock
+            Self::Replay { .. } => vec![index(&[]), Watch::Ongoing],
+            Self::Integrate { plan, .. } => {
+                vec![Watch::Revision(plan.source.clone()), index(&[]), Watch::Ongoing]
+            }
+            Self::TakeParts { pieces, .. } => {
+                let paths = pieces
+                    .iter()
+                    .flat_map(|piece| piece.old_path.iter().chain([&piece.path]));
+                vec![files(&paths.cloned().collect::<Vec<_>>())]
             }
             // The candidate covers the content
             Self::Commit { .. } => vec![Watch::Ongoing],
@@ -428,6 +470,15 @@ impl Operation {
             Self::Resolve { path, .. } => path.clone(),
             Self::Checkpoint { name } => name.clone(),
             Self::HandOver { statement } => statement.title.trim().to_owned(),
+            Self::Replay { plan, .. } => match plan.commits.as_slice() {
+                [only] => only.title.subject.clone(),
+                all => format!("{} commits", all.len()),
+            },
+            Self::Integrate { plan, .. } => plan.source_name().to_owned(),
+            Self::TakeParts { pieces, .. } => {
+                let names: Vec<_> = pieces.iter().map(|piece| piece.path.as_str()).collect();
+                names.join(", ")
+            }
             Self::Restore { id } => id.clone(),
             Self::Pull { .. } | Self::Continue | Self::Skip | Self::Abort | Self::Undo | Self::Redo => {
                 String::new()
@@ -568,6 +619,7 @@ impl Operation {
             push: None,
             candidate: None,
             impact: None,
+            taken: Vec::new(),
             remote_queries: Vec::new(),
             plan: None,
             remote_error: None,
@@ -715,6 +767,13 @@ impl Operation {
                         .push("Uncommitted changes in that worktree are lost for good.".into());
                 }
             }
+            Self::Replay { plan, .. } => rewriting::preview_replay(repo, plan, &mut preview)?,
+            Self::Integrate { plan, left_out, .. } => {
+                rewriting::preview_integration(repo, plan, *left_out, &mut preview)?;
+            }
+            Self::TakeParts { source, pieces, from } => {
+                blocks::preview_taking(repo, source, pieces, from, &mut preview)?;
+            }
             Self::Undo | Self::Redo => {
                 let entries = repo.journal(JOURNAL_DEPTH)?;
                 match self.reverts(&entries) {
@@ -826,6 +885,18 @@ impl Operation {
             Self::HandOver { statement } => {
                 let note = repo.hand_over(statement)?;
                 return Ok(json!({ "action": self.action(), "target": self.target(), "note_id": note.id }));
+            }
+            Self::Replay { plan, mainline } => {
+                let ids: Vec<_> = plan
+                    .commits
+                    .iter()
+                    .map(|commit| commit.title.id.clone())
+                    .collect();
+                repo.replay_planned(plan, &ids, *mainline)?;
+            }
+            Self::Integrate { plan, strategy, .. } => repo.integrate(plan, *strategy)?,
+            Self::TakeParts { source, pieces, .. } => {
+                repo.accept_pieces(&repo.inspect_acceptance(source, pieces)?)?;
             }
             Self::Restore { id } => {
                 let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);

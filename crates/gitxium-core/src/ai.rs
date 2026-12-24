@@ -4,6 +4,8 @@
 //! binary content are removed and the size is capped. API keys live only in the system keychain,
 //! bound to the endpoint they were entered for.
 
+mod explain;
+
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -17,6 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use self::explain::{Question, Subject};
 use crate::{
     error::{ErrorCode, GitError, Result, redact},
     model::{ConflictFile, ConflictPart, DiffSource},
@@ -134,7 +137,7 @@ fn host_of(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or_default()
 }
 
-fn is_loopback(url: &str) -> bool {
+pub(crate) fn is_loopback(url: &str) -> bool {
     let host = host_of(url);
     let host = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or_default(),
@@ -159,9 +162,13 @@ fn keychain_error(error: keyring::Error) -> GitError {
         .with_hint("Unlock the system keychain and try again.")
 }
 
-impl KeyStore for SystemKeyStore {
+/// Entries of one service in the system keychain, so that secrets of different kinds never mix.
+#[derive(Debug, Clone, Copy)]
+pub struct Keychain(pub &'static str);
+
+impl KeyStore for Keychain {
     fn get(&self, account: &str) -> Result<Option<String>> {
-        match keyring::Entry::new(KEYCHAIN_SERVICE, account).and_then(|entry| entry.get_password()) {
+        match keyring::Entry::new(self.0, account).and_then(|entry| entry.get_password()) {
             Ok(key) => Ok(Some(key)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(keychain_error(error)),
@@ -169,16 +176,30 @@ impl KeyStore for SystemKeyStore {
     }
 
     fn set(&self, account: &str, key: &str) -> Result<()> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, account)
+        keyring::Entry::new(self.0, account)
             .and_then(|entry| entry.set_password(key))
             .map_err(keychain_error)
     }
 
     fn delete(&self, account: &str) -> Result<()> {
-        match keyring::Entry::new(KEYCHAIN_SERVICE, account).and_then(|entry| entry.delete_credential()) {
+        match keyring::Entry::new(self.0, account).and_then(|entry| entry.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(keychain_error(error)),
         }
+    }
+}
+
+impl KeyStore for SystemKeyStore {
+    fn get(&self, account: &str) -> Result<Option<String>> {
+        Keychain(KEYCHAIN_SERVICE).get(account)
+    }
+
+    fn set(&self, account: &str, key: &str) -> Result<()> {
+        Keychain(KEYCHAIN_SERVICE).set(account, key)
+    }
+
+    fn delete(&self, account: &str) -> Result<()> {
+        Keychain(KEYCHAIN_SERVICE).delete(account)
     }
 }
 
@@ -295,7 +316,7 @@ fn timed_out() -> GitError {
 
 /// Runs a process with input, honouring cancellation and a timeout.
 /// Returns whether it succeeded, its standard output and its standard error.
-fn run_process(
+pub(crate) fn run_process(
     mut command: Command,
     input: &str,
     timeout: Duration,
@@ -353,7 +374,7 @@ fn run_process(
 }
 
 /// File names whose content is never sent.
-fn is_sensitive_file(path: &str) -> bool {
+pub(crate) fn is_sensitive_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let template = [".example", ".sample", ".template"]
         .iter()
@@ -665,32 +686,19 @@ convention and language of the recent commit subjects; when there are none, writ
 
     /// Explains a diff to someone who may not know Git or the codebase.
     pub fn explain_changes(&self, patch: &str, language: &str, cancel: &Cancel) -> Result<String> {
-        let system = format!(
-            "Explain these code changes in plain {} for someone who may not be a programmer: what \
-changes, why it matters, and anything risky to check before saving them. Be brief. {GUARD}",
-            language_name(language)
-        );
-        self.complete(
-            &system,
-            &wrap("Diff", &sanitize(patch, self.settings.input_limit())),
-            cancel,
-        )
+        let question = Question {
+            subject: Subject::Changes,
+            sent: vec![],
+            withheld: vec![],
+            truncated: false,
+            text: sanitize(patch, self.settings.input_limit()),
+        };
+        self.ask(&question, language, cancel)
     }
 
     /// Explains a failed operation and what to do next.
     pub fn explain_error(&self, error: &GitError, language: &str, cancel: &Cancel) -> Result<String> {
-        let system = format!(
-            "A Git operation failed. In plain {}, say what happened and the safest next steps. Never \
-suggest a command that discards work without saying so. Be brief. {GUARD}",
-            language_name(language)
-        );
-        let details = format!(
-            "code: {:?}\ncommand: {}\noutput: {}\n",
-            error.code,
-            error.command.as_deref().unwrap_or("-"),
-            error.message
-        );
-        self.complete(&system, &wrap("Error", &sanitize(&details, 8_000)), cancel)
+        self.ask(&self.error_question(error)?, language, cancel)
     }
 
     /// Explains both sides of a conflict and suggests how to combine them.
@@ -700,37 +708,7 @@ suggest a command that discards work without saying so. Be brief. {GUARD}",
         language: &str,
         cancel: &Cancel,
     ) -> Result<String> {
-        if conflict.binary || is_sensitive_file(&conflict.path) {
-            return Err(GitError::invalid(
-                "this file is binary or sensitive and is never sent to a model",
-            ));
-        }
-        let system = format!(
-            "Explain this merge conflict in plain {}: what each side intended, whether both can be \
-kept, and a suggested resolution. Be brief. {GUARD}",
-            language_name(language)
-        );
-        let mut text = format!(
-            "file: {}\nours: {}\ntheirs: {}\n",
-            conflict.path, conflict.ours_label, conflict.theirs_label
-        );
-        for part in &conflict.parts {
-            if let ConflictPart::Conflict { ours, base, theirs } = part {
-                text.push_str("=== ours ===\n");
-                text.push_str(ours);
-                if let Some(base) = base {
-                    text.push_str("=== common base ===\n");
-                    text.push_str(base);
-                }
-                text.push_str("=== theirs ===\n");
-                text.push_str(theirs);
-            }
-        }
-        self.complete(
-            &system,
-            &wrap("Conflict", &sanitize(&text, self.settings.input_limit())),
-            cancel,
-        )
+        self.ask(&self.conflict_question(conflict)?, language, cancel)
     }
 
     fn provider(&self) -> Result<Provider> {
@@ -986,28 +964,7 @@ kept, and a suggested resolution. Be brief. {GUARD}",
         cancel: &Cancel,
         request: impl Future<Output = Result<T>> + Send,
     ) -> Result<T> {
-        let timeout = self.settings.timeout();
-        thread::scope(|scope| {
-            let worker = scope.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(async {
-                    let watch = async {
-                        while !cancel.is_cancelled() {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
-                        }
-                    };
-                    tokio::select! {
-                        result = tokio::time::timeout(timeout, request) => result.map_err(|_| timed_out())?,
-                        () = watch => Err(cancelled()),
-                    }
-                })
-            });
-            worker
-                .join()
-                .unwrap_or_else(|_| Err(GitError::new(ErrorCode::CommandFailed, "the AI request crashed")))
-        })
+        crate::net::block_on(self.settings.timeout(), cancel, timed_out, cancelled, request)
     }
 }
 

@@ -300,7 +300,7 @@ fn write(repo: &Repository, note: &Note) -> Result<()> {
 
 /// Drops characters that would let a text pretend to be something else: control characters except line breaks and
 /// tabs, and those that change the direction of writing.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .filter(|character| {
             let steers = matches!(

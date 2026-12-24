@@ -94,7 +94,7 @@ pub struct TimelineView {
 impl TimelineView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
+        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly().fills());
         let subscriptions = vec![
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
@@ -267,6 +267,10 @@ impl TimelineView {
     }
 
     /// The files of the opened version, or the versions from the topmost one on screen.
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
     pub fn preview(&self, cx: &App) -> Option<PreviewList> {
         if self.viewing.is_some() {
             return self.detail.read(cx).preview();

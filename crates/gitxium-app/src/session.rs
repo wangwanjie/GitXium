@@ -136,8 +136,14 @@ pub fn init(cx: &mut App) {
     cx.on_window_closed(|cx, id| forget(id, cx)).detach();
     // The delayed write may not come any more
     cx.on_app_quit(|cx| {
-        let write = cx.global::<SessionStore>().writer();
-        async move { write() }
+        let store = cx.global::<SessionStore>();
+        // A run that opened no repository window has nothing to add, and may be older than what is stored
+        let write = (store.revision.load(Ordering::SeqCst) > 0).then(|| store.writer());
+        async move {
+            if let Some(write) = write {
+                write();
+            }
+        }
     })
     .detach();
 }

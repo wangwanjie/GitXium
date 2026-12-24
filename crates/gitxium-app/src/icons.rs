@@ -20,6 +20,7 @@ gpui_kit::assets::icon_assets!(
         Columns2,
         Command,
         FileDiff,
+        FoldVertical,
         FolderGit2,
         FolderPlus,
         FolderTree,
@@ -29,6 +30,8 @@ gpui_kit::assets::icon_assets!(
         GitMerge,
         GripVertical,
         Languages,
+        Maximize2,
+        Minimize2,
         Pencil,
         Pin,
         Rows2,
@@ -39,6 +42,7 @@ gpui_kit::assets::icon_assets!(
         Tag,
         TextWrap,
         Trash,
+        UnfoldVertical,
     ]
 );
 

@@ -166,11 +166,28 @@ pub enum DiffSource {
     Restoring { id: String },
 }
 
+/// Which differences in spaces and tabs do not count as changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whitespace {
+    /// Every difference counts.
+    #[default]
+    Exact,
+    /// Spaces at the end of a line do not count, and neither does the kind of line ending.
+    AtLineEnd,
+    /// More or fewer spaces do not count, but a space where there was none does.
+    Amount,
+    /// No space counts at all.
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiffOptions {
     pub context: u32,
+    /// The same as `Whitespace::All`, whatever `whitespace` says.
     pub ignore_whitespace: bool,
+    pub whitespace: Whitespace,
     /// Maximum lines per file; beyond it the diff is cut and `truncated` is set. 0 means unlimited.
     pub max_lines: usize,
 }
@@ -180,7 +197,18 @@ impl Default for DiffOptions {
         Self {
             context: 3,
             ignore_whitespace: false,
+            whitespace: Whitespace::Exact,
             max_lines: 0,
+        }
+    }
+}
+
+impl DiffOptions {
+    pub fn whitespace(&self) -> Whitespace {
+        if self.ignore_whitespace {
+            Whitespace::All
+        } else {
+            self.whitespace
         }
     }
 }

@@ -48,7 +48,7 @@ use crate::{
         commit_box::CommitBox,
         common,
         conflict::ConflictView,
-        diff_pane::{DiffPane, DiffTarget},
+        diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
         luggage::{SimpleWork, TabView},
@@ -106,7 +106,13 @@ pub struct SimpleChanges {
 
 impl SimpleChanges {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
+        let diff = cx.new(|cx| {
+            DiffPane::new(repo.clone(), cx)
+                .readonly()
+                .walks()
+                .fills()
+                .editable()
+        });
         let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
         let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("app.simple.filter")));
@@ -118,6 +124,9 @@ impl SimpleChanges {
                     this.start_over(cx);
                 }
                 _ => {}
+            }),
+            cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
+                DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -382,6 +391,27 @@ impl SimpleChanges {
     fn current_ix(&self) -> Option<usize> {
         let current = self.current.as_ref()?;
         self.files.iter().position(|file| file.path == *current)
+    }
+
+    pub fn diff(&self) -> &Entity<DiffPane> {
+        &self.diff
+    }
+
+    /// Goes on to the changes of the next file in view. Conflicts have a page of their own and are left out.
+    fn walk(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(current) = self.current_ix() else {
+            return;
+        };
+        let visible: Vec<usize> = self.visible().collect();
+        let next = visible.iter().position(|ix| *ix == current).and_then(|at| {
+            let next = if forward { at + 1 } else { at.checked_sub(1)? };
+            visible.get(next).copied()
+        });
+        let calm = |ix: &usize| self.files[*ix].kind != ChangeKind::Conflicted;
+        if let Some(next) = next.filter(calm) {
+            self.diff.update(cx, |diff, _| diff.arrive(forward));
+            self.select(next, cx);
+        }
     }
 
     fn show_current(&mut self, reload: bool, cx: &mut Context<Self>) {

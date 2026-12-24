@@ -2,8 +2,11 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
-use gitxium_core::handover::Check;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use gitxium_core::{
+    handover::Check,
+    model::{DiffOptions, Whitespace},
+};
 
 use crate::{blocks::Choice, conflicts::Take, handover, plan, policy::Level};
 
@@ -100,6 +103,15 @@ pub enum Command {
         context: u32,
         #[arg(short = 'w', long)]
         ignore_whitespace: bool,
+        /// Which differences in whitespace count.
+        #[arg(
+            long,
+            value_enum,
+            value_name = "MODE",
+            conflicts_with = "ignore_whitespace",
+            default_value = "exact"
+        )]
+        whitespace: WhitespaceMode,
         /// Return one page of about this many patch lines, default 400.
         #[arg(long, value_name = "N", conflicts_with = "stat")]
         max_lines: Option<usize>,
@@ -110,6 +122,8 @@ pub enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Compare any two files or folders, also outside of a repository.
+    CompareFiles(CompareArgs),
     /// Who last changed each line.
     Blame {
         path: String,
@@ -381,6 +395,60 @@ pub enum Command {
     Capabilities,
     /// Open the desktop app.
     Open { path: Option<PathBuf> },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum WhitespaceMode {
+    /// Every difference counts.
+    Exact,
+    /// Not at the end of a line.
+    LineEnd,
+    /// Not more or fewer spaces where there already are some.
+    Amount,
+    /// No whitespace at all.
+    All,
+}
+
+impl From<WhitespaceMode> for Whitespace {
+    fn from(mode: WhitespaceMode) -> Self {
+        match mode {
+            WhitespaceMode::Exact => Self::Exact,
+            WhitespaceMode::LineEnd => Self::AtLineEnd,
+            WhitespaceMode::Amount => Self::Amount,
+            WhitespaceMode::All => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct CompareArgs {
+    /// File or folder; `-` reads text from standard input.
+    pub old: PathBuf,
+    pub new: PathBuf,
+    /// Only list files and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    #[arg(short = 'U', long, default_value_t = 3)]
+    pub context: u32,
+    /// Which differences in whitespace count.
+    #[arg(long, value_enum, value_name = "MODE", default_value = "exact")]
+    pub whitespace: WhitespaceMode,
+    /// Read both sides in this encoding, such as `gbk`, instead of recognizing it.
+    #[arg(long, value_name = "NAME")]
+    pub encoding: Option<String>,
+    /// Show the comparison in the desktop app.
+    #[arg(long, conflicts_with_all = ["stat", "context", "whitespace", "encoding"])]
+    pub app: bool,
+}
+
+impl CompareArgs {
+    pub fn options(&self) -> DiffOptions {
+        DiffOptions {
+            context: self.context,
+            whitespace: self.whitespace.into(),
+            ..DiffOptions::default()
+        }
+    }
 }
 
 /// Fixed when the server starts; a client cannot change them.

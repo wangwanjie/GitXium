@@ -24,6 +24,7 @@ pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
 const FILE: &str = "settings.json";
 const MAX_RECENT: usize = 20;
 const MAX_IDENTITIES: usize = 6;
+const MAX_ENCODINGS: usize = 500;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +51,26 @@ impl SpaceKey {
     fn before() -> Self {
         Self::Classic
     }
+}
+
+/// What is emphasized within changed lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Emphasis {
+    /// Only the line as a whole.
+    Line,
+    #[default]
+    Word,
+    Character,
+}
+
+/// The encoding chosen for a file, which Git does not record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KnownEncoding {
+    pub repo: PathBuf,
+    pub path: String,
+    pub encoding: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +113,11 @@ pub struct Settings {
     pub stacked_conflicts: bool,
     /// What is looked for before a commit.
     pub checks: CheckOptions,
+    pub diff_emphasis: Emphasis,
+    /// An overview of all changes next to a diff.
+    pub diff_overview: bool,
+    /// Latest first.
+    pub encodings: Vec<KnownEncoding>,
     #[serde(default = "SpaceKey::before")]
     pub space: SpaceKey,
     /// Told once that Space can be changed.
@@ -127,6 +153,9 @@ impl Default for Settings {
             wrap_diff: false,
             stacked_conflicts: false,
             checks: CheckOptions::default(),
+            diff_emphasis: Emphasis::default(),
+            diff_overview: true,
+            encodings: Vec::new(),
             space: SpaceKey::default(),
             space_explained: false,
             keymap: BTreeMap::new(),
@@ -162,6 +191,27 @@ impl Settings {
             active,
             ..WindowSession::default()
         })
+    }
+
+    pub fn encoding_of(&self, repo: &Path, path: &str) -> Option<&str> {
+        let known = self.encodings.iter();
+        let mut known = known.filter(|known| known.path == path && known.repo == repo);
+        known.next().map(|known| known.encoding.as_str())
+    }
+
+    /// `None` goes back to recognizing the encoding.
+    pub fn remember_encoding(&mut self, repo: &Path, path: &str, encoding: Option<String>) {
+        self.encodings
+            .retain(|known| known.path != path || known.repo != repo);
+        if let Some(encoding) = encoding {
+            let known = KnownEncoding {
+                repo: repo.to_owned(),
+                path: path.to_owned(),
+                encoding,
+            };
+            self.encodings.insert(0, known);
+            self.encodings.truncate(MAX_ENCODINGS);
+        }
     }
 
     pub fn remember_identity(&mut self, person: KnownIdentity) {
@@ -328,6 +378,19 @@ mod tests {
         let chosen = Settings::default();
         std::fs::write(&file, serde_json::to_vec(&chosen).expect("write")).expect("write");
         assert_eq!(AppSettings::load(dir.path().into()).values, chosen);
+    }
+
+    #[test]
+    fn encodings_are_remembered_by_file() {
+        let mut settings = Settings::default();
+        let repo = Path::new("/repo");
+        settings.remember_encoding(repo, "a", Some("Big5".into()));
+        settings.remember_encoding(repo, "a", Some("gb18030".into()));
+        assert_eq!(settings.encoding_of(repo, "a"), Some("gb18030"));
+        assert_eq!(settings.encoding_of(Path::new("/other"), "a"), None);
+        assert_eq!(settings.encodings.len(), 1);
+        settings.remember_encoding(repo, "a", None);
+        assert!(settings.encodings.is_empty());
     }
 
     #[test]

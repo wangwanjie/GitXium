@@ -111,13 +111,32 @@ async fn serve(
     }
 }
 
+/// `--compare OLD NEW` only shows the difference between two files or folders.
+fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != "--compare" {
+        return None;
+    }
+    let mut path = || {
+        let path = arguments.next()?;
+        Some(std::path::absolute(&path).unwrap_or_else(|_| path.into()))
+    };
+    Some((path()?, path()?))
+}
+
 fn main() {
+    let comparison = requested_comparison();
     let paths = requested_paths();
     let config = settings::config_dir();
-    let mut instance = match instance::start(&config, &paths) {
-        Start::Handed => return,
-        Start::First(instance) => Some(instance),
-        Start::Alone => None,
+    // A comparison is a window of its own, which the running application knows nothing about
+    let mut instance = if comparison.is_some() {
+        None
+    } else {
+        match instance::start(&config, &paths) {
+            Start::Handed => return,
+            Start::First(instance) => Some(instance),
+            Start::Alone => None,
+        }
     };
     let (caller, calls) = unbounded();
     let application = gpui_kit::application().with_assets(icons::AppAssets);
@@ -140,8 +159,12 @@ fn main() {
     }
     application.run(move |cx| {
         init(config, cx);
-        cx.spawn(async move |cx| serve(paths, instance, calls, cx).await)
-            .detach();
+        if let Some((old, new)) = comparison {
+            views::pair_window::open_paths(old, new, cx);
+        } else {
+            cx.spawn(async move |cx| serve(paths, instance, calls, cx).await)
+                .detach();
+        }
         cx.activate(true);
     });
 }

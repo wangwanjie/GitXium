@@ -162,7 +162,7 @@ impl Shown {
 }
 
 /// The first frame, upright and in the byte order GPUI draws.
-fn decode(data: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
+pub fn decode(data: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_PIXELS * 8);

@@ -507,6 +507,21 @@ commands! {
     BROWSE_REF = command("branch.browse", "app.browse.ref", IconName::FolderTree, "browse files tree branch tag",
         Run::Page(Workspace::browse))
         .wants(Kind::Ref).named("app.browse.files").reads().advanced();
+    NEXT_CHANGE = command("diff.next_change", "diff.command.next", IconName::ArrowDown, "next change hunk diff",
+        Run::Workspace(|view, window, cx| view.step_change(true, window, cx)))
+        .on(|| Box::new(NextChange)).keys(&["f7"]).reads();
+    PREVIOUS_CHANGE = command("diff.previous_change", "diff.command.previous", IconName::ArrowUp,
+        "previous change hunk diff",
+        Run::Workspace(|view, window, cx| view.step_change(false, window, cx)))
+        .on(|| Box::new(PreviousChange)).keys(&["shift-f7"]).reads();
+    FULL_DIFF = command("diff.full", "diff.command.full", IconName::Maximize2, "full screen diff maximize zoom",
+        Run::Workspace(Workspace::toggle_full_diff))
+        .on(|| Box::new(FullDiff)).keys(&["shift-f11"]).reads();
+    EDIT_FILE = command("diff.edit", "diff.command.edit", IconName::Pencil, "edit file in place diff",
+        Run::Workspace(Workspace::edit_shown_file));
+    SAVE_FILE = command("diff.save", "diff.command.save", IconName::Save, "save edited file",
+        Run::Workspace(Workspace::save_shown_file))
+        .on(|| Box::new(SaveFile)).keys(&["secondary-s"]);
     FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
         Run::Workspace(Workspace::filter))
         .reads().advanced();
@@ -615,6 +630,25 @@ commands! {
     COMPARE_CLEAR = command("compare.clear", "app.compare.clear", IconName::Close, "compare clear base",
         Run::Repo(|repo, _, cx| commands::set_compare_base(repo, None, cx)))
         .needs(&[Need::CompareBase]).reads().advanced();
+
+    COMPARE_FILES = command("compare.files", "diff.command.compare_files", IconName::Columns2,
+        "compare diff two files any",
+        Run::App(|_, window, cx| commands::compare_any_files(window, cx))).reads();
+    COMPARE_FOLDERS = command("compare.folders", "diff.command.compare_folders", IconName::FolderTree,
+        "compare diff two folders directories",
+        Run::App(|_, window, cx| commands::compare_any_folders(window, cx))).reads();
+    COMPARE_FILE_WITH = command("compare.file_with", "diff.command.compare_with", IconName::Columns2,
+        "compare diff file with another",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::compare_file_with(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+    COMPARE_FILE_CLIPBOARD = command("compare.file_clipboard", "diff.command.compare_clipboard", IconName::Copy,
+        "compare diff file clipboard paste",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::compare_file_with_clipboard(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
 
     // ---- One commit ----
     PREVIEW_COMMIT = command("commit.preview", "app.command.preview", IconName::Eye, "preview commit",

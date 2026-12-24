@@ -25,6 +25,7 @@ pub mod list;
 pub mod listing;
 pub mod luggage;
 pub mod menu_bar;
+pub mod pair_window;
 pub mod palette;
 pub mod patch_import;
 pub mod period;

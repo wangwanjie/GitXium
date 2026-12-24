@@ -542,6 +542,99 @@ fn undo_says_that_a_push_stays_on_the_remote() {
 }
 
 #[test]
+fn any_two_files_or_folders_are_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("a/one.txt", "same\nold\n");
+    write("b/one.txt", "same\nnew \n");
+    write("a/equal", "1");
+    write("b/equal", "1");
+    write("b/added", "1\n");
+    let here = dir.path();
+    let output = run(here, &["compare-files", "a/one.txt", "b/one.txt"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    assert!(text.ends_with("@@ -1,2 +1,2 @@\n same\n-old\n+new \n"), "{text}");
+    let folders = ok(here, &["compare-files", "a", "b"]);
+    assert_eq!(
+        paths(
+            &folders["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["change"].clone())
+                .collect()
+        ),
+        ["added", "one.txt"]
+    );
+    assert_eq!(folders["same"], 1);
+    let listed = ok(here, &["compare-files", "--stat", "a", "b"]);
+    assert_eq!(paths(&listed["files"]), ["added", "one.txt"]);
+    assert_eq!(
+        ok(here, &["compare-files", "a/equal", "b/equal"])["files"],
+        serde_json::json!([])
+    );
+    write("c.txt", "same\nnew\n");
+    let hidden = ok(
+        here,
+        &["compare-files", "--whitespace", "line-end", "b/one.txt", "c.txt"],
+    );
+    assert_eq!(hidden["files"], serde_json::json!([]));
+
+    fails(here, &["compare-files", "a/one.txt", "gone"], "not_found", 4);
+    fails(here, &["compare-files", "-", "-"], "invalid_argument", 2);
+    fails(
+        here,
+        &["compare-files", "--encoding", "klingon", "a/one.txt", "b/one.txt"],
+        "invalid_argument",
+        2,
+    );
+    let planned = ok(
+        here,
+        &["--dry-run", "compare-files", "--app", "a/one.txt", "b/one.txt"],
+    );
+    let args = planned["args"].as_array().unwrap();
+    assert!(args.contains(&"--compare".into()));
+    assert!(args.last().unwrap().as_str().unwrap().ends_with("one.txt"));
+}
+
+#[test]
+fn text_from_standard_input_is_compared_with_a_file() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f"), "one\n").unwrap();
+    let mut child = command(dir.path())
+        .args(["compare-files", "f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"two\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("-one\n+two\n"), "{text}");
+}
+
+#[test]
+fn whitespace_is_ignored_in_degrees() {
+    let t = seeded();
+    t.commit("spaces", "a b\nend\n", "spaces");
+    t.write("spaces", "a  b\nend \n");
+    let added = |mode: &str| {
+        let diff = ok(t.path(), &["diff", "--whitespace", mode, "spaces"]);
+        diff["files"][0]["change"]["additions"].clone()
+    };
+    assert_eq!(
+        (added("exact"), added("line-end"), added("amount")),
+        (2.into(), 1.into(), 0.into())
+    );
+}
+
+#[test]
 fn open_launches_the_app() {
     let t = seeded();
     let planned = ok(t.path(), &["--dry-run", "open"]);

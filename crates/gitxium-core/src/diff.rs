@@ -8,10 +8,14 @@ use std::{
     thread,
 };
 
+use encoding_rs::Encoding;
+
 use crate::{
     content::is_missing_object,
     error::{ErrorCode, GitError, Result},
-    model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileChange, FileDiff, Hunk, LineKind},
+    model::{
+        ChangeKind, DiffLine, DiffOptions, DiffSource, FileChange, FileDiff, Hunk, LineKind, Whitespace,
+    },
     repo::{Repository, check_revision},
     runner::Git,
 };
@@ -24,6 +28,48 @@ const BIG_FILE: u64 = 512 * 1024 * 1024;
 const COUNT_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 /// Untracked files beyond this number are listed without line counts, so a missing ignore rule cannot stall status.
 const COUNT_FILES: usize = 2000;
+
+/// Options of a diff together with how to read its bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Reading {
+    pub options: DiffOptions,
+    /// `None` reads UTF-8. Must be an encoding in which a newline byte always is a newline.
+    pub encoding: Option<&'static Encoding>,
+}
+
+impl From<DiffOptions> for Reading {
+    fn from(options: DiffOptions) -> Self {
+        Self {
+            options,
+            encoding: None,
+        }
+    }
+}
+
+impl Reading {
+    /// The text of a line, and whether it differs from the bytes when it is written as UTF-8 again.
+    fn text<'a>(&self, line: &'a [u8]) -> (Cow<'a, str>, bool) {
+        match self.encoding {
+            Some(encoding) => (encoding.decode_without_bom_handling(line).0, true),
+            None => {
+                let text = String::from_utf8_lossy(line);
+                // `from_utf8_lossy` only allocates when it had to replace something
+                let lossy = matches!(text, Cow::Owned(_));
+                (text, lossy)
+            }
+        }
+    }
+}
+
+/// How git is told which whitespace to ignore.
+pub(crate) fn whitespace_flag(whitespace: Whitespace) -> Option<&'static str> {
+    match whitespace {
+        Whitespace::Exact => None,
+        Whitespace::AtLineEnd => Some("--ignore-space-at-eol"),
+        Whitespace::Amount => Some("-b"),
+        Whitespace::All => Some("-w"),
+    }
+}
 
 impl Repository {
     /// Changed files with line counts. `Unstaged` and `Worktree` include untracked files.
@@ -39,32 +85,38 @@ impl Repository {
 
     /// Diff of one file; pass the new path for renames. Fails with `NotFound` when the path has no changes.
     pub fn file_diff(&self, source: &DiffSource, path: &str, options: DiffOptions) -> Result<FileDiff> {
+        self.read_diff(source, path, options.into())
+    }
+
+    pub(crate) fn read_diff(&self, source: &DiffSource, path: &str, reading: Reading) -> Result<FileDiff> {
+        let options = reading.options;
         let pick = |diffs: Vec<FileDiff>| diffs.into_iter().find(|diff| diff.change.path == path);
-        if let Some(diff) = pick(self.tracked_diffs(source, options, &[path])?) {
+        if let Some(diff) = pick(self.tracked_diffs(source, reading, &[path])?) {
             if diff.change.kind != ChangeKind::Added {
                 return Ok(diff);
             }
             // Limited to one path git cannot see the other side of a rename, so an addition needs a second look
             if let Some(old) = self.rename_source(source, path)?
-                && let Some(renamed) = pick(self.tracked_diffs(source, options, &[&old, path])?)
+                && let Some(renamed) = pick(self.tracked_diffs(source, reading, &[&old, path])?)
             {
                 return Ok(renamed);
             }
             return Ok(diff);
         }
         if includes_untracked(source)
-            && let Some(diff) = pick(self.untracked_diffs(self.untracked(&[path])?, options)?)
+            && let Some(diff) = pick(self.untracked_diffs(self.untracked(&[path])?, reading)?)
         {
             return Ok(diff);
         }
-        if options.ignore_whitespace {
+        if options.whitespace() != Whitespace::Exact {
             // The file did change, but only in whitespace
             let exact = DiffOptions {
                 ignore_whitespace: false,
+                whitespace: Whitespace::Exact,
                 max_lines: 1,
                 ..options
             };
-            let mut diff = self.file_diff(source, path, exact)?;
+            let mut diff = self.read_diff(source, path, exact.into())?;
             diff.hunks.clear();
             diff.truncated = false;
             diff.change.additions = diff.change.additions.map(|_| 0);
@@ -80,11 +132,11 @@ impl Repository {
     /// Diffs of all files.
     pub fn diff(&self, source: &DiffSource, options: DiffOptions) -> Result<Vec<FileDiff>> {
         if !includes_untracked(source) {
-            return self.tracked_diffs(source, options, &[]);
+            return self.tracked_diffs(source, options.into(), &[]);
         }
         let (tracked, untracked) = join(
-            || self.tracked_diffs(source, options, &[]),
-            || self.untracked_diffs(self.untracked(&[])?, options),
+            || self.tracked_diffs(source, options.into(), &[]),
+            || self.untracked_diffs(self.untracked(&[])?, options.into()),
         );
         let mut diffs = tracked?;
         diffs.extend(untracked?);
@@ -121,7 +173,7 @@ impl Repository {
             .stream(b'\n', |line| append(&String::from_utf8_lossy(line)))?;
         if includes_untracked(source) {
             let filter: Vec<&str> = paths.iter().map(String::as_str).collect();
-            for diff in self.untracked_diffs(self.untracked(&filter)?, DiffOptions::default())? {
+            for diff in self.untracked_diffs(self.untracked(&filter)?, DiffOptions::default().into())? {
                 if !addition_patch(&diff).iter().all(|line| append(line)) {
                     break;
                 }
@@ -144,23 +196,34 @@ impl Repository {
         }
     }
 
-    fn tracked_diffs(
+    fn tracked_diffs(&self, source: &DiffSource, reading: Reading, paths: &[&str]) -> Result<Vec<FileDiff>> {
+        let diffs = self.diffs_within(source, reading, paths, None)?;
+        Ok(diffs.unwrap_or_default())
+    }
+
+    /// With a limit in bytes, stops and returns nothing once git has written more than that, or more lines than the
+    /// options allow.
+    pub(crate) fn diffs_within(
         &self,
         source: &DiffSource,
-        options: DiffOptions,
+        reading: Reading,
         paths: &[&str],
-    ) -> Result<Vec<FileDiff>> {
-        let context = format!("-U{}", options.context);
+        limit: Option<u64>,
+    ) -> Result<Option<Vec<FileDiff>>> {
+        let context = format!("-U{}", reading.options.context);
         let mut args = vec!["--raw", "-p", "-z", &context];
-        if options.ignore_whitespace {
-            args.push("-w");
-        }
-        let mut parser = PatchParser::new(options.max_lines);
+        args.extend(whitespace_flag(reading.options.whitespace()));
+        let mut parser = PatchParser::new(reading);
+        let (mut bytes, mut over) = (0, false);
         self.diff_command(source, &args, paths)?.stream(b'\n', |line| {
             parser.feed(line);
-            true
+            if let Some(limit) = limit {
+                bytes += line.len() as u64 + 1;
+                over = bytes > limit || parser.is_cut();
+            }
+            !over
         })?;
-        Ok(parser.finish())
+        Ok((!over).then(|| parser.finish()))
     }
 
     fn renames(&self, source: &DiffSource) -> Result<Vec<(String, String)>> {
@@ -361,12 +424,12 @@ impl Repository {
         Some(count(lines + usize::from(partial)))
     }
 
-    fn untracked_diffs(&self, paths: Vec<String>, options: DiffOptions) -> Result<Vec<FileDiff>> {
+    fn untracked_diffs(&self, paths: Vec<String>, reading: Reading) -> Result<Vec<FileDiff>> {
         if paths.is_empty() {
             return Ok(vec![]);
         }
         let converted = self.converted_paths(&paths)?;
-        parallel(&paths, |path| self.untracked_diff(path, &converted, options))
+        parallel(&paths, |path| self.untracked_diff(path, &converted, reading))
             .into_iter()
             .collect()
     }
@@ -395,12 +458,7 @@ impl Repository {
     }
 
     /// Reading the file directly saves a process per file; git is only needed when it would convert the content.
-    fn untracked_diff(
-        &self,
-        path: &str,
-        converted: &HashSet<String>,
-        options: DiffOptions,
-    ) -> Result<FileDiff> {
+    fn untracked_diff(&self, path: &str, converted: &HashSet<String>, reading: Reading) -> Result<FileDiff> {
         let full = self.root().join(path);
         let mut diff = FileDiff {
             change: FileChange {
@@ -443,7 +501,7 @@ impl Repository {
             };
             // Line ending conversion only matters when there is a carriage return. `-` would mean standard input
             if (converted.contains(path) || memchr::memchr(b'\r', &data).is_some()) && path != "-" {
-                return self.untracked_diff_by_git(path, diff, options);
+                return self.untracked_diff_by_git(path, diff, reading);
             }
             data
         };
@@ -451,16 +509,11 @@ impl Repository {
             diff.binary = true;
             return Ok(diff);
         }
-        fill_added(&mut diff, &data, options.max_lines);
+        fill_added(&mut diff, &data, reading);
         Ok(diff)
     }
 
-    fn untracked_diff_by_git(
-        &self,
-        path: &str,
-        mut diff: FileDiff,
-        options: DiffOptions,
-    ) -> Result<FileDiff> {
+    fn untracked_diff_by_git(&self, path: &str, mut diff: FileDiff, reading: Reading) -> Result<FileDiff> {
         let git = diff_base(self.git())
             .args(["diff", "--no-index"])
             .args(FORMAT_ARGS)
@@ -473,12 +526,7 @@ impl Repository {
                 &String::from_utf8_lossy(&output.stderr),
             ));
         }
-        let mut parser = PatchParser::new(options.max_lines);
-        let body = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-        for line in body.split(|byte| *byte == b'\n') {
-            parser.feed(line);
-        }
-        if let Some(parsed) = parser.finish().pop() {
+        if let Some(parsed) = parse_patch(&output.stdout, reading) {
             diff.change.additions = parsed.change.additions;
             diff.change.deletions = parsed.change.deletions;
             diff.binary = parsed.binary;
@@ -491,7 +539,7 @@ impl Repository {
 }
 
 /// Fixes the output format regardless of user configuration, and disables external diff and textconv programs.
-const FORMAT_ARGS: &[&str] = &[
+pub(crate) const FORMAT_ARGS: &[&str] = &[
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
@@ -503,7 +551,7 @@ const FORMAT_ARGS: &[&str] = &[
     "--dst-prefix=b/",
 ];
 
-fn diff_base(git: Git) -> Git {
+pub(crate) fn diff_base(git: Git) -> Git {
     git.args([
         // Paths containing `*`, `[` or a leading `:` are names, not patterns
         "--literal-pathspecs",
@@ -610,8 +658,9 @@ fn parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<
 }
 
 /// Fills in the hunk of a file that is entirely new.
-fn fill_added(diff: &mut FileDiff, data: &[u8], max_lines: usize) {
-    diff.lossy = std::str::from_utf8(data).is_err();
+fn fill_added(diff: &mut FileDiff, data: &[u8], reading: Reading) {
+    let max_lines = reading.options.max_lines;
+    diff.lossy = reading.encoding.is_some() || std::str::from_utf8(data).is_err();
     let total = {
         let lines = memchr::memchr_iter(b'\n', data).count();
         lines + usize::from(data.last().is_some_and(|byte| *byte != b'\n'))
@@ -636,7 +685,7 @@ fn fill_added(diff: &mut FileDiff, data: &[u8], max_lines: usize) {
             kind: LineKind::Added,
             old_line: None,
             new_line: Some(count(index + 1)),
-            text: lossy(line),
+            text: reading.text(line).0.into_owned(),
             no_newline: index + 1 == total && !ends_with_newline,
         })
         .collect();
@@ -827,12 +876,22 @@ pub(crate) fn parse_changes(data: &[u8]) -> Vec<FileChange> {
         .collect()
 }
 
+/// The only file in the output of `git diff --raw -p -z`.
+pub(crate) fn parse_patch(output: &[u8], reading: Reading) -> Option<FileDiff> {
+    let mut parser = PatchParser::new(reading);
+    let body = output.strip_suffix(b"\n").unwrap_or(output);
+    for line in body.split(|byte| *byte == b'\n') {
+        parser.feed(line);
+    }
+    parser.finish().pop()
+}
+
 /// Streaming parser for `--raw -p -z` output, fed line by line.
 ///
 /// Paths come from the raw section because patch headers are ambiguous. Patch sections follow the same order,
 /// so each header only has to be compared with the expected one.
 struct PatchParser {
-    max_lines: usize,
+    reading: Reading,
     /// Bytes of the raw section until it is complete.
     raw: Option<Vec<u8>>,
     entries: Vec<RawEntry>,
@@ -853,9 +912,9 @@ struct PatchParser {
 }
 
 impl PatchParser {
-    fn new(max_lines: usize) -> Self {
+    fn new(reading: Reading) -> Self {
         Self {
-            max_lines,
+            reading,
             raw: Some(vec![]),
             entries: vec![],
             files: vec![],
@@ -871,6 +930,12 @@ impl PatchParser {
             kept: 0,
             last_kept: false,
         }
+    }
+
+    /// Lines of the current file were left out.
+    fn is_cut(&self) -> bool {
+        let file = self.current.and_then(|index| self.files.get(index));
+        file.is_some_and(|file| file.truncated)
     }
 
     /// Takes one line without its newline.
@@ -997,10 +1062,11 @@ impl PatchParser {
     }
 
     fn room(&self) -> usize {
-        if self.max_lines == 0 {
+        let max_lines = self.reading.options.max_lines;
+        if max_lines == 0 {
             usize::MAX
         } else {
-            self.max_lines.saturating_sub(self.kept)
+            max_lines.saturating_sub(self.kept)
         }
     }
 
@@ -1037,9 +1103,8 @@ impl PatchParser {
         let Some(file) = self.current.and_then(|index| self.files.get_mut(index)) else {
             return;
         };
-        let text = String::from_utf8_lossy(content);
-        // `from_utf8_lossy` only allocates when it had to replace something
-        file.lossy |= matches!(text, Cow::Owned(_));
+        let (text, lossy) = self.reading.text(content);
+        file.lossy |= lossy;
         if room == 0 {
             file.truncated = true;
             return;

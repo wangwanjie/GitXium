@@ -1,24 +1,37 @@
 //! Diff of one file with staging by file, hunk and line.
 
-use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+mod editing;
+mod header;
+mod overview;
+mod sides;
+
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gitxium_core::{
-    Repository,
+    GitError, Repository,
     content::is_missing_object,
     index::LineEdit,
-    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection},
+    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection, Whitespace},
+    pairs::Pair,
+    view::{Reach, Rest},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         diff::{
-            Diff, DiffEvent, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
-            DiffSpanHighlight, DiffState,
+            Diff, DiffEvent, DiffGutterMarker, DiffHunkSeparator, DiffInlineUnit, DiffLinePosition,
+            DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
         },
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -29,19 +42,19 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
+use self::sides::SidesView;
 use super::{
     common,
     find::{self, FindBar, FindEvent, Finder},
 };
 use crate::{
     actions::{
-        item, items, own_item,
-        registry::{self, Command},
+        items, own_item, registry,
         target::{FileSource, Files, Object, Target},
     },
     commands,
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::{Emphasis, settings, update_settings},
     state::{
         Load, Op, RepoState,
         patch::{PreparedDiff, copy_lines, select_lines},
@@ -53,6 +66,8 @@ use crate::{
 const MAX_LINES: usize = 200_000;
 /// More hunks than this lose their inline buttons; selecting lines still works.
 const MAX_MARKERS: usize = 1_000;
+/// Unchanged lines around each change while the rest is folded away. The hunks have as many.
+const CONTEXT: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiffTarget {
@@ -72,12 +87,42 @@ pub struct Elsewhere {
     pub take: Option<TakePart>,
 }
 
+pub enum DiffPaneEvent {
+    /// Past the last change, or before the first one: go on with a neighbouring file.
+    Leave { forward: bool },
+}
+
 pub struct DiffPane {
-    repo: Entity<RepoState>,
+    /// `None` compares files that belong to no repository.
+    repo: Option<Entity<RepoState>>,
     target: Option<DiffTarget>,
+    /// Shown instead of a target.
+    pair: Option<Pair>,
     content: Load<Arc<PreparedDiff>>,
     diff: Entity<DiffState>,
-    ignore_whitespace: bool,
+    /// Both sides of a file without text.
+    sides: Option<Entity<SidesView>>,
+    whitespace: Whitespace,
+    /// Long files show the lines around their changes until more is asked for.
+    reach: Reach,
+    /// The encoding chosen for a pair; that of files in a repository is in the settings.
+    pair_encoding: Option<String>,
+    /// The change that was gone to last, until the user scrolls away.
+    at_change: Option<usize>,
+    /// The next file is entered from this direction.
+    arriving: Option<bool>,
+    /// The workspace can show this diff alone.
+    can_fill: bool,
+    /// The owner knows the neighbouring files.
+    walks: bool,
+    /// Files of the folder can be edited here.
+    editable: bool,
+    /// The editor is on show instead of the diff.
+    editing: bool,
+    full: bool,
+    /// Somebody may have changed the edited files; looked into when there is a window at hand.
+    drafts_due: bool,
+    overview: Rc<Cell<Bounds<Pixels>>>,
     /// Simple mode shows the diff without staging and history commands.
     readonly: bool,
     elsewhere: Option<Elsewhere>,
@@ -93,30 +138,63 @@ pub struct DiffPane {
     _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<DiffPaneEvent> for DiffPane {}
+
 impl DiffPane {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
-        let mode = diff_mode(cx);
-        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode));
+        Self::build(Some(repo), cx)
+    }
+
+    /// For files outside of any repository.
+    pub fn for_pairs(cx: &mut Context<Self>) -> Self {
+        Self::build(None, cx).readonly()
+    }
+
+    fn build(repo: Option<Entity<RepoState>>, cx: &mut Context<Self>) -> Self {
+        let (mode, unit) = (diff_mode(cx), inline_unit(cx));
+        let diff = cx.new(|cx| {
+            DiffState::new([], cx)
+                .with_mode(mode)
+                .with_inline_unit(unit)
+                .with_context_lines(Some(CONTEXT))
+        });
         let subscriptions = vec![
-            cx.subscribe(&diff, |_, _, event: &DiffEvent, cx| {
-                if matches!(event, DiffEvent::SelectionChanged(_)) {
+            cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
+                DiffEvent::SelectionChanged(_) => cx.notify(),
+                DiffEvent::Scrolled => {
+                    this.at_change = None;
                     cx.notify();
                 }
+                _ => {}
             }),
             cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
-                let mode = diff_mode(cx);
-                if this.diff.read(cx).mode() != mode {
-                    this.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
-                }
+                let (mode, unit) = (diff_mode(cx), inline_unit(cx));
+                this.diff.update(cx, |diff, cx| {
+                    diff.set_mode(mode, cx);
+                    diff.set_inline_unit(unit, cx);
+                });
                 cx.notify();
             }),
         ];
         Self {
             repo,
             target: None,
+            pair: None,
             content: Load::default(),
             diff,
-            ignore_whitespace: false,
+            sides: None,
+            whitespace: Whitespace::Exact,
+            reach: Reach::Short,
+            pair_encoding: None,
+            at_change: None,
+            arriving: None,
+            can_fill: false,
+            walks: false,
+            editable: false,
+            editing: false,
+            full: false,
+            drafts_due: false,
+            overview: Rc::default(),
             readonly: false,
             elsewhere: None,
             offline: false,
@@ -130,6 +208,18 @@ impl DiffPane {
 
     pub fn readonly(mut self) -> Self {
         self.readonly = true;
+        self
+    }
+
+    /// The owner goes on with the next file on `DiffPaneEvent::Leave`.
+    pub fn walks(mut self) -> Self {
+        self.walks = true;
+        self
+    }
+
+    /// The workspace finds this diff and can let it fill the window.
+    pub fn fills(mut self) -> Self {
+        self.can_fill = true;
         self
     }
 
@@ -152,24 +242,74 @@ impl DiffPane {
     pub fn changed_lines(&self) -> Vec<String> {
         let content = self.content.value.iter();
         content
-            .flat_map(|content| &content.file.hunks)
+            .flat_map(|content| &content.file().hunks)
             .flat_map(|hunk| &hunk.lines)
             .filter(|line| line.kind != LineKind::Context)
             .map(|line| line.text.clone())
             .collect()
     }
 
+    /// The change gone to last and the number of changes, counted from 1.
+    #[cfg(test)]
+    pub fn place(&self) -> (usize, usize) {
+        let count = self
+            .content
+            .value
+            .as_ref()
+            .map_or(0, |content| content.changes.len());
+        (self.at_change.map_or(0, |at| at + 1), count)
+    }
+
+    #[cfg(test)]
+    pub fn edited_text(&self, cx: &App) -> Option<String> {
+        Some(self.edited(cx)?.read(cx).result(cx).to_string())
+    }
+
     /// Shows another file, or nothing.
     pub fn show(&mut self, target: Option<DiffTarget>, cx: &mut Context<Self>) {
-        if self.target == target {
+        if self.target == target && self.pair.is_none() {
             return;
         }
         self.target = target;
+        self.pair = None;
+        self.restart(cx);
+    }
+
+    /// Compares two files that need not belong to a repository.
+    pub fn show_pair(&mut self, pair: Option<Pair>, cx: &mut Context<Self>) {
+        self.target = None;
+        self.pair = pair;
+        self.pair_encoding = None;
+        self.restart(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
         self.found = None;
+        self.at_change = None;
+        self.reach = Reach::Short;
+        self.sides = None;
         self.content.clear();
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
+        // Work that is not saved comes back into view with its file
+        self.editing = self.draft(cx).is_some_and(|draft| draft.read(cx).touched);
         self.load(cx);
         cx.notify();
+    }
+
+    /// Tells whether the workspace shows nothing but this diff.
+    pub fn set_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        self.full = full;
+        cx.notify();
+    }
+
+    /// Whether there is a file on show.
+    pub fn is_open(&self) -> bool {
+        self.target.is_some() || self.pair.is_some()
+    }
+
+    /// The next file begins at its first change, or at its last one.
+    pub fn arrive(&mut self, forward: bool) {
+        self.arriving = Some(forward);
     }
 
     /// Shows a file of another folder, whose blocks can be taken over.
@@ -185,40 +325,48 @@ impl DiffPane {
         }
     }
 
+    /// Whether what is on screen may be replaced any moment.
+    #[cfg(test)]
+    pub fn is_loading(&self) -> bool {
+        self.content.is_loading()
+    }
+
     /// Reads the same file again, keeping the scroll position. An unchanged diff is left alone.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let Some(target) = self.target.clone() else {
+        if !self.is_open() {
             return;
-        };
+        }
+        self.drafts_due = true;
         let generation = self.content.begin();
-        let repo = self.repo.read(cx).repo.clone();
-        let offline = self.offline;
         let options = DiffOptions {
-            ignore_whitespace: self.ignore_whitespace,
+            whitespace: self.whitespace,
             max_lines: MAX_LINES,
             ..DiffOptions::default()
         };
         let shown = self.content.value.clone();
-        let folder = self
-            .elsewhere
-            .as_ref()
-            .and_then(|elsewhere| elsewhere.folder.clone());
+        let (encoding, reach) = (self.chosen_encoding(cx), self.reach);
+        let reader = self.reader(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let repo = match folder {
-                        Some(folder) => Repository::open(folder)?,
-                        None => repo,
+                    let view = match reader {
+                        Reader::Pair(pair) => pair.view(options, encoding.as_deref(), reach)?,
+                        Reader::Repo(open, target) => open()?.file_view(
+                            &target.source,
+                            &target.path,
+                            options,
+                            encoding.as_deref(),
+                            reach,
+                        )?,
+                        Reader::Nothing => return Err(GitError::invalid("nothing to read")),
                     };
-                    let repo = if offline { repo.offline() } else { repo };
-                    let file = repo.file_diff(&target.source, &target.path, options)?;
                     match shown {
-                        Some(shown) if shown.file == file => Ok(shown),
-                        _ => PreparedDiff::new(file),
+                        Some(shown) if shown.read == view => Ok(shown),
+                        _ => PreparedDiff::new(view),
                     }
                 })
                 .await;
@@ -236,6 +384,58 @@ impl DiffPane {
         .detach();
     }
 
+    /// Where the sides come from, to be used in the background.
+    fn reader(&self, cx: &App) -> Reader {
+        if let Some(pair) = &self.pair {
+            return Reader::Pair(pair.clone());
+        }
+        let (Some(repo), Some(target)) = (&self.repo, &self.target) else {
+            return Reader::Nothing;
+        };
+        let (repo, offline) = (repo.read(cx).repo.clone(), self.offline);
+        let folder = self
+            .elsewhere
+            .as_ref()
+            .and_then(|elsewhere| elsewhere.folder.clone());
+        let open = move || {
+            let repo = match folder {
+                Some(folder) => Repository::open(folder)?,
+                None => repo,
+            };
+            Ok(if offline { repo.offline() } else { repo })
+        };
+        Reader::Repo(Box::new(open), target.clone())
+    }
+
+    /// `None` recognizes the encoding.
+    fn chosen_encoding(&self, cx: &App) -> Option<String> {
+        if self.pair.is_some() {
+            return self.pair_encoding.clone();
+        }
+        let root = self.repo.as_ref()?.read(cx).path();
+        let known = settings(cx).encoding_of(&root, &self.target.as_ref()?.path);
+        known.map(str::to_owned)
+    }
+
+    fn choose_encoding(&mut self, encoding: Option<String>, cx: &mut Context<Self>) {
+        if self.pair.is_some() {
+            self.pair_encoding = encoding;
+        } else if let (Some(repo), Some(target)) = (&self.repo, &self.target) {
+            let root = repo.read(cx).path();
+            update_settings(cx, |settings| {
+                settings.remember_encoding(&root, &target.path, encoding);
+            });
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn set_whitespace(&mut self, whitespace: Whitespace, cx: &mut Context<Self>) {
+        self.whitespace = whitespace;
+        self.reload(cx);
+        cx.notify();
+    }
+
     fn install(
         &mut self,
         generation: u64,
@@ -251,12 +451,16 @@ impl DiffPane {
             return;
         };
         if before.as_ref().is_some_and(|before| Arc::ptr_eq(before, &after)) {
+            // Two versions of an image have the same diff, which only says that they differ
+            self.show_sides(&after, cx);
             return;
         }
         if let Some((bar, _)) = &self.find {
             self.found = None;
             bar.update(cx, |bar, cx| bar.refresh(cx));
         }
+        self.at_change = None;
+        self.show_sides(&after, cx);
         self.diff.update(cx, |diff, cx| {
             let line = before.and_then(|_| diff.top_visible_line(DiffSide::Modified));
             diff.set_files(after.view.clone(), cx);
@@ -264,6 +468,107 @@ impl DiffPane {
                 diff.scroll_to_line(line, cx);
             }
         });
+        if let Some(forward) = self.arriving.take()
+            && !after.changes.is_empty()
+        {
+            self.go_to_change(if forward { 0 } else { after.changes.len() - 1 }, cx);
+        }
+    }
+
+    /// Files without text show their bytes or their images instead.
+    fn show_sides(&mut self, content: &PreparedDiff, cx: &mut Context<Self>) {
+        let file = content.file();
+        if !file.binary || file.change.is_submodule {
+            self.sides = None;
+            return;
+        }
+        let (reader, old_path) = (self.reader(cx), file.change.old_path.clone());
+        let view = self.sides.get_or_insert_with(|| cx.new(SidesView::new));
+        view.update(cx, |view, cx| view.load(reader, old_path, cx));
+    }
+
+    // ---- From change to change ----
+
+    fn go_to_change(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(change) = self
+            .content
+            .value
+            .as_ref()
+            .and_then(|content| content.changes.get(ix))
+        else {
+            return;
+        };
+        self.at_change = Some(ix);
+        let line = change.first.clone();
+        self.diff.update(cx, |diff, cx| diff.scroll_to_line(line, cx));
+        cx.notify();
+    }
+
+    /// Goes to the next or previous change, and on to the neighbouring file after the last one.
+    pub fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(sides) = &self.sides
+            && sides.update(cx, |sides, cx| sides.step(forward, cx))
+        {
+            return;
+        }
+        let count = self
+            .content
+            .value
+            .as_ref()
+            .map_or(0, |content| content.changes.len());
+        match self.next_change(forward, cx) {
+            Some(ix) => self.go_to_change(ix, cx),
+            None if self.walks => cx.emit(DiffPaneEvent::Leave { forward }),
+            None if count > 0 => self.go_to_change(if forward { 0 } else { count - 1 }, cx),
+            None => {}
+        }
+    }
+
+    fn next_change(&self, forward: bool, cx: &App) -> Option<usize> {
+        let changes = &self.content.value.as_ref()?.changes;
+        let next = match self.at_change {
+            Some(at) if forward => at + 1,
+            Some(at) => at.checked_sub(1)?,
+            None => {
+                let top = self.diff.read(cx).top_visible_line(DiffSide::Modified);
+                let top = top.map_or(0, |line| line.line());
+                if forward {
+                    changes.partition_point(|change| change.new_line <= top)
+                } else {
+                    changes
+                        .partition_point(|change| change.new_line < top)
+                        .checked_sub(1)?
+                }
+            }
+        };
+        (next < changes.len()).then_some(next)
+    }
+
+    /// Reads the unchanged lines of a long file as well.
+    fn read_rest(&mut self, cx: &mut Context<Self>) {
+        self.reach = Reach::Whole;
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn has_unread(&self) -> bool {
+        let content = self.content.value.as_ref();
+        content.is_some_and(|content| content.read.rest == Rest::Unread)
+    }
+
+    /// Whether all unchanged lines are shown.
+    fn is_unfolded(&self, cx: &App) -> bool {
+        self.diff.read(cx).context_lines().is_none()
+    }
+
+    fn set_unfolded(&mut self, unfolded: bool, cx: &mut Context<Self>) {
+        self.diff.update(cx, |diff, cx| {
+            diff.set_context_lines((!unfolded).then_some(CONTEXT), cx);
+            if !unfolded {
+                diff.collapse_unchanged(cx);
+            }
+        });
+        cx.notify();
     }
 
     fn is_staged(&self) -> Option<bool> {
@@ -277,25 +582,25 @@ impl DiffPane {
     /// Core's line indices are only valid for the default diff options.
     fn allows_partial(&self) -> bool {
         !self.readonly
-            && !self.ignore_whitespace
+            && self.whitespace == Whitespace::Exact
             && self
                 .content
                 .value
                 .as_ref()
-                .is_some_and(|content| !content.file.lossy && !content.file.truncated)
+                .is_some_and(|content| !content.file().lossy && !content.file().truncated)
     }
 
     /// Takes parts of this file over; `None` while its lines are not what core counts.
     fn take(&self) -> Option<TakePart> {
         let content = self.content.value.as_ref()?;
         let take = self.elsewhere.as_ref()?.take.clone()?;
-        (!self.ignore_whitespace && !content.file.truncated).then_some(take)
+        (self.whitespace == Whitespace::Exact && !content.file().truncated).then_some(take)
     }
 
     fn selection(&self, cx: &App) -> Option<LineSelection> {
         let content = self.content.value.as_ref()?;
         let range = self.diff.read(cx).selected_lines()?;
-        let selection = select_lines(&content.file.hunks, &range);
+        let selection = select_lines(&content.file().hunks, content.read.hunks(), &range);
         match &selection {
             LineSelection::Lines(lines) if lines.is_empty() => None,
             _ => Some(selection),
@@ -312,7 +617,7 @@ impl DiffPane {
         };
         let path = target.path.clone();
         // Another action may still be waiting for the repository, so what is on screen goes along
-        let Some(seen) = self.content.value.clone() else {
+        let (Some(seen), Some(repo)) = (self.content.value.clone(), self.repo.clone()) else {
             return;
         };
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
@@ -321,19 +626,22 @@ impl DiffPane {
             Partial::Unstage => (Op::quiet("unstage.lines"), LineEdit::Unstage),
             Partial::Discard => (Op::new("discard.lines"), LineEdit::Discard),
             Partial::Stash => {
-                commands::run(&self.repo, Op::new("stash.lines"), cx, move |repo| {
-                    repo.stash_lines(&path, &selection, &seen.file.hunks, None)
+                commands::run(&repo, Op::new("stash.lines"), cx, move |repo| {
+                    repo.stash_lines(&path, &selection, &seen.file().hunks, None)
                 });
                 return;
             }
         };
-        commands::run(&self.repo, op, cx, move |repo| {
-            repo.edit_seen_lines(edit, &path, &selection, &seen.file.hunks)
+        commands::run(&repo, op, cx, move |repo| {
+            repo.edit_seen_lines(edit, &path, &selection, &seen.file().hunks)
         });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if self.has_text() {
+        if let Some(draft) = self.edited(cx) {
+            let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        } else if self.has_text() {
             self.diff.read(cx).focus_handle(cx).focus(window, cx);
         } else {
             self.focus.focus(window, cx);
@@ -351,6 +659,11 @@ impl DiffPane {
 
     /// Finds text in the shown diff.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.edited(cx) {
+            let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
+            editor.update(cx, |editor, cx| editor.open_search(false, cx));
+            return;
+        }
         find::show(|this: &mut Self| &mut this.find, self, Self::on_find, window, cx);
     }
 
@@ -368,7 +681,8 @@ impl DiffPane {
                 };
                 let query = query.clone();
                 let work = move || {
-                    lines(&content)
+                    content
+                        .lines()
                         .enumerate()
                         .filter(|(_, line)| find::contains(&line.text, &query))
                         .map(|(ix, _)| ix)
@@ -379,7 +693,7 @@ impl DiffPane {
             FindEvent::Go(ix) => {
                 let query = bar.read(cx).query(cx);
                 let found = self.content.value.as_ref().and_then(|content| {
-                    let line = lines(content).nth(*ix)?;
+                    let line = content.lines().nth(*ix)?;
                     Some((position(content, line)?, span(&line.text, &query)))
                 });
                 if let Some((line, _)) = &found {
@@ -414,117 +728,11 @@ impl DiffPane {
             | DiffSource::Restoring { id }
             | DiffSource::Local { commit: Some(id), .. } => FileSource::Commit(id.clone()),
         };
-        let files = vec![self.content.value.as_ref()?.file.change.clone()];
-        Some(Target::new(&self.repo, Object::Files(Files::new(source, files))))
-    }
-
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(target) = &self.target else {
-            return div().into_any_element();
-        };
-        let change = self
-            .content
-            .value
-            .as_ref()
-            .map(|content| content.file.change.clone());
-        let split = settings(cx).split_diff;
-        h_flex()
-            .h_10()
-            .flex_none()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .when_some(change.as_ref(), |this, change| {
-                this.child(common::change_badge(change.kind, cx))
-            })
-            .child(common::path_label(&target.path, cx))
-            .when_some(change.as_ref(), |this, change| {
-                this.child(common::line_counts(change, cx))
-            })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .child(
-                        common::icon_button("diff-previous", IconName::ArrowUp, t!("app.diff.previous"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.diff.update(cx, |diff, cx| diff.previous_change(cx));
-                            })),
-                    )
-                    .child(
-                        common::icon_button("diff-next", IconName::ArrowDown, t!("app.diff.next")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.diff.update(cx, |diff, cx| diff.next_change(cx));
-                            }),
-                        ),
-                    )
-                    .child(
-                        common::icon_button(
-                            "diff-mode",
-                            if split {
-                                IconName::Rows2
-                            } else {
-                                IconName::Columns2
-                            },
-                            if split {
-                                t!("app.diff.unified")
-                            } else {
-                                t!("app.diff.split")
-                            },
-                        )
-                        .on_click(|_, _, cx| update_settings(cx, |settings| settings.split_diff ^= true)),
-                    )
-                    .child(self.render_more(cx)),
-            )
-            .into_any_element()
-    }
-
-    fn render_more(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let owner = cx.entity().downgrade();
-        let target = self.file_target();
-        let (wrap, ignore, readonly) = (settings(cx).wrap_diff, self.ignore_whitespace, self.readonly);
-        common::icon_button("diff-more", IconName::Ellipsis, t!("app.common.more")).dropdown_menu_with_anchor(
-            gpui_kit::Anchor::TopRight,
-            move |menu, _, cx| {
-                let toggle = owner.clone();
-                let menu = menu
-                    .item(
-                        PopupMenuItem::new(t!("app.diff.wrap"))
-                            .checked(wrap)
-                            .on_click(|_, _, cx| update_settings(cx, |settings| settings.wrap_diff ^= true)),
-                    )
-                    .item(
-                        PopupMenuItem::new(t!("app.diff.ignore_whitespace"))
-                            .checked(ignore)
-                            .on_click(move |_, _, cx| {
-                                let _ = toggle.update(cx, |this, cx| {
-                                    this.ignore_whitespace ^= true;
-                                    this.reload(cx);
-                                });
-                            }),
-                    )
-                    .separator();
-                let Some(target) = &target else {
-                    return menu;
-                };
-                let add = |menu: PopupMenu, commands: &[&'static Command]| {
-                    commands
-                        .iter()
-                        .fold(menu, |menu, command| menu.item(item(command, target, cx)))
-                };
-                let menu = if readonly {
-                    menu
-                } else {
-                    add(menu, &[&registry::BLAME, &registry::FILE_HISTORY]).separator()
-                };
-                add(
-                    menu,
-                    &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
-                )
-            },
-        )
+        let files = vec![self.content.value.as_ref()?.file().change.clone()];
+        Some(Target::new(
+            self.repo.as_ref()?,
+            Object::Files(Files::new(source, files)),
+        ))
     }
 
     /// Why lines cannot be staged and so on right now.
@@ -533,11 +741,11 @@ impl DiffPane {
         let content = content.ok_or_else(|| t!("app.reason.loading"))?;
         if self.content.is_loading() {
             Err(t!("app.reason.loading"))
-        } else if self.ignore_whitespace {
+        } else if self.whitespace != Whitespace::Exact {
             Err(t!("app.reason.whitespace_ignored"))
-        } else if content.file.lossy {
+        } else if content.file().lossy {
             Err(t!("app.reason.not_utf8"))
-        } else if content.file.truncated {
+        } else if content.file().truncated {
             Err(t!("app.reason.truncated"))
         } else if self.selection(cx).is_none() {
             Err(t!("app.reason.no_lines"))
@@ -634,7 +842,7 @@ impl DiffPane {
         let text = if picked.is_empty() {
             range
                 .as_ref()
-                .map(|range| copy_lines(&content.file, range, false))
+                .map(|range| copy_lines(&content.read, range, false))
                 .unwrap_or_default()
         } else {
             picked
@@ -646,7 +854,7 @@ impl DiffPane {
         };
         let numbered = range
             .as_ref()
-            .map(|range| copy_lines(&content.file, range, true))
+            .map(|range| copy_lines(&content.read, range, true))
             .unwrap_or_default();
         let write = |text: String| {
             move |_: &mut Window, cx: &mut App| {
@@ -759,6 +967,12 @@ impl DiffPane {
         let diff = Diff::new(&self.diff)
             .on_line_hover(move |line, _, _| *hovered.borrow_mut() = line.cloned())
             .header_visible(false)
+            // One hunk with the whole file needs no heading; the folds tell how much is left out
+            .hunk_separator(if content.read.whole.is_some() {
+                DiffHunkSeparator::LineInfo
+            } else {
+                DiffHunkSeparator::Metadata
+            })
             .soft_wrap(settings(cx).wrap_diff)
             .span_highlights(
                 self.found
@@ -824,7 +1038,7 @@ impl DiffPane {
     }
 
     fn render_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.target.is_none() {
+        if !self.is_open() {
             return common::empty(
                 IconName::FileDiff,
                 t!("app.diff.none_title"),
@@ -834,12 +1048,29 @@ impl DiffPane {
         }
         if let Some(content) = &self.content.value {
             if content.view.is_some() {
-                return self.render_text(content, cx);
+                let overview = settings(cx)
+                    .diff_overview
+                    .then(|| self.render_overview(content, cx));
+                return h_flex()
+                    .size_full()
+                    .items_stretch()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_text(content, cx)),
+                    )
+                    .children(overview)
+                    .into_any_element();
             }
-            let (title, hint) = if content.file.change.is_submodule {
+            if let Some(sides) = &self.sides {
+                return sides.clone().into_any_element();
+            }
+            let (title, hint) = if content.file().change.is_submodule {
                 (t!("app.diff.submodule_title"), t!("app.diff.submodule_hint"))
-            } else if content.file.binary {
-                (t!("app.diff.binary_title"), t!("app.diff.binary_hint"))
+            } else if self.pair.is_some() || self.whitespace != Whitespace::Exact {
+                (t!("diff.same_title"), self.same_hint())
             } else {
                 (t!("app.diff.no_text_title"), t!("app.diff.no_text_hint"))
             };
@@ -875,10 +1106,6 @@ enum Partial {
     Stash,
 }
 
-fn lines(content: &PreparedDiff) -> impl Iterator<Item = &DiffLine> {
-    content.file.hunks.iter().flat_map(|hunk| &hunk.lines)
-}
-
 fn position(content: &PreparedDiff, line: &DiffLine) -> Option<DiffLinePosition> {
     let (side, number) = match line.kind {
         LineKind::Removed => (DiffSide::Original, line.old_line?),
@@ -899,6 +1126,24 @@ fn span(text: &str, query: &str) -> Range<usize> {
     }
 }
 
+/// Reads the sides of a diff. Opening another folder takes git, so that waits for the background.
+enum Reader {
+    Pair(Pair),
+    Repo(
+        Box<dyn FnOnce() -> gitxium_core::Result<Repository> + Send>,
+        DiffTarget,
+    ),
+    Nothing,
+}
+
+fn inline_unit(cx: &App) -> Option<DiffInlineUnit> {
+    match settings(cx).diff_emphasis {
+        Emphasis::Line => None,
+        Emphasis::Word => Some(DiffInlineUnit::Word),
+        Emphasis::Character => Some(DiffInlineUnit::Character),
+    }
+}
+
 fn diff_mode(cx: &App) -> DiffMode {
     if settings(cx).split_diff {
         DiffMode::Split
@@ -909,19 +1154,19 @@ fn diff_mode(cx: &App) -> DiffMode {
 
 impl Render for DiffPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.drafts_due) {
+            self.check_drafts(window, cx);
+        }
         if self.focus.is_focused(window) && self.has_text() {
             // The text has arrived, and with it the keys to scroll and select
             let text = self.diff.read(cx).focus_handle(cx);
             window.defer(cx, move |window, cx| text.focus(window, cx));
         }
         let owner = cx.entity().downgrade();
-        let truncated = self
-            .content
-            .value
-            .as_ref()
-            .is_some_and(|content| content.file.truncated);
-        let notice: Option<SharedString> =
-            truncated.then(|| t!("app.diff.truncated", count = MAX_LINES).into());
+        let editor = self
+            .edited(cx)
+            .map(|draft| self.render_editor(&draft, window, cx));
+        let is_editing = editor.is_some();
         v_flex()
             .id("diff-pane")
             .track_focus(&self.focus)
@@ -930,38 +1175,33 @@ impl Render for DiffPane {
             .min_h_0()
             .bg(cx.theme().background)
             .child(self.render_header(cx))
-            .children(self.find.as_ref().map(|(bar, _)| bar.clone()))
-            .when_some(notice, |this, notice| {
+            .children(self.render_drafts(cx))
+            .when(!is_editing, |this| {
+                this.children(self.find.as_ref().map(|(bar, _)| bar.clone()))
+                    .children(self.render_notices(cx))
+            })
+            .children(editor)
+            .when(!is_editing, |this| {
+                // The bar appears with the selection a right click makes. The click has to stay inside this element, or
+                // its menu would not show
                 this.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .bg(cx.theme().muted)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(notice),
+                    v_flex()
+                        .id("diff-lines")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.button == MouseButton::Right {
+                                this.point_at(cx);
+                            }
+                        }))
+                        .children(self.render_selection_bar(cx))
+                        .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
+                        .context_menu(move |menu, _, cx| match owner.upgrade() {
+                            Some(view) => view.read(cx).line_menu(menu, &owner, cx),
+                            None => menu,
+                        }),
                 )
             })
-            .child(
-                // The bar appears with the selection a right click makes. The click has to stay inside this element,
-                // or its menu would not show
-                v_flex()
-                    .id("diff-lines")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        if event.button == MouseButton::Right {
-                            this.point_at(cx);
-                        }
-                    }))
-                    .children(self.render_selection_bar(cx))
-                    .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
-                    .context_menu(move |menu, _, cx| match owner.upgrade() {
-                        Some(view) => view.read(cx).line_menu(menu, &owner, cx),
-                        None => menu,
-                    }),
-            )
     }
 }

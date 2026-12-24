@@ -309,7 +309,7 @@ impl HandoverView {
         if let Some((part, path)) = self
             .open
             .clone()
-            .filter(|(_, path)| *path == shown.file.change.path)
+            .filter(|(_, path)| *path == shown.file().change.path)
         {
             self.take(part, &[path], Some((lines, shown)), window, cx);
         }
@@ -331,7 +331,7 @@ impl HandoverView {
             return;
         };
         let (lines, seen) = match lines {
-            Some((lines, shown)) => (Some(lines), shown.file.hunks.clone()),
+            Some((lines, shown)) => (Some(lines), shown.file().hunks.clone()),
             None => (None, Vec::new()),
         };
         let pieces: Vec<Piece> = paths

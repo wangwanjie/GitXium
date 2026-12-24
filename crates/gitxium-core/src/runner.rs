@@ -154,6 +154,11 @@ impl Git {
         ] {
             command.args(["-c", setting]);
         }
+        // Git 2.54 was seen to lose new commits when it tidies up in the background while more are being written, and a
+        // snapshot follows right after every operation. So its housekeeping ends before the command does.
+        for setting in ["maintenance.autoDetach=false", "gc.autoDetach=false"] {
+            command.args(["-c", setting]);
+        }
         // Never guess an identity from the machine: it would publish the account and host name in the history
         command.args(["-c", "user.useConfigOnly=true"]);
         command.args(&self.args);
@@ -847,5 +852,22 @@ exec "${{real}}" "$@"
         let ((result, count), calls) = failing(" log ", 9, 0, || read(None));
         assert!(result.is_err());
         assert_eq!((count, calls), (0, 2));
+    }
+
+    #[test]
+    fn housekeeping_does_not_go_on_in_the_background() {
+        let repo = crate::testing::TestRepo::new();
+        repo.git(&["config", "maintenance.autoDetach", "true"]);
+        for key in ["maintenance.autoDetach", "gc.autoDetach"] {
+            assert_eq!(
+                repo.repo
+                    .git()
+                    .args(["config", "--get", key])
+                    .run()
+                    .unwrap()
+                    .line(),
+                "false"
+            );
+        }
     }
 }

@@ -112,7 +112,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 工具 | 何时用 | 主要参数 |
 | --- | --- | --- |
 | `get_capabilities` | 查本次会话能做什么：接口版本、允许的目录、当前工作树、权限、能否请人批准、分页和有效期上限 | |
-| `repo_status` | 最先调用：分支、领先/落后、暂存、未暂存、冲突、进行中的合并或变基 | `cursor` |
+| `repo_status` | 最先调用：分支、领先/落后、暂存、未暂存、冲突、进行中的合并或变基、结果未知的推送 | `cursor` |
 | `get_history` | 查提交历史 | `revisions`、`path`、`all`、`cursor` 或 `skip`、`limit`（默认 20，最多 100） |
 | `show_commit` | 一个提交的说明、作者和文件列表 | `revision`、`cursor` |
 | `get_diff` | 看改动内容，分页 | `source`（unstaged / staged / worktree / commit / range）、`commit`、`range`、`paths`、`stat_only`、`cursor`、`max_lines` |
@@ -126,11 +126,11 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 工具 | 何时用 | 主要参数 | 需要 `confirm` |
 | --- | --- | --- | --- |
 | `stage_files` | 整理下一次提交的内容 | `paths` 或 `all`、`unstage` | |
-| `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`amend` | |
+| `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`only_paths`、`amend` | |
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
 | `discard_changes` | 丢弃未暂存改动（可撤销） | `paths` 或 `all` | |
 | `manage_branches` | 新建、切换、分离检出、重命名、删除分支 | `action`、`name`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote` |
-| `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags` | `push` |
+| `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
 | `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
@@ -154,7 +154,9 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `undo` | 能否撤销，以及撤销不了什么 |
 | `state` | 计划依赖的状态：HEAD、分支、索引、文件、引用、远端引用等。哪项变化，错误消息就说哪项 |
 
-预演不获取、不暂存、不运行钩子、不请求模型，也不在仓库里存任何东西。推送和删除远端分支会用 `git ls-remote` 询问远端现状，列在 `preview.remote_queries`。
+丢弃、撤销、恢复记录和删除分支的预演另有 `preview.impact`，与桌面确认框同一来源：会覆盖或删除的文件、消失的提交（`orphaned` 是别处都没有的）、受影响的工作树，以及远端会保留什么。
+
+预演不获取、不暂存、不运行钩子、不请求模型，也不保存计划。唯一的例外是撤销和恢复的预演：算出 `impact` 需要在 GitXium 自己的目录里做一次快照；只读会话跳过这一步，并在 `notes` 里说明。推送和删除远端分支会用 `git ls-remote` 询问远端现状，列在 `preview.remote_queries`。
 
 执行时用**相同的参数**加上 `plan_id`：
 
@@ -191,9 +193,11 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | 成功，带 `verified: "remote"` | 连接断了，但远端已有全部内容 |
 | `not_sent` | 远端明确拒绝或没有收到，错误码是具体原因，可以处理后重试 |
 | `partly_sent` | 多个引用只到了一部分，`remote_state` 逐个列出 |
-| `unknown`（错误码 `result_unknown`） | 无法判断。用同一个 `request_id` 重试只会再核对一次远端；确认远端确实没有之后，重新预演并换新的 `request_id` |
+| `unknown`（错误码 `outcome_unknown`） | 无法判断。用同一个 `request_id` 重试只核对远端，不发送：已到达就返回成功；没有到达就返回 `network` 和 `not_sent`，此时重新预演并换新的 `request_id`；仍问不到就保持未知 |
 
-服务在本地操作中途崩溃时同样返回 `result_unknown`，并给出可恢复到操作之前的记录编号。GitXium 不承诺跨远端恰好执行一次。
+结果未知的推送由 core 统一记录，桌面和 Agent 看到同一份：`repo_status` 的 `pending_pushes` 列出它们，任何一方核对后都会消失。只要还有未知的推送，再次推送到同一个远端时会先核对它，问不到远端就不发送。删除远端分支不在这份记录里，只能靠 `request_id` 核对。
+
+服务在本地操作中途崩溃时同样返回 `outcome_unknown`，并给出可恢复到操作之前的记录编号。GitXium 不承诺跨远端恰好执行一次。
 
 ### 体积限制与分页
 
@@ -237,8 +241,17 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   请把预览给用户看，得到同意后再确认。`confirm` 只是 Agent 的说法，服务端无法判断是不是真的问过用户；需要硬性拦截时用 `--strict`，或在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
+- **继续时不会漏掉提交。** 拣选或还原因未跟踪文件挡路而没能开始某个提交时，「继续」会重试它，仍被挡住就报错；git 自己的 `--continue` 会直接跳过它。
+- **提交范围。** `commit_changes` 给出 `paths` 时提交这些路径在磁盘上的版本。如果还有其他已暂存文件（可能是用户的），必须明确选择：
+  `only_paths: true` 只提交这些路径、其余保持暂存；`only_paths: false` 一并提交。没有选择时返回 `confirmation_required`，不会静默扩大范围。
+  预演、密钥检查和提交针对同一份内容；检查之后内容有变化则返回 `stale_plan`，不会提交。整个提交是一条操作记录，一次撤销即可还原。
+- **推送范围。** 预览里的 `push` 列出目标远端、每个引用、是新建还是更新、以及新提交；`tag` 只推一个标签，`tags_only` 只推全部标签，都不带分支。
+  有多个远端而分支没有上游时不会猜测，返回 `no_upstream`，需要指明 `remote`。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
+- **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
+- **高级历史操作。** 整理提交、批量拣选或还原、二分查找目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
+- **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 
 ## 命令行
 
@@ -254,10 +267,10 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
 | `blame <路径> [--revision V] [-L 起,止]` | 逐行追溯 |
 | `stage` / `unstage` / `discard <路径…\| --all>` | 暂存、取消暂存、丢弃 |
-| `commit -m 说明 [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交 |
+| `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `switch <名称> [--detach]` | 切换 |
-| `fetch [远端]`、`pull [--merge \| --rebase]`、`push [远端] [分支] [--force] [--tags]` | 同步 |
+| `fetch [远端]`、`pull [--merge \| --rebase]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并 |
 | `rebase <目标> \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
@@ -298,7 +311,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | 8 | `nothing_to_commit` | 19 | `io` |
 | 9 | `identity_missing` | 20 | `git_not_found` |
 | 10 | `auth_failed` | 21 | `stale_plan` |
-| 22 | `result_unknown` | 23 | `not_permitted` |
+| 22 | `outcome_unknown` | 23 | `not_permitted` |
 
 界面语言跟随系统，可用 `GITXIUM_LANG`（`zh-Hans`、`zh-Hant`、`en`、`ja`）指定；JSON 内容不受影响。
 

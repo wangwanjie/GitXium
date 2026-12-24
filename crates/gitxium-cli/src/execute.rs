@@ -11,6 +11,7 @@ use gitxium_core::{
     publish::PushEffect,
     remote::Progress,
     runner::Cancel,
+    sync::{PendingPush, PushOutcome, is_settled},
 };
 use serde_json::{Value, json};
 
@@ -19,7 +20,7 @@ use crate::{
     output,
     plan::{self, Plan, Token},
     policy::Policy,
-    requests::{self, Claim, Last, RemoteCheck, RemoteRef},
+    requests::{self, Claim, Last, RemoteCheck},
 };
 
 /// How long to wait for the remote after a push broke off.
@@ -84,10 +85,22 @@ fn prepare(repo: &Repository, call: &Call, operation: &Operation, cancel: &Cance
     // Taken first: a change while the preview is worked out then makes the plan stale instead of slipping in
     let local = repo.fingerprint(&watched)?;
     let mut preview = operation.preview(repo, cancel)?;
+    let goes_back = matches!(operation, Operation::Undo | Operation::Restore { .. });
+    if goes_back && call.policy.is_read_only(repo) {
+        // Describing it takes a snapshot in GitXium's own folder, which is a write too
+        preview.notes.push(
+            "The files and branches it changes are not listed, because this session writes nothing.".into(),
+        );
+    } else {
+        operation.describe_effect(repo, &mut preview)?;
+    }
     let mut state = local.clone();
     let mut add = |name: &str, value: String| state.0.insert(name.to_owned(), value);
     // Covers choices made from the state, such as what a commit takes along
     add("operation", digest(format!("{operation:?}")));
+    if goes_back && let Some(impact) = &preview.impact {
+        add("effect", impact.state.clone());
+    }
     if let Some(candidate) = &preview.candidate {
         add("content", candidate.id.tree.clone());
     }
@@ -213,6 +226,9 @@ pub fn execute(
         if call.policy.needs_approval(&operation) {
             ask_person(call, &operation, prepared)?;
         }
+        if let Some(push) = &prepared.preview.push {
+            settle_earlier_pushes(repo, &push.remote)?;
+        }
     }
     carry_out(repo, &operation, prepared, claim, cancel, on_progress)
 }
@@ -255,32 +271,52 @@ fn ask_person(call: &Call, operation: &Operation, prepared: &Prepared) -> std::r
     })
 }
 
-/// Where to look on the remote to find out whether the operation took effect.
+/// Core records every push before sending it, for the desktop app as well. While one to the same remote is open,
+/// nothing more is sent there until the remote has said what became of it.
+fn settle_earlier_pushes(repo: &Repository, remote: &str) -> std::result::Result<(), Failure> {
+    if !repo
+        .pending_pushes()
+        .iter()
+        .any(|pending| pending.remote == remote)
+    {
+        return Ok(());
+    }
+    match limited(|cancel| repo.verify_pushes(Some(remote), cancel, &mut |_| {})) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(Failure {
+            error: GitError::new(
+                ErrorCode::OutcomeUnknown,
+                format!(
+                    "an earlier push to {remote} has an unknown result, and the remote cannot be asked: {}",
+                    first_line(&error)
+                ),
+            )
+            .with_hint("Nothing was sent. Try again once the remote can be reached."),
+            preview: None,
+            details: Box::new(json!({ "outcome": "not_sent" })),
+        }),
+    }
+}
+
+fn first_line(error: &GitError) -> &str {
+    error.message.lines().next().unwrap_or_default()
+}
+
+/// What to ask the remote about, should it stay open how the operation ended.
 fn remote_check(operation: &Operation, preview: Option<&Preview>) -> Option<RemoteCheck> {
     match operation {
         Operation::Push { .. } => {
-            let plan = preview?.push.as_ref()?;
+            let mut plan = preview?.push.clone()?;
             // What the remote had before says nothing about whether this push arrived
-            let all = plan.is_up_to_date();
-            Some(RemoteCheck {
-                remote: plan.remote.clone(),
-                refs: plan
-                    .updates
-                    .iter()
-                    .filter(|update| all || update.effect != PushEffect::UpToDate)
-                    .map(|update| RemoteRef {
-                        name: update.destination.clone(),
-                        expected: Some(update.object.clone()),
-                    })
-                    .collect(),
-            })
+            if !plan.is_up_to_date() {
+                plan.updates
+                    .retain(|update| update.effect != PushEffect::UpToDate);
+            }
+            Some(RemoteCheck::Push(PendingPush::new(&plan)))
         }
-        Operation::BranchDeleteRemote { remote, branch } => Some(RemoteCheck {
+        Operation::BranchDeleteRemote { remote, branch } => Some(RemoteCheck::Deletion {
             remote: remote.clone(),
-            refs: vec![RemoteRef {
-                name: format!("refs/heads/{branch}"),
-                expected: None,
-            }],
+            name: format!("refs/heads/{branch}"),
         }),
         _ => None,
     }
@@ -306,6 +342,10 @@ fn carry_out(
             candidate: prepared.preview.candidate.map(|candidate| candidate.id),
             push: prepared.preview.push,
             remote_branch: prepared.preview.remote_branch,
+            effect: prepared
+                .preview
+                .impact
+                .filter(|_| matches!(operation, Operation::Undo | Operation::Restore { .. })),
         };
     }
     let execution = Arc::new(execution);
@@ -339,7 +379,7 @@ fn describe(data: &mut Value, outcome: Option<&Outcome>, next: Option<&str>) {
         data["operation_id"] = json!(id);
         data["journal_id"] = json!(id);
         data["undoable"] = json!(outcome.entry.undoable && outcome.entry.undone_by.is_none());
-        data["changed"] = json!(outcome.changed);
+        data["changed"] = json!(outcome.entry.changed);
     }
     if let Some(next) = next {
         data["next_step"] = json!(next);
@@ -377,7 +417,7 @@ fn settle_local(
     let retry = matches!(operation, Operation::Fetch { .. });
     let changed = outcome
         .as_ref()
-        .filter(|outcome| outcome.changed || !outcome.finished);
+        .filter(|outcome| outcome.entry.changed || !outcome.finished);
     match changed {
         Some(outcome) if !retry => {
             describe(&mut failure.details, Some(outcome), None);
@@ -402,73 +442,54 @@ enum Arrived {
     Nothing,
 }
 
-/// Asks the remote, with a time limit and independent of a cancelled call.
-fn look_at_remote(repo: &Repository, check: &RemoteCheck) -> Result<(Arrived, Value)> {
+/// Runs something that asks a remote, with a time limit and independent of a cancelled call.
+fn limited<T>(ask: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
     let cancel = Cancel::new();
-    let names: Vec<&str> = check.refs.iter().map(|part| part.name.as_str()).collect();
     let (finished, waiting) = std::sync::mpsc::channel::<()>();
-    let found = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let limit = cancel.clone();
         scope.spawn(move || {
             if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = waiting.recv_timeout(CHECK_TIMEOUT) {
                 limit.cancel();
             }
         });
-        let found = repo.remote_refs(&check.remote, &names, &cancel);
+        let answer = ask(&cancel);
         drop(finished);
-        found
-    })?;
-    let arrived = check
-        .refs
+        answer
+    })
+}
+
+/// Looks without settling anything.
+fn look_at_remote(repo: &Repository, check: &RemoteCheck) -> Result<(Arrived, Value)> {
+    let (remote, wanted): (&String, Vec<(&str, Option<&String>)>) = match check {
+        RemoteCheck::Push(push) => (
+            &push.remote,
+            push.updates
+                .iter()
+                .map(|update| (update.destination.as_str(), Some(&update.object)))
+                .collect(),
+        ),
+        RemoteCheck::Deletion { remote, name } => (remote, vec![(name.as_str(), None)]),
+    };
+    let names: Vec<&str> = wanted.iter().map(|(name, _)| *name).collect();
+    let found = limited(|cancel| repo.remote_refs(remote, &names, cancel))?;
+    let count = wanted
         .iter()
-        .filter(|part| found.get(&part.name) == part.expected.as_ref())
+        .filter(|(name, expected)| found.get(*name) == *expected)
         .count();
-    let refs: Vec<Value> = check
-        .refs
+    let refs: Vec<Value> = wanted
         .iter()
         .take(50)
-        .map(|part| json!({ "name": part.name, "expected": part.expected, "found": found.get(&part.name) }))
+        .map(|(name, expected)| json!({ "name": name, "expected": expected, "found": found.get(*name) }))
         .collect();
-    let arrived = if arrived == check.refs.len() {
+    let arrived = if count == wanted.len() {
         Arrived::All
-    } else if arrived > 0 {
+    } else if count > 0 {
         Arrived::Some
     } else {
         Arrived::Nothing
     };
-    Ok((arrived, json!({ "remote": check.remote, "refs": refs })))
-}
-
-/// Git reported a refusal by the other side, so the connection worked to the end.
-fn refused(error: &GitError) -> bool {
-    matches!(error.code, ErrorCode::StalePlan)
-        || error.message.contains("[rejected]")
-        || error.message.contains("[remote rejected]")
-}
-
-/// Signs that the connection broke while something was under way.
-fn broke_off(error: &GitError) -> bool {
-    if error.code == ErrorCode::AuthFailed {
-        return false;
-    }
-    let text = error.message.to_ascii_lowercase();
-    matches!(
-        error.code,
-        ErrorCode::Network | ErrorCode::Cancelled | ErrorCode::Io
-    ) || [
-        "hung up",
-        "early eof",
-        "unexpected disconnect",
-        "rpc failed",
-        "connection",
-        "broken pipe",
-        "timed out",
-        "timeout",
-        "signal",
-        "fatal:",
-    ]
-    .iter()
-    .any(|sign| text.contains(sign))
+    Ok((arrived, json!({ "remote": remote, "refs": refs })))
 }
 
 /// A push or remote deletion failed. Finds out what the remote has now, and never sends anything again.
@@ -480,52 +501,70 @@ fn settle_remote(
     error: GitError,
     claim: Option<&mut Claim>,
 ) -> Answer {
+    // For pushes core decides what counts as settled, and keeps the question open for every GitXium window
+    let settled = match check {
+        RemoteCheck::Push(_) => !repo.pending_pushes().iter().any(|open| check.is_part_of(open)),
+        RemoteCheck::Deletion { .. } => error.code == ErrorCode::StalePlan || is_settled(&error),
+    };
     let looked = look_at_remote(repo, check);
     let mut details = json!({ "operation_id": entry, "journal_id": entry, "undoable": false });
     let checked = looked.is_ok();
-    let arrived = looked.map(|(arrived, found)| {
+    details["remote_checked"] = json!(checked);
+    let arrived = looked.ok().map(|(arrived, found)| {
         details["remote_state"] = found;
         arrived
     });
-    details["remote_checked"] = json!(checked);
     match arrived {
-        Ok(Arrived::All) => {
+        Some(Arrived::All) => {
+            if let RemoteCheck::Push(push) = check {
+                // Updates what is known about the remote. When that fails, the question stays open for the next time
+                let _ = limited(|cancel| settle_open(repo, push, cancel));
+            }
             let mut data = confirmed(operation.action(), entry, details);
             data["target"] = json!(operation.target());
             if let Some(claim) = claim {
                 let _ = claim.done(&data);
             }
-            return Ok(data);
+            Ok(data)
         }
-        Ok(Arrived::Some) => {
-            details["outcome"] = json!("partly_sent");
-            if let Some(claim) = claim {
-                let _ = claim.failed(&output::code_name(error.code), Some(entry));
-            }
-            return Err(Failure {
-                details: Box::new(details),
-                ..error.into()
-            });
-        }
-        // A single refused ref certainly did not move, even when nobody can be asked any more
-        Ok(Arrived::Nothing) if refused(&error) || !broke_off(&error) => {}
-        Err(_) if refused(&error) && check.refs.len() == 1 => {}
-        _ => {
+        _ if !settled => {
             let has_id = claim.is_some();
             if let Some(claim) = claim {
                 let _ = claim.unknown(Some(entry));
             }
-            return Err(unknown(details, checked, Some(&error), has_id));
+            Err(unknown(details, checked, Some(&error), has_id))
+        }
+        Some(Arrived::Some) => {
+            details["outcome"] = json!("partly_sent");
+            if let Some(claim) = claim {
+                let _ = claim.failed(&output::code_name(error.code), Some(entry));
+            }
+            Err(Failure {
+                details: Box::new(details),
+                ..error.into()
+            })
+        }
+        _ => {
+            details["outcome"] = json!("not_sent");
+            if let Some(claim) = claim {
+                claim.forget();
+            }
+            Err(Failure {
+                details: Box::new(details),
+                ..error.into()
+            })
         }
     }
-    details["outcome"] = json!("not_sent");
-    if let Some(claim) = claim {
-        claim.forget();
-    }
-    Err(Failure {
-        details: Box::new(details),
-        ..error.into()
-    })
+}
+
+/// Settles the record core made for this push. That one also lists refs which were up to date.
+fn settle_open(repo: &Repository, push: &PendingPush, cancel: &Cancel) -> Result<PushOutcome> {
+    let check = RemoteCheck::Push(push.clone());
+    let open = repo
+        .pending_pushes()
+        .into_iter()
+        .find(|open| check.is_part_of(open));
+    repo.verify_push(open.as_ref().unwrap_or(push), cancel, &mut |_| {})
 }
 
 fn confirmed(action: &str, entry: &str, details: Value) -> Value {
@@ -553,16 +592,14 @@ fn unknown(mut details: Value, checked: bool, cause: Option<&GitError>, has_id: 
         .unwrap_or_default();
     Failure {
         error: GitError::new(
-            ErrorCode::ResultUnknown,
+            ErrorCode::OutcomeUnknown,
             format!("the result is unknown: {what}{cause}"),
         )
         .with_hint(if has_id {
-            "Do not send it again yet. Repeating the call with the same request_id only checks the remote. \
-Once the remote clearly lacks the change, preview it again and use a new request_id."
+            "Do not send it again yet. Repeat the call with the same request_id: that only asks the remote and settles it."
         } else {
-            // Without an ID a repeated call is a new one
-            "Do not repeat the call yet, that would send it again. Preview it: the preview asks the remote what it has. \
-Use a request_id next time, so that a repeated call only checks."
+            "Preview it to see what the remote has now. The next push to this remote first asks what became of this one. \
+Use a request_id next time, so that repeating the call only checks."
         }        ),
         preview: None,
         details: Box::new(details),
@@ -626,19 +663,43 @@ fn recheck(
     let mut details =
         json!({ "replayed": true, "operation_id": entry, "journal_id": entry, "undoable": false });
     let looked = look_at_remote(repo, check);
-    let checked = looked.is_ok();
-    details["remote_checked"] = json!(checked);
-    if let Ok((arrived, found)) = looked {
+    details["remote_checked"] = json!(looked.is_ok());
+    let arrived = looked.map(|(arrived, found)| {
         details["remote_state"] = found;
-        if arrived == Arrived::All {
+        arrived == Arrived::All
+    });
+    let arrived = match (arrived, check) {
+        // Also recognizes a push somebody else has continued from
+        (Ok(_), RemoteCheck::Push(push)) => {
+            limited(|cancel| settle_open(repo, push, cancel)).map(|outcome| outcome == PushOutcome::Arrived)
+        }
+        (arrived, _) => arrived,
+    };
+    match arrived {
+        Ok(true) => {
             let mut data = confirmed(action, entry, details);
             let _ = claim.done(&data);
             data["replayed"] = json!(true);
-            return Ok(data);
+            Ok(data)
+        }
+        Ok(false) => {
+            details["outcome"] = json!("not_sent");
+            let _ = claim.failed(&output::code_name(ErrorCode::Network), Some(entry));
+            Err(Failure {
+                error: GitError::new(
+                    ErrorCode::Network,
+                    "the connection broke, and the remote does not have the change",
+                )
+                .with_hint("Nothing was sent again. Preview it, then use a new request_id."),
+                preview: None,
+                details: Box::new(details),
+            })
+        }
+        Err(error) => {
+            let _ = claim.unknown(Some(entry));
+            Err(unknown(details, false, Some(&error), true))
         }
     }
-    let _ = claim.unknown(Some(entry));
-    Err(unknown(details, checked, None, true))
 }
 
 /// The process that carried out a local operation ended before it could store the result.
@@ -655,7 +716,7 @@ fn interrupted(claim: &mut Claim, action: &str, outcome: &Outcome) -> Option<Ans
         data["replayed"] = json!(true);
         return Some(Ok(data));
     }
-    if outcome.finished && !outcome.changed {
+    if outcome.finished && !outcome.entry.changed {
         claim.forget();
         return None;
     }
@@ -664,7 +725,7 @@ fn interrupted(claim: &mut Claim, action: &str, outcome: &Outcome) -> Option<Ans
     let _ = claim.unknown(Some(&id));
     Some(Err(Failure {
         error: GitError::new(
-            ErrorCode::ResultUnknown,
+            ErrorCode::OutcomeUnknown,
             "the operation was interrupted; it may be complete, partial or not have happened",
         )
         .with_hint(format!(

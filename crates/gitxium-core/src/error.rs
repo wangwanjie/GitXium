@@ -30,8 +30,8 @@ pub enum ErrorCode {
     CommandFailed,
     /// Something a preview was based on changed before it was carried out.
     StalePlan,
-    /// Something was sent, but whether it arrived cannot be told. Repeating it blindly could do it twice.
-    ResultUnknown,
+    /// The connection broke while sending; the remote may or may not have it.
+    OutcomeUnknown,
     /// The policy of this session forbids it, or the person who has to approve it did not.
     NotPermitted,
 }

@@ -1,16 +1,22 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
-//! Undoable commands run at once and offer "undo"; only the rest ask first.
+//! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
+mod bisect;
 mod publish;
+mod recover;
 mod refs;
+mod rescue;
+mod rewrite;
+mod storage;
+mod sync;
+mod worktrees;
 
 use std::path::PathBuf;
 
 use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
-    integrate::MergeMode,
-    model::{RefInfo, RefKind, Stash, Worktree},
+    model::{RefInfo, RefKind, Stash},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
 };
@@ -22,8 +28,15 @@ use crate::{
     state::{Op, RepoState},
 };
 
+pub use bisect::*;
 pub use publish::*;
+pub use recover::*;
 pub use refs::*;
+pub use rescue::*;
+pub use rewrite::*;
+pub use storage::*;
+pub use sync::*;
+pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -53,49 +66,6 @@ fn run_network(
 
 // ---- Synchronization ----
 
-/// Fetches, integrates remote commits and pushes local ones, in that order.
-pub fn sync(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
-        add_remote(repo, true, window, cx);
-        return;
-    }
-    with_push_remote(repo, window, cx, |repo, remote, _, cx| {
-        run_network(repo, "app.command.sync", cx, move |repo, cancel, progress| {
-            sync_now(repo, remote, cancel, progress)
-        });
-    });
-}
-
-/// `remote` is where a branch without an upstream is published.
-fn sync_now(
-    repo: &Repository,
-    remote: Option<String>,
-    cancel: &Cancel,
-    progress: &mut (dyn FnMut(Progress) + Send),
-) -> Result<()> {
-    repo.fetch(None, cancel, progress)?;
-    let status = repo.status()?;
-    if status.behind > 0 {
-        // Diverged branches are merged: unlike rebasing, that never rewrites what the user already saved
-        let mode = if status.ahead > 0 {
-            PullMode::Merge
-        } else {
-            PullMode::FastForward
-        };
-        repo.pull(mode, cancel, progress)?;
-    }
-    let status = repo.status()?;
-    let publish = status.upstream.is_none() && status.branch.is_some() && status.head.is_some();
-    if status.ahead > 0 || publish {
-        let options = PushOptions {
-            remote,
-            ..PushOptions::default()
-        };
-        repo.push(&options, cancel, progress)?;
-    }
-    Ok(())
-}
-
 /// Fetches one remote, or all of them. A name that no longer exists is an error, never "all".
 pub fn fetch(repo: &Entity<RepoState>, remote: Option<String>, window: &mut Window, cx: &mut App) {
     if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
@@ -113,7 +83,7 @@ pub fn pull(repo: &Entity<RepoState>, mode: PullMode, cx: &mut App) {
     });
 }
 
-/// Asks for a remote. With `then_sync`, the first synchronization follows immediately.
+/// Asks for a remote. With `then_sync`, it is checked right away; uploading is confirmed separately.
 pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
     let first = repo
@@ -139,18 +109,22 @@ pub fn add_remote(repo: &Entity<RepoState>, then_sync: bool, window: &mut Window
         },
         window,
         cx,
-        move |answers, _, cx| {
+        move |answers, window, cx| {
             let (url, name) = (answers.text(0).to_owned(), answers.text(1).to_owned());
-            if then_sync {
-                run_network(&repo, "app.command.sync", cx, move |repo, cancel, progress| {
-                    repo.add_remote(&name, &url)?;
-                    sync_now(repo, Some(name), cancel, progress)
-                });
-            } else {
-                run(&repo, Op::new("remote.add"), cx, move |repo| {
+            let chosen = name.clone();
+            let added = repo.update(cx, |state, cx| {
+                state.run(Op::new("remote.add"), cx, move |repo, _, _| {
                     repo.add_remote(&name, &url)
-                });
-            }
+                })
+            });
+            let repo = repo.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    if added.await.is_some() && then_sync {
+                        let _ = cx.update(|window, cx| start(&repo, Some(chosen), false, window, cx));
+                    }
+                })
+                .detach();
         },
     );
 }
@@ -203,50 +177,6 @@ pub fn remove_remote(repo: &Entity<RepoState>, name: String, window: &mut Window
     );
 }
 
-// ---- Integrating commits ----
-
-pub fn merge(repo: &Entity<RepoState>, revision: String, mode: MergeMode, cx: &mut App) {
-    run(repo, Op::new("merge"), cx, move |repo| {
-        repo.merge(&revision, mode)
-    });
-}
-
-pub fn rebase(repo: &Entity<RepoState>, onto: String, cx: &mut App) {
-    run(repo, Op::new("rebase"), cx, move |repo| repo.rebase(&onto));
-}
-
-pub fn cherry_pick(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("cherry_pick"), cx, move |repo| {
-        repo.cherry_pick(&commits)
-    });
-}
-
-pub fn revert(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("revert"), cx, move |repo| repo.revert(&commits));
-}
-
-pub fn reset(repo: &Entity<RepoState>, id: String, mode: ResetMode, cx: &mut App) {
-    run(repo, Op::new("reset"), cx, move |repo| repo.reset(&id, mode));
-}
-
-pub fn restore_version(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore_version"), cx, move |repo| {
-        repo.restore_version(&id)
-    });
-}
-
-pub fn continue_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("continue"), cx, Repository::continue_ongoing);
-}
-
-pub fn skip_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("skip"), cx, Repository::skip_ongoing);
-}
-
-pub fn abort_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("abort"), cx, Repository::abort_ongoing);
-}
-
 // ---- Files ----
 
 pub fn stage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
@@ -255,35 +185,6 @@ pub fn stage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
 
 pub fn unstage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
     run(repo, Op::quiet("unstage"), cx, move |repo| repo.unstage(&paths));
-}
-
-/// Discarding is recoverable from the snapshot, so it runs at once and the notification offers undo.
-pub fn discard(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| repo.discard(&paths));
-}
-
-/// Simple mode has no index, so "discard" also covers files someone else staged.
-pub fn discard_everything(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
-    if paths.is_empty() {
-        return;
-    }
-    run(repo, Op::new("discard"), cx, move |repo| {
-        let status = repo.status()?;
-        let staged: Vec<String> = status
-            .staged
-            .iter()
-            .flat_map(|file| file.old_path.iter().chain([&file.path]))
-            .filter(|path| paths.contains(path))
-            .cloned()
-            .collect();
-        if !staged.is_empty() {
-            repo.unstage(&staged)?;
-        }
-        repo.discard(&paths)
-    });
 }
 
 pub fn stash(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
@@ -332,20 +233,6 @@ fn stash_index(repo: &Repository, id: &str) -> Result<usize> {
 }
 
 // ---- Journal ----
-
-pub fn undo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("undo"), cx, |repo| repo.undo().map(drop));
-}
-
-pub fn redo(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("redo"), cx, |repo| repo.redo().map(drop));
-}
-
-pub fn restore_snapshot(repo: &Entity<RepoState>, id: String, cx: &mut App) {
-    run(repo, Op::new("restore"), cx, move |repo| {
-        repo.restore_snapshot(&id).map(drop)
-    });
-}
 
 pub fn create_checkpoint(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
@@ -407,28 +294,6 @@ fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     root.with_file_name(format!("{name}-{}", branch.replace(['/', '\\', ':'], "-")))
-}
-
-pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, window: &mut Window, cx: &mut App) {
-    let (repo, path) = (repo.clone(), worktree.path.clone());
-    confirm(
-        Confirmation {
-            title: t!("app.worktree.remove_title"),
-            effect: t!("app.worktree.remove_effect", path = path.display()),
-            scope: t!("app.worktree.remove_scope"),
-            undo: t!("app.worktree.remove_undo"),
-            confirm: t!("app.common.remove"),
-        },
-        window,
-        cx,
-        move |_, cx| {
-            let path = path.clone();
-            // Without force, Git itself refuses when the worktree has unsaved changes
-            run(&repo, Op::new("worktree.remove"), cx, move |repo| {
-                repo.remove_worktree(&path, false)
-            });
-        },
-    );
 }
 
 /// Asks the system for one folder; `None` when cancelled or the picker is unavailable.

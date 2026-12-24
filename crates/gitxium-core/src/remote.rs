@@ -278,7 +278,9 @@ impl Repository {
         let git = self
             .keep_snapshots(git)?
             .args(["fetch", "--prune", "--progress", "--", remote]);
-        run_network(git, cancel, on_progress)
+        run_network(git, cancel, on_progress)?;
+        self.note_check(remote);
+        Ok(())
     }
 
     /// The remotes `git fetch --all` would contact.
@@ -339,10 +341,7 @@ impl Repository {
         self.mutate("pull", &branch, |git| {
             // `.` means the branch tracks another local branch
             if remote != "." {
-                let git = self
-                    .keep_snapshots(git)?
-                    .args(["fetch", "--prune", "--progress", "--", &remote]);
-                run_network(git, cancel, on_progress)?;
+                self.fetch_one(git, &remote, cancel, on_progress)?;
             }
             let output = self
                 .git()
@@ -390,11 +389,11 @@ impl Repository {
 
     /// Deletes a remote branch.
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
-        self.delete_remote_branch_if(remote, branch, None)
+        self.delete_remote_branch_at(remote, branch, None)
     }
 
-    /// Deletes a remote branch, provided the remote still has it at `expected`; the remote itself checks that.
-    pub fn delete_remote_branch_if(&self, remote: &str, branch: &str, expected: Option<&str>) -> Result<()> {
+    /// Deletes a remote branch, provided it still points to `expected`; the remote itself checks that.
+    pub fn delete_remote_branch_at(&self, remote: &str, branch: &str, expected: Option<&str>) -> Result<()> {
         self.check_remote(remote)?;
         self.check_ref_name("refs/heads/", branch)?;
         self.mutate("remote.branch.delete", &format!("{remote}/{branch}"), |git| {
@@ -408,9 +407,10 @@ impl Repository {
             git.args(["--", remote, &name])
                 .run()
                 .map_err(|error| match expected {
-                    Some(_) if error.message.contains("stale info") => {
-                        GitError::stale(format!("{branch} on {remote}"))
-                    }
+                    Some(_) if error.message.contains("stale info") => GitError::stale(format!(
+                        "{branch} on {remote}"
+                    ))
+                    .with_hint("Nothing was changed. Fetch, look at the branch, then preview it again."),
                     _ => error,
                 })?;
             Ok(())

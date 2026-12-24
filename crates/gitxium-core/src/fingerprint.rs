@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(repo.read("b.txt"), "b\n");
         let entry = execution.entry().unwrap();
         let outcome = repo.repo.operation(entry).unwrap();
-        assert!(outcome.finished && outcome.changed && outcome.entry.undoable);
+        assert!(outcome.finished && outcome.entry.changed && outcome.entry.undoable);
         let found = repo.repo.operation_of_request("req").unwrap().unwrap();
         assert_eq!(found.entry.id, entry);
         assert!(repo.repo.operation_of_request("other").unwrap().is_none());

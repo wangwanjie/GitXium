@@ -10,7 +10,9 @@ use gitxium_core::{
     conflict::Resolution,
     fingerprint::Watch,
     history::HistoryQuery,
+    impact::{Change, Impact},
     integrate::MergeMode,
+    journal::{next_redo, next_undo},
     model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
     publish::{PushEffect, PushPlan},
     remote::{Progress, PullMode, PushOptions},
@@ -146,6 +148,9 @@ pub struct Preview {
     /// For a commit: exactly what it would contain and what stays behind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate: Option<CandidateInfo>,
+    /// For discarding, undoing, restoring and deleting branches: everything that changes, goes or stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact: Option<Impact>,
     /// Commands that contact a remote to work this out. They only ask; nothing is fetched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_queries: Vec<String>,
@@ -167,6 +172,8 @@ pub struct Bound {
     pub push: Option<PushPlan>,
     /// Where a remote branch pointed when it was looked at.
     pub remote_branch: Option<String>,
+    /// What going back would do, compared once more by core.
+    pub effect: Option<Impact>,
 }
 
 /// Rejects paths that could reach outside the repository.
@@ -233,7 +240,7 @@ fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result<Vec
 pub const REMOTE_UNDO_NOTE: &str = "Only local state is restored; the remote keeps what was sent to it.";
 
 /// How far back journal lookups for previews and caveats go.
-const JOURNAL_DEPTH: usize = 100;
+const JOURNAL_DEPTH: usize = 1000;
 
 /// Whether something was sent to a remote at or after the entry being reverted.
 fn remote_caveat(entries: &[JournalEntry], until: &str) -> bool {
@@ -359,10 +366,10 @@ impl Operation {
             Self::WorktreeRemove { path, .. } => vec![Watch::Worktree(path.clone())],
             Self::Resolve { path, .. } => vec![Watch::Conflict(path.clone())],
             Self::Checkpoint { .. } => vec![],
-            // Whatever else was done in between would be taken back instead
-            Self::Undo | Self::Redo => vec![Watch::Journal, index(&[]), Watch::Ongoing],
-            // Replaces the current state, so all of it counts
-            Self::Restore { .. } => vec![Watch::Journal, index(&[]), files(&[]), Watch::Ongoing],
+            // Whatever else was done in between would be taken back instead. The impact covers the rest and leaves
+            // out edits that going back does not touch
+            Self::Undo | Self::Restore { .. } => vec![Watch::Journal],
+            Self::Redo => vec![Watch::Journal, index(&[]), Watch::Ongoing],
         });
         watched
     }
@@ -470,18 +477,71 @@ impl Operation {
 
     /// The entry `undo` or `redo` would act on, following the same rules as the engine.
     fn reverts<'a>(&self, entries: &'a [JournalEntry]) -> Option<&'a JournalEntry> {
-        let local = |entry: &&JournalEntry| {
-            !matches!(
-                entry.action.as_str(),
-                "fetch" | "push" | "remote.branch.delete" | "checkpoint" | "redo"
-            ) && entry.undone_by.is_none()
-        };
-        let mut candidates = entries.iter().filter(local);
         match self {
-            Self::Undo => candidates.find(|entry| entry.action != "undo" && entry.undoable),
-            Self::Redo => candidates.next().filter(|entry| entry.action == "undo"),
+            Self::Undo => next_undo(entries),
+            Self::Redo => next_redo(entries),
             _ => None,
         }
+    }
+
+    /// The same operation as core describes it completely, for those that take something away.
+    pub fn change(&self, repo: &Repository) -> Result<Option<Change>> {
+        Ok(match self {
+            Self::Discard { paths } => Some(Change::Discard {
+                paths: paths.clone(),
+                staged: false,
+            }),
+            Self::Undo => self.reverted_id(repo)?.map(|id| Change::Undo { id }),
+            Self::Restore { id } => Some(Change::RestoreSnapshot { id: id.clone() }),
+            Self::BranchDelete { name, .. } => Some(Change::DeleteBranch { name: name.clone() }),
+            Self::BranchDeleteRemote { remote, branch } => Some(Change::DeleteRemoteBranch {
+                remote: remote.clone(),
+                branch: branch.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Adds the effect as core works it out, instead of describing it a second time.
+    pub fn describe_effect(&self, repo: &Repository, preview: &mut Preview) -> Result<()> {
+        let Some(change) = self.change(repo)? else {
+            return Ok(());
+        };
+        let impact = match repo.inspect(&change) {
+            // The remote may have a branch that was never fetched
+            Err(error)
+                if error.code == ErrorCode::NotFound && matches!(self, Self::BranchDeleteRemote { .. }) =>
+            {
+                return Ok(());
+            }
+            result => result?,
+        };
+        if impact.remote.stays() && matches!(self, Self::Undo | Self::Restore { .. }) {
+            preview.notes.push(REMOTE_UNDO_NOTE.into());
+        }
+        if let Some(worktree) = impact.blocked_by() {
+            preview.notes.push(format!(
+                "The branch is checked out in {}, which rules this out.",
+                worktree.path.display()
+            ));
+        }
+        if preview.commits.is_empty() || matches!(self, Self::BranchDelete { .. }) {
+            // What would be gone from here says more than the tip
+            let lost = impact.refs.iter().flat_map(|moved| &moved.commits);
+            let lost: Vec<_> = lost
+                .take(PREVIEW_COMMITS)
+                .map(|commit| PreviewCommit {
+                    id: commit.id.clone(),
+                    subject: commit.subject.clone(),
+                })
+                .collect();
+            if !lost.is_empty() {
+                preview.commits = lost;
+            }
+        }
+        preview.undoable &= impact.undoable;
+        preview.impact = Some(impact);
+        Ok(())
     }
 
     pub fn preview(&self, repo: &Repository, cancel: &Cancel) -> Result<Preview> {
@@ -499,6 +559,7 @@ impl Operation {
             notes: Vec::new(),
             push: None,
             candidate: None,
+            impact: None,
             remote_queries: Vec::new(),
             plan: None,
             remote_error: None,
@@ -651,16 +712,12 @@ impl Operation {
                 match self.reverts(&entries) {
                     Some(entry) => {
                         preview.summary = format!("{} {} {}", self.action(), entry.action, entry.target);
-                        if remote_caveat(&entries, &entry.id) {
+                        if matches!(self, Self::Redo) && remote_caveat(&entries, &entry.id) {
                             preview.notes.push(REMOTE_UNDO_NOTE.into());
                         }
                     }
                     None => preview.summary = format!("nothing to {}", self.action()),
                 }
-            }
-            Self::Restore { id } => {
-                let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);
-                preview.notes.extend(caveat.then(|| REMOTE_UNDO_NOTE.to_owned()));
             }
             _ => {}
         }
@@ -729,7 +786,7 @@ impl Operation {
             Self::BranchRename { from, to } => repo.rename_branch(from, to)?,
             Self::BranchDelete { name, force } => repo.delete_branch(name, *force)?,
             Self::BranchDeleteRemote { remote, branch } => {
-                repo.delete_remote_branch_if(remote, branch, bound.remote_branch.as_deref())?;
+                repo.delete_remote_branch_at(remote, branch, bound.remote_branch.as_deref())?;
             }
             Self::Switch { name } => repo.switch(name)?,
             Self::Detach { revision } => repo.checkout_detached(revision)?,
@@ -760,7 +817,11 @@ impl Operation {
             Self::Checkpoint { name } => return Ok(entry_json(&repo.checkpoint(name)?)),
             Self::Restore { id } => {
                 let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);
-                return Ok(reverted(&repo.restore_snapshot(id)?, caveat));
+                let entry = match &bound.effect {
+                    Some(effect) => go_back(repo, effect)?,
+                    None => repo.restore_snapshot(id)?,
+                };
+                return Ok(reverted(&entry, caveat));
             }
             Self::Undo | Self::Redo => {
                 // Looked up first: afterwards the journal no longer shows what was about to be reverted
@@ -768,15 +829,27 @@ impl Operation {
                 let caveat = self
                     .reverts(&entries)
                     .is_some_and(|entry| remote_caveat(&entries, &entry.id));
-                let entry = if matches!(self, Self::Undo) {
-                    repo.undo()?
-                } else {
-                    repo.redo()?
+                let entry = match (self, &bound.effect) {
+                    (Self::Undo, Some(effect)) => go_back(repo, effect)?,
+                    (Self::Undo, None) => repo.undo()?,
+                    _ => repo.redo()?,
                 };
                 return Ok(reverted(&entry, caveat));
             }
         }
         Ok(done)
+    }
+}
+
+/// Goes back exactly as described and returns the entry that did it.
+fn go_back(repo: &Repository, effect: &Impact) -> Result<JournalEntry> {
+    repo.carry_out(&effect.change, &effect.state)?;
+    match repo.execution().and_then(|execution| execution.entry()) {
+        Some(id) => Ok(repo.operation(id)?.entry),
+        None => Err(GitError::new(
+            ErrorCode::NotFound,
+            "the operation left no journal entry",
+        )),
     }
 }
 
@@ -884,6 +957,16 @@ fn preview_push(
             subject: commit.subject.clone(),
         })
         .collect();
+    if repo
+        .pending_pushes()
+        .iter()
+        .any(|pending| pending.remote == plan.remote)
+    {
+        preview.notes.push(format!(
+            "An earlier push to {} has an unknown result. The remote is asked about it before anything is sent.",
+            plan.remote
+        ));
+    }
     if plan.is_up_to_date() {
         preview.notes.push("The remote already has all of this.".into());
     }

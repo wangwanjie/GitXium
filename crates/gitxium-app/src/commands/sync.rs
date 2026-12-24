@@ -1,0 +1,361 @@
+//! Synchronizing step by step: ask the remote, say what is where, integrate, and upload only what was confirmed.
+//! Every step is an operation of its own, so whatever already happened stays visible when a later one fails.
+
+use gitxium_core::sync::{Commits, PushOutcome, SyncPlan, SyncState};
+use gpui_kit::{
+    AsyncWindowContext,
+    component::{WindowExt as _, notification::Notification},
+};
+
+use super::*;
+use crate::{
+    impact::{Question, ask, listed},
+    settings::settings,
+};
+
+/// Also tells whether a run is already starting, so a double click starts only one.
+const PLANNING: &str = "app.sync.planning";
+
+/// Checks the remote, integrates what is new there and offers to upload what is new here.
+pub fn sync(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    start(repo, None, false, window, cx);
+}
+
+/// Offers to upload the current branch, and leaves new commits of others alone.
+pub fn push(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    start(repo, None, true, window, cx);
+}
+
+/// `remote` is the choice for a branch that tracks nothing yet.
+pub(super) fn start(
+    repo: &Entity<RepoState>,
+    remote: Option<String>,
+    upload_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = repo.read(cx);
+    if state.is_busy() || state.running.iter().any(|running| running.op.name == PLANNING) {
+        return;
+    }
+    let repo = repo.clone();
+    window
+        .spawn(cx, async move |cx| {
+            follow(&repo, remote, upload_only, cx).await;
+        })
+        .detach();
+}
+
+/// Runs one operation; `None` when it failed, which has been reported then.
+async fn step<T: Send + 'static>(
+    repo: &Entity<RepoState>,
+    op: Op,
+    cx: &mut AsyncWindowContext,
+    work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<T> + Send + 'static,
+) -> Option<T> {
+    let task = cx
+        .update(|_, cx| repo.update(cx, |state, cx| state.run(op, cx, work)))
+        .ok()?;
+    task.await
+}
+
+fn asking(name: &'static str) -> Op {
+    Op {
+        quiet: true,
+        ..Op::network(name)
+    }
+}
+
+/// Asks the remotes what became of uploads whose connection broke. Sends nothing.
+pub fn verify_pushes(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    if repo.read(cx).is_busy() {
+        return;
+    }
+    let repo = repo.clone();
+    window
+        .spawn(cx, async move |cx| {
+            verify(&repo, None, cx).await;
+        })
+        .detach();
+}
+
+async fn verify(repo: &Entity<RepoState>, remote: Option<String>, cx: &mut AsyncWindowContext) -> Option<()> {
+    let ask = move |repo: &Repository, cancel: &Cancel, progress: &mut (dyn FnMut(Progress) + Send)| {
+        repo.verify_pushes(remote.as_deref(), cancel, progress)
+    };
+    let outcome = step(repo, asking("app.sync.verifying"), cx, ask).await?;
+    cx.update(|window, cx| {
+        let notice = match outcome {
+            Some(PushOutcome::NotArrived) => Notification::warning(t!("app.sync.not_arrived")),
+            Some(PushOutcome::Arrived) => Notification::success(t!("app.sync.arrived")),
+            None => return,
+        };
+        window.push_notification(notice.autohide(false), cx);
+    })
+    .ok()
+}
+
+async fn follow(
+    repo: &Entity<RepoState>,
+    remote: Option<String>,
+    upload_only: bool,
+    cx: &mut AsyncWindowContext,
+) -> Option<()> {
+    let chosen = remote.clone();
+    let plan = step(repo, Op::quiet(PLANNING), cx, move |repo, _, _| {
+        repo.sync_plan(chosen.as_deref())
+    })
+    .await?;
+    if plan.has_pending() {
+        // Nothing else may be sent there before this is known
+        return verify(repo, plan.remote, cx).await;
+    }
+    let open = matches!(
+        plan.state,
+        SyncState::Unborn | SyncState::Detached | SyncState::NoRemote | SyncState::ChooseRemote
+    );
+    let plan = if open {
+        plan
+    } else {
+        step(
+            repo,
+            asking("app.sync.checking"),
+            cx,
+            move |repo, cancel, progress| repo.sync_check(remote.as_deref(), cancel, progress),
+        )
+        .await?
+    };
+    cx.update(|window, cx| decide(repo, plan, upload_only, window, cx))
+        .ok()
+}
+
+/// Continues with what the plan leaves to do; asks whenever something is published or there is a choice.
+fn decide(repo: &Entity<RepoState>, plan: SyncPlan, upload_only: bool, window: &mut Window, cx: &mut App) {
+    let target = plan.target.clone().unwrap_or_default();
+    let info = |text: String, window: &mut Window, cx: &mut App| {
+        window.push_notification(Notification::info(text), cx);
+    };
+    match plan.state {
+        SyncState::Unborn => info(t!("app.sync.save_first"), window, cx),
+        SyncState::Detached => {
+            info(t!("app.sync.branch_first"), window, cx);
+            create_branch(repo, None, window, cx);
+        }
+        SyncState::NoRemote => add_remote(repo, true, window, cx),
+        SyncState::ChooseRemote => {
+            let repo = repo.clone();
+            choose(
+                t!("app.remote.choose_title"),
+                t!("app.remote.choose_note"),
+                plan.remotes,
+                window,
+                cx,
+                move |name, window, cx| start(&repo, Some(name.to_owned()), upload_only, window, cx),
+            );
+        }
+        SyncState::UpToDate => info(t!("app.sync.nothing", name = target), window, cx),
+        SyncState::Behind if upload_only => {
+            let count = plan.incoming.count;
+            info(
+                t!("app.sync.only_incoming", name = target, count = count),
+                window,
+                cx,
+            );
+        }
+        // Moving forward replaces nothing, so there is nothing to ask
+        SyncState::Behind => integrate(repo, plan, PullMode::FastForward, window, cx),
+        SyncState::Ahead | SyncState::Unpublished => confirm_upload(repo, plan, window, cx),
+        SyncState::UpstreamGone => confirm_upload(repo, plan, window, cx),
+        SyncState::SameName => confirm_link(repo, plan, upload_only, window, cx),
+        SyncState::Diverged => ask_how(repo, plan, window, cx),
+    }
+}
+
+fn integrate(repo: &Entity<RepoState>, plan: SyncPlan, mode: PullMode, window: &mut Window, cx: &mut App) {
+    let repo = repo.clone();
+    window
+        .spawn(cx, async move |cx| {
+            step(&repo, Op::new("app.sync.integrate"), cx, move |repo, _, _| {
+                repo.sync_integrate(&plan, mode)
+            })
+            .await?;
+            let plan = step(&repo, Op::quiet(PLANNING), cx, |repo, _, _| repo.sync_plan(None)).await?;
+            if plan.state == SyncState::Ahead {
+                cx.update(|window, cx| confirm_upload(&repo, plan, window, cx))
+                    .ok()?;
+            }
+            Some(())
+        })
+        .detach();
+}
+
+fn subjects(commits: &Commits) -> Vec<String> {
+    listed(
+        commits.commits.iter().map(|commit| commit.subject.clone()),
+        commits.count,
+    )
+}
+
+/// Says what goes where before anything is published.
+fn confirm_upload(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window, cx: &mut App) {
+    let Some(push) = &plan.push else {
+        return;
+    };
+    let (target, count) = (plan.target.clone().unwrap_or_default(), plan.outgoing.count);
+    let gone = plan.state == SyncState::UpstreamGone;
+    let title = if plan.state == SyncState::Ahead {
+        t!("app.sync.upload_title", count = count, name = target)
+    } else {
+        t!("app.sync.publish_title", name = target)
+    };
+    let effect = if gone {
+        t!("app.sync.recreate_effect", name = target)
+    } else if plan.state == SyncState::Unpublished {
+        t!("app.sync.publish_effect", name = target)
+    } else {
+        t!("app.sync.upload_effect")
+    };
+    let mut versions = vec![t!("app.publish.commits", count = count)];
+    versions.extend(subjects(&plan.outgoing));
+    let mut facts = vec![
+        (t!("app.confirm.effect"), vec![effect]),
+        (t!("app.sync.label_target"), push.urls.clone()),
+        (t!("app.impact.label_versions"), versions),
+    ];
+    // Closing the question is not failing: the integrated versions stay, and the button keeps offering the upload
+    facts.push((
+        t!("app.confirm.undo"),
+        vec![t!("app.confirm.remote_not_undoable")],
+    ));
+    let head = repo
+        .read(cx)
+        .refs
+        .value
+        .as_ref()
+        .and_then(|refs| refs.head())
+        .filter(|_| gone)
+        .cloned();
+    let relink = head.map(|info| {
+        let repo = repo.clone();
+        let link: crate::impact::Run =
+            std::rc::Rc::new(move |window, cx| set_upstream(&repo, &info, window, cx));
+        (t!("app.sync.relink"), link)
+    });
+    let repo = repo.clone();
+    ask(
+        Question {
+            title,
+            facts,
+            confirm: t!("app.sync.upload"),
+            danger: false,
+            blocked: false,
+            focus_confirm: !gone,
+            other: relink,
+        },
+        window,
+        cx,
+        move |_, cx| {
+            let plan = plan.clone();
+            run_network(&repo, "push", cx, move |repo, cancel, progress| {
+                repo.sync_push(&plan, cancel, progress)
+            });
+        },
+    );
+}
+
+/// A branch with the same name may be someone else's, so linking the two is a decision.
+fn confirm_link(
+    repo: &Entity<RepoState>,
+    plan: SyncPlan,
+    upload_only: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (Some(branch), Some(target)) = (plan.branch.clone(), plan.target.clone()) else {
+        return;
+    };
+    let facts = vec![
+        (
+            t!("app.confirm.effect"),
+            vec![t!("app.sync.link_effect", name = branch, target = target)],
+        ),
+        (t!("app.sync.label_there"), sided(&plan.incoming)),
+        (t!("app.sync.label_here"), sided(&plan.outgoing)),
+        (t!("app.confirm.undo"), vec![t!("app.impact.undoable")]),
+    ];
+    let repo = repo.clone();
+    ask(
+        Question {
+            title: t!("app.sync.link_title", target = target),
+            facts,
+            confirm: t!("app.sync.link"),
+            danger: false,
+            blocked: false,
+            focus_confirm: false,
+            other: None,
+        },
+        window,
+        cx,
+        move |window, cx| {
+            let (repo, branch, target) = (repo.clone(), branch.clone(), target.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    step(&repo, Op::new("branch.set_upstream"), cx, move |repo, _, _| {
+                        repo.set_upstream(&branch, Some(&target))
+                    })
+                    .await?;
+                    let plan =
+                        step(&repo, Op::quiet(PLANNING), cx, |repo, _, _| repo.sync_plan(None)).await?;
+                    cx.update(|window, cx| decide(&repo, plan, upload_only, window, cx))
+                        .ok()
+                })
+                .detach();
+        },
+    );
+}
+
+fn sided(commits: &Commits) -> Vec<String> {
+    let mut lines = vec![t!("app.sync.count", count = commits.count)];
+    lines.extend(subjects(commits));
+    lines
+}
+
+/// Both sides have commits the other lacks. Shows them, then lets the user choose; nothing rewrites history unasked.
+fn ask_how(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window, cx: &mut App) {
+    let simple = settings(cx).simple;
+    let target = plan.target.clone().unwrap_or_default();
+    let mut effect = vec![t!("app.sync.merge_effect")];
+    if !simple {
+        effect.push(t!("app.sync.rebase_effect"));
+    }
+    effect.push(t!("app.sync.no_fast_forward"));
+    let facts = vec![
+        (t!("app.sync.label_there"), sided(&plan.incoming)),
+        (t!("app.sync.label_here"), sided(&plan.outgoing)),
+        (t!("app.confirm.effect"), effect),
+        (t!("app.sync.label_after"), vec![t!("app.sync.after")]),
+        (t!("app.confirm.undo"), vec![t!("app.impact.undoable")]),
+    ];
+    let rebase = (!simple).then(|| {
+        let (repo, plan) = (repo.clone(), plan.clone());
+        let run: crate::impact::Run = std::rc::Rc::new(move |window, cx| {
+            integrate(&repo, plan.clone(), PullMode::Rebase, window, cx);
+        });
+        (t!("app.sync.rebase"), run)
+    });
+    let repo = repo.clone();
+    ask(
+        Question {
+            title: t!("app.sync.diverged_title", name = target),
+            facts,
+            confirm: t!("app.sync.merge"),
+            danger: false,
+            blocked: false,
+            focus_confirm: false,
+            other: rebase,
+        },
+        window,
+        cx,
+        move |window, cx| integrate(&repo, plan.clone(), PullMode::Merge, window, cx),
+    );
+}

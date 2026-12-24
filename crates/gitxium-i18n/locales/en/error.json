@@ -84,9 +84,9 @@
       "title": "Changed since the preview",
       "hint": "Nothing was changed. Look at the new preview, then confirm again."
     },
-    "result_unknown": {
-      "title": "Result unknown",
-      "hint": "The change may or may not have arrived. Check the remote before you try again."
+    "outcome_unknown": {
+      "title": "The upload may or may not have arrived",
+      "hint": "The connection ended before the remote answered. Check the remote first; nothing is sent again by itself."
     },
     "not_permitted": {
       "title": "Not permitted",

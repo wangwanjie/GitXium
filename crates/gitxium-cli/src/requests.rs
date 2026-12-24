@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-use gitxium_core::{ErrorCode, GitError, Repository, Result, fingerprint::digest};
+use gitxium_core::{ErrorCode, GitError, Repository, Result, fingerprint::digest, sync::PendingPush};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,18 +20,31 @@ pub const KEPT: usize = 500;
 const STORED_BYTES: usize = 16 * 1024;
 const ID_CHARS: usize = 128;
 
-/// A ref on the remote and what it should point to once the operation is done; `None` for a deleted one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoteRef {
-    pub name: String,
-    pub expected: Option<String>,
-}
-
 /// What can be asked of the remote to find out whether something arrived.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoteCheck {
-    pub remote: String,
-    pub refs: Vec<RemoteRef>,
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum RemoteCheck {
+    Push(PendingPush),
+    /// Core records pushes only, so a deletion is remembered here alone.
+    Deletion {
+        remote: String,
+        name: String,
+    },
+}
+
+impl RemoteCheck {
+    /// Whether an open push includes everything this one was about.
+    pub fn is_part_of(&self, open: &PendingPush) -> bool {
+        let Self::Push(push) = self else {
+            return false;
+        };
+        push.remote == open.remote
+            && push.updates.iter().all(|update| {
+                open.updates
+                    .iter()
+                    .any(|other| other.destination == update.destination && other.object == update.object)
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -679,13 +679,17 @@ fn a_push_with_an_unknown_result_is_never_sent_again() {
     );
     let mut client = Client::start(t.path(), &[]);
     let push = json!({ "action": "push", "confirm": true, "request_id": "p" });
-    let error = client.fails("sync_remote", push.clone(), "result_unknown");
+    let error = client.fails("sync_remote", push.clone(), "outcome_unknown");
     assert_eq!(error["outcome"], "unknown");
     assert_eq!(error["remote_checked"], false);
     assert!(error["journal_id"].is_string());
     // Still unreachable, now from another process
     let mut client = Client::start(t.path(), &[]);
-    client.fails("sync_remote", push.clone(), "result_unknown");
+    client.fails("sync_remote", push.clone(), "outcome_unknown");
+    // The desktop app reads the same record
+    assert_eq!(t.repo.pending_pushes()[0].updates[0].object, head);
+    let status = client.ok("repo_status", json!({}));
+    assert_eq!(status["pending_pushes"][0]["remote"], "origin");
     std::fs::remove_file(away.join("hooks/reference-transaction")).unwrap();
     std::fs::rename(&away, &origin).unwrap();
     let done = client.ok("sync_remote", push);
@@ -693,16 +697,21 @@ fn a_push_with_an_unknown_result_is_never_sent_again() {
     assert_eq!(remote_tip(&t), head);
     assert_ne!(head, before);
     assert_eq!(pushes(&t), 1);
+    assert!(t.repo.pending_pushes().is_empty());
 
     // Broken off before anything moved: the remote was asked, and still nothing is sent again
     t.commit("a.txt", "3\n", "third");
     remote_hook(&origin, "pre-receive", "kill -9 $PPID");
     let push = json!({ "action": "push", "confirm": true, "request_id": "q" });
-    let error = client.fails("sync_remote", push.clone(), "result_unknown");
+    let error = client.fails("sync_remote", push.clone(), "outcome_unknown");
     assert_eq!(error["remote_checked"], true, "{error}");
     assert_eq!(error["remote_state"]["refs"][0]["found"], head);
     std::fs::remove_file(origin.join("hooks/pre-receive")).unwrap();
-    client.fails("sync_remote", push, "result_unknown");
+    assert_eq!(t.repo.pending_pushes().len(), 1);
+    let error = client.fails("sync_remote", push.clone(), "network");
+    assert_eq!(error["outcome"], "not_sent");
+    assert!(t.repo.pending_pushes().is_empty());
+    client.fails("sync_remote", push, "network");
     assert_eq!(remote_tip(&t), head);
     assert_eq!(pushes(&t), 2);
     // A person or the agent decides to send it as a new request
@@ -724,7 +733,7 @@ fn a_push_without_a_connection_sends_nothing_and_can_be_repeated() {
     std::fs::rename(&origin, &away).unwrap();
     let (failed, content) = client.call("sync_remote", push.clone());
     assert!(failed);
-    assert_ne!(content["error"]["code"], "result_unknown");
+    assert_ne!(content["error"]["code"], "outcome_unknown");
     assert!(
         content["error"]["hint"]
             .as_str()
@@ -775,7 +784,7 @@ fn a_commit_interrupted_by_a_crash_is_not_made_twice() {
     // Git itself goes on
     wait(&done);
     let mut client = Client::start(t.path(), &[]);
-    let error = client.fails("commit_changes", call, "result_unknown");
+    let error = client.fails("commit_changes", call, "outcome_unknown");
     assert!(error["hint"].as_str().unwrap().contains("journal entry"));
     assert_eq!(error["replayed"], true);
     assert_eq!(t.git(&["rev-list", "--count", "HEAD"]), "2");
@@ -846,14 +855,73 @@ fn a_push_that_arrived_in_part_says_so() {
 
 #[cfg(unix)]
 #[test]
-fn without_a_request_id_the_advice_is_not_to_repeat_the_call() {
+fn the_next_push_first_asks_about_an_open_one() {
     let t = seeded();
     let origin = t.add_origin();
     t.commit("a.txt", "2\n", "second");
     remote_hook(&origin, "pre-receive", "kill -9 $PPID");
     let mut client = Client::start(t.path(), &[]);
     let push = json!({ "action": "push", "confirm": true });
-    let error = client.fails("sync_remote", push, "result_unknown");
+    let error = client.fails("sync_remote", push, "outcome_unknown");
     let hint = error["hint"].as_str().unwrap();
-    assert!(hint.starts_with("Do not repeat the call"), "{hint}");
+    assert!(hint.contains("first asks"), "{hint}");
+    // Whoever left the question open, nothing is sent until the remote has answered
+    let origin_away = t.sibling("away.git");
+    let push = json!({ "action": "push", "confirm": true });
+    let preview = client.ok("sync_remote", json!({ "action": "push", "dry_run": true }));
+    let notes = preview["preview"]["notes"].to_string();
+    assert!(notes.contains("unknown result"), "{notes}");
+    std::fs::rename(&origin, &origin_away).unwrap();
+    let (failed, _) = client.call("sync_remote", push.clone());
+    assert!(failed);
+    assert_eq!(t.repo.pending_pushes().len(), 1);
+    std::fs::rename(&origin_away, &origin).unwrap();
+    std::fs::remove_file(origin.join("hooks/pre-receive")).unwrap();
+    client.ok("sync_remote", push);
+    assert!(t.repo.pending_pushes().is_empty());
+    assert_eq!(remote_tip(&t), t.git(&["rev-parse", "HEAD"]));
+}
+
+/// The description of what goes away comes from core, as in the desktop app.
+#[test]
+fn previews_include_the_complete_effect() {
+    let t = seeded();
+    t.git(&["switch", "-q", "-c", "gone"]);
+    t.commit("n.txt", "n\n", "only here");
+    t.git(&["switch", "-q", "main"]);
+    t.write("a.txt", "x\n");
+    t.write("new.txt", "new\n");
+    let mut client = Client::start(t.path(), &[]);
+    let mut impact = |tool: &str, call: Value| {
+        let data = client.ok(tool, with(call, json!({ "dry_run": true })));
+        data["preview"]["impact"].clone()
+    };
+    let discard = impact("discard_changes", json!({ "all": true }));
+    assert_eq!(discard["counts"]["overwritten"], 1);
+    assert_eq!(discard["counts"]["untracked"], 1);
+    let delete = json!({ "action": "delete", "name": "gone", "force": true });
+    let delete = impact("manage_branches", delete);
+    assert_eq!(delete["refs"][0]["orphaned"], 1);
+    t.repo.stage(&["a.txt".into()]).unwrap();
+    let undo = impact("undo_operation", json!({ "action": "undo" }));
+    assert_eq!(undo["reverts"][0]["action"], "stage");
+
+    let checkpoint = t.repo.checkpoint("here").unwrap();
+    t.write("a.txt", "later\n");
+    let restore = json!({ "action": "restore", "id": checkpoint.id });
+    let plan = plan_of(&mut client, "undo_operation", &restore);
+    // Not something the restore would bring back, but it would overwrite it
+    t.write("a.txt", "much later\n");
+    let old = with(restore.clone(), json!({ "plan_id": plan }));
+    client.fails("undo_operation", old, "stale_plan");
+    assert_eq!(t.read("a.txt"), "much later\n");
+    let plan = plan_of(&mut client, "undo_operation", &restore);
+    let done = client.ok("undo_operation", with(restore, json!({ "plan_id": plan })));
+    assert_eq!(done["entry"]["action"], "restore");
+    assert_eq!(t.read("a.txt"), "x\n");
+    // A session that may only read does not even write to GitXium's own folder
+    let mut reader = Client::start(t.path(), &["--policy", "read-only"]);
+    let undo = json!({ "action": "undo", "dry_run": true });
+    let preview = reader.ok("undo_operation", undo)["preview"].clone();
+    assert!(preview["impact"].is_null() && preview["notes"].to_string().contains("not listed"));
 }

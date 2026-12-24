@@ -362,6 +362,23 @@ pub fn confirm(
     });
 }
 
+/// Name, version and licence.
+pub fn about(window: &mut Window, cx: &mut App) {
+    let version: SharedString = t!("app.about.version", version = env!("CARGO_PKG_VERSION")).into();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog
+            .w(rems(24.).to_pixels(window.rem_size()))
+            .title("GitXium")
+            .child(
+                v_flex().gap_2().text_sm().child(version.clone()).child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("app.about.licence")),
+                ),
+            )
+    });
+}
+
 /// Localized explanation plus Git's own output, for errors reported by a notification.
 pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
     let title: SharedString = format::error_title(&error).into();

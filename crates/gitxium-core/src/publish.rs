@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{ErrorCode, GitError, Result, redact},
@@ -11,10 +11,11 @@ use crate::{
     remote::{Progress, PushOptions, run_network},
     repo::Repository,
     runner::Cancel,
+    sync::is_settled,
 };
 
 /// What sending a ref does to the remote, as far as that is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PushEffect {
     /// The remote does not have this ref yet.
@@ -29,7 +30,7 @@ pub enum PushEffect {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushUpdate {
     /// Full name of the local ref.
     pub source: String,
@@ -43,7 +44,7 @@ pub struct PushUpdate {
 }
 
 /// The complete list of what one push sends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPlan {
     pub remote: String,
     /// Where it goes. Credentials are redacted.
@@ -61,7 +62,7 @@ pub struct PushPlan {
     pub checked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushCommit {
     pub id: Oid,
     pub subject: String,
@@ -233,13 +234,27 @@ impl Repository {
                 // A repository may have more tags than fit on a command line
                 git = git.arg("refs/tags/*:refs/tags/*");
             }
-            run_network(git, cancel, on_progress).map_err(|mut error| {
+            if cancel.is_cancelled() {
+                return Err(GitError::new(ErrorCode::Cancelled, "cancelled before anything was sent"));
+            }
+            let pending = self.push_started(&plan)?;
+            let result = run_network(git, cancel, on_progress);
+            let settled = result.as_ref().map_or_else(is_settled, |()| true);
+            if settled {
+                self.push_settled(&pending, result.is_ok())?;
+            }
+            result.map_err(|mut error| {
                 if error.message.contains("remote ref updated since checkout") {
                     error.code = ErrorCode::NonFastForward;
                     error.hint = Some("The remote has commits you have not merged yet. Pull first.".into());
                 } else if error.code == ErrorCode::AlreadyExists {
                     error.hint = Some(
                         "The remote already has a tag with this name that points elsewhere. Use another name."
+                            .into(),
+                    );
+                } else if !settled {
+                    error.hint = Some(
+                        "The remote may have received it before the connection ended. Fetch and compare before pushing again."
                             .into(),
                     );
                 }
@@ -380,7 +395,7 @@ impl Repository {
     }
 
     /// Full object ID a ref points to, without peeling tags.
-    fn object_of(&self, name: &str) -> Result<Oid> {
+    pub(crate) fn object_of(&self, name: &str) -> Result<Oid> {
         let output = self.git().args(["rev-parse", "--verify", "-q", name]).output()?;
         if output.code != 0 {
             return Err(GitError::new(

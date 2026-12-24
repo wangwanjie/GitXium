@@ -595,28 +595,38 @@ fn worktree(cli: &Cli, repo: &Repository, command: Option<&WorktreeCommand>) -> 
     mutate(cli, repo, operation)
 }
 
-/// How to start the desktop app: an explicit override, the binary next to this one, then the installed app.
+/// How to start the desktop app: an explicit override, the binary shipped with this one, then the installed app.
 fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
     if let Some(custom) = std::env::var_os("GITXIUM_APP") {
         return (custom, vec![target.into()]);
     }
-    let name = if cfg!(windows) {
-        "gitxium-app.exe"
+    // Packaged layouts: Contents/Helpers beside Contents/MacOS, `cli\` below the Windows install folder,
+    // and both binaries in one folder on Linux and in development builds
+    let relative: &[&str] = if cfg!(windows) {
+        &["../GitXium.exe", "gitxium-app.exe"]
+    } else if cfg!(target_os = "macos") {
+        &["../MacOS/GitXium", "gitxium-app"]
     } else {
-        "gitxium-app"
+        &["gitxium-app"]
     };
-    let sibling = std::env::current_exe()
+    let folder = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join(name)))
-        .filter(|path| path.is_file());
-    if let Some(sibling) = sibling {
-        return (sibling.into(), vec![target.into()]);
+        .and_then(|exe| exe.parent().map(Path::to_owned));
+    let shipped = folder.and_then(|folder| {
+        relative
+            .iter()
+            .map(|path| folder.join(path))
+            .find(|path| path.is_file())
+    });
+    if let Some(shipped) = shipped {
+        return (shipped.into(), vec![target.into()]);
     }
     if cfg!(target_os = "macos") {
         let args = ["-n", "-a", "GitXium", "--args"].map(OsString::from);
         return ("open".into(), args.into_iter().chain([target.into()]).collect());
     }
-    (name.into(), vec![target.into()])
+    ("gitxium-app".into(), vec![target.into()])
 }
 
 fn open_app(cli: &Cli, path: Option<&Path>) -> Outcome {

@@ -175,3 +175,45 @@ async fn worktrees_are_listed_and_removed_only_when_clean(cx: &mut TestAppContex
     assert!(!path.exists());
     assert!(!repo.git(&["branch", "--list", "side"]).is_empty());
 }
+
+#[gpui_kit::test]
+async fn old_snapshots_are_cleaned_after_a_preview(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    let checkpoint = repo.repo.checkpoint("Keep me").unwrap();
+    for number in 0..12 {
+        repo.repo
+            .create_branch(&format!("b{number}"), None, false)
+            .unwrap();
+    }
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.act(cx, |window, cx| {
+        window.dispatch_action(Box::new(crate::actions::ShowStorage), cx);
+    });
+    ui.wait_for(cx, "clean-snapshots").await;
+    ui.click(cx, "clean-snapshots");
+    ui.wait(cx, |window, _| window.try_find(("choice", 0usize)).is_some())
+        .await;
+    // Fewer operations than the larger numbers offer to keep, so 10 is the only choice
+    ui.act(cx, |window, cx| {
+        assert!(window.try_find(("choice", 1usize)).is_none());
+        window.click(("choice", 0usize), cx);
+    });
+    ui.wait_for(cx, "cancel").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "ok").await;
+    assert_eq!(repo.repo.journal(100).unwrap().len(), 13);
+
+    ui.click(cx, "clean-snapshots");
+    ui.wait(cx, |window, _| window.try_find(("choice", 0usize)).is_some())
+        .await;
+    ui.act(cx, |window, cx| window.click(("choice", 0usize), cx));
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    // Ten operations, the checkpoint and the cleaning itself
+    ui.wait(cx, |_, _| repo.repo.journal(100).unwrap().len() == 12)
+        .await;
+    let left = repo.repo.journal(100).unwrap();
+    assert!(left.iter().any(|entry| entry.id == checkpoint.id));
+    assert!(!repo.git(&["branch", "--list", "b0"]).is_empty());
+}

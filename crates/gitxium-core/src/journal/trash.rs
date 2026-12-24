@@ -8,10 +8,11 @@ use std::{
 use crate::{
     error::{ErrorCode, GitError, Result},
     repo::Repository,
+    runner::Cancel,
 };
 
 /// Worktrees can be huge (build output), so only a few are kept.
-const KEEP: usize = 3;
+pub(super) const KEEP: usize = 3;
 
 fn root(repo: &Repository) -> PathBuf {
     repo.common_dir().join("gitxium").join("trash")
@@ -31,6 +32,23 @@ fn list(repo: &Repository) -> Vec<(u64, String, PathBuf)> {
         .collect();
     found.sort();
     found
+}
+
+/// Number and size of the removed worktrees that are still kept.
+pub(super) fn usage(repo: &Repository, cancel: &Cancel) -> (usize, u64) {
+    fn size(path: &Path, cancel: &Cancel) -> u64 {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if !metadata.is_dir() || cancel.is_cancelled() {
+            return metadata.len();
+        }
+        let entries = fs::read_dir(path).into_iter().flatten().flatten();
+        entries.map(|entry| size(&entry.path(), cancel)).sum()
+    }
+    let all = list(repo);
+    let total = all.iter().map(|(_, _, slot)| size(slot, cancel)).sum();
+    (all.len(), total)
 }
 
 pub(super) fn has(repo: &Repository, name: &str) -> bool {

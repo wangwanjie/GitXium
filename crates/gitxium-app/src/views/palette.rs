@@ -121,6 +121,12 @@ fn repository() -> Vec<Entry> {
             "worktrees overview",
             ShowWorktrees,
         ),
+        entry(
+            t!("app.command.storage"),
+            IconName::Archive,
+            "snapshot storage clean",
+            ShowStorage,
+        ),
         entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
         entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
         entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),

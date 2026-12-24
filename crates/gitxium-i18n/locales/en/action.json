@@ -49,5 +49,6 @@
   "action.rescue.branch": "Create rescue branch",
   "action.bisect.start": "Start finding a bad commit",
   "action.bisect.mark": "Mark tested version",
-  "action.bisect.end": "End finding a bad commit"
+  "action.bisect.end": "End finding a bad commit",
+  "action.snapshots.clean": "Clean old snapshots"
 }

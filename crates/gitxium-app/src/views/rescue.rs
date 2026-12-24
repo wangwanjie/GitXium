@@ -2,6 +2,7 @@
 
 mod bisect;
 mod commits;
+mod storage;
 mod worktrees;
 
 use std::path::PathBuf;
@@ -22,7 +23,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use self::{bisect::BisectView, commits::CommitsView, worktrees::WorktreesView};
+use self::{bisect::BisectView, commits::CommitsView, storage::StorageView, worktrees::WorktreesView};
 use super::common;
 use crate::{
     actions::ShowJournal,
@@ -36,16 +37,18 @@ pub enum Section {
     Commits,
     Bisect,
     Worktrees,
+    Storage,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Commits, Self::Bisect, Self::Worktrees];
+    const ALL: [Self; 4] = [Self::Commits, Self::Bisect, Self::Worktrees, Self::Storage];
 
     fn title(self) -> String {
         match self {
             Self::Commits => t!("app.rescue.commits"),
             Self::Bisect => t!("app.bisect.title"),
             Self::Worktrees => t!("app.sidebar.worktrees"),
+            Self::Storage => t!("app.storage.title"),
         }
     }
 }
@@ -65,6 +68,7 @@ pub struct RescueView {
     commits: Entity<CommitsView>,
     bisect: Entity<BisectView>,
     worktrees: Entity<WorktreesView>,
+    storage: Entity<StorageView>,
 }
 
 impl EventEmitter<RescueEvent> for RescueView {}
@@ -85,9 +89,10 @@ impl RescueView {
             focus: cx.focus_handle(),
             active: false,
             section: Section::Commits,
-            commits: cx.new(|cx| CommitsView::new(repo, cx)),
+            commits: cx.new(|cx| CommitsView::new(repo.clone(), cx)),
             bisect,
             worktrees,
+            storage: cx.new(|cx| StorageView::new(repo, cx)),
         }
     }
 
@@ -123,6 +128,7 @@ impl RescueView {
             Section::Commits => self.commits.update(cx, |view, cx| view.reload(cx)),
             Section::Bisect => self.bisect.update(cx, |view, cx| view.reload(cx)),
             Section::Worktrees => self.worktrees.update(cx, |view, cx| view.reload(cx)),
+            Section::Storage => self.storage.update(cx, |view, cx| view.reload(cx)),
         }
     }
 
@@ -212,6 +218,7 @@ impl Render for RescueView {
             Section::Commits => self.commits.clone().into_any_element(),
             Section::Bisect => self.bisect.clone().into_any_element(),
             Section::Worktrees => self.worktrees.clone().into_any_element(),
+            Section::Storage => self.storage.clone().into_any_element(),
         };
         v_flex()
             .id("rescue-view")

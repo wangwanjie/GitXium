@@ -22,6 +22,7 @@ pub mod runner;
 pub mod safety;
 pub mod stash;
 pub mod status;
+pub mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod watch;

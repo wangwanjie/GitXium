@@ -5,6 +5,7 @@ mod bisect;
 mod publish;
 mod refs;
 mod rescue;
+mod storage;
 mod worktrees;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ pub use bisect::*;
 pub use publish::*;
 pub use refs::*;
 pub use rescue::*;
+pub use storage::*;
 pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.

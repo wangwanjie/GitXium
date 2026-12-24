@@ -49,5 +49,6 @@
   "action.rescue.branch": "新增救援分支",
   "action.bisect.start": "開始定位問題",
   "action.bisect.mark": "標記測試結果",
-  "action.bisect.end": "結束定位問題"
+  "action.bisect.end": "結束定位問題",
+  "action.snapshots.clean": "清理舊快照"
 }

@@ -6,6 +6,7 @@ mod publish;
 mod recover;
 mod refs;
 mod rescue;
+mod rewrite;
 mod storage;
 mod sync;
 mod worktrees;
@@ -15,7 +16,6 @@ use std::path::PathBuf;
 use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
-    integrate::MergeMode,
     model::{RefInfo, RefKind, Stash},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
@@ -33,6 +33,7 @@ pub use publish::*;
 pub use recover::*;
 pub use refs::*;
 pub use rescue::*;
+pub use rewrite::*;
 pub use storage::*;
 pub use sync::*;
 pub use worktrees::*;
@@ -174,40 +175,6 @@ pub fn remove_remote(repo: &Entity<RepoState>, name: String, window: &mut Window
             });
         },
     );
-}
-
-// ---- Integrating commits ----
-
-pub fn merge(repo: &Entity<RepoState>, revision: String, mode: MergeMode, cx: &mut App) {
-    run(repo, Op::new("merge"), cx, move |repo| {
-        repo.merge(&revision, mode)
-    });
-}
-
-pub fn rebase(repo: &Entity<RepoState>, onto: String, cx: &mut App) {
-    run(repo, Op::new("rebase"), cx, move |repo| repo.rebase(&onto));
-}
-
-pub fn cherry_pick(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("cherry_pick"), cx, move |repo| {
-        repo.cherry_pick(&commits)
-    });
-}
-
-pub fn revert(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("revert"), cx, move |repo| repo.revert(&commits));
-}
-
-pub fn continue_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("continue"), cx, Repository::continue_ongoing);
-}
-
-pub fn skip_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("skip"), cx, Repository::skip_ongoing);
-}
-
-pub fn abort_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("abort"), cx, Repository::abort_ongoing);
 }
 
 // ---- Files ----

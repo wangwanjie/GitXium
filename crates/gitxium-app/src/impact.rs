@@ -400,11 +400,17 @@ fn worktrees(impact: &Impact) -> Vec<String> {
 }
 
 fn remote(impact: &Impact) -> Vec<String> {
+    let mut lines = vec![];
     if impact.remote.published > 0 {
-        vec![t!("app.impact.remote_keeps", count = impact.remote.published)]
+        lines.push(t!("app.impact.remote_keeps", count = impact.remote.published));
     } else if impact.remote.sent_since {
-        vec![t!("app.impact.remote_sent")]
-    } else {
-        vec![]
+        lines.push(t!("app.impact.remote_sent"));
     }
+    for remote in &impact.remote.default_of {
+        lines.push(t!("app.branch.delete_default", remote = remote));
+    }
+    if impact.remote.upstream_gone && impact.refs.iter().any(|reference| reference.orphaned > 0) {
+        lines.push(t!("app.branch.delete_gone"));
+    }
+    lines
 }

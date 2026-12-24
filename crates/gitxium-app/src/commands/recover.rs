@@ -42,7 +42,9 @@ fn needs_confirmation(impact: &Impact) -> bool {
         // Work of an agent or of the command line may come as a surprise as well.
         Change::Undo { .. } => impact.remote.stays() || impact.reverts.iter().any(is_foreign),
         Change::DeleteBranch { .. } | Change::DeleteTag { .. } => {
-            impact.blocked_by().is_some() || impact.refs.iter().any(|reference| reference.orphaned > 0)
+            impact.blocked_by().is_some()
+                || !impact.remote.default_of.is_empty()
+                || impact.refs.iter().any(|reference| reference.orphaned > 0)
         }
         Change::RestoreVersion { .. }
         | Change::Reset { .. }

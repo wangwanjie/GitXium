@@ -130,8 +130,8 @@ pub fn commit_menu(
     let menu = [
         &registry::CHERRY_PICK,
         &registry::REVERT,
-        &registry::MERGE_COMMIT,
-        &registry::REBASE_COMMIT,
+        &registry::INTEGRATE_COMMIT,
+        &registry::ORGANIZE,
     ]
     .into_iter()
     .fold(menu, |menu, command| menu.item(item(command, &target, cx)))

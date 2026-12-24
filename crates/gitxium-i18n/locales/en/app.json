@@ -97,7 +97,7 @@
   "app.commit.amend": "Amend the last commit",
   "app.commit.amend_button": "Amend commit",
   "app.commit.button": "Commit ({count})",
-  "app.commit.message_hint": "Summary on the first line, details after a blank line",
+  "app.commit.message_hint": "Summary, then details below",
   "app.commit.message_label": "Commit message",
   "app.common.add": "Add",
   "app.common.back": "Back",

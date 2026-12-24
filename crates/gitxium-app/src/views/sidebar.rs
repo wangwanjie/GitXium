@@ -30,6 +30,9 @@ use crate::{
     state::{RepoEvent, RepoState},
 };
 
+/// Branch names longer than this may be cut off at the default width.
+const LONG_NAME: usize = 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Changes,
@@ -296,7 +299,10 @@ impl Sidebar {
             .when(!tracking.is_empty(), |this| {
                 this.child(div().flex_none().text_xs().text_color(muted).child(tracking))
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            // Short names are fully visible, and a tooltip would cover the row's menu
+            .when(tooltip.chars().count() > LONG_NAME, |this| {
+                this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
             .on_click(cx.listener(move |_, event: &gpui_kit::ClickEvent, _, cx| {
                 // One click looks, two clicks switch: switching rewrites the working tree
                 if event.click_count() == 2 {

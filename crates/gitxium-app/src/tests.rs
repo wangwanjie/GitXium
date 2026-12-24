@@ -3,12 +3,13 @@
 use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gitxium_core::{model::Actor, testing::TestRepo};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, SharedString, TestAppContext, Window, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, Window,
+    WindowOptions, point, px,
     test::{TestAppContextExt as _, TestWindowExt as _},
 };
 use tempfile::TempDir;
@@ -48,6 +49,10 @@ fn id(text: impl Into<SharedString>) -> SharedString {
 }
 
 impl Ui {
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "each test drives its own executor, so waiting for another test cannot deadlock"
+    )]
     async fn open(cx: &mut TestAppContext, paths: Vec<PathBuf>, edit: impl FnOnce(&mut Settings)) -> Self {
         let serial = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
         // Git and the file watcher answer from real threads
@@ -74,7 +79,7 @@ impl Ui {
             .await
             .unwrap();
         Self {
-            handle: handle.into(),
+            handle,
             shell,
             config,
             _serial: serial,
@@ -408,4 +413,91 @@ async fn sync_sends_local_versions_to_the_remote(cx: &mut TestAppContext) {
             .starts_with(&latest)
     })
     .await;
+}
+
+#[gpui_kit::test]
+async fn blame_opens_from_the_diff_and_escape_returns(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.wait_for(cx, "diff-body").await;
+    ui.click(cx, "diff-more");
+    // Wrap lines, ignore whitespace, blame
+    for key in ["down", "down", "down", "enter"] {
+        ui.press(cx, key);
+    }
+    ui.wait_for(cx, "blame").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "blame").await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+}
+
+#[gpui_kit::test]
+async fn a_branch_is_created_from_the_sidebar(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "section:Branches").await;
+    ui.click_in(cx, "section:Branches", "add");
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.act(cx, |window, cx| window.input("topic", cx));
+    ui.click(cx, "prompt-submit");
+    ui.wait(cx, |_, _| !repo.git(&["branch", "--list", "topic"]).is_empty())
+        .await;
+}
+
+#[gpui_kit::test]
+async fn changes_are_stashed_and_undo_brings_them_back(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "stash");
+    ui.wait_for(cx, "prompt-submit").await;
+    ui.click(cx, "prompt-submit");
+    ui.wait_gone(cx, "unstaged:one.txt").await;
+    assert_eq!(repo.git(&["stash", "list"]).lines().count(), 1);
+    ui.click(cx, "undo");
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+/// Frame times on a large repository, for example 100,000 commits and a 50,000 line change:
+/// `GITXIUM_BENCH_REPO=/path cargo test --release -p gitxium-app -- --ignored --nocapture frame_times`
+#[gpui_kit::test]
+#[ignore = "needs a prepared repository in GITXIUM_BENCH_REPO"]
+async fn frame_times_on_a_large_repository(cx: &mut TestAppContext) {
+    let path = PathBuf::from(std::env::var_os("GITXIUM_BENCH_REPO").expect("set GITXIUM_BENCH_REPO"));
+    let started = Instant::now();
+    let ui = Ui::open(cx, vec![path], |settings| settings.simple = false).await;
+    ui.wait_for(cx, "diff-body").await;
+    println!("diff shown after {:?}", started.elapsed());
+    measure(&ui, cx, "diff scroll", "diff-body");
+    ui.press(cx, primary!("2"));
+    ui.wait(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        let history = &state.read(cx).history;
+        !history.is_loading() && history.value.is_some()
+    })
+    .await;
+    println!("whole history loaded after {:?}", started.elapsed());
+    measure(&ui, cx, "history scroll", "history-list");
+}
+
+/// Scrolls through the whole list and reports how long input plus one frame take.
+fn measure(ui: &Ui, cx: &mut TestAppContext, name: &str, list: &'static str) {
+    let mut times: Vec<Duration> = (0..200)
+        .map(|_| {
+            ui.act(cx, |window, cx| {
+                let started = Instant::now();
+                let delta = ScrollDelta::Pixels(point(px(0.), px(-4000.)));
+                window.scroll(list, delta, cx);
+                started.elapsed()
+            })
+        })
+        .collect();
+    times.sort();
+    println!(
+        "{name}: median {:?}, 99% {:?}, worst {:?}",
+        times[100], times[197], times[199]
+    );
 }

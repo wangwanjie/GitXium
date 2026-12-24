@@ -205,6 +205,7 @@ impl Workspace {
                 BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
             },
         )];
+        blame.update(cx, |blame, cx| blame.focus(window, cx));
         self.file_page = Some((path, FilePage::Blame(blame)));
         cx.notify();
     }

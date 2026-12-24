@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gitxium_i18n::translate;
 use gpui_kit::{
-    App, Global, SharedString,
+    Anchor, App, Global, SharedString,
     component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet},
+    px,
 };
 
 use crate::settings::{AppSettings, Appearance, settings};
@@ -96,6 +97,9 @@ pub fn apply(cx: &mut App) {
         if let Some(dark) = dark {
             theme.dark_theme = dark;
         }
+        // Clear of the undo buttons at the top and of the footers and status bar at the bottom
+        theme.notification.placement = Anchor::BottomRight;
+        theme.notification.margins.bottom = px(84.);
     });
     Theme::change(mode, None, cx);
 }

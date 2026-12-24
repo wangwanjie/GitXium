@@ -322,10 +322,12 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
         });
     let entries = state.journal.value.clone();
     let latest = entries.as_ref().and_then(|entries| entries.first().cloned());
+    // The newest operation is already shown on the left
     let agent = entries.as_ref().and_then(|entries| {
         entries
             .iter()
             .find(|entry| entry.actor == gitxium_core::model::Actor::Agent)
+            .filter(|entry| latest.as_ref().is_none_or(|latest| latest.id != entry.id))
             .cloned()
     });
     let cancel_repo = repo.clone();

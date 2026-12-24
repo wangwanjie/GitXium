@@ -134,7 +134,7 @@ fn render_entry(
         .id(SharedString::from(format!("journal:{}", entry.id)))
         .test_support()
         .role(gpui_kit::Role::ListItem)
-        .aria_label(format!("{} {}", action_name(&entry.action), entry.target))
+        .aria_label(format!("{} {}", action_name(&entry.action), target(entry)))
         .h(rems(3.4))
         .w_full()
         .px_4()
@@ -182,7 +182,7 @@ fn render_entry(
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme.muted_foreground)
-                                .child(entry.target.clone()),
+                                .child(target(entry)),
                         ),
                 )
                 .child(
@@ -229,6 +229,15 @@ fn render_entry(
             )
         })
         .into_any_element()
+}
+
+/// Undo and redo name the action they reversed; everything else names a branch, file or message.
+fn target(entry: &JournalEntry) -> String {
+    if matches!(entry.action.as_str(), "undo" | "redo") {
+        action_name(&entry.target)
+    } else {
+        entry.target.clone()
+    }
 }
 
 impl Render for JournalView {

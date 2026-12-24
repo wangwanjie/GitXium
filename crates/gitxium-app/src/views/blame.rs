@@ -5,9 +5,9 @@ use std::sync::Arc;
 use gitxium_core::model::BlameLine;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ListHorizontalSizingBehavior, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{ActiveTheme as _, h_flex, scroll::Scrollbar, tooltip::Tooltip, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -36,6 +36,7 @@ pub struct BlameView {
     path: String,
     content: Load<Arc<Lines>>,
     scroll: UniformListScrollHandle,
+    focus: FocusHandle,
 }
 
 impl EventEmitter<BlameEvent> for BlameView {}
@@ -47,9 +48,14 @@ impl BlameView {
             path,
             content: Load::default(),
             scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
         };
         this.load(cx);
         this
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -221,6 +227,12 @@ impl Render for BlameView {
         } else {
             div().into_any_element()
         };
-        v_flex().size_full().bg(cx.theme().background).child(body)
+        v_flex()
+            .id("blame")
+            .test_support()
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .child(body)
     }
 }

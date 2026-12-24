@@ -23,8 +23,8 @@ pub struct Scene<'a> {
     pub windows: &'a [OpenWindow],
     /// The window asked for, where there is one.
     pub window: Option<WindowId>,
-    /// A tab or window was closed that can be opened again.
-    pub can_reopen: bool,
+    /// Tabs and windows that can be opened again.
+    pub closed_tabs: usize,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -60,10 +60,19 @@ pub enum Need {
     OnDisk,
     /// Git has recorded the file before.
     Recorded,
+    /// The file belongs to the changes that are not committed yet.
+    Uncommitted,
     /// Git does not know the file yet.
     Untracked,
     FromUnstaged,
     FromStaged,
+    /// Simple mode's list of changes.
+    FromWorktree,
+    /// None of the files is in conflict.
+    Unconflicted,
+    /// The commit the file was picked in has it.
+    InCommit,
+    KnownLine,
     OtherWorktree,
     LinkedWorktree,
     UndoableEntry,
@@ -71,8 +80,7 @@ pub enum Need {
     NextEntry,
     OtherTabs,
     OtherWindows,
-    /// Something was closed that can be opened again.
-    Closed,
+    ClosedTab,
     /// The recent list is not empty.
     Recent,
 }
@@ -86,7 +94,7 @@ impl<'a> Scene<'a> {
             tabs: 0,
             windows: windows::all(cx),
             window: None,
-            can_reopen: session::can_reopen(cx),
+            closed_tabs: session::closed_count(cx),
         }
     }
 
@@ -161,9 +169,9 @@ impl<'a> Scene<'a> {
                 require(skips, || t!("app.reason.nothing_to_skip"))
             }
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
+            Need::ClosedTab => require(self.closed_tabs > 0, || t!("app.reason.no_closed_tab")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             Need::OtherWindows => require(self.windows.len() > 1, || t!("app.reason.only_window")),
-            Need::Closed => require(self.can_reopen, || t!("app.reason.nothing_closed")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }
@@ -277,6 +285,11 @@ impl<'a> Scene<'a> {
                 };
                 require(recorded, t!("app.reason.not_recorded"))
             }
+            Need::Uncommitted => match files.source {
+                FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
+                FileSource::Commit(_) => Some(Err(t!("app.reason.already_committed"))),
+                _ => Some(Ok(())),
+            },
             Need::Untracked => {
                 let new = !files.files.is_empty()
                     && files.files.iter().all(|file| file.kind == ChangeKind::Untracked);
@@ -292,6 +305,13 @@ impl<'a> Scene<'a> {
                 FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
                 _ => Some(Err(t!("app.reason.not_staged"))),
             },
+            Need::FromWorktree => require(files.source == FileSource::Worktree, t!("app.reason.simple_only")),
+            Need::Unconflicted => require(!any(ChangeKind::Conflicted), t!("app.reason.conflicted_files")),
+            Need::InCommit => {
+                let there = matches!(files.source, FileSource::Commit(_)) && !any(ChangeKind::Deleted);
+                require(there, t!("app.reason.not_in_commit"))
+            }
+            Need::KnownLine => require(files.line.is_some(), t!("app.reason.line_unknown")),
             _ => None,
         }
     }

@@ -47,6 +47,10 @@ use crate::{
     windows,
 };
 
+mod message_menu;
+
+use message_menu::MessageHelp;
+
 /// Names listed in a hint before the rest is only counted.
 const MAX_NAMES: usize = 3;
 
@@ -77,6 +81,7 @@ struct Proposal {
 pub struct CommitDraft {
     message: String,
     amend: bool,
+    sign_off: bool,
     proposal: Option<Proposal>,
     draft_input: Option<DraftInput>,
     saved: Option<usize>,
@@ -96,6 +101,10 @@ pub struct CommitBox {
     /// What the current or last draft was written from, shown until the next commit.
     draft_input: Option<DraftInput>,
     proposal: Option<Proposal>,
+    /// Adds a `Signed-off-by` line.
+    sign_off: bool,
+    help: MessageHelp,
+    reading_help: Option<Task<()>>,
     /// Who the commit will be made as; `None` until it is read.
     author: Option<IdentityInfo>,
     /// What the last commit from here achieved, shown until the next message is begun.
@@ -122,6 +131,7 @@ impl CommitBox {
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::Status => this.compare_with_index(cx),
+                RepoEvent::Refs => this.read_help(cx),
                 RepoEvent::Finished(done) => match done.op.name {
                     "identity.set" | "identity.clear" => this.read_author(cx),
                     "undo" | "redo" => {
@@ -144,11 +154,15 @@ impl CommitBox {
             drafting: None,
             draft_input: None,
             proposal: None,
+            sign_off: false,
+            help: MessageHelp::default(),
+            reading_help: None,
             author: None,
             saved: None,
             _subscriptions: subscriptions,
         };
         this.read_author(cx);
+        this.read_help(cx);
         this
     }
 
@@ -182,6 +196,7 @@ impl CommitBox {
         CommitDraft {
             message: self.message.read(cx).value().to_string(),
             amend: self.amend,
+            sign_off: self.sign_off,
             proposal,
             draft_input: self.draft_input.clone(),
             saved: self.saved,
@@ -192,6 +207,7 @@ impl CommitBox {
         self.message
             .update(cx, |message, cx| message.set_value(draft.message, window, cx));
         self.amend = draft.amend;
+        self.sign_off = draft.sign_off;
         self.proposal = draft.proposal;
         self.draft_input = draft.draft_input;
         self.saved = draft.saved;
@@ -231,6 +247,22 @@ impl CommitBox {
         let text = placeholder(cx);
         self.message
             .update(cx, |message, cx| message.set_placeholder(text, window, cx));
+    }
+
+    /// An input method still offers candidates, so the text is not what the user will have written.
+    pub fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::EntityInputHandler as _;
+        self.message
+            .update(cx, |message, cx| message.marked_text_range(window, cx).is_some())
+    }
+
+    /// Text an input method still offers candidates for.
+    #[cfg(test)]
+    pub fn compose(&self, text: &str, window: &mut Window, cx: &mut App) {
+        use gpui_kit::EntityInputHandler as _;
+        self.message.update(cx, |message, cx| {
+            message.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -314,6 +346,7 @@ impl CommitBox {
         let message = self.message.read(cx).value().to_string();
         let options = CommitOptions {
             amend: self.amend,
+            sign_off: self.sign_off,
             ..CommitOptions::default()
         };
         let name = if self.amend { "commit.amend" } else { "commit" };
@@ -846,6 +879,7 @@ impl Render for CommitBox {
                             .disabled(count == 0 && !drafting)
                             .on_click(cx.listener(|this, _, window, cx| this.draft(window, cx))),
                     )
+                    .when(!simple, |this| this.child(self.render_message_menu(cx)))
                     .child(div().flex_1())
                     .child(
                         Button::new("commit")

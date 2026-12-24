@@ -4,11 +4,13 @@
 mod bisect;
 mod identity;
 mod ignore;
+mod patch;
 mod publish;
 mod recover;
 mod refs;
 mod rescue;
 mod rewrite;
+mod stash;
 mod storage;
 mod sync;
 mod worktrees;
@@ -16,7 +18,7 @@ mod worktrees;
 use std::path::PathBuf;
 
 use gitxium_core::{
-    ErrorCode, Repository, Result,
+    Repository, Result,
     commit::ResetMode,
     model::{RefInfo, RefKind, Stash},
     remote::{Progress, PullMode, PushOptions},
@@ -34,11 +36,13 @@ use crate::{
 pub use bisect::*;
 pub use identity::*;
 pub use ignore::*;
+pub use patch::*;
 pub use publish::*;
 pub use recover::*;
 pub use refs::*;
 pub use rescue::*;
 pub use rewrite::*;
+pub use stash::*;
 pub use storage::*;
 pub use sync::*;
 pub use worktrees::*;
@@ -207,51 +211,6 @@ pub fn stage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
 
 pub fn unstage(repo: &Entity<RepoState>, paths: Vec<String>, cx: &mut App) {
     run(repo, Op::quiet("unstage"), cx, move |repo| repo.unstage(&paths));
-}
-
-pub fn stash(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    let repo = repo.clone();
-    prompt(
-        Prompt {
-            title: t!("app.stash.title"),
-            note: Some(t!("app.stash.note")),
-            fields: vec![Field::new(t!("app.stash.message")).optional()],
-            toggles: vec![(t!("app.stash.untracked"), true)],
-            submit: t!("app.stash.submit"),
-        },
-        window,
-        cx,
-        move |answers, _, cx| {
-            let (message, untracked) = (answers.optional(0).map(str::to_owned), answers.toggle(0));
-            run(&repo, Op::new("stash.push"), cx, move |repo| {
-                repo.stash_push(message.as_deref(), untracked)
-            });
-        },
-    );
-}
-
-pub fn apply_stash(repo: &Entity<RepoState>, stash: &Stash, pop: bool, cx: &mut App) {
-    let id = stash.id.clone();
-    let name = if pop { "stash.pop" } else { "stash.apply" };
-    run(repo, Op::new(name), cx, move |repo| {
-        repo.stash_apply(stash_index(repo, &id)?, pop)
-    });
-}
-
-pub fn drop_stash(repo: &Entity<RepoState>, stash: &Stash, cx: &mut App) {
-    let id = stash.id.clone();
-    run(repo, Op::new("stash.drop"), cx, move |repo| {
-        repo.stash_drop(stash_index(repo, &id)?)
-    });
-}
-
-/// Stash indices shift whenever another program adds one, so the entry is looked up again by ID.
-fn stash_index(repo: &Repository, id: &str) -> Result<usize> {
-    repo.stashes()?
-        .iter()
-        .find(|stash| stash.id == id)
-        .map(|stash| stash.index)
-        .ok_or_else(|| gitxium_core::GitError::new(ErrorCode::NotFound, "the stash no longer exists"))
 }
 
 // ---- Journal ----

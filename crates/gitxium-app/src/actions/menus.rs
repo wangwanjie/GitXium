@@ -6,7 +6,7 @@ use gitxium_i18n::{t, translate};
 use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, WindowId, component::input};
 
 use super::{
-    OpenProject, ShowWindow,
+    Invoke, OpenProject, ShowWindow,
     registry::{self as all, Command},
     scene::Scene,
     target::{Kind, Object},
@@ -104,8 +104,9 @@ const FILE: &[Node] = &[
     C(&all::REVEAL_PROJECT),
     C(&all::COPY_PROJECT_PATH),
     Separator,
-    C(&all::REOPEN),
     C(&all::CLOSE_TAB),
+    C(&all::REOPEN_TAB),
+    C(&all::CLOSE_WINDOW),
 ];
 
 const EDIT: &[Node] = &[
@@ -177,6 +178,7 @@ const BRANCH: &[Node] = &[
         Title::Commit,
         &[
             C(&all::COPY_COMMIT),
+            C(&all::EXPORT_COMMIT),
             Separator,
             C(&all::COMMIT_BRANCH),
             C(&all::COMMIT_TAG),
@@ -203,6 +205,8 @@ const BRANCH: &[Node] = &[
     C(&all::STASH),
     C(&all::POP_STASH),
     C(&all::APPLY_STASH),
+    C(&all::TAKE_FROM_STASH),
+    C(&all::BRANCH_FROM_STASH),
     C(&all::DROP_STASH),
     Separator,
     C(&all::WORKTREES),
@@ -215,6 +219,8 @@ const CHANGES: &[Node] = &[
     C(&all::STAGE_FILES),
     C(&all::UNSTAGE_FILES),
     C(&all::DISCARD_FILES),
+    C(&all::STASH_FILES),
+    C(&all::EXPORT_FILES),
     C(&all::IGNORE_FILE),
     C(&all::IGNORED),
     Separator,
@@ -222,6 +228,8 @@ const CHANGES: &[Node] = &[
     C(&all::UNSTAGE_ALL),
     Separator,
     C(&all::COMMIT),
+    C(&all::EXPORT_STAGED),
+    C(&all::IMPORT_PATCH),
     Separator,
     C(&all::CONTINUE),
     C(&all::SKIP),
@@ -242,7 +250,7 @@ const WINDOW: &[Node] = &[
     Node::Windows,
 ];
 
-const HELP: &[Node] = &[C(&all::MENU_BAR), C(&all::ABOUT)];
+const HELP: &[Node] = &[C(&all::SHORTCUTS), C(&all::MENU_BAR), Separator, C(&all::ABOUT)];
 
 /// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
 const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
@@ -304,6 +312,7 @@ fn entries<'a>(
     let mut out = Vec::new();
     for node in nodes {
         match node {
+            Node::Command(command) if command.is_hidden(scene.settings) => {}
             Node::Command(command) => out.push(command_entry(command, scene, selection)),
             Node::Text(edit) => out.push(Entry::Text(*edit)),
             Node::Separator => out.push(Entry::Separator),
@@ -380,7 +389,12 @@ fn native(entry: Entry) -> MenuItem {
             checked,
         } => MenuItem::Action {
             name: label.into(),
-            action: command.action(),
+            // Shown as a menu shortcut, this key would reach the command even while text is typed
+            action: if command.not_in_text {
+                Box::new(Invoke(command))
+            } else {
+                command.action()
+            },
             os_action: None,
             checked,
             disabled: !enabled,

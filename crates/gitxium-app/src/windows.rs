@@ -14,6 +14,7 @@ use crate::{
     session::{self, WindowSession},
     shell::Shell,
     state::RepoState,
+    views::shortcuts,
 };
 
 pub const MIN_SIZE: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
@@ -293,6 +294,7 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
             cx.update(|cx| {
                 later(front.window_id(), cx, move |shell, window, cx| {
                     window.activate_window();
+                    shortcuts::explain_space(window, cx);
                     shell.check_git(window, cx);
                     for path in paths {
                         shell.open(path, window, cx);

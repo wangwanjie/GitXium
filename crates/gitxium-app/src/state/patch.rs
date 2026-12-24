@@ -100,6 +100,49 @@ fn patch(hunks: &[Hunk], name: &str) -> String {
     out
 }
 
+/// The text of the lines a selection covers, unchanged ones included. With numbers it can be quoted in a review.
+pub fn copy_lines(file: &FileDiff, range: &DiffLineRange, numbers: bool) -> String {
+    let single = range.side() == range.end_side();
+    let number = |side: DiffSide, line: &gitxium_core::model::DiffLine| match side {
+        DiffSide::Original => line.old_line,
+        _ => line.new_line,
+    };
+    let all: Vec<_> = file.hunks.iter().flat_map(|hunk| &hunk.lines).collect();
+    let find = |side, wanted: usize| {
+        all.iter()
+            .position(|line| number(side, line).is_some_and(|line| line as usize == wanted))
+    };
+    let (Some(a), Some(b)) = (
+        find(range.side(), range.start()),
+        find(range.end_side(), range.end()),
+    ) else {
+        return String::new();
+    };
+    let lines = all[a.min(b)..=a.max(b)]
+        .iter()
+        // On one side the lines of the other are not selected, even in between
+        .filter(|line| !single || number(range.side(), line).is_some());
+    let mut out = String::new();
+    if numbers {
+        out.push_str(&file.change.path);
+        out.push('\n');
+    }
+    for line in lines {
+        if numbers {
+            let (sign, number) = match line.kind {
+                LineKind::Removed => ('-', line.old_line),
+                LineKind::Added => ('+', line.new_line),
+                LineKind::Context => (' ', line.new_line),
+            };
+            let number = number.map(|number| number.to_string()).unwrap_or_default();
+            out.push_str(&format!("{number:>5} {sign} "));
+        }
+        out.push_str(&line.text);
+        out.push('\n');
+    }
+    out
+}
+
 /// The changed lines a selection covers, as core's `(hunk, line)` indices.
 /// A range on one side covers only that side; a range across sides covers everything in between.
 pub fn select_lines(hunks: &[Hunk], range: &DiffLineRange) -> LineSelection {
@@ -228,6 +271,21 @@ mod tests {
             select_lines(&file.hunks, &across),
             LineSelection::Lines(vec![(0, 1), (0, 2)])
         );
+    }
+
+    #[test]
+    fn copied_lines_leave_out_the_other_side() {
+        let file = sample();
+        let one_side = DiffLineRange::new("file.rs", DiffSide::Modified, 2, 1);
+        assert_eq!(copy_lines(&file, &one_side, false), "fn main() {\n    new();\n");
+        let across =
+            DiffLineRange::new("file.rs", DiffSide::Original, 2, 2).with_end_side(DiffSide::Modified);
+        assert_eq!(
+            copy_lines(&file, &across, true),
+            "源码/主 文件.rs\n    2 -     old();\r\n    2 +     new();\n"
+        );
+        let gone = DiffLineRange::new("file.rs", DiffSide::Modified, 9, 9);
+        assert_eq!(copy_lines(&file, &gone, false), "");
     }
 
     /// Preparing runs in the background, but must still feel instant for large files.

@@ -35,7 +35,7 @@ use crate::{
     commands, dialogs,
     icons::IconName,
     session::{self, TabSession, WindowSession},
-    settings::{AppSettings, Appearance, settings},
+    settings::{AppSettings, Appearance, SpaceKey, settings},
     state::{RepoEvent, RepoState},
     themes,
     views::{
@@ -116,6 +116,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// Texts were last set for this language and mode.
     labels: (gitxium_i18n::Language, bool),
+    /// The keys the system menu shows.
+    keymap: (std::collections::BTreeMap<String, Vec<String>>, SpaceKey),
 }
 
 impl Shell {
@@ -183,6 +185,7 @@ impl Shell {
             menus: Vec::new(),
             focus: cx.focus_handle(),
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
+            keymap: (settings(cx).keymap.clone(), settings(cx).space),
         };
         this.focus.focus(window, cx);
         this.refresh_menus(window, cx);
@@ -273,7 +276,7 @@ impl Shell {
             tabs: self.tabs.len(),
             windows: windows::all(cx),
             window: Some(self.window),
-            can_reopen: session::can_reopen(cx),
+            closed_tabs: session::closed_count(cx),
         }
     }
 
@@ -306,6 +309,12 @@ impl Shell {
             window.refresh();
             // The views of the other mode are gone from the screen, and the focus with them
             self.focus_content(window, cx);
+        }
+        let keymap = (settings(cx).keymap.clone(), settings(cx).space);
+        if self.keymap != keymap {
+            self.keymap = keymap;
+            // Shortcuts are copied into the native items
+            self.menus.clear();
         }
         self.refresh_menus(window, cx);
         cx.notify();
@@ -743,7 +752,7 @@ impl Shell {
                     &registry::MOVE_TO_WINDOW,
                     &registry::CLOSE_PROJECT,
                     &registry::CLOSE_OTHERS,
-                    &registry::REOPEN,
+                    &registry::REOPEN_TAB,
                 ]
                 .into_iter()
                 .fold(menu, |menu, command| {
@@ -896,6 +905,7 @@ impl Render for Shell {
             .size_full()
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)
+            .capture_key_up(|_, _, cx| actions::keymap::released(cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
         let root = actions::attach(root);

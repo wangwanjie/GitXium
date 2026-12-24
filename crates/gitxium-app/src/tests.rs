@@ -40,13 +40,17 @@ macro_rules! primary {
 // Below the macro, which they use
 mod actions;
 mod commits;
+mod conflicts;
 mod first_use;
+mod keys;
 mod menus;
+mod objects;
 mod recovery;
 mod rescue;
 mod rewrite;
 mod session;
 mod sync;
+mod tidy;
 mod windows;
 
 struct Ui {

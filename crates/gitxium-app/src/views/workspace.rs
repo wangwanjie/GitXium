@@ -1,6 +1,7 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
 use gitxium_i18n::t;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
@@ -25,7 +26,7 @@ use super::{
     rescue::{RescueEvent, RescueView, Section},
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
-    simple::{SimpleChanges, TimelineView},
+    simple::{Include, SimpleChanges, TimelineView},
     sync_status, toolbar,
 };
 use crate::{
@@ -52,6 +53,7 @@ struct Professional {
 struct Simple {
     changes: Entity<SimpleChanges>,
     timeline: Entity<TimelineView>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A page about one file, shown over the current page until it is closed.
@@ -141,7 +143,9 @@ impl Workspace {
     }
 
     /// Everything the user would miss in another window. What was never unpacked travels on.
-    pub fn pack(&mut self, cx: &App) -> Luggage {
+    pub fn pack(&mut self, cx: &mut App) -> Luggage {
+        let state = self.state.clone();
+        state.update(cx, |state, cx| state.leave_window(cx));
         let simple = self.simple.as_ref();
         let professional = self.professional.as_ref();
         Luggage {
@@ -155,10 +159,12 @@ impl Workspace {
         }
     }
 
-    /// Saving a version or writing a message is still going on in one of the commit boxes.
+    /// Saving a version, writing a message or saving the result of a conflict is still going on in one of the views.
     pub fn is_working(&self, cx: &App) -> bool {
-        self.commit_boxes(cx)
-            .any(|commit_box| commit_box.read(cx).is_working())
+        let simple = self.simple.as_ref();
+        let professional = self.professional.as_ref();
+        simple.is_some_and(|views| views.changes.read(cx).is_working(cx))
+            || professional.is_some_and(|views| views.changes.read(cx).is_working(cx))
     }
 
     fn commit_boxes<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<CommitBox>> {
@@ -176,11 +182,15 @@ impl Workspace {
                 let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
                 let (view, work) = (self.luggage.view.clone(), self.luggage.simple.take());
                 changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
-                cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged))
-                    .detach();
+                let timeline = cx.new(|cx| TimelineView::new(self.state.clone(), cx));
+                let subscriptions = [
+                    cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
+                    cx.observe(&timeline, |_, _, cx| cx.emit(SelectionChanged)),
+                ];
                 self.simple = Some(Simple {
                     changes,
-                    timeline: cx.new(|cx| TimelineView::new(self.state.clone(), cx)),
+                    timeline,
+                    _subscriptions: subscriptions,
                 });
             }
         } else if self.professional.is_none() {
@@ -279,11 +289,20 @@ impl Workspace {
         self.journal.update(cx, |journal, cx| journal.reveal(id, cx));
     }
 
+    /// Ticks files in simple mode's list.
+    pub fn include(&mut self, files: &Files, include: Include, cx: &mut Context<Self>) {
+        if let Some(simple) = &self.simple {
+            simple
+                .changes
+                .update(cx, |changes, cx| changes.include(files, include, cx));
+        }
+    }
+
     pub fn show_blame(&mut self, files: &Files, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = files.single().map(|file| file.path.clone()) else {
             return;
         };
-        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), cx));
+        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), files.line, cx));
         self._file_subscriptions = vec![cx.subscribe_in(
             &blame,
             window,
@@ -321,34 +340,61 @@ impl Workspace {
         }
     }
 
+    /// Finds within the page on show; it never leads to another one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Simple mode has no search field; the palette covers what can be looked up there
-        if settings(cx).simple {
-            return;
+        let simple = self.simple.as_ref().filter(|_| settings(cx).simple);
+        let professional = self.professional.as_ref().filter(|_| !settings(cx).simple);
+        match (&self.file_page, self.page) {
+            (Some((_, FilePage::History(history))), _) => {
+                history.update(cx, |history, cx| history.search(window, cx));
+            }
+            (None, Page::Changes) => {
+                if let Some(views) = simple {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.changes.update(cx, |changes, cx| changes.search(window, cx));
+                }
+            }
+            (None, Page::History) => {
+                if let Some(views) = simple {
+                    views
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.search(window, cx));
+                } else if let Some(views) = professional {
+                    views.history.update(cx, |history, cx| history.search(window, cx));
+                }
+            }
+            (None, Page::Journal) => {
+                self.journal.update(cx, |journal, cx| journal.search(window, cx));
+            }
+            (Some((_, FilePage::Blame(_))), _) | (None, Page::Rescue) => {
+                struct NothingToFind;
+                let notice = Notification::info(t!("app.find.unavailable"));
+                window.push_notification(notice.id::<NothingToFind>(), cx);
+            }
         }
-        if self.page != Page::History {
-            self.show(Page::History, window, cx);
+    }
+
+    /// Commits from the changes page. Elsewhere it only leads there: a draft from earlier is not on screen,
+    /// so nobody could have agreed to it.
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = self.page != Page::Changes || self.file_page.is_some();
+        if elsewhere {
+            self.show(Page::Changes, window, cx);
         }
-        if let Some(professional) = &self.professional {
-            professional.history.update(cx, |history, cx| {
-                history.close_diff(cx);
-                history.focus_search(window, cx);
+        if let Some(commit_box) = self.commit_box(cx) {
+            commit_box.update(cx, |commit_box, cx| {
+                if elsewhere {
+                    commit_box.focus(window, cx);
+                } else if !commit_box.is_composing(window, cx) {
+                    commit_box.commit(window, cx);
+                }
             });
         }
     }
 
-    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Changes || self.file_page.is_some() {
-            self.show(Page::Changes, window, cx);
-        }
-        let commit_box = self.commit_box(cx);
-        if let Some(commit_box) = commit_box {
-            commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx));
-        }
-    }
-
     /// The commit box of the current mode, once its page was opened.
-    fn commit_box(&self, cx: &App) -> Option<Entity<CommitBox>> {
+    pub fn commit_box(&self, cx: &App) -> Option<Entity<CommitBox>> {
         if settings(cx).simple {
             self.simple
                 .as_ref()
@@ -384,12 +430,18 @@ impl Workspace {
     pub fn selection(&self, kind: Kind, _: &Window, cx: &App) -> Option<Object> {
         let object = match self.page {
             Page::Changes if self.file_page.is_none() => {
-                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
-                views.changes.read(cx).selection()
+                if settings(cx).simple {
+                    self.simple.as_ref()?.changes.read(cx).selection()
+                } else {
+                    self.professional.as_ref()?.changes.read(cx).selection()
+                }
             }
             Page::History => {
-                let views = self.professional.as_ref().filter(|_| !settings(cx).simple)?;
-                views.history.read(cx).selection()
+                if settings(cx).simple {
+                    self.simple.as_ref()?.timeline.read(cx).selection()
+                } else {
+                    self.professional.as_ref()?.history.read(cx).selection()
+                }
             }
             _ => None,
         };

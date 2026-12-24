@@ -72,7 +72,7 @@ impl Shell {
     }
 
     /// Opens the tab or window that was closed last.
-    pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match session::take_closed(cx) {
             Some(Closed::Tab(tab)) => self.open_at(tab.path, tab.view, window, cx),
             Some(Closed::Window(session)) => windows::reopen(session, cx),

@@ -242,9 +242,10 @@ pub fn remember_closed(tab: TabSession, cx: &mut App) {
     save_later(cx);
 }
 
-pub fn can_reopen(cx: &App) -> bool {
+/// Tabs and windows that can be opened again.
+pub fn closed_count(cx: &App) -> usize {
     cx.try_global::<SessionStore>()
-        .is_some_and(|store| !store.kept.closed.is_empty())
+        .map_or(0, |store| store.kept.closed.len())
 }
 
 pub fn take_closed(cx: &mut App) -> Option<Closed> {

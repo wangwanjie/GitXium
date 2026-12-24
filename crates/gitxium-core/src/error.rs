@@ -1,11 +1,11 @@
 //! Unified errors: a stable code for agents, and a `hint` telling users what to do next.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, GitError>;
 
 /// Codes are part of the public CLI and MCP interface: add only, never change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     GitNotFound,
@@ -32,6 +32,8 @@ pub enum ErrorCode {
     StalePlan,
     /// The connection broke while sending; the remote may or may not have it.
     OutcomeUnknown,
+    /// The policy of this session forbids it, or the person who has to approve it did not.
+    NotPermitted,
     GitTooOld,
 }
 

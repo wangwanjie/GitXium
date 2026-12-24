@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::conflicts::Take;
+use crate::{conflicts::Take, plan, policy::Level};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -25,6 +25,12 @@ pub struct Cli {
     /// Confirm operations that affect a remote or cannot be fully undone.
     #[arg(short, long, global = true)]
     pub yes: bool,
+    /// Carry out exactly the change a --dry-run showed; refused when anything it was based on changed.
+    #[arg(long, global = true, value_name = "ID", conflicts_with = "dry_run")]
+    pub plan: Option<String>,
+    /// Your own ID for this change. Repeating it returns the first result instead of doing the work again.
+    #[arg(long, global = true, value_name = "ID")]
+    pub request_id: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -247,13 +253,37 @@ pub enum Command {
     /// Check staged content for secrets, large files and build output.
     Check,
     /// Serve the Model Context Protocol on standard input and output.
-    Mcp {
-        /// Also allow repositories below this directory; repeatable.
-        #[arg(long = "allow-dir", value_name = "DIR")]
-        allow: Vec<PathBuf>,
-    },
+    Mcp(McpOptions),
+    /// What this version offers to agents, and its limits.
+    Capabilities,
     /// Open the desktop app.
     Open { path: Option<PathBuf> },
+}
+
+/// Fixed when the server starts; a client cannot change them.
+#[derive(Debug, Args)]
+pub struct McpOptions {
+    /// Also allow repositories below this directory; repeatable.
+    #[arg(long = "allow-dir", value_name = "DIR")]
+    pub allow: Vec<PathBuf>,
+    /// The most the server may change.
+    #[arg(long, value_enum, default_value_t = Level::RemoteWrites)]
+    pub policy: Level,
+    /// Let a person approve dangerous operations through the client; without a way to ask, refuse them.
+    #[arg(long)]
+    pub strict: bool,
+    /// Enable only these writing tools; repeatable.
+    #[arg(long = "allow-tool", value_name = "NAME")]
+    pub tools: Vec<String>,
+    /// Refuse everything that would move this branch, here or on a remote; repeatable.
+    #[arg(long = "protect-branch", value_name = "NAME")]
+    pub protected: Vec<String>,
+    /// Only read repositories below this directory; repeatable.
+    #[arg(long = "read-only-dir", value_name = "DIR")]
+    pub read_only: Vec<PathBuf>,
+    /// How long a preview can be carried out.
+    #[arg(long, value_name = "SECONDS", default_value_t = plan::TTL, value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub plan_ttl: u64,
 }
 
 #[derive(Debug, Args)]

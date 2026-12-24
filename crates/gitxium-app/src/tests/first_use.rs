@@ -112,6 +112,12 @@ async fn files_that_appear_later_wait_to_be_included(cx: &mut TestAppContext) {
         "new.txt\none.txt"
     );
     assert_eq!(repo.git(&["log", "--format=%s"]), "What I chose\nSecond\nFirst");
+    // The next version starts afresh: what waited is ticked, what was left out stays out
+    ui.wait_gone(cx, "include-arrived").await;
+    ui.type_message(cx, "The rest");
+    ui.press(cx, primary!("enter"));
+    ui.wait_subject(cx, &repo, "The rest").await;
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M two.txt");
 }
 
 #[gpui_kit::test]
@@ -153,7 +159,7 @@ async fn the_author_changes_for_this_project_only(cx: &mut TestAppContext) {
     };
     ui.wait_for(cx, "author").await;
     ui.click(cx, "author");
-    ui.press(cx, "enter");
+    ui.choose(cx, "Work <me@work.example>");
     ui.wait(cx, |_, _| email() != "test@example.com").await;
     assert_eq!(email(), "me@work.example");
     ui.click(cx, "undo");

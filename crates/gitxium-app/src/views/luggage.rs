@@ -6,7 +6,7 @@ use std::{collections::HashSet, sync::Arc};
 use gitxium_core::model::FileChange;
 use serde::{Deserialize, Serialize};
 
-use super::{commit_box::CommitDraft, conflict::ConflictDraft, sidebar::Page};
+use super::{commit_box::CommitDraft, sidebar::Page};
 use crate::state::repo::Widths;
 
 /// Where the user was in a tab. Holds nothing that was written.
@@ -36,14 +36,12 @@ pub struct SimpleWork {
     /// The files the choices were made for; others are new to the user.
     pub files: Arc<Vec<FileChange>>,
     pub message: CommitDraft,
-    pub conflict: Option<ConflictDraft>,
 }
 
 /// The same for professional mode, where the index holds the choice of files.
 #[derive(Default)]
 pub struct ProfessionalWork {
     pub message: CommitDraft,
-    pub conflict: Option<ConflictDraft>,
 }
 
 /// Each mode has its own work, and only the mode in use has views to put it into.

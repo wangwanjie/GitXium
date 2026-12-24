@@ -18,6 +18,7 @@ gpui_kit::assets::icon_assets!(
         Clock,
         CloudDownload,
         Columns2,
+        Command,
         FileDiff,
         FolderGit2,
         FolderPlus,

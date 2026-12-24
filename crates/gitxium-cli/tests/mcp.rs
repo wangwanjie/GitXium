@@ -1,6 +1,7 @@
 //! Speaks the real protocol to `gitxium mcp` over stdio.
 
 mod common;
+mod plans;
 mod reads;
 
 use std::{
@@ -19,10 +20,33 @@ struct Client {
     output: BufReader<ChildStdout>,
     next_id: u64,
     instructions: String,
+    /// How the person at the client answers questions, and what they were shown.
+    answer: Value,
+    asked: Vec<String>,
 }
 
 impl Client {
     fn start(dir: &Path, args: &[&str]) -> Self {
+        Self::start_with(dir, args, json!({}))
+    }
+
+    fn start_with(dir: &Path, args: &[&str], capabilities: Value) -> Self {
+        let mut client = Self::spawn(dir, args);
+        let hello = client.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": capabilities,
+                "clientInfo": { "name": "test", "version": "1" }
+            }),
+        );
+        assert_eq!(hello["serverInfo"]["name"], "gitxium");
+        client.instructions = hello["instructions"].as_str().unwrap_or_default().to_owned();
+        client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        client
+    }
+
+    fn spawn(dir: &Path, args: &[&str]) -> Self {
         let mut child = command(dir)
             .arg("mcp")
             .args(args)
@@ -32,25 +56,15 @@ impl Client {
             .expect("start server");
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
-        let mut client = Self {
+        Self {
             child,
             input,
             output,
             next_id: 0,
             instructions: String::new(),
-        };
-        let hello = client.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": { "name": "test", "version": "1" }
-            }),
-        );
-        assert_eq!(hello["serverInfo"]["name"], "gitxium");
-        client.instructions = hello["instructions"].as_str().unwrap_or_default().to_owned();
-        client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        client
+            answer: Value::Null,
+            asked: vec![],
+        }
     }
 
     fn send(&mut self, message: &Value) {
@@ -70,6 +84,13 @@ impl Client {
                 "server closed"
             );
             let message: Value = serde_json::from_str(&line).expect("stdout carries only JSON-RPC");
+            if message["method"] == "elicitation/create" {
+                let text = message["params"]["message"].as_str().expect("question");
+                self.asked.push(text.to_owned());
+                let reply = json!({ "jsonrpc": "2.0", "id": message["id"], "result": self.answer });
+                self.send(&reply);
+                continue;
+            }
             if message["id"] == id {
                 assert!(message.get("error").is_none(), "{method}: {message}");
                 return message["result"].clone();
@@ -123,6 +144,7 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
     let mut names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
     names.sort_unstable();
     let mut expected = [
+        "get_capabilities",
         "repo_status",
         "get_history",
         "show_commit",

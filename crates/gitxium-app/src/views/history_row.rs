@@ -144,5 +144,7 @@ pub fn commit_menu(
     })
     .item(item(&registry::RESTORE_VERSION, &target, cx))
     .separator()
+    .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
     .item(item(&registry::COPY_COMMIT, &target, cx))
+    .item(item(&registry::EXPORT_COMMIT, &target, cx))
 }

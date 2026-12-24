@@ -72,6 +72,10 @@ impl CompareView {
         self.focus.focus(window, cx);
     }
 
+    pub fn search(&self, window: &mut Window, cx: &mut App) {
+        self.diff.update(cx, |diff, cx| diff.search(window, cx));
+    }
+
     fn source(&self) -> DiffSource {
         DiffSource::Restoring { id: self.id.clone() }
     }

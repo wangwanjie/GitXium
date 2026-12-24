@@ -162,7 +162,7 @@ async fn closing_one_window_leaves_the_session_of_the_other(cx: &mut TestAppCont
     assert_eq!(ui.saved().windows[0].tabs[0].path, a.path());
 
     // It can be opened again with everything in it
-    ui.perform(cx, &registry::REOPEN);
+    ui.perform(cx, &registry::REOPEN_TAB);
     ui.wait_windows(cx, 2).await;
     assert_eq!(
         ui.tab_paths(cx),

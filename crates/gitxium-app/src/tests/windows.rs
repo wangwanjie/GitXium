@@ -1,7 +1,6 @@
 //! Several windows and tabs: every question, notice and draft stays with its repository, wherever its tab goes.
 
 use gitxium_core::impact::Change;
-use gpui_kit::component::WindowExt as _;
 
 use super::*;
 use crate::{actions::registry, commands, state::RepoState, windows};
@@ -64,17 +63,6 @@ impl Ui {
                 .iter()
                 .map(|window| window.title.clone())
                 .collect()
-        })
-    }
-
-    pub(super) fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
-        self.act(cx, |window, cx| window.has_active_dialog(cx))
-    }
-
-    pub(super) fn message(&self, cx: &mut TestAppContext) -> String {
-        self.act(cx, |_, cx| {
-            let workspace = self.shell.read(cx).workspace().unwrap();
-            workspace.read(cx).commit_message(cx)
         })
     }
 

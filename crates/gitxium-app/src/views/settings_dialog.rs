@@ -18,10 +18,12 @@ use gpui_kit::{
 };
 
 use crate::{
+    actions::keymap,
     ai,
     dialogs::{self, Field, Prompt, prompt},
-    settings::{AppSettings, Appearance, Settings, settings, update_settings},
+    settings::{AppSettings, Appearance, Settings, SpaceKey, settings, update_settings},
     themes,
+    views::shortcuts,
 };
 
 struct SettingsForm;
@@ -71,6 +73,20 @@ fn appearances(current: Appearance) -> Vec<Choice> {
         label: label.into(),
         selected: current == value,
         apply: Box::new(move |settings| settings.appearance = value),
+    })
+    .collect()
+}
+
+fn space_choices(current: SpaceKey) -> Vec<Choice> {
+    [
+        (SpaceKey::Preview, t!("app.space.preview")),
+        (SpaceKey::Classic, t!("app.space.classic")),
+    ]
+    .into_iter()
+    .map(|(value, label)| Choice {
+        label: label.into(),
+        selected: current == value,
+        apply: Box::new(move |settings| settings.space = value),
     })
     .collect()
 }
@@ -285,6 +301,23 @@ impl Render for SettingsForm {
                 ai_choices(&current),
                 cx,
             ))
+            .when(keymap::has_space_choice(), |this| {
+                this.child(row(
+                    "setting-space",
+                    t!("app.space.title"),
+                    t!("app.space.hint"),
+                    space_choices(current.space),
+                    cx,
+                ))
+            })
+            .child(
+                h_flex().pt_2().justify_end().child(
+                    Button::new("open-shortcuts")
+                        .small()
+                        .label(t!("app.command.shortcuts"))
+                        .on_click(|_, window, cx| shortcuts::open(window, cx)),
+                ),
+            )
             .when(ai::is_ready(&current.ai), |this| {
                 this.child(
                     h_flex().pt_2().justify_end().child(

@@ -391,7 +391,7 @@ impl Repository {
 }
 
 /// Deletes a file and the folders it leaves empty.
-fn remove_file(root: &Path, path: &Path) -> Result<()> {
+pub(crate) fn remove_file(root: &Path, path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}

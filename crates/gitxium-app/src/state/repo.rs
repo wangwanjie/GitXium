@@ -20,11 +20,11 @@ use gitxium_core::{
     sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
-use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CommitList, Load,
+    CommitList, ConflictDraft, Load,
     history::{HistoryRow, layout},
 };
 use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
@@ -154,6 +154,8 @@ pub struct RepoState {
     /// Where the branch stands towards its remote, as of the last check.
     pub sync: Load<Arc<SyncPlan>>,
     pub history: Load<CommitList>,
+    /// Results in progress by path. Kept here so that neither another file nor the other mode loses them.
+    pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     pub running: Vec<Running>,
     pub widths: Widths,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -183,6 +185,7 @@ impl RepoState {
             sequence: Load::default(),
             sync: Load::default(),
             history: Load::default(),
+            conflict_drafts: HashMap::new(),
             running: Vec::new(),
             widths: Widths::default(),
             history_needed: 0,
@@ -202,6 +205,13 @@ impl RepoState {
 
     pub fn path(&self) -> PathBuf {
         self.repo.root().to_path_buf()
+    }
+
+    /// Lets go of what belongs to the window this repository was shown in. Unsaved results stay.
+    pub fn leave_window(&mut self, cx: &mut Context<Self>) {
+        for draft in self.conflict_drafts.values() {
+            draft.update(cx, |draft, cx| draft.leave_window(cx));
+        }
     }
 
     /// Remembers a width for this tab, and for tabs opened later.

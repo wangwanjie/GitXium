@@ -64,7 +64,10 @@ pub fn offers(scene: &Scene, selection: &dyn Fn(Kind) -> Option<Object>) -> Vec<
                 Scope::Repository => scene.repo.is_some(),
                 Scope::List => false,
             };
-            listed && !command.menu_only && command.id != registry::PALETTE.id
+            listed
+                && !command.is_hidden(scene.settings)
+                && !command.menu_only
+                && command.id != registry::PALETTE.id
         })
         .map(|command| {
             let object = command.wants.and_then(selection);

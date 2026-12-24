@@ -5,7 +5,9 @@ pub mod load;
 pub mod patch;
 pub mod rebase_draft;
 pub mod repo;
+pub mod resolution;
 
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;
 pub use repo::{Completion, Op, RepoEvent, RepoState};
+pub use resolution::ConflictDraft;

@@ -8,7 +8,7 @@ use gitxium_core::{
 };
 use serde_json::{Value, json};
 
-use crate::ops::{Failure, Preview};
+use crate::{execute::Failure, ops::Preview};
 
 /// Exit codes are part of the public interface: add only, never renumber. 0 is success.
 pub fn exit_code(code: ErrorCode) -> u8 {
@@ -35,6 +35,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::GitNotFound => 20,
         ErrorCode::StalePlan => 21,
         ErrorCode::OutcomeUnknown => 22,
+        ErrorCode::NotPermitted => 23,
         ErrorCode::GitTooOld => 24,
     }
 }
@@ -43,7 +44,7 @@ pub fn success(data: Value) -> Value {
     json!({ "ok": true, "data": data })
 }
 
-fn code_name(code: ErrorCode) -> String {
+pub fn code_name(code: ErrorCode) -> String {
     serde_json::to_value(code)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -57,6 +58,9 @@ pub fn failure(failure: &Failure) -> Value {
     let mut error = json!({ "code": code, "message": message, "hint": hint });
     if let Some(preview) = &failure.preview {
         error["preview"] = json!(preview);
+    }
+    for (name, value) in failure.details.as_object().into_iter().flatten() {
+        error[name] = value.clone();
     }
     json!({ "ok": false, "error": error })
 }
@@ -72,6 +76,9 @@ pub fn failure_text(failure: &Failure) -> String {
     );
     if let Some(hint) = &error.hint {
         let _ = writeln!(text, "hint: {hint}");
+    }
+    if let Some(id) = failure.details["journal_id"].as_str() {
+        let _ = writeln!(text, "journal entry: {id}");
     }
     if let Some(preview) = &failure.preview {
         text.push_str(&preview_text(preview));
@@ -131,6 +138,9 @@ pub fn preview_text(preview: &Preview) -> String {
     }
     for note in &preview.notes {
         let _ = writeln!(text, "  note: {note}");
+    }
+    if let Some(plan) = &preview.plan {
+        let _ = writeln!(text, "  plan: {}", plan.plan_id);
     }
     text
 }

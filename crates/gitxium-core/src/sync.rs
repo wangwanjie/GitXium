@@ -67,6 +67,29 @@ pub struct PendingPush {
     pub time: i64,
 }
 
+impl PendingPush {
+    pub fn new(plan: &PushPlan) -> Self {
+        Self {
+            remote: plan.remote.clone(),
+            urls: plan.urls.clone(),
+            updates: plan.updates.clone(),
+            sets_upstream: plan.sets_upstream,
+            time: now(),
+        }
+    }
+
+    /// Whether both send the same objects to the same refs, whatever was known about the remote before.
+    pub fn sends_the_same(&self, other: &Self) -> bool {
+        let sent = |push: &Self| -> Vec<(String, Oid)> {
+            let updates = push.updates.iter();
+            updates
+                .map(|update| (update.destination.clone(), update.object.clone()))
+                .collect()
+        };
+        self.remote == other.remote && sent(self) == sent(other)
+    }
+}
+
 /// What asking the remote about a pending push found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,23 +347,13 @@ impl Repository {
         let mut failed = None;
         let wanted = |pending: &PendingPush| remote.is_none_or(|remote| pending.remote == remote);
         for pending in self.pending_pushes().into_iter().filter(wanted) {
-            let outcome = if self.check_remote(&pending.remote).is_err() {
-                // The remote was removed here, so nobody is left to ask
-                PushOutcome::NotArrived
-            } else {
-                match self.verify(&pending, cancel, on_progress) {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        failed.get_or_insert(error);
-                        continue;
-                    }
+            let outcome = match self.verify_push(&pending, cancel, on_progress) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    continue;
                 }
             };
-            {
-                let _guard = self.exclusive();
-                let _lock = journal::lock(self)?;
-                self.store_pushes(|pushes| pushes.retain(|other| *other != pending))?;
-            }
             if worst != Some(PushOutcome::NotArrived) {
                 worst = Some(outcome);
             }
@@ -349,6 +362,34 @@ impl Repository {
             Some(error) => Err(error),
             None => Ok(worst),
         }
+    }
+
+    /// Asks what became of one push, also when it is no longer recorded, and settles it. Sends nothing.
+    pub fn verify_push(
+        &self,
+        pending: &PendingPush,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<PushOutcome> {
+        let outcome = if self.check_remote(&pending.remote).is_err() {
+            // The remote was removed here, so nobody is left to ask
+            PushOutcome::NotArrived
+        } else {
+            self.verify(pending, cancel, on_progress)?
+        };
+        let _guard = self.exclusive();
+        let _lock = journal::lock(self)?;
+        if self.is_open(pending) {
+            self.store_pushes(|pushes| pushes.retain(|other| !other.sends_the_same(pending)))?;
+        }
+        Ok(outcome)
+    }
+
+    /// Whether the result of this push is still recorded as unknown.
+    pub fn is_open(&self, push: &PendingPush) -> bool {
+        self.pending_pushes()
+            .iter()
+            .any(|pending| pending.sends_the_same(push))
     }
 
     fn verify(
@@ -429,13 +470,7 @@ impl Repository {
 
     /// Written down before sending, so that even a crash leaves the question open. The journal lock must be held.
     pub(crate) fn push_started(&self, plan: &PushPlan) -> Result<PendingPush> {
-        let pending = PendingPush {
-            remote: plan.remote.clone(),
-            urls: plan.urls.clone(),
-            updates: plan.updates.clone(),
-            sets_upstream: plan.sets_upstream,
-            time: now(),
-        };
+        let pending = PendingPush::new(plan);
         self.store_pushes(|pushes| pushes.push(pending.clone()))?;
         Ok(pending)
     }
@@ -541,7 +576,7 @@ fn outcome_unknown(message: impl Into<String>) -> GitError {
 }
 
 /// Whether a failed push certainly has a known result: refused by the remote, or never got through to it.
-pub(crate) fn is_settled(error: &GitError) -> bool {
+pub fn is_settled(error: &GitError) -> bool {
     let text = error.message.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     if error.code == ErrorCode::Cancelled {

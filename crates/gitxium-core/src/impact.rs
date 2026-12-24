@@ -1648,7 +1648,7 @@ mod tests {
         repo.git(&["push", "-q", &url, "main:side"]);
         assert_eq!(
             code(repo.repo.carry_out(&remote, &impact.state)),
-            ErrorCode::NonFastForward
+            ErrorCode::StalePlan
         );
         assert_eq!(
             crate::runner::Git::at(&origin)

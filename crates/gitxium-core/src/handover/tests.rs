@@ -55,6 +55,8 @@ fn one_commit_of_one_task_is_taken_and_everything_else_stays() {
     repo.commit("mine", "1\n", "mine");
     let one = agent(&repo, "one");
     let two = agent(&repo, "two");
+    // On the same parent within the same second, the copy would be the very same commit
+    repo.commit("ours", "1\n", "ours");
     let wanted = commit(&one, "shared", &lines("one", "z"), "Task one, part one");
     commit(&one, "shared", &lines("one", "ONE"), "Task one, part two");
     commit(&two, "shared", &lines("two", "z"), "Task two");

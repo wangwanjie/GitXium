@@ -307,3 +307,21 @@ fn a_search_cannot_remove_the_folder_it_is_ended_from() {
     );
     assert!(session.path.join("app").exists());
 }
+
+#[test]
+fn starting_twice_at_once_keeps_the_first_search() {
+    let repo = TestRepo::new();
+    let good = repo.commit("app", "works 1\n", "One");
+    repo.commit("app", "works 2\n", "Two");
+    let bad = repo.commit("app", "broken 3\n", "Three");
+    let plan = repo.repo.inspect_bisect(&good, &bad).unwrap();
+    let start = || repo.repo.start_bisect(&plan, &Cancel::new());
+    let results = std::thread::scope(|scope| {
+        let handles = [scope.spawn(start), scope.spawn(start)];
+        handles.map(|handle| handle.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    // The one that came too late must not have cleaned up after the other
+    assert!(only(&repo).available);
+    assert!(plan.path.join("app").exists());
+}

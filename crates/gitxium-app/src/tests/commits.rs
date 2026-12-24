@@ -198,7 +198,7 @@ async fn saving_keeps_what_others_staged_and_is_undone_in_one_step(cx: &mut Test
     ui.wait_gone(cx, "change:b.txt").await;
     assert_eq!(repo.git(&["show", "--format=", "--name-only", "HEAD"]), "b.txt");
     assert_eq!(repo.git(&["status", "--porcelain"]), "MM a.txt");
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "notice-undo");
     ui.wait_subject(cx, &repo, "First").await;
     ui.wait_for(cx, "change:b.txt").await;

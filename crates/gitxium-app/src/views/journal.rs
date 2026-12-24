@@ -26,8 +26,11 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
-    actions::{CreateCheckpoint, ShowRescue},
-    commands, format,
+    actions::{
+        ShowRescue, perform, registry,
+        target::{Object, Target},
+    },
+    format,
     icons::IconName,
     state::RepoState,
 };
@@ -144,8 +147,8 @@ fn render_entry(
     let theme = cx.theme();
     let checkpoint = entry.action == "checkpoint";
     let undone = entry.undone_by.is_some();
-    let (undo_repo, restore_repo) = (repo.clone(), repo.clone());
-    let (undo_id, id) = (entry.id.clone(), entry.id.clone());
+    let undone_step = Target::new(repo, Object::Entry(entry.id.clone()));
+    let restored = undone_step.clone();
     let exact_time: SharedString = format::date_time(entry.time).into();
     let note = if undone {
         Some(t!("app.journal.undone"))
@@ -245,7 +248,7 @@ fn render_entry(
                     .icon(IconName::Undo2)
                     .label(t!("app.journal.undo_step"))
                     .on_click(move |_, window, cx| {
-                        commands::undo_entry(&undo_repo, undo_id.clone(), window, cx);
+                        perform(&registry::UNDO_ENTRY, Some(undone_step.clone()), window, cx);
                     }),
             )
         })
@@ -260,7 +263,7 @@ fn render_entry(
                         t!("app.journal.restore_before")
                     })
                     .on_click(move |_, window, cx| {
-                        commands::restore_snapshot(&restore_repo, id.clone(), window, cx);
+                        perform(&registry::RESTORE_ENTRY, Some(restored.clone()), window, cx);
                     }),
             )
         })
@@ -315,7 +318,7 @@ impl Render for JournalView {
                             .icon(IconName::Save)
                             .label(t!("app.command.checkpoint"))
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CreateCheckpoint), cx);
+                                perform(&registry::CHECKPOINT, None, window, cx);
                             }),
                     ),
             )

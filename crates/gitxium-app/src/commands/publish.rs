@@ -66,6 +66,35 @@ pub fn push_tags(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Sends one tag. Without a remote it asks where to when there are several.
+pub fn push_one_tag(
+    repo: &Entity<RepoState>,
+    tag: String,
+    remote: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut names = remote_names(repo, cx).unwrap_or_default();
+    let chosen = remote.or_else(|| if names.len() == 1 { names.pop() } else { None });
+    if let Some(remote) = chosen {
+        push_tag(repo, tag, remote, window, cx);
+        return;
+    }
+    if names.is_empty() {
+        add_remote(repo, false, window, cx);
+        return;
+    }
+    let repo = repo.clone();
+    choose(
+        t!("app.remote.choose_title"),
+        t!("app.remote.choose_tag_note", name = tag),
+        names,
+        window,
+        cx,
+        move |name, window, cx| push_tag(&repo, tag.clone(), name.to_owned(), window, cx),
+    );
+}
+
 /// Sends one tag and nothing else.
 pub fn push_tag(repo: &Entity<RepoState>, tag: String, remote: String, window: &mut Window, cx: &mut App) {
     let options = PushOptions {

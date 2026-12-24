@@ -1,0 +1,381 @@
+//! The menu bar as data. macOS shows it as the system menu; elsewhere the window draws the same tree.
+
+use std::path::PathBuf;
+
+use gitxium_i18n::{t, translate};
+use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, component::input};
+
+use super::{
+    OpenProject,
+    registry::{self as all, Command},
+    scene::Scene,
+    target::{Kind, Object},
+    unavailable,
+};
+
+/// Commands of the focused text field. The repository's own undo is in the repository menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEdit {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl TextEdit {
+    pub fn label(self) -> String {
+        match self {
+            Self::Undo => t!("app.common.undo"),
+            Self::Redo => t!("app.common.redo"),
+            Self::Cut => t!("app.menu.cut"),
+            Self::Copy => t!("app.menu.copy"),
+            Self::Paste => t!("app.menu.paste"),
+            Self::SelectAll => t!("app.menu.select_all"),
+        }
+    }
+
+    pub fn action(self) -> Box<dyn Action> {
+        match self {
+            Self::Undo => Box::new(input::Undo),
+            Self::Redo => Box::new(input::Redo),
+            Self::Cut => Box::new(input::Cut),
+            Self::Copy => Box::new(input::Copy),
+            Self::Paste => Box::new(input::Paste),
+            Self::SelectAll => Box::new(input::SelectAll),
+        }
+    }
+
+    fn os_action(self) -> OsAction {
+        match self {
+            Self::Undo => OsAction::Undo,
+            Self::Redo => OsAction::Redo,
+            Self::Cut => OsAction::Cut,
+            Self::Copy => OsAction::Copy,
+            Self::Paste => OsAction::Paste,
+            Self::SelectAll => OsAction::SelectAll,
+        }
+    }
+}
+
+enum Node {
+    Command(&'static Command),
+    Text(TextEdit),
+    Separator,
+    /// Recently opened repositories.
+    Recent,
+    /// Provided by macOS.
+    Services,
+    Group(Title, &'static [Node]),
+}
+
+enum Title {
+    Plain(&'static str),
+    /// Names the selected commit, so that it is clear what the entries act on.
+    Commit,
+}
+
+use Node::{Command as C, Separator, Text};
+
+const APPLICATION: &[Node] = &[
+    C(&all::ABOUT),
+    Separator,
+    C(&all::SETTINGS),
+    Separator,
+    Node::Services,
+    Separator,
+    C(&all::QUIT),
+];
+
+const FILE: &[Node] = &[
+    C(&all::OPEN),
+    Node::Group(
+        Title::Plain("app.menu.recent"),
+        &[Node::Recent, Separator, C(&all::FORGET_ALL)],
+    ),
+    C(&all::CLONE),
+    C(&all::CREATE),
+    Separator,
+    C(&all::REVEAL_PROJECT),
+    C(&all::COPY_PROJECT_PATH),
+    Separator,
+    C(&all::CLOSE_TAB),
+];
+
+const EDIT: &[Node] = &[
+    Text(TextEdit::Undo),
+    Text(TextEdit::Redo),
+    Separator,
+    Text(TextEdit::Cut),
+    Text(TextEdit::Copy),
+    Text(TextEdit::Paste),
+    Text(TextEdit::SelectAll),
+    Separator,
+    C(&all::SEARCH),
+];
+
+const VIEW: &[Node] = &[
+    C(&all::SHOW_CHANGES),
+    C(&all::SHOW_HISTORY),
+    C(&all::SHOW_JOURNAL),
+    Separator,
+    C(&all::SHOW_HEAD),
+    C(&all::SHOW_REF),
+    C(&all::SHOW_COMMIT),
+    Separator,
+    C(&all::SPLIT_DIFF),
+    C(&all::WRAP_DIFF),
+    Separator,
+    C(&all::TOGGLE_MODE),
+    C(&all::TOGGLE_APPEARANCE),
+    Separator,
+    C(&all::PALETTE),
+    C(&all::REFRESH),
+];
+
+const REPOSITORY: &[Node] = &[
+    C(&all::UNDO),
+    C(&all::REDO),
+    C(&all::CHECKPOINT),
+    C(&all::RESCUE),
+    C(&all::STORAGE),
+    Separator,
+    C(&all::SYNC),
+    C(&all::FETCH),
+    C(&all::FETCH_REMOTE),
+    Node::Group(
+        Title::Plain("app.command.pull"),
+        &[C(&all::PULL_FAST_FORWARD), C(&all::PULL), C(&all::PULL_REBASE)],
+    ),
+    C(&all::PUSH),
+    C(&all::PUSH_TAGS),
+    C(&all::FORCE_PUSH),
+    Separator,
+    C(&all::ADD_REMOTE),
+    C(&all::EDIT_REMOTE),
+    C(&all::REMOVE_REMOTE),
+];
+
+const BRANCH: &[Node] = &[
+    C(&all::CREATE_BRANCH),
+    C(&all::SWITCH),
+    C(&all::SET_UPSTREAM),
+    C(&all::RENAME_BRANCH),
+    C(&all::DELETE_REF),
+    Separator,
+    C(&all::MERGE),
+    C(&all::MERGE_SQUASH),
+    C(&all::REBASE),
+    Separator,
+    Node::Group(
+        Title::Commit,
+        &[
+            C(&all::COPY_COMMIT),
+            Separator,
+            C(&all::COMMIT_BRANCH),
+            C(&all::COMMIT_TAG),
+            C(&all::CHECKOUT_COMMIT),
+            C(&all::BISECT_FROM),
+            Separator,
+            C(&all::CHERRY_PICK),
+            C(&all::REVERT),
+            C(&all::MERGE_COMMIT),
+            Separator,
+            C(&all::RESTORE_VERSION),
+            C(&all::REBASE_COMMIT),
+            Node::Group(
+                Title::Plain("app.history.reset"),
+                &[C(&all::RESET_SOFT), C(&all::RESET_MIXED), C(&all::RESET_HARD)],
+            ),
+        ],
+    ),
+    Separator,
+    C(&all::CREATE_TAG),
+    C(&all::PUSH_TAG),
+    C(&all::BISECT),
+    Separator,
+    C(&all::STASH),
+    C(&all::POP_STASH),
+    C(&all::APPLY_STASH),
+    C(&all::DROP_STASH),
+    Separator,
+    C(&all::WORKTREES),
+    C(&all::ADD_WORKTREE),
+    C(&all::OPEN_WORKTREE),
+    C(&all::REMOVE_WORKTREE),
+];
+
+const CHANGES: &[Node] = &[
+    C(&all::STAGE_FILES),
+    C(&all::UNSTAGE_FILES),
+    C(&all::DISCARD_FILES),
+    Separator,
+    C(&all::STAGE_ALL),
+    C(&all::UNSTAGE_ALL),
+    Separator,
+    C(&all::COMMIT),
+    Separator,
+    C(&all::CONTINUE),
+    C(&all::SKIP),
+    C(&all::ABORT),
+];
+
+const WINDOW: &[Node] = &[
+    C(&all::MINIMIZE),
+    C(&all::FULL_SCREEN),
+    Separator,
+    C(&all::NEXT_TAB),
+    C(&all::PREVIOUS_TAB),
+    C(&all::CLOSE_OTHERS),
+];
+
+const HELP: &[Node] = &[C(&all::MENU_BAR), C(&all::ABOUT)];
+
+/// What an application menu holds elsewhere belongs to "File" on Windows and Linux.
+const FILE_END: &[Node] = &[Separator, C(&all::SETTINGS), Separator, C(&all::QUIT)];
+
+/// A menu as it stands now: names, reasons and check marks are filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    Command {
+        command: &'static Command,
+        label: String,
+        enabled: bool,
+        checked: bool,
+    },
+    Text(TextEdit),
+    Project(PathBuf, String),
+    Separator,
+    Services,
+    Group(String, Vec<Entry>),
+}
+
+/// Titles and entries of the whole menu bar for the current situation.
+pub fn resolve(
+    scene: &Scene,
+    system: bool,
+    selection: &dyn Fn(Kind) -> Option<Object>,
+) -> Vec<(String, Vec<Entry>)> {
+    let menus: [(&str, &[&[Node]]); 9] = [
+        ("GitXium", if system { &[APPLICATION] } else { &[] }),
+        ("app.menu.file", if system { &[FILE] } else { &[FILE, FILE_END] }),
+        ("app.menu.edit", &[EDIT]),
+        ("app.menu.view", &[VIEW]),
+        ("app.menu.repository", &[REPOSITORY]),
+        ("app.menu.branch", &[BRANCH]),
+        ("app.menu.changes", &[CHANGES]),
+        ("app.menu.window", &[WINDOW]),
+        ("app.menu.help", &[HELP]),
+    ];
+    menus
+        .into_iter()
+        .filter(|(_, parts)| !parts.is_empty())
+        .map(|(title, parts)| {
+            let nodes = parts.iter().flat_map(|part| part.iter());
+            (translate(title, &[]), entries(nodes, scene, selection))
+        })
+        .collect()
+}
+
+fn entries<'a>(
+    nodes: impl Iterator<Item = &'a Node>,
+    scene: &Scene,
+    selection: &dyn Fn(Kind) -> Option<Object>,
+) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Command(command) => out.push(command_entry(command, scene, selection)),
+            Node::Text(edit) => out.push(Entry::Text(*edit)),
+            Node::Separator => out.push(Entry::Separator),
+            Node::Services => out.push(Entry::Services),
+            Node::Recent => out.extend(
+                all::project_names(scene.settings)
+                    .into_iter()
+                    .map(|(path, name)| Entry::Project(path, name)),
+            ),
+            Node::Group(title, nodes) => {
+                let title = match title {
+                    Title::Plain(key) => translate(key, &[]),
+                    Title::Commit => match selection(Kind::Commit) {
+                        Some(commit) => t!("app.menu.commit_named", name = commit.name()),
+                        None => t!("app.menu.commit"),
+                    },
+                };
+                out.push(Entry::Group(title, entries(nodes.iter(), scene, selection)));
+            }
+        }
+    }
+    out
+}
+
+fn command_entry(
+    command: &'static Command,
+    scene: &Scene,
+    selection: &dyn Fn(Kind) -> Option<Object>,
+) -> Entry {
+    let object = command.wants.and_then(selection);
+    let mut label = command.label_for(object.as_ref(), scene);
+    if object.is_none() && command.can_ask() && !label.ends_with('…') {
+        // It asks for the object first
+        label.push('…');
+    }
+    let check = command.check_offer(scene, object.as_ref());
+    Entry::Command {
+        command,
+        // Without a repository half of the menu bar would repeat the same reason
+        label: match &check {
+            Err(reason) if scene.repo.is_some() => unavailable(&label, reason),
+            _ => label,
+        },
+        enabled: check.is_ok(),
+        checked: command.is_checked(scene.settings),
+    }
+}
+
+/// Puts the menus into the system menu bar. Shortcuts are copied at this moment.
+pub fn install(menus: Vec<(String, Vec<Entry>)>, cx: &mut App) {
+    cx.set_menus(
+        menus
+            .into_iter()
+            .map(|(title, entries)| Menu::new(title).items(entries.into_iter().map(native)))
+            .collect::<Vec<_>>(),
+    );
+}
+
+fn native(entry: Entry) -> MenuItem {
+    match entry {
+        Entry::Command {
+            command,
+            label,
+            enabled,
+            checked,
+        } => MenuItem::Action {
+            name: label.into(),
+            action: command.action(),
+            os_action: None,
+            checked,
+            disabled: !enabled,
+        },
+        Entry::Text(edit) => MenuItem::Action {
+            name: edit.label().into(),
+            action: edit.action(),
+            os_action: Some(edit.os_action()),
+            checked: false,
+            disabled: false,
+        },
+        Entry::Project(path, name) => MenuItem::action(name, OpenProject(path)),
+        Entry::Separator => MenuItem::separator(),
+        Entry::Services => MenuItem::os_submenu(t!("app.menu.services"), SystemMenuType::Services),
+        Entry::Group(title, entries) => {
+            MenuItem::submenu(Menu::new(title).items(entries.into_iter().map(native)))
+        }
+    }
+}
+
+/// The menu bar before the first window is there.
+pub fn install_empty(cx: &mut App) {
+    let menus = resolve(&Scene::of(None, cx), true, &|_| None);
+    install(menus, cx);
+}

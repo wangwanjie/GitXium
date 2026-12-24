@@ -1,14 +1,13 @@
 //! Toolbar, the banner for unfinished operations, and the status bar.
 
 use gitxium_core::{
-    journal::{next_redo, next_undo, sent_since},
+    journal::next_undo,
     model::{Ongoing, RefKind},
-    remote::PullMode,
 };
 use gitxium_i18n::{t, translate};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _, DropdownButton},
@@ -24,10 +23,14 @@ use gpui_kit::{
 
 use super::{common, journal, sync_status};
 use crate::{
-    actions::{StashChanges, Sync},
-    commands, format,
+    actions::{
+        perform, plain_item,
+        registry::{self, Command},
+        scene::Scene,
+        target::{Object, Target},
+    },
+    format,
     icons::IconName,
-    impact::entry_name,
     settings::settings,
     state::RepoState,
 };
@@ -62,48 +65,44 @@ fn branch_menu(menu: PopupMenu, repo: &Entity<RepoState>, simple: bool, cx: &App
         menu = menu.label(t!("app.simple.branch_hint"));
     }
     for info in branches.into_iter().take(MAX_MENU_BRANCHES) {
-        let repo = repo.clone();
-        let name = info.name.clone();
+        let target = Target::new(repo, Object::of_ref(&info));
         menu = menu.item(
             PopupMenuItem::new(info.name.clone())
                 .checked(info.is_head)
-                .on_click(move |_, _, cx| commands::switch_to(&repo, name.clone(), cx)),
+                .on_click(move |_, window, cx| {
+                    perform(&registry::SWITCH, Some(target.clone()), window, cx);
+                }),
         );
     }
     if hidden > 0 {
         menu = menu.label(t!("app.branch.more", count = hidden));
     }
-    let create = repo.clone();
-    menu.separator().item(
-        PopupMenuItem::new(t!("app.command.branch"))
-            .icon(Icon::new(IconName::Plus))
-            .on_click(move |_, window, cx| commands::create_branch(&create, None, window, cx)),
-    )
+    menu.separator()
+        .item(plain_item(&registry::CREATE_BRANCH, repo, cx).icon(Icon::new(IconName::Plus)))
 }
 
-fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>) -> PopupMenu {
-    let item = |label: String, run: fn(&Entity<RepoState>, &mut Window, &mut App)| {
-        let repo = repo.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&repo, window, cx))
+fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>, cx: &App) -> PopupMenu {
+    let add = |menu: PopupMenu, commands: &[&'static Command]| {
+        commands
+            .iter()
+            .fold(menu, |menu, command| menu.item(plain_item(command, repo, cx)))
     };
-    menu.item(item(t!("app.command.fetch"), |repo, window, cx| {
-        commands::fetch(repo, None, window, cx)
-    }))
-    .label(t!("app.remote.prune_note"))
-    .separator()
-    .item(item(t!("app.pull.fast_forward"), |repo, _, cx| {
-        commands::pull(repo, PullMode::FastForward, cx);
-    }))
-    .item(item(t!("app.pull.merge"), |repo, _, cx| {
-        commands::pull(repo, PullMode::Merge, cx)
-    }))
-    .item(item(t!("app.pull.rebase"), |repo, _, cx| {
-        commands::pull(repo, PullMode::Rebase, cx)
-    }))
-    .separator()
-    .item(item(t!("app.command.push"), commands::push))
-    .item(item(t!("app.tag.push"), commands::push_tags))
-    .item(item(t!("app.force_push.menu"), commands::force_push).danger())
+    let menu = add(menu, &[&registry::FETCH])
+        .label(t!("app.remote.prune_note"))
+        .separator();
+    let menu = add(
+        menu,
+        &[
+            &registry::PULL_FAST_FORWARD,
+            &registry::PULL,
+            &registry::PULL_REBASE,
+        ],
+    )
+    .separator();
+    add(
+        menu,
+        &[&registry::PUSH, &registry::PUSH_TAGS, &registry::FORCE_PUSH],
+    )
 }
 
 /// `center` holds simple mode's three pages.
@@ -115,34 +114,20 @@ pub fn toolbar(
     let simple = settings(cx).simple;
     let state = repo.read(cx);
     let busy = state.is_busy();
-    let entries = state.journal.value.clone().unwrap_or_default();
-    let next = next_undo(entries.iter());
-    let can_undo = next.is_some_and(|entry| entry.undoable);
-    let undo_label = next.map_or_else(
-        || t!("app.common.undo"),
-        |entry| {
-            let name = entry_name(entry, cx);
-            if !entry.undoable {
-                t!("app.undo.unavailable", name = name)
-            } else if sent_since(&entries, &entry.id) {
-                t!("app.undo.named_local", name = name)
-            } else {
-                t!("app.undo.named", name = name)
-            }
-        },
-    );
-    let can_redo = next_redo(entries.iter()).is_some();
+    let scene = Scene::of(Some(state), cx);
+    let undo_label = scene.undo_label().unwrap_or_else(|| t!("app.common.undo"));
+    let can_undo = registry::UNDO.check(&scene, None).is_ok();
+    let can_redo = registry::REDO.check(&scene, None).is_ok();
     let label = sync_status::button_label(state, simple);
     let has_changes = state.change_count() > 0;
     let (branch_repo, sync_repo) = (repo.clone(), repo.clone());
-    let (undo_repo, redo_repo) = (repo.clone(), repo.clone());
     let sync = Button::new("sync")
         .small()
         .icon(Icon::new(IconName::ArrowDownUp))
         .label(label)
         .loading(busy)
         .tooltip(t!("app.sync.tooltip"))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(Sync), cx));
+        .on_click(|_, window, cx| perform(&registry::SYNC, None, window, cx));
     h_flex()
         .id("toolbar")
         .h_11()
@@ -168,7 +153,7 @@ pub fn toolbar(
                     DropdownButton::new("sync-group")
                         .small()
                         .button(sync)
-                        .dropdown_menu(move |menu, _, _| sync_menu(menu, &sync_repo)),
+                        .dropdown_menu(move |menu, _, cx| sync_menu(menu, &sync_repo, cx)),
                 )
             }
         })
@@ -177,18 +162,18 @@ pub fn toolbar(
             this.child(
                 common::icon_button("stash", IconName::Archive, t!("app.command.stash"))
                     .disabled(!has_changes)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(StashChanges), cx)),
+                    .on_click(|_, window, cx| perform(&registry::STASH, None, window, cx)),
             )
         })
         .child(
             common::icon_button("undo", IconName::Undo2, undo_label)
                 .disabled(!can_undo)
-                .on_click(move |_, window, cx| commands::undo(&undo_repo, window, cx)),
+                .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
         )
         .child(
             common::icon_button("redo", IconName::Redo2, t!("app.common.redo"))
                 .disabled(!can_redo)
-                .on_click(move |_, _, cx| commands::redo(&redo_repo, cx)),
+                .on_click(|_, window, cx| perform(&registry::REDO, None, window, cx)),
         )
 }
 
@@ -211,7 +196,6 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
         count => t!("app.ongoing.conflicts", count = count),
     };
     let can_skip = matches!(ongoing, Ongoing::Rebase | Ongoing::CherryPick | Ongoing::Revert);
-    let (go, skip, abort) = (repo.clone(), repo.clone(), repo.clone());
     Some(
         h_flex()
             .id("ongoing")
@@ -239,7 +223,7 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
                                 .primary()
                                 .label(t!("app.ongoing.continue"))
                                 .disabled(conflicts > 0)
-                                .on_click(move |_, _, cx| commands::continue_ongoing(&go, cx)),
+                                .on_click(|_, window, cx| perform(&registry::CONTINUE, None, window, cx)),
                         )
                     })
                     .when(can_skip && !simple, |this| {
@@ -247,14 +231,14 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
                             Button::new("ongoing-skip")
                                 .small()
                                 .label(t!("app.ongoing.skip"))
-                                .on_click(move |_, _, cx| commands::skip_ongoing(&skip, cx)),
+                                .on_click(|_, window, cx| perform(&registry::SKIP, None, window, cx)),
                         )
                     })
                     .child(
                         Button::new("ongoing-abort")
                             .small()
                             .label(t!("app.ongoing.abort"))
-                            .on_click(move |_, _, cx| commands::abort_ongoing(&abort, cx)),
+                            .on_click(|_, window, cx| perform(&registry::ABORT, None, window, cx)),
                     ),
             )
             .into_any_element(),

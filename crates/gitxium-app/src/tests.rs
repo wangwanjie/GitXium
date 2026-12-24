@@ -37,11 +37,12 @@ macro_rules! primary {
     };
 }
 
+// Below the macro, which they use
+mod actions;
 mod commits;
-// Below the macro, which it uses
-mod rescue;
-// After the macro, which the module uses
+mod menus;
 mod recovery;
+mod rescue;
 mod sync;
 
 struct Ui {

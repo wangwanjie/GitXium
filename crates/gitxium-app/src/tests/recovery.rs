@@ -17,7 +17,7 @@ impl Ui {
     }
 
     /// Notices slide in and can be clicked only once they are fully there.
-    async fn wait_visible(&self, cx: &mut TestAppContext, name: &str) {
+    pub(super) async fn wait_visible(&self, cx: &mut TestAppContext, name: &str) {
         let name = id(name.to_owned());
         self.wait(cx, |window, _| {
             window

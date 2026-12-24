@@ -1,0 +1,244 @@
+//! What a command acts on. Targets carry full names, commit IDs and paths, never row numbers, and are looked up
+//! again when the command runs: the repository may have changed while a menu was open.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+use gitxium_core::model::{FileChange, Oid, RefInfo, Remote, Stash, Status, Worktree};
+use gitxium_i18n::t;
+use gpui_kit::{Entity, WeakEntity};
+
+use crate::{format, state::RepoState};
+
+/// Where a file was picked, because the same path means different content in each place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSource {
+    Conflicts,
+    Staged,
+    Unstaged,
+    /// Simple mode's list, which does not tell staged from unstaged.
+    Worktree,
+    Commit(Oid),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Files {
+    pub source: FileSource,
+    pub files: Vec<FileChange>,
+}
+
+impl Files {
+    /// Renames cover the old path as well: staging or discarding half of one would leave a stray deletion.
+    pub fn paths(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .flat_map(|file| file.old_path.iter().chain([&file.path]).cloned())
+            .collect()
+    }
+
+    pub fn single(&self) -> Option<&FileChange> {
+        match &self.files[..] {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    fn is_current(&self, status: &Status) -> bool {
+        let present = |lists: &[&[FileChange]]| {
+            if self.files.len() < 8 {
+                // Asked at every change of the selection; a table of all files would cost more than this
+                return self.files.iter().all(|file| {
+                    let same = |now: &FileChange| now.path == file.path && now.old_path == file.old_path;
+                    lists.iter().any(|files| files.iter().any(same))
+                });
+            }
+            // Both lists can hold thousands of files, so each is walked once
+            let known: HashSet<_> = lists
+                .iter()
+                .flat_map(|files| files.iter())
+                .map(|file| (&file.path, &file.old_path))
+                .collect();
+            self.files
+                .iter()
+                .all(|file| known.contains(&(&file.path, &file.old_path)))
+        };
+        match self.source {
+            FileSource::Conflicts => present(&[&status.conflicts]),
+            FileSource::Staged => present(&[&status.staged]),
+            FileSource::Unstaged => present(&[&status.unstaged]),
+            FileSource::Worktree => present(&[&status.conflicts, &status.staged, &status.unstaged]),
+            FileSource::Commit(_) => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Commit,
+    Ref,
+    Remote,
+    Files,
+    Stash,
+    Worktree,
+    /// An entry of the operation journal.
+    Entry,
+    /// A repository in the recent list or in a tab.
+    Project,
+}
+
+impl Kind {
+    pub const ALL: [Self; 8] = [
+        Self::Commit,
+        Self::Ref,
+        Self::Remote,
+        Self::Files,
+        Self::Stash,
+        Self::Worktree,
+        Self::Entry,
+        Self::Project,
+    ];
+
+    /// Files and journal entries only make sense where they are listed.
+    pub fn can_be_picked(self) -> bool {
+        matches!(
+            self,
+            Self::Commit | Self::Ref | Self::Remote | Self::Stash | Self::Worktree
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Object {
+    Commit(Oid),
+    Ref {
+        info: RefInfo,
+        /// Where a tag is sent; `None` lets the command ask.
+        remote: Option<String>,
+    },
+    Remote(Remote),
+    Files(Files),
+    Stash(Stash),
+    Worktree(Worktree),
+    Entry(String),
+    Project(PathBuf),
+}
+
+impl Object {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Commit(_) => Kind::Commit,
+            Self::Ref { .. } => Kind::Ref,
+            Self::Remote(_) => Kind::Remote,
+            Self::Files(_) => Kind::Files,
+            Self::Stash(_) => Kind::Stash,
+            Self::Worktree(_) => Kind::Worktree,
+            Self::Entry(_) => Kind::Entry,
+            Self::Project(_) => Kind::Project,
+        }
+    }
+
+    pub fn of_ref(info: &RefInfo) -> Self {
+        Self::Ref {
+            info: info.clone(),
+            remote: None,
+        }
+    }
+
+    /// Short text for labels.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Commit(id) => format::short_id(id).to_owned(),
+            Self::Ref { info, .. } => info.name.clone(),
+            Self::Remote(remote) => remote.name.clone(),
+            Self::Files(files) => match files.single() {
+                Some(file) => format::split_path(&file.path).1.to_owned(),
+                None => t!("app.common.file_count", count = files.files.len()),
+            },
+            Self::Stash(stash) => stash.message.clone(),
+            Self::Worktree(worktree) => worktree
+                .branch
+                .clone()
+                .unwrap_or_else(|| folder_name(&worktree.path)),
+            Self::Entry(id) => id.clone(),
+            Self::Project(path) => folder_name(path),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Files(files) => files.files.len(),
+            _ => 1,
+        }
+    }
+
+    /// Whether the object is still there, exactly as it was when the command was offered.
+    pub fn is_current(&self, state: &RepoState) -> bool {
+        match self {
+            // Commits never change, and Git reports one that has been pruned
+            Self::Commit(_) | Self::Project(_) => true,
+            Self::Ref { info, remote } => {
+                let refs = state.refs.value.as_ref();
+                let found = refs.is_some_and(|refs| {
+                    refs.of_kind(info.kind)
+                        .any(|now| now.full_name == info.full_name && now.target == info.target)
+                });
+                let known = |name: &String| {
+                    let remotes = state.remotes.value.as_ref();
+                    remotes.is_some_and(|remotes| remotes.iter().any(|remote| remote.name == *name))
+                };
+                found && remote.as_ref().is_none_or(known)
+            }
+            Self::Remote(remote) => {
+                let remotes = state.remotes.value.as_ref();
+                remotes.is_some_and(|remotes| remotes.contains(remote))
+            }
+            Self::Files(files) => state.status().is_some_and(|status| files.is_current(status)),
+            Self::Stash(stash) => {
+                let stashes = state.stashes.value.as_ref();
+                stashes.is_some_and(|stashes| stashes.iter().any(|now| now.id == stash.id))
+            }
+            Self::Worktree(worktree) => {
+                let worktrees = state.worktrees.value.as_ref();
+                worktrees.is_some_and(|all| {
+                    all.iter()
+                        .any(|now| now.path == worktree.path && now.branch == worktree.branch)
+                })
+            }
+            Self::Entry(id) => {
+                let entries = state.journal.value.as_ref();
+                entries.is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
+            }
+        }
+    }
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// An object together with the repository it was picked in. Holding on to the repository itself keeps a menu
+/// that is still open from acting on another tab.
+#[derive(Clone)]
+pub struct Target {
+    pub repo: Option<WeakEntity<RepoState>>,
+    pub object: Object,
+}
+
+impl Target {
+    pub fn new(repo: &Entity<RepoState>, object: Object) -> Self {
+        Self {
+            repo: Some(repo.downgrade()),
+            object,
+        }
+    }
+
+    /// Projects do not belong to an open repository.
+    pub fn outside(object: Object) -> Self {
+        Self { repo: None, object }
+    }
+}

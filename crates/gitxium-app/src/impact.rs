@@ -18,7 +18,7 @@ use gpui_kit::{
     div, rems,
 };
 
-use crate::{format, settings::settings};
+use crate::{commands::is_foreign, format, settings::settings, views::journal::actor_name};
 
 /// Files, versions and steps listed before the rest is only counted.
 const MAX_LISTED: usize = 8;
@@ -140,9 +140,13 @@ pub fn ask(
 
 /// `Save version: Fix the title`, with undo and redo naming what they reversed.
 pub fn entry_name(entry: &JournalEntry, cx: &App) -> String {
-    let action = format::action(&entry.action, cx);
+    entry_name_in(entry, settings(cx).simple)
+}
+
+pub fn entry_name_in(entry: &JournalEntry, simple: bool) -> String {
+    let action = format::action_in(&entry.action, simple);
     let target = if matches!(entry.action.as_str(), "undo" | "redo") {
-        format::action(&entry.target, cx)
+        format::action_in(&entry.target, simple)
     } else {
         entry.target.clone()
     };
@@ -245,6 +249,15 @@ pub fn question(impact: &Impact, cx: &App) -> Question {
         ));
     } else {
         effects.push(effect);
+    }
+    if matches!(impact.change, Change::Undo { .. })
+        && let Some(entry) = impact.reverts.last().filter(|entry| is_foreign(entry))
+    {
+        effects.push(t!(
+            "app.undo.foreign_effect",
+            actor = actor_name(entry.actor),
+            time = format::relative(entry.time)
+        ));
     }
     if impact.ends_operation {
         effects.push(t!("app.impact.ends_operation"));

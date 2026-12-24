@@ -9,8 +9,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::Button, h_flex, progress::Progress,
-        scroll::ScrollableElement as _, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::Button, h_flex,
+        menu::ContextMenuExt as _, progress::Progress, scroll::ScrollableElement as _, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -19,11 +19,14 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
-    actions::{CloneRepository, CreateRepository, OpenRepository},
+    actions::{
+        item, perform, registry,
+        target::{Object, Target},
+    },
     commands::pick_folder,
     dialogs::{self, Field, Prompt, prompt},
     icons::IconName,
-    settings::{RecentRepo, settings, update_settings},
+    settings::{RecentRepo, settings},
 };
 
 pub enum HomeEvent {
@@ -172,7 +175,9 @@ impl Home {
 
     fn render_recent(&self, ix: usize, recent: &RecentRepo, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (path, forget) = (recent.path.clone(), recent.path.clone());
+        let path = recent.path.clone();
+        let target = Target::outside(Object::Project(path.clone()));
+        let forget = target.clone();
         h_flex()
             .id(("recent", ix))
             .test_support()
@@ -224,14 +229,22 @@ impl Home {
             .child(
                 common::icon_button("forget", IconName::Close, t!("app.home.forget"))
                     .xsmall()
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        update_settings(cx, |settings| {
-                            settings.recent.retain(|other| other.path != forget);
-                        });
+                        perform(&registry::FORGET_PROJECT, Some(forget.clone()), window, cx);
                     }),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(path.clone()))))
+            .context_menu(move |menu, _, cx| {
+                [
+                    &registry::OPEN_PROJECT,
+                    &registry::REVEAL_PROJECT,
+                    &registry::COPY_PROJECT_PATH,
+                    &registry::FORGET_PROJECT,
+                ]
+                .into_iter()
+                .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+            })
             .into_any_element()
     }
 }
@@ -359,7 +372,7 @@ impl Render for Home {
                                 t!("app.home.open"),
                                 t!("app.home.open_hint"),
                                 cx,
-                                |window, cx| window.dispatch_action(Box::new(OpenRepository), cx),
+                                |window, cx| perform(&registry::OPEN, None, window, cx),
                             ))
                             .child(card(
                                 "home-clone",
@@ -367,7 +380,7 @@ impl Render for Home {
                                 t!("app.home.clone"),
                                 t!("app.home.clone_hint"),
                                 cx,
-                                |window, cx| window.dispatch_action(Box::new(CloneRepository), cx),
+                                |window, cx| perform(&registry::CLONE, None, window, cx),
                             ))
                             .child(card(
                                 "home-create",
@@ -375,7 +388,7 @@ impl Render for Home {
                                 t!("app.home.create"),
                                 t!("app.home.create_hint"),
                                 cx,
-                                |window, cx| window.dispatch_action(Box::new(CreateRepository), cx),
+                                |window, cx| perform(&registry::CREATE, None, window, cx),
                             )),
                     )
                     .children(cloning)

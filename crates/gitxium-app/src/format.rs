@@ -7,7 +7,11 @@ use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 /// Name of a journal action; simple mode replaces Git jargon with everyday words.
 pub fn action(name: &str, cx: &App) -> String {
-    if !crate::settings::settings(cx).simple {
+    action_in(name, crate::settings::settings(cx).simple)
+}
+
+pub fn action_in(name: &str, simple: bool) -> String {
+    if !simple {
         return action_name(name);
     }
     match name {

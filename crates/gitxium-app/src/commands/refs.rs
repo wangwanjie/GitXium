@@ -1,11 +1,45 @@
 //! Branch and tag commands.
 
-use gitxium_core::impact::Change;
+use gitxium_core::{GitError, impact::Change};
 
 use super::*;
 
-pub fn switch_to(repo: &Entity<RepoState>, name: String, cx: &mut App) {
-    run(repo, Op::new("switch"), cx, move |repo| repo.switch(&name));
+/// Runs work on a branch or tag only while it still points where it did when the command was offered.
+/// The interface may lag behind the repository, so this looks again right before the change.
+fn run_on_ref(
+    repo: &Entity<RepoState>,
+    op: Op,
+    info: &RefInfo,
+    cx: &mut App,
+    work: impl FnOnce(&Repository, &str) -> Result<()> + Send + 'static,
+) {
+    let info = info.clone();
+    run(repo, op, cx, move |repo| {
+        still_there(repo, &info)?;
+        work(repo, &info.name)
+    });
+}
+
+fn still_there(repo: &Repository, info: &RefInfo) -> Result<()> {
+    if repo.resolve(&info.full_name).ok().as_ref() == Some(&info.target) {
+        Ok(())
+    } else {
+        Err(GitError::stale(&info.name))
+    }
+}
+
+pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
+    run_on_ref(repo, Op::new("switch"), info, cx, |repo, name| repo.switch(name));
+}
+
+pub fn merge_ref(repo: &Entity<RepoState>, info: &RefInfo, mode: MergeMode, cx: &mut App) {
+    run_on_ref(repo, Op::new("merge"), info, cx, move |repo, name| {
+        repo.merge(name, mode)
+    });
+}
+
+pub fn rebase_ref(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
+    run_on_ref(repo, Op::new("rebase"), info, cx, |repo, name| repo.rebase(name));
 }
 
 pub fn checkout_commit(repo: &Entity<RepoState>, id: String, cx: &mut App) {
@@ -96,7 +130,8 @@ pub fn delete_ref(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Window,
             Change::DeleteRemoteBranch { remote, branch }
         }
     };
-    request(repo, change, window, cx);
+    let info = info.clone();
+    request_if(repo, change, window, cx, move |repo| still_there(repo, &info));
 }
 
 /// Remote names may contain slashes, so the configured remotes decide where the name splits.

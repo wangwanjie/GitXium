@@ -9,12 +9,12 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window,
+    Subscription, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        menu::AppMenuBar,
+        menu::ContextMenuExt as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -24,17 +24,23 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::*,
+    actions::{
+        self, APP_CONTEXT, menus,
+        registry::{self, Command},
+        scene::Scene,
+        target::{Kind, Object, Target},
+    },
     commands, dialogs,
     icons::IconName,
     settings::{AppSettings, Appearance, settings, update_settings},
-    state::RepoEvent,
+    state::{RepoEvent, RepoState},
     themes,
     views::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
-        palette, settings_dialog,
-        workspace::{Workspace, WorkspaceEvent},
+        menu_bar::MenuBar,
+        palette::{self, Palette},
+        workspace::{SelectionChanged, Workspace},
     },
 };
 
@@ -75,7 +81,9 @@ pub struct Shell {
     active: Option<usize>,
     home: Entity<Home>,
     /// Drawn in the window only where the system has no global menu bar.
-    menu_bar: Option<Entity<AppMenuBar>>,
+    menu_bar: Option<Entity<MenuBar>>,
+    /// What the system menu shows now; setting it again rebuilds every native item.
+    menus: Vec<(String, Vec<menus::Entry>)>,
     focus: FocusHandle,
     /// Texts were last set for this language and mode.
     labels: (gitxium_i18n::Language, bool),
@@ -84,6 +92,7 @@ pub struct Shell {
 impl Shell {
     /// `paths` were given on the command line and take precedence over the tabs of the last session.
     pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        actions::register_shell(cx.weak_entity(), window, cx);
         let home = cx.new(|_| Home::default());
         cx.subscribe_in(
             &home,
@@ -101,6 +110,12 @@ impl Shell {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            // Another window may have put its own menus there
+            this.menus.clear();
+            this.refresh_menus(window, cx);
+        })
+        .detach();
         // Removing the focused element would otherwise leave every shortcut without a receiver
         cx.on_focus_lost(window, |this, window, cx| this.focus_content(window, cx))
             .detach();
@@ -114,7 +129,8 @@ impl Shell {
             tabs,
             active: None,
             home,
-            menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
+            menu_bar: (!cfg!(target_os = "macos")).then(|| Self::own_menu_bar(cx)),
+            menus: Vec::new(),
             focus: cx.focus_handle(),
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
         };
@@ -127,12 +143,80 @@ impl Shell {
         for path in paths {
             this.open(path, window, cx);
         }
+        this.refresh_menus(window, cx);
         this
     }
 
-    #[cfg(test)]
     pub fn workspace(&self) -> Option<Entity<Workspace>> {
         self.active_workspace().cloned()
+    }
+
+    /// The tab that shows a repository, whether or not it is in front.
+    pub fn workspace_of(&self, repo: &WeakEntity<RepoState>, cx: &App) -> Option<Entity<Workspace>> {
+        self.tabs.iter().find_map(|tab| match &tab.content {
+            Content::Ready(workspace) if workspace.read(cx).state.entity_id() == repo.entity_id() => {
+                Some(workspace.clone())
+            }
+            _ => None,
+        })
+    }
+
+    fn own_menu_bar(cx: &mut Context<Self>) -> Entity<MenuBar> {
+        let shell = cx.weak_entity();
+        cx.new(|_| MenuBar::new(shell))
+    }
+
+    /// Shows the menu bar of the other systems, so that it is tested on every one.
+    #[cfg(test)]
+    pub fn use_own_menu_bar(&mut self, cx: &mut Context<Self>) {
+        self.menu_bar = Some(Self::own_menu_bar(cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn system_menus(&self) -> &[(String, Vec<menus::Entry>)] {
+        &self.menus
+    }
+
+    /// Keeps the system menu in step with the repository, the selection, the mode and the language.
+    fn refresh_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other_window = cx
+            .active_window()
+            .is_some_and(|active| active != window.window_handle());
+        if self.menu_bar.is_some() || other_window && !self.menus.is_empty() {
+            return;
+        }
+        let menus = menus::resolve(&self.scene(cx), true, &|kind| self.selection(kind, window, cx));
+        if self.menus != menus {
+            self.menus = menus.clone();
+            menus::install(menus, cx);
+        }
+    }
+
+    pub fn open_menu_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu_bar) = self.menu_bar.clone() else {
+            // The system owns the menu bar; the palette offers the same commands
+            self.open_palette(window, cx);
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            menu_bar.update(cx, |menu_bar, cx| menu_bar.open(0, window, cx));
+        });
+    }
+
+    fn active_state<'a>(&self, cx: &'a App) -> Option<&'a RepoState> {
+        match &self.tabs.get(self.active?)?.content {
+            Content::Ready(workspace) => Some(workspace.read(cx).state.read(cx)),
+            _ => None,
+        }
+    }
+
+    pub fn scene<'a>(&self, cx: &'a App) -> Scene<'a> {
+        Scene {
+            repo: self.active_state(cx),
+            settings: settings(cx),
+            tabs: self.tabs.len(),
+        }
     }
 
     fn active_workspace(&self) -> Option<&Entity<Workspace>> {
@@ -159,12 +243,13 @@ impl Shell {
                 }
             }
             if let Some(menu_bar) = &self.menu_bar {
-                menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx));
+                menu_bar.update(cx, |_, cx| cx.notify());
             }
             window.refresh();
             // The views of the other mode are gone from the screen, and the focus with them
             self.focus_content(window, cx);
         }
+        self.refresh_menus(window, cx);
         cx.notify();
     }
 
@@ -217,13 +302,16 @@ impl Shell {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(
-                &workspace,
-                window,
-                |this, _, event: &WorkspaceEvent, window, cx| match event {
-                    WorkspaceEvent::OpenPath(path) => this.open(path.clone(), window, cx),
-                },
-            ),
+            cx.observe_in(&state, window, |this, _, window, cx| {
+                this.refresh_menus(window, cx)
+            }),
+            cx.subscribe_in(&workspace, window, |this, _, _: &SelectionChanged, window, cx| {
+                this.refresh_menus(window, cx)
+            }),
+            // The page in front decides what is selected
+            cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.refresh_menus(window, cx);
+            }),
         ];
         let tab = &mut self.tabs[ix];
         tab.content = Content::Ready(workspace);
@@ -255,6 +343,7 @@ impl Shell {
                     if this.active == Some(ix) {
                         this.focus_content(window, cx);
                     }
+                    this.refresh_menus(window, cx);
                     cx.notify();
                 });
             })
@@ -262,7 +351,36 @@ impl Shell {
         }
         self.focus_content(window, cx);
         self.save_tabs(cx);
+        self.refresh_menus(window, cx);
         cx.notify();
+    }
+
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active {
+            Some(ix) => self.close_tab(ix, window, cx),
+            None => window.remove_window(),
+        }
+    }
+
+    pub fn close_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|tab| tab.path == path) {
+            self.close_tab(ix, window, cx);
+        }
+    }
+
+    pub fn close_others(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.iter().any(|tab| tab.path == path) {
+            self.tabs.retain(|tab| tab.path == path);
+            self.activate(0, window, cx);
+        }
+    }
+
+    /// What a command acts on when it is not started from a menu. `None` when nothing is selected.
+    pub fn selection(&self, kind: Kind, window: &Window, cx: &App) -> Option<Object> {
+        if kind == Kind::Project {
+            return Some(Object::Project(self.tabs.get(self.active?)?.path.clone()));
+        }
+        self.active_workspace()?.read(cx).selection(kind, window, cx)
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -284,10 +402,11 @@ impl Shell {
         self.active = None;
         self.focus.focus(window, cx);
         self.save_tabs(cx);
+        self.refresh_menus(window, cx);
         cx.notify();
     }
 
-    fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.tabs.len();
         if count == 0 {
             return;
@@ -345,8 +464,19 @@ impl Shell {
         .detach();
     }
 
+    pub fn choose_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home
+            .update(cx, |_, cx| choose_folder(t!("app.home.open"), window, cx));
+    }
+
+    pub fn clone_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Progress is shown on the home page
+        self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.clone_repository(window, cx));
+    }
+
     /// An existing repository in the chosen folder is opened instead of being initialized again.
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = commands::pick_folder(t!("app.home.create"), cx).await else {
                 return;
@@ -366,17 +496,38 @@ impl Shell {
         .detach();
     }
 
-    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
-        let owner = cx.entity().downgrade();
+        let palette = self.palette(None, window, cx);
+        palette::show(palette, window, cx);
+    }
+
+    /// Lets the user pick what a command acts on. The first entry is never assumed.
+    pub fn ask_object(&mut self, command: &'static Command, window: &mut Window, cx: &mut Context<Self>) {
+        let palette = self.palette(Some(command), window, cx);
+        palette::show(palette, window, cx);
+    }
+
+    fn palette(
+        &self,
+        command: Option<&'static Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Palette> {
+        // What the palette offers depends on the selection, which must not change once it is open
+        let objects: Vec<Object> = Kind::ALL
+            .into_iter()
+            .filter_map(|kind| self.selection(kind, window, cx))
+            .collect();
+        let offers = palette::offers(&self.scene(cx), &|kind| {
+            objects.iter().find(|object| object.kind() == kind).cloned()
+        });
         let repo = self
             .active_workspace()
             .map(|workspace| workspace.read(cx).state.clone());
-        palette::open(repo, window, cx, move |path, window, cx| {
-            let _ = owner.update(cx, |this, cx| this.open(path, window, cx));
-        });
+        cx.new(|cx| Palette::new(offers, command, repo, window, cx))
     }
 
     // ---- Rendering ----
@@ -384,6 +535,8 @@ impl Shell {
     fn render_tab(&self, ix: usize, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let active = self.active == Some(ix);
+        let target = Target::outside(Object::Project(tab.path.clone()));
+        let count = self.tabs.len();
         let tooltip: SharedString = tab.path.display().to_string().into();
         let dirty = match &tab.content {
             Content::Ready(workspace) => workspace.read(cx).state.read(cx).change_count() > 0,
@@ -425,6 +578,22 @@ impl Shell {
             )
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            .context_menu(move |menu, _, cx| {
+                let scene = Scene {
+                    tabs: count,
+                    ..Scene::of(None, cx)
+                };
+                [
+                    &registry::REVEAL_PROJECT,
+                    &registry::COPY_PROJECT_PATH,
+                    &registry::CLOSE_PROJECT,
+                    &registry::CLOSE_OTHERS,
+                ]
+                .into_iter()
+                .fold(menu, |menu, command| {
+                    menu.item(actions::item_in(command, &target, &scene))
+                })
+            })
             .into_any_element()
     }
 
@@ -467,7 +636,7 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         common::icon_button("palette", IconName::Search, t!("app.command.palette"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                            .on_click(|_, window, cx| actions::perform(&registry::PALETTE, None, window, cx)),
                     )
                     .child(
                         Button::new("mode")
@@ -480,11 +649,15 @@ impl Shell {
                                 t!("app.mode.pro")
                             })
                             .tooltip(t!("app.command.toggle_mode"))
-                            .on_click(|_, _, cx| toggle_mode(cx)),
+                            .on_click(|_, window, cx| {
+                                actions::perform(&registry::TOGGLE_MODE, None, window, cx)
+                            }),
                     )
                     .child(
                         common::icon_button("settings", IconName::Settings, t!("app.command.settings"))
-                            .on_click(|_, window, cx| settings_dialog::open(window, cx)),
+                            .on_click(|_, window, cx| {
+                                actions::perform(&registry::SETTINGS, None, window, cx)
+                            }),
                     ),
             )
     }
@@ -517,17 +690,6 @@ fn is_repository_root(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-fn toggle_mode(cx: &mut App) {
-    update_settings(cx, |settings| settings.simple = !settings.simple);
-}
-
-fn toggle_appearance(cx: &mut App) {
-    let dark = cx.theme().mode.is_dark();
-    update_settings(cx, |settings| {
-        settings.appearance = if dark { Appearance::Light } else { Appearance::Dark };
-    });
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_content(window, cx);
@@ -538,27 +700,8 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
-                this.home
-                    .update(cx, |_, cx| choose_folder(t!("app.home.open"), window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &CloneRepository, window, cx| {
-                // Progress is shown on the home page
-                this.show_home(window, cx);
-                this.home.update(cx, |home, cx| home.clone_repository(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &CreateRepository, window, cx| this.create(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| match this.active {
-                Some(ix) => this.close_tab(ix, window, cx),
-                None => window.remove_window(),
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)))
-            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(window, cx)))
-            .on_action(|_: &OpenSettings, window, cx| settings_dialog::open(window, cx))
-            .on_action(|_: &ToggleMode, _, cx| toggle_mode(cx))
-            .on_action(|_: &ToggleAppearance, _, cx| toggle_appearance(cx));
+            .text_color(cx.theme().foreground);
+        let root = actions::attach(root);
         let root = match self.active_workspace() {
             Some(workspace) => Workspace::attach(workspace, root),
             None => root,

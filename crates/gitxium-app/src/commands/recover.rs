@@ -2,6 +2,7 @@
 
 use gitxium_core::impact::{Change, Impact};
 use gitxium_core::journal;
+use gitxium_core::model::{Actor, JournalEntry};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 use super::*;
@@ -25,6 +26,11 @@ fn action(change: &Change) -> &'static str {
     }
 }
 
+/// Not done here by the user.
+pub fn is_foreign(entry: &JournalEntry) -> bool {
+    entry.actor != Actor::User
+}
+
 /// Small steps that one undo takes back run at once; asking about them would only train people to confirm.
 fn needs_confirmation(impact: &Impact) -> bool {
     match &impact.change {
@@ -32,8 +38,9 @@ fn needs_confirmation(impact: &Impact) -> bool {
             impact.counts.total().max(impact.counts.staged) > 1 || !impact.skipped.is_empty()
         }
         Change::RestoreFile { .. } => impact.counts.uncommitted > 0,
-        // Undo is a promise to take something back, so it has to say when that ends at this computer
-        Change::Undo { .. } => impact.remote.stays(),
+        // Undo is a promise to take something back, so it has to say when that ends at this computer.
+        // Work of an agent or of the command line may come as a surprise as well.
+        Change::Undo { .. } => impact.remote.stays() || impact.reverts.iter().any(is_foreign),
         Change::DeleteBranch { .. } | Change::DeleteTag { .. } => {
             impact.blocked_by().is_some() || impact.refs.iter().any(|reference| reference.orphaned > 0)
         }
@@ -46,6 +53,17 @@ fn needs_confirmation(impact: &Impact) -> bool {
 
 /// Works out what the change does in the background, asks if necessary and carries out just that.
 pub fn request(repo: &Entity<RepoState>, change: Change, window: &mut Window, cx: &mut App) {
+    request_if(repo, change, window, cx, |_| Ok(()));
+}
+
+/// Like `request`, unless `check` finds that this is no longer what the user picked.
+pub fn request_if(
+    repo: &Entity<RepoState>,
+    change: Change,
+    window: &mut Window,
+    cx: &mut App,
+    check: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+) {
     if repo
         .read(cx)
         .running
@@ -56,7 +74,10 @@ pub fn request(repo: &Entity<RepoState>, change: Change, window: &mut Window, cx
     }
     let asked = change.clone();
     let work = repo.update(cx, |state, cx| {
-        state.run(Op::quiet(CHECKING), cx, move |repo, _, _| repo.inspect(&asked))
+        state.run(Op::quiet(CHECKING), cx, move |repo, _, _| {
+            check(repo)?;
+            repo.inspect(&asked)
+        })
     });
     let repo = repo.clone();
     window

@@ -1099,6 +1099,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::testing::TestRepo;
 
     #[derive(Default)]
     struct MemoryKeys(Mutex<HashMap<String, String>>);
@@ -1252,6 +1253,60 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
         canceller.join().unwrap();
         assert_eq!(error.code, ErrorCode::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_draft_cancelled_after_sending_returns_soon_and_changes_nothing() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "1\n2\n", "First");
+        repo.add_origin();
+        repo.git(&["tag", "v1"]);
+        repo.write("a.txt", "1 staged\n2\n");
+        repo.git(&["add", "a.txt"]);
+        repo.write("a.txt", "1 staged\n2 later\n");
+        repo.write("b.txt", "new\n");
+        let git_dir = repo.path().join(".git");
+        // The raw index first: `status` could refresh it
+        let state = || {
+            (
+                std::fs::read(git_dir.join("index")).unwrap(),
+                std::fs::read_to_string(git_dir.join("HEAD")).unwrap(),
+                std::fs::read_to_string(git_dir.join("config")).unwrap(),
+                [
+                    repo.git(&["for-each-ref"]),
+                    repo.git(&["reflog", "--all"]),
+                    repo.git(&["count-objects", "-v"]),
+                    repo.git(&["--no-optional-locks", "status", "--porcelain=v2"]),
+                    repo.read("a.txt"),
+                    repo.read("b.txt"),
+                ],
+                repo.repo.journal(100).unwrap().len(),
+            )
+        };
+        let before = state();
+
+        // The answer would take far longer than the test waits
+        let (url, received) = server(200, "{}", Duration::from_secs(60));
+        let mut settings = settings(Provider::OpenAiCompatible, &url);
+        settings.timeout_secs = 60;
+        let keys = MemoryKeys::default();
+        let assistant = Assistant::new(&settings, &keys);
+        let input = assistant.draft_input(&repo.repo).unwrap();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let canceller = thread::spawn(move || {
+            let request = received.recv().unwrap();
+            flag.cancel();
+            (request, Instant::now())
+        });
+        let error = assistant.commit_message(&input, "en", &cancel).unwrap_err();
+        let returned = Instant::now();
+        let (request, stopped) = canceller.join().unwrap();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert!(request.contains("1 staged"), "{request}");
+        let waited = returned.saturating_duration_since(stopped);
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_eq!(state(), before);
     }
 
     #[test]

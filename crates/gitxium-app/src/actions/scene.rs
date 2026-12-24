@@ -1,0 +1,311 @@
+//! The situation a command would run in, and why it cannot run right now.
+
+use gitxium_core::{
+    journal::{next_redo, next_undo, sent_since},
+    model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefKind, Status},
+};
+use gitxium_i18n::t;
+use gpui_kit::App;
+
+use super::target::{FileSource, Files, Kind, Object};
+use crate::{
+    commands::CompareEnd,
+    impact::entry_name_in,
+    settings::{Settings, settings},
+    state::RepoState,
+};
+
+pub struct Scene<'a> {
+    pub repo: Option<&'a RepoState>,
+    pub settings: &'a Settings,
+    pub tabs: usize,
+}
+
+/// A condition of a command. The first one that does not hold is the reason shown to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// No synchronization or other long operation is running.
+    Idle,
+    NoConflicts,
+    /// Neither conflicts nor an unfinished merge, rebase and so on.
+    Settled,
+    Commits,
+    OnBranch,
+    Upstream,
+    Changes,
+    Staged,
+    Unstaged,
+    CanUndo,
+    CanRedo,
+    CanContinue,
+    CanSkip,
+    CanAbort,
+    /// The commit or ref is not what is checked out.
+    NotHead,
+    /// No other worktree has the branch checked out.
+    FreeBranch,
+    Branch,
+    LocalBranch,
+    Tag,
+    OneFile,
+    /// The file exists on disk in the version the row stands for.
+    OnDisk,
+    /// Git has recorded the file before.
+    Recorded,
+    FromUnstaged,
+    FromStaged,
+    OtherWorktree,
+    LinkedWorktree,
+    UndoableEntry,
+    /// The entry is the step that undo takes back next.
+    NextEntry,
+    OtherTabs,
+    /// The first side of a comparison has been chosen, and it is not this object.
+    CompareBase,
+    /// The recent list is not empty.
+    Recent,
+}
+
+impl<'a> Scene<'a> {
+    /// A repository without its window, for menus of objects inside it.
+    pub fn of(repo: Option<&'a RepoState>, cx: &'a App) -> Self {
+        Self {
+            repo,
+            settings: settings(cx),
+            tabs: 0,
+        }
+    }
+
+    fn status(&self) -> Result<&'a Status, String> {
+        let repo = self.repo.ok_or_else(|| t!("app.reason.no_repository"))?;
+        repo.status().ok_or_else(|| t!("app.reason.loading"))
+    }
+
+    /// The checked-out branch, for labels such as "Merge topic into main".
+    pub fn branch(&self) -> String {
+        self.status()
+            .ok()
+            .and_then(|status| status.branch.clone())
+            .unwrap_or_else(|| "HEAD".into())
+    }
+
+    pub fn check(&self, need: Need, object: Option<&Object>) -> Result<(), String> {
+        if let Some(object) = object
+            && let Some(result) = self.check_object(need, object)
+        {
+            return result;
+        }
+        let require = |holds: bool, reason: fn() -> String| if holds { Ok(()) } else { Err(reason()) };
+        match need {
+            Need::Idle => require(!self.repo.is_some_and(RepoState::is_busy), || {
+                t!("app.reason.busy")
+            }),
+            Need::NoConflicts => self.no_conflicts(),
+            Need::Settled => {
+                self.no_conflicts()?;
+                require(self.status()?.ongoing.is_none(), || t!("app.reason.ongoing"))
+            }
+            Need::Commits => require(self.status()?.head.is_some(), || t!("app.reason.no_commits")),
+            Need::OnBranch => require(self.status()?.branch.is_some(), || t!("app.reason.detached")),
+            Need::Upstream => require(self.status()?.upstream.is_some(), || t!("app.reason.no_upstream")),
+            Need::Changes => {
+                self.status()?;
+                let count = self.repo.map_or(0, RepoState::change_count);
+                require(count > 0, || t!("app.reason.no_changes"))
+            }
+            Need::Staged => require(!self.status()?.staged.is_empty(), || {
+                t!("app.reason.nothing_staged")
+            }),
+            Need::Unstaged => require(!self.status()?.unstaged.is_empty(), || {
+                t!("app.reason.nothing_unstaged")
+            }),
+            Need::CanUndo => match self.next_undo() {
+                Some(entry) if entry.undoable => Ok(()),
+                Some(_) => Err(t!("app.reason.no_snapshot")),
+                None => Err(t!("app.reason.nothing_to_undo")),
+            },
+            Need::CanRedo => require(
+                self.entries().is_some_and(|entries| next_redo(entries).is_some()),
+                || t!("app.reason.nothing_to_redo"),
+            ),
+            Need::CanAbort => require(self.status()?.ongoing.is_some(), || {
+                t!("app.reason.nothing_ongoing")
+            }),
+            Need::CanContinue => {
+                let ongoing = self.status()?.ongoing;
+                require(ongoing.is_some_and(|ongoing| ongoing != Ongoing::Bisect), || {
+                    t!("app.reason.nothing_ongoing")
+                })?;
+                self.no_conflicts()
+            }
+            Need::CanSkip => {
+                let ongoing = self.status()?.ongoing;
+                let skips = matches!(
+                    ongoing,
+                    Some(Ongoing::Rebase | Ongoing::CherryPick | Ongoing::Revert)
+                );
+                require(skips, || t!("app.reason.nothing_to_skip"))
+            }
+            Need::CompareBase => require(self.compare_base().is_some(), || t!("app.reason.no_compare_base")),
+            Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
+            Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
+            // Without an object the missing object itself is the reason, which the command reports
+            _ => Ok(()),
+        }
+    }
+
+    pub fn compare_base(&self) -> Option<&'a CompareEnd> {
+        self.repo?.compare_base.as_ref()
+    }
+
+    /// The operation "undo" would take back.
+    pub fn next_undo(&self) -> Option<&'a JournalEntry> {
+        next_undo(self.entries()?)
+    }
+
+    /// Names the operation, and says when what was sent since then stays on the remote.
+    pub fn undo_label(&self) -> Option<String> {
+        let entry = self.next_undo()?;
+        let name = entry_name_in(entry, self.settings.simple);
+        Some(if !entry.undoable {
+            t!("app.undo.unavailable", name = name)
+        } else if sent_since(self.entries()?, &entry.id) {
+            t!("app.undo.named_local", name = name)
+        } else {
+            t!("app.undo.named", name = name)
+        })
+    }
+
+    fn entries(&self) -> Option<&'a [JournalEntry]> {
+        self.repo?
+            .journal
+            .value
+            .as_ref()
+            .map(|entries| entries.as_slice())
+    }
+
+    fn no_conflicts(&self) -> Result<(), String> {
+        match self.status()?.conflicts.len() {
+            0 => Ok(()),
+            count => Err(t!("app.reason.conflicts", count = count)),
+        }
+    }
+
+    /// `None` when the condition is not about this kind of object.
+    fn check_object(&self, need: Need, object: &Object) -> Option<Result<(), String>> {
+        let require = |holds: bool, reason: String| Some(if holds { Ok(()) } else { Err(reason) });
+        match (need, object) {
+            (Need::NotHead, Object::Commit(id)) => {
+                let head = self.status().ok().and_then(|status| status.head.as_ref());
+                require(head != Some(id), t!("app.reason.is_head"))
+            }
+            (Need::NotHead, Object::Ref { info, .. }) => {
+                require(!info.is_head, t!("app.reason.current_branch"))
+            }
+            (Need::CompareBase, object) if self.compare_base().is_some() => {
+                let end = CompareEnd::of(object).map(|end| end.side);
+                require(
+                    self.compare_base().map(|base| &base.side) != end.as_ref(),
+                    t!("app.reason.is_compare_base"),
+                )
+            }
+            (Need::FreeBranch, Object::Ref { info, .. }) => match &info.worktree {
+                Some(path) => Some(Err(t!("app.reason.other_worktree", path = path.display()))),
+                None => Some(Ok(())),
+            },
+            (Need::Branch, Object::Ref { info, .. }) => {
+                require(info.kind != RefKind::Tag, t!("app.reason.branches_only"))
+            }
+            (Need::LocalBranch, Object::Ref { info, .. }) => require(
+                info.kind == RefKind::LocalBranch,
+                t!("app.reason.local_branches_only"),
+            ),
+            (Need::Tag, Object::Ref { info, .. }) => {
+                require(info.kind == RefKind::Tag, t!("app.reason.tags_only"))
+            }
+            (_, Object::Files(files)) => self.check_files(need, files),
+            (Need::OtherWorktree, Object::Worktree(worktree)) => {
+                let here = self.repo.is_some_and(|repo| repo.path() == worktree.path);
+                require(!here, t!("app.reason.this_worktree"))
+            }
+            (Need::LinkedWorktree, Object::Worktree(worktree)) => {
+                require(!worktree.is_main, t!("app.reason.main_worktree"))
+            }
+            (Need::UndoableEntry, Object::Entry(id)) => {
+                let entry = self
+                    .entries()
+                    .and_then(|entries| entries.iter().find(|entry| entry.id == *id));
+                require(
+                    entry.is_some_and(|entry| entry.undoable || entry.action == "checkpoint"),
+                    t!("app.reason.no_snapshot"),
+                )
+            }
+            (Need::NextEntry, Object::Entry(id)) => {
+                let next = self.next_undo();
+                require(
+                    next.is_some_and(|entry| entry.undoable && entry.id == *id),
+                    t!("app.reason.not_latest"),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn check_files(&self, need: Need, files: &Files) -> Option<Result<(), String>> {
+        let require = |holds: bool, reason: String| Some(if holds { Ok(()) } else { Err(reason) });
+        let any = |kind: ChangeKind| files.files.iter().any(|file| file.kind == kind);
+        match need {
+            Need::OneFile => require(files.files.len() == 1, t!("app.reason.one_file")),
+            Need::OnDisk => {
+                let gone = any(ChangeKind::Deleted)
+                    || matches!(files.source, FileSource::Commit(_)) && !self.all_still_exist(files);
+                require(!gone, t!("app.reason.deleted"))
+            }
+            Need::Recorded => {
+                let recorded = match files.source {
+                    FileSource::Commit(_) => true,
+                    _ => !any(ChangeKind::Untracked) && !any(ChangeKind::Added),
+                };
+                require(recorded, t!("app.reason.not_recorded"))
+            }
+            Need::FromUnstaged => match files.source {
+                FileSource::Unstaged => Some(Ok(())),
+                FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
+                _ => Some(Err(t!("app.reason.already_staged"))),
+            },
+            Need::FromStaged => match files.source {
+                FileSource::Staged => Some(Ok(())),
+                FileSource::Conflicts => Some(Err(t!("app.reason.conflicted_files"))),
+                _ => Some(Err(t!("app.reason.not_staged"))),
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the files of an old commit are still there. A new file that merely reuses the name does not count.
+    fn all_still_exist(&self, files: &Files) -> bool {
+        let (Some(repo), Ok(status)) = (self.repo, self.status()) else {
+            return false;
+        };
+        let root = repo.path();
+        files.files.iter().all(|file| {
+            let replaced =
+                |change: &FileChange| change.kind == ChangeKind::Untracked && change.path == file.path;
+            !status.unstaged.iter().any(replaced) && root.join(&file.path).exists()
+        })
+    }
+}
+
+/// Asks for the missing object, for commands that need one.
+pub fn missing(kind: Kind) -> String {
+    match kind {
+        Kind::Commit => t!("app.reason.pick_commit"),
+        Kind::Ref => t!("app.reason.pick_ref"),
+        Kind::Remote => t!("app.reason.pick_remote"),
+        Kind::Files => t!("app.reason.pick_file"),
+        Kind::Stash => t!("app.reason.pick_stash"),
+        Kind::Worktree => t!("app.reason.pick_worktree"),
+        Kind::Entry => t!("app.reason.pick_entry"),
+        Kind::Project => t!("app.reason.pick_repository"),
+    }
+}

@@ -12,7 +12,7 @@ impl Ui {
 
     async fn open_filter(&self, cx: &mut TestAppContext) {
         self.wait_for(cx, "filter").await;
-        self.choose(cx, "filter", "Filter…").await;
+        self.choose_in(cx, "filter", "Filter…").await;
         self.wait_for(cx, "prompt-submit").await;
     }
 
@@ -36,7 +36,7 @@ impl Ui {
         .await;
     }
 
-    async fn rows(&self, cx: &mut TestAppContext, shown: &[&String], hidden: &[&String]) {
+    async fn wait_rows(&self, cx: &mut TestAppContext, shown: &[&String], hidden: &[&String]) {
         for (rows, listed) in [(shown, true), (hidden, false)] {
             for row in rows {
                 let row = id((*row).clone());
@@ -63,10 +63,10 @@ async fn conditions_are_combined_kept_and_explained(cx: &mut TestAppContext) {
     let three = authored(&repo, "a", "2\n", "Third", "Ada");
     let ui = Ui::repo(cx, &repo, false).await;
     ui.press(cx, primary!("2"));
-    ui.rows(cx, &[&one, &two, &three], &[]).await;
+    ui.wait_rows(cx, &[&one, &two, &three], &[]).await;
 
     ui.filter(cx, &[(0, "ada")]).await;
-    ui.rows(cx, &[&one, &three], &[&two]).await;
+    ui.wait_rows(cx, &[&one, &three], &[&two]).await;
     ui.status(cx, "Found: 2").await;
     assert_eq!(
         ui.act(cx, |window, _| label(window, "filter-summary")),
@@ -82,7 +82,7 @@ async fn conditions_are_combined_kept_and_explained(cx: &mut TestAppContext) {
     let four = authored(&repo, "c", "4\n", "Fourth", "Ada");
     let five = authored(&repo, "c", "5\n", "Fifth", "Bob");
     ui.press(cx, primary!("r"));
-    ui.rows(cx, &[&one, &three, &four], &[&two, &five]).await;
+    ui.wait_rows(cx, &[&one, &three, &four], &[&two, &five]).await;
 
     // Impossible conditions are explained, with everything typed still there
     ui.open_filter(cx).await;
@@ -94,9 +94,9 @@ async fn conditions_are_combined_kept_and_explained(cx: &mut TestAppContext) {
     ui.click(cx, "prompt-submit");
     ui.status(cx, "Found: 0").await;
     ui.click(cx, "filter-clear");
-    ui.rows(cx, &[&one, &two, &three, &four, &five], &[]).await;
+    ui.wait_rows(cx, &[&one, &two, &three, &four, &five], &[]).await;
     ui.filter(cx, &[(4, "secret")]).await;
-    ui.rows(cx, &[&two], &[&one, &three]).await;
+    ui.wait_rows(cx, &[&two], &[&one, &three]).await;
 
     // Kept for later, except searched contents
     ui.act(cx, |_, cx| {
@@ -104,14 +104,14 @@ async fn conditions_are_combined_kept_and_explained(cx: &mut TestAppContext) {
         assert_eq!(known.recent.len(), 1);
         assert_eq!(known.recent[0].author, "ada");
     });
-    ui.choose(cx, "filter", "Save filter").await;
+    ui.choose_in(cx, "filter", "Save filter").await;
     ui.wait_for(cx, "prompt-submit").await;
     ui.fill(cx, &[(0, "Leaks")]);
     ui.click(cx, "prompt-submit");
     ui.click(cx, "filter-clear");
-    ui.choose(cx, "filter", "Author: ada").await;
+    ui.choose_in(cx, "filter", "Author: ada").await;
     ui.status(cx, "Found: 3").await;
-    ui.choose(cx, "filter", "Leaks").await;
+    ui.choose_in(cx, "filter", "Leaks").await;
     ui.status(cx, "Found: 1").await;
 }
 
@@ -219,7 +219,7 @@ async fn lines_and_files_are_followed_across_renames(cx: &mut TestAppContext) {
     ui.wait_for(cx, "unstaged:new").await;
     ui.click(cx, "unstaged:new");
     ui.wait_for(cx, "diff-more").await;
-    ui.choose(cx, "diff-more", "Blame").await;
+    ui.choose_in(cx, "diff-more", "Blame").await;
     let line = |number: usize| ("blame-before", number);
     ui.wait(cx, |window, _| window.try_find(line(1)).is_some()).await;
     // Uncommitted, then "Two", then the file it was before
@@ -243,8 +243,8 @@ async fn lines_and_files_are_followed_across_renames(cx: &mut TestAppContext) {
     ui.press(cx, "escape");
     ui.wait_gone(cx, "blame").await;
 
-    ui.choose(cx, "diff-more", "File history").await;
-    ui.rows(cx, &[&one, &two], &[]).await;
+    ui.choose_in(cx, "diff-more", "File history").await;
+    ui.wait_rows(cx, &[&one, &two], &[]).await;
     ui.click(cx, "follow-renames");
-    ui.rows(cx, &[&two], &[&one]).await;
+    ui.wait_rows(cx, &[&two], &[&one]).await;
 }

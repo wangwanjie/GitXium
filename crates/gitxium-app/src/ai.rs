@@ -1,20 +1,51 @@
 //! Seam to the AI provider in core, so the views do not depend on how it is configured.
 
+#[cfg(not(test))]
+use gitxium_core::ai::SystemKeyStore;
 use gitxium_core::{
     Repository, Result,
-    ai::{self, AiSettings, Assistant, Provider, SystemKeyStore},
+    ai::{self, AiSettings, Assistant, DraftInput, Provider},
     runner::Cancel,
 };
 use gitxium_i18n::{current_language, t};
 
-/// Writes a commit message for the staged changes in the interface language. Blocks; run in the background.
-pub fn draft_message(settings: &AiSettings, repo: &Repository, cancel: &Cancel) -> Result<String> {
-    Assistant::new(settings, &SystemKeyStore).commit_message(repo, current_language().code(), cancel)
+#[cfg(not(test))]
+static KEYS: SystemKeyStore = SystemKeyStore;
+#[cfg(test)]
+static KEYS: NoKeys = NoKeys;
+
+/// Tests must not touch the keychain of whoever runs them.
+#[cfg(test)]
+struct NoKeys;
+
+#[cfg(test)]
+impl ai::KeyStore for NoKeys {
+    fn get(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn set(&self, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Collects what is sent for a commit message, without sending it. Blocks; run in the background.
+pub fn draft_input(settings: &AiSettings, repo: &Repository) -> Result<DraftInput> {
+    Assistant::new(settings, &KEYS).draft_input(repo)
+}
+
+/// Writes a commit message in the interface language. Blocks; run in the background.
+pub fn draft_message(settings: &AiSettings, input: &DraftInput, cancel: &Cancel) -> Result<String> {
+    Assistant::new(settings, &KEYS).commit_message(input, current_language().code(), cancel)
 }
 
 /// Stores a key in the system keychain; it never reaches the settings file.
 pub fn store_key(settings: &AiSettings, key: &str) -> Result<()> {
-    ai::set_api_key(settings, &SystemKeyStore, key)
+    ai::set_api_key(settings, &KEYS, key)
 }
 
 pub fn is_ready(settings: &AiSettings) -> bool {

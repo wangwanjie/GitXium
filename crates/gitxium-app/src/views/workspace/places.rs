@@ -51,7 +51,7 @@ fn push(places: &mut Vec<Place>, place: Place) {
 }
 
 impl Workspace {
-    fn shown_history(&self) -> Option<Entity<HistoryView>> {
+    pub(super) fn shown_history(&self) -> Option<Entity<HistoryView>> {
         match (&self.file, self.page) {
             (Some(file), _) => match &file.view {
                 FilePage::History(view) => Some(view.clone()),

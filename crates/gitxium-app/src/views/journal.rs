@@ -2,12 +2,15 @@
 
 use std::sync::Arc;
 
-use gitxium_core::model::{Actor, JournalEntry};
+use gitxium_core::{
+    journal::next_undo,
+    model::{Actor, JournalEntry},
+};
 use gitxium_i18n::t;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    Render, ScrollStrategy, SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -22,12 +25,24 @@ use gpui_kit::{
 };
 
 use super::common;
-use crate::{actions::CreateCheckpoint, commands, format, icons::IconName, state::RepoState};
+use crate::{
+    actions::{
+        ShowRescue, perform, registry,
+        target::{Object, Target},
+    },
+    format,
+    icons::IconName,
+    state::RepoState,
+};
 
 pub struct JournalView {
     repo: Entity<RepoState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The entry a notice led to.
+    marked: Option<String>,
+    /// It still has to be scrolled to, because the list may not contain it yet.
+    seek: bool,
 }
 
 impl JournalView {
@@ -37,14 +52,23 @@ impl JournalView {
             repo,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            marked: None,
+            seek: false,
         }
+    }
+
+    /// Marks an entry and brings it into view.
+    pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.marked = Some(id.to_owned());
+        self.seek = true;
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
 
-    fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let journal = &self.repo.read(cx).journal;
         let Some(entries) = journal.value.clone() else {
             if let Some(error) = journal.error.clone() {
@@ -71,27 +95,28 @@ impl JournalView {
                 cx,
             );
         }
-        let next_undo = next_undo(&entries).map(|entry| entry.id.clone());
+        if self.seek
+            && let Some(ix) = entries
+                .iter()
+                .position(|entry| Some(&entry.id) == self.marked.as_ref())
+        {
+            self.seek = false;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        let marked = self.marked.clone();
+        let next_undo = next_undo(entries.iter())
+            .filter(|entry| entry.undoable)
+            .map(|entry| entry.id.clone());
         let repo = self.repo.clone();
         uniform_list("journal", entries.len(), move |range, _, cx| {
             range
-                .map(|ix| render_entry(&entries, ix, next_undo.as_deref(), &repo, cx))
+                .map(|ix| render_entry(&entries, ix, next_undo.as_deref(), marked.as_deref(), &repo, cx))
                 .collect::<Vec<_>>()
         })
         .size_full()
         .track_scroll(&self.scroll)
         .into_any_element()
     }
-}
-
-/// The entry that "undo" would take back.
-pub fn next_undo(entries: &[JournalEntry]) -> Option<&JournalEntry> {
-    entries.iter().find(|entry| {
-        entry.success
-            && entry.undoable
-            && entry.undone_by.is_none()
-            && !matches!(entry.action.as_str(), "undo" | "redo" | "checkpoint")
-    })
 }
 
 pub fn actor_name(actor: Actor) -> String {
@@ -114,6 +139,7 @@ fn render_entry(
     entries: &Arc<Vec<JournalEntry>>,
     ix: usize,
     next_undo: Option<&str>,
+    marked: Option<&str>,
     repo: &Entity<RepoState>,
     cx: &App,
 ) -> AnyElement {
@@ -121,7 +147,8 @@ fn render_entry(
     let theme = cx.theme();
     let checkpoint = entry.action == "checkpoint";
     let undone = entry.undone_by.is_some();
-    let (undo_repo, restore_repo, id) = (repo.clone(), repo.clone(), entry.id.clone());
+    let undone_step = Target::new(repo, Object::Entry(entry.id.clone()));
+    let restored = undone_step.clone();
     let exact_time: SharedString = format::date_time(entry.time).into();
     let note = if undone {
         Some(t!("app.journal.undone"))
@@ -145,6 +172,10 @@ fn render_entry(
         .gap_3()
         .border_b_1()
         .border_color(theme.border.opacity(0.6))
+        .aria_selected(marked == Some(entry.id.as_str()))
+        .when(marked == Some(entry.id.as_str()), |this| {
+            this.bg(common::selection(cx))
+        })
         .hover(|this| this.bg(theme.list_hover))
         .child(
             h_flex()
@@ -215,8 +246,10 @@ fn render_entry(
                 Button::new("journal-undo")
                     .small()
                     .icon(IconName::Undo2)
-                    .label(t!("app.common.undo"))
-                    .on_click(move |_, _, cx| commands::undo(&undo_repo, cx)),
+                    .label(t!("app.journal.undo_step"))
+                    .on_click(move |_, window, cx| {
+                        perform(&registry::UNDO_ENTRY, Some(undone_step.clone()), window, cx);
+                    }),
             )
         })
         .when(entry.undoable || checkpoint, |this| {
@@ -229,7 +262,9 @@ fn render_entry(
                     } else {
                         t!("app.journal.restore_before")
                     })
-                    .on_click(move |_, _, cx| commands::restore_snapshot(&restore_repo, id.clone(), cx)),
+                    .on_click(move |_, window, cx| {
+                        perform(&registry::RESTORE_ENTRY, Some(restored.clone()), window, cx);
+                    }),
             )
         })
         .into_any_element()
@@ -270,12 +305,20 @@ impl Render for JournalView {
                             .child(t!("app.journal.intro")),
                     )
                     .child(
+                        Button::new("open-rescue")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArchiveRestore)
+                            .label(t!("app.command.rescue"))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowRescue), cx)),
+                    )
+                    .child(
                         Button::new("checkpoint")
                             .small()
                             .icon(IconName::Save)
                             .label(t!("app.command.checkpoint"))
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CreateCheckpoint), cx);
+                                perform(&registry::CHECKPOINT, None, window, cx);
                             }),
                     ),
             )

@@ -4,6 +4,7 @@ use gitxium_core::compare::CompareSide;
 
 use super::*;
 use crate::{
+    actions::target::Object,
     state::RepoEvent,
     views::preview::{Items, PreviewList},
 };
@@ -23,6 +24,14 @@ pub struct CompareEnd {
 }
 
 impl CompareEnd {
+    pub fn of(object: &Object) -> Option<Self> {
+        match object {
+            Object::Commit(id) => Some(Self::commit(id)),
+            Object::Ref { info, .. } => Some(Self::reference(info)),
+            _ => None,
+        }
+    }
+
     pub fn commit(id: &str) -> Self {
         Self {
             side: CompareSide::Revision { name: id.to_owned() },
@@ -75,6 +84,22 @@ pub fn preview_stash(repo: &Entity<RepoState>, stash: &Stash, cx: &mut App) {
 /// Shows `from → to`.
 pub fn compare(repo: &Entity<RepoState>, from: CompareEnd, to: CompareEnd, cx: &mut App) {
     navigate(repo, Navigate::Compare(from, to), cx);
+}
+
+pub fn choose_compare_base(repo: &Entity<RepoState>, object: &Object, _: &mut Window, cx: &mut App) {
+    set_compare_base(repo, CompareEnd::of(object), cx);
+}
+
+pub fn compare_with_base(repo: &Entity<RepoState>, object: &Object, _: &mut Window, cx: &mut App) {
+    if let (Some(base), Some(end)) = (repo.read(cx).compare_base.clone(), CompareEnd::of(object)) {
+        compare(repo, base, end, cx);
+    }
+}
+
+pub fn compare_with_folder(repo: &Entity<RepoState>, object: &Object, _: &mut Window, cx: &mut App) {
+    if let Some(end) = CompareEnd::of(object) {
+        compare(repo, end, CompareEnd::worktree(), cx);
+    }
 }
 
 pub fn set_compare_base(repo: &Entity<RepoState>, base: Option<CompareEnd>, cx: &mut App) {

@@ -5,15 +5,15 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 use gitxium_core::model::{DiffSource, FileChange, Status};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, Modifiers, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    Modifiers, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle,
     Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
-        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -27,11 +27,15 @@ use super::{
     commit_box::CommitBox,
     common,
     conflict::ConflictView,
-    diff_pane::{DiffPane, DiffPaneEvent, DiffTarget, file_items},
+    diff_pane::{DiffPane, DiffTarget},
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
-    actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
+    actions::{
+        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage, item, perform,
+        registry::{self, Command},
+        target::{FileSource, Files, Object, Target},
+    },
     commands,
     icons::IconName,
     settings::{settings, update_settings},
@@ -56,6 +60,14 @@ impl Group {
         }
     }
 
+    fn source(self) -> FileSource {
+        match self {
+            Self::Conflicts => FileSource::Conflicts,
+            Self::Staged => FileSource::Staged,
+            Self::Unstaged => FileSource::Unstaged,
+        }
+    }
+
     fn title(self, count: usize) -> String {
         match self {
             Self::Conflicts => t!("app.changes.conflicts", count = count),
@@ -71,11 +83,6 @@ type Key = (Group, String);
 enum Row {
     Header(Group),
     File(Group, usize),
-}
-
-pub enum ChangesEvent {
-    Blame(String),
-    FileHistory(String),
 }
 
 pub struct ChangesView {
@@ -95,8 +102,6 @@ pub struct ChangesView {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<ChangesEvent> for ChangesView {}
-
 impl ChangesView {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx));
@@ -108,12 +113,6 @@ impl ChangesView {
                 if matches!(event, RepoEvent::Status) {
                     this.on_status(cx);
                 }
-            }),
-            cx.subscribe(&diff, |_, _, event: &DiffPaneEvent, cx| {
-                cx.emit(match event {
-                    DiffPaneEvent::Blame(path) => ChangesEvent::Blame(path.clone()),
-                    DiffPaneEvent::FileHistory(path) => ChangesEvent::FileHistory(path.clone()),
-                });
             }),
         ];
         let mut this = Self {
@@ -292,41 +291,51 @@ impl ChangesView {
         }
     }
 
-    fn file_menu(&self, menu: PopupMenu, group: Group, path: &str, cx: &App) -> PopupMenu {
-        let paths = self.selected_paths(group);
-        let repo = self.repo.clone();
-        let count = self.selected.len();
-        let on = move |label: String, run: fn(&Entity<RepoState>, Vec<String>, &mut App)| {
-            let (repo, paths) = (repo.clone(), paths.clone());
-            PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, paths.clone(), cx))
+    /// The selected files of the current group; ranges and additions never mix groups.
+    pub fn selection(&self) -> Option<Object> {
+        let (group, _) = self.current.as_ref()?;
+        let files: Vec<FileChange> = group
+            .files(&self.status)
+            .iter()
+            .filter(|file| self.selected.contains(&(*group, file.path.clone())))
+            .cloned()
+            .collect();
+        (!files.is_empty()).then(|| {
+            Object::Files(Files {
+                source: group.source(),
+                files,
+            })
+        })
+    }
+
+    fn file_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(object) = self.selection() else {
+            return menu;
         };
-        let (preview_repo, list) = (self.repo.clone(), preview_from(&self.status, group, path));
-        let menu = menu
-            .item(
-                PopupMenuItem::new(t!("app.command.preview"))
-                    .on_click(move |_, _, cx| commands::preview(&preview_repo, list.clone(), cx)),
-            )
-            .separator();
-        let menu = match group {
-            Group::Conflicts => menu,
-            Group::Staged => menu
-                .item(on(
-                    t!("app.changes.unstage_files", count = count),
-                    commands::unstage,
-                ))
-                .separator(),
-            Group::Unstaged => menu
-                .item(on(t!("app.changes.stage_files", count = count), commands::stage))
-                .item(on(t!("app.changes.discard_files", count = count), commands::discard).danger())
-                .separator(),
+        let target = Target::new(&self.repo, object);
+        let index: &[&'static Command] = match self.current {
+            Some((Group::Staged, _)) => &[&registry::UNSTAGE_FILES],
+            Some((Group::Unstaged, _)) => &[&registry::STAGE_FILES, &registry::DISCARD_FILES],
+            _ => &[],
         };
-        let full_path = self.repo.read(cx).repo.root().join(path);
-        file_items(menu, path.to_owned(), Some(full_path))
+        let add = |menu: PopupMenu, commands: &[&'static Command]| {
+            commands
+                .iter()
+                .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+        };
+        let mut menu = add(menu, &[&registry::PREVIEW_FILES]).separator();
+        menu = add(menu, index);
+        if !index.is_empty() {
+            menu = menu.separator();
+        }
+        add(
+            menu,
+            &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+        )
     }
 
     fn render_header(&self, group: Group, cx: &App) -> AnyElement {
         let count = group.files(&self.status).len();
-        let repo = self.repo.clone();
         h_flex()
             .h(rems(ROW_HEIGHT))
             .w_full()
@@ -349,13 +358,13 @@ impl ChangesView {
                     Button::new("unstage-all")
                         .xsmall()
                         .label(t!("app.changes.unstage_all"))
-                        .on_click(move |_, _, cx| commands::unstage(&repo, Vec::new(), cx)),
+                        .on_click(|_, window, cx| perform(&registry::UNSTAGE_ALL, None, window, cx)),
                 ),
                 Group::Unstaged => this.child(
                     Button::new("stage-all")
                         .xsmall()
                         .label(t!("app.changes.stage_all"))
-                        .on_click(move |_, _, cx| commands::stage(&repo, Vec::new(), cx)),
+                        .on_click(|_, window, cx| perform(&registry::STAGE_ALL, None, window, cx)),
                 ),
             })
             .into_any_element()
@@ -424,7 +433,7 @@ impl ChangesView {
                 }),
             )
             .context_menu(move |menu, _, cx| match owner.upgrade() {
-                Some(owner) => owner.read(cx).file_menu(menu, group, &path, cx),
+                Some(owner) => owner.read(cx).file_menu(menu, cx),
                 None => menu,
             })
             .into_any_element()

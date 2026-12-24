@@ -4,9 +4,11 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     model::Oid,
     repo::Repository,
+    runner::Git,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResetMode {
     /// Only move the branch; keep the index and worktree.
     Soft,
@@ -24,38 +26,48 @@ pub struct CommitOptions {
     pub skip_hooks: bool,
 }
 
-impl Repository {
-    /// Commits the index and returns the new commit ID. With `amend` and an empty message, keeps the old message.
-    pub fn commit(&self, message: &str, options: &CommitOptions) -> Result<Oid> {
-        let keep_message = message.trim().is_empty();
-        if keep_message && !options.amend {
+impl CommitOptions {
+    /// How the journal names the commit. Only an amended commit can keep its message.
+    pub(crate) fn journal_entry<'a>(&self, message: &'a str) -> Result<(&'static str, &'a str)> {
+        let message = message.trim();
+        if message.is_empty() && !self.amend {
             return Err(GitError::invalid("the commit message is empty")
                 .with_hint("Describe what changed, then commit again."));
         }
-        let action = if options.amend { "commit.amend" } else { "commit" };
-        let subject = message.trim().lines().next().unwrap_or_default();
-        self.mutate(action, subject, |git| {
-            // `:` is git's own no-op editor and works on every platform
-            let mut git = git.env("GIT_EDITOR", ":").arg("commit");
-            for (enabled, option) in [
-                (options.amend, "--amend"),
-                (options.allow_empty, "--allow-empty"),
-                (options.sign_off, "--signoff"),
-                (options.skip_hooks, "--no-verify"),
-            ] {
-                if enabled {
-                    git = git.arg(option);
-                }
+        let action = if self.amend { "commit.amend" } else { "commit" };
+        Ok((action, message.lines().next().unwrap_or_default()))
+    }
+}
+
+impl Repository {
+    /// Commits the index and returns the new commit ID. With `amend` and an empty message, keeps the old message.
+    pub fn commit(&self, message: &str, options: &CommitOptions) -> Result<Oid> {
+        let (action, subject) = options.journal_entry(message)?;
+        self.mutate(action, subject, |git| self.run_commit(git, message, options))
+    }
+
+    /// `git` decides which index is committed.
+    pub(crate) fn run_commit(&self, git: Git, message: &str, options: &CommitOptions) -> Result<Oid> {
+        // `:` is git's own no-op editor and works on every platform
+        let mut git = git.env("GIT_EDITOR", ":").arg("commit");
+        for (enabled, option) in [
+            (options.amend, "--amend"),
+            (options.allow_empty, "--allow-empty"),
+            (options.sign_off, "--signoff"),
+            (options.skip_hooks, "--no-verify"),
+        ] {
+            if enabled {
+                git = git.arg(option);
             }
-            let result = if keep_message {
-                git.arg("--no-edit").run()
-            } else {
-                // Lines starting with `#` are content here, since no editor adds comments
-                git.args(["--cleanup=whitespace", "-F", "-"]).stdin(message).run()
-            };
-            result.map_err(|error| self.explain_commit(error, options))?;
-            Ok(self.git().args(["rev-parse", "HEAD"]).run()?.line())
-        })
+        }
+        let result = if message.trim().is_empty() {
+            git.arg("--no-edit").run()
+        } else {
+            // Lines starting with `#` are content here, since no editor adds comments
+            git.args(["--cleanup=whitespace", "-F", "-"]).stdin(message).run()
+        };
+        result.map_err(|error| self.explain_commit(error, options))?;
+        Ok(self.git().args(["rev-parse", "HEAD"]).run()?.line())
     }
 
     /// A rejecting hook leaves no trace in git's own output, so its presence is the only clue.

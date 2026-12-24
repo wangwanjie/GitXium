@@ -2,18 +2,21 @@
 
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
-use gitxium_core::model::{ChangeKind, DiffSource, FileChange, Status};
+use gitxium_core::{
+    candidate::CommitScope,
+    model::{ChangeKind, DiffSource, FileChange, Status},
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
+    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        menu::ContextMenuExt as _,
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -24,13 +27,16 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
+    actions::{
+        LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage, item, registry,
+        target::{FileSource, Files, Object, Target},
+    },
     commands, format,
     icons::IconName,
     settings::{settings, update_settings},
     state::{RepoEvent, RepoState},
     views::{
-        commit_box::{CommitBox, Scope},
+        commit_box::CommitBox,
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
@@ -188,23 +194,28 @@ impl SimpleChanges {
 
     fn update_scope(&self, cx: &mut Context<Self>) {
         let paths = self.included().map(|file| file.path.clone()).collect();
-        self.commit_box
-            .update(cx, |commit_box, cx| commit_box.set_scope(Scope::Paths(paths), cx));
+        self.commit_box.update(cx, |commit_box, cx| {
+            commit_box.set_scope(CommitScope::Paths(paths), cx)
+        });
     }
 
-    fn discard(&mut self, cx: &mut Context<Self>) {
-        // Renames are undone only when the old path is restored as well
-        let paths = self
-            .included()
+    /// Conflicts have to be resolved first, so they never count as something to discard.
+    fn discardable(&self) -> usize {
+        self.included()
             .filter(|file| file.kind != ChangeKind::Conflicted)
-            .flat_map(|file| file.old_path.iter().chain([&file.path]).cloned())
-            .collect();
-        commands::discard_everything(&self.repo, paths, cx);
+            .count()
+    }
+
+    /// Discards the ticked files. Conflicted ones go along, so that the question can name them as left alone.
+    fn discard_included(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.included().map(|file| file.path.clone()).collect();
+        commands::discard(&self.repo, paths, true, window, cx);
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = self.included().count();
         let all = count == self.files.len();
+        let discardable = self.discardable();
         h_flex()
             .h_10()
             .flex_none()
@@ -225,9 +236,9 @@ impl SimpleChanges {
                     .small()
                     .ghost()
                     .icon(IconName::Undo2)
-                    .label(t!("app.simple.discard"))
-                    .disabled(count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                    .label(t!("app.simple.discard_selected", count = discardable))
+                    .disabled(discardable == 0)
+                    .on_click(cx.listener(|this, _, window, cx| this.discard_included(window, cx))),
             )
             .into_any_element()
     }
@@ -241,7 +252,13 @@ impl SimpleChanges {
         let (hover, active) = (theme.list_hover, common::selection(cx));
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
-        let (menu_repo, menu_files) = (self.repo.clone(), self.files.clone());
+        let target = Target::new(
+            &self.repo,
+            Object::Files(Files {
+                source: FileSource::Worktree,
+                files: vec![file.clone()],
+            }),
+        );
         h_flex()
             .id(SharedString::from(format!("change:{path}")))
             .test_support()
@@ -276,17 +293,31 @@ impl SimpleChanges {
                         format::change_name(file.kind)
                     }),
             )
+            // Only for the highlighted file, whatever is ticked
+            .when(selected && !conflicted, |this| {
+                let (repo, path) = (self.repo.clone(), file.path.clone());
+                this.child(
+                    common::icon_button(
+                        "discard-file",
+                        IconName::Undo2,
+                        t!("app.simple.discard_file", name = path),
+                    )
+                    .xsmall()
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        commands::discard(&repo, vec![path.clone()], true, window, cx);
+                    }),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(ix, cx);
             }))
-            .context_menu(move |menu, _, _| {
-                let (repo, list) = (menu_repo.clone(), preview_from(&menu_files, ix));
-                menu.item(
-                    PopupMenuItem::new(t!("app.command.preview"))
-                        .on_click(move |_, _, cx| commands::preview(&repo, list.clone(), cx)),
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| this.select(ix, cx)),
+            )
+            .context_menu(move |menu, _, cx| menu.item(item(&registry::PREVIEW_FILES, &target, cx)))
             .into_any_element()
     }
 

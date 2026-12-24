@@ -1,0 +1,978 @@
+//! Every command of the client, once. Menus, the palette, buttons and keys take the name, the condition, the reason
+//! and the execution from here, so that all of them agree.
+
+use std::path::PathBuf;
+
+use gitxium_core::{
+    commit::ResetMode,
+    integrate::MergeMode,
+    model::{RefInfo, RefKind},
+    remote::PullMode,
+};
+use gitxium_i18n::{Language, t, translate, translate_in};
+use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::WindowExt as _};
+
+use super::{
+    scene::{Need, Scene, missing},
+    target::{Files, Kind, Object},
+    *,
+};
+use crate::{
+    commands,
+    icons::IconName,
+    settings::{RecentRepo, Settings, update_settings},
+    shell::Shell,
+    state::RepoState,
+    views::{rescue::Section, settings_dialog, sidebar::Page, workspace::Workspace},
+};
+
+/// Where a command makes sense. Keys only conflict within overlapping scopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// Always.
+    App,
+    /// With an open repository.
+    Repository,
+    /// While a list has the keyboard.
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Risk {
+    /// Changes nothing in the repository, so an outdated target does no harm.
+    Read,
+    /// Changes the repository and can be undone.
+    Write,
+    /// Cannot simply be undone: only ever opens a confirmation or a preview.
+    Danger,
+}
+
+/// How a command is carried out.
+#[derive(Clone, Copy)]
+pub enum Run {
+    App(fn(&mut Shell, &mut Window, &mut Context<Shell>)),
+    Workspace(fn(&mut Workspace, &mut Window, &mut Context<Workspace>)),
+    Repo(fn(&Entity<RepoState>, &mut Window, &mut App)),
+    Commit(fn(&Entity<RepoState>, String, &mut Window, &mut App)),
+    Ref(fn(&Entity<RepoState>, &RefInfo, &mut Window, &mut App)),
+    Object(fn(&Entity<RepoState>, &Object, &mut Window, &mut App)),
+    /// For objects that open a page of their repository.
+    Page(fn(&mut Workspace, &Object, &mut Window, &mut Context<Workspace>)),
+    /// For objects that open or close tabs.
+    Tabs(fn(&mut Shell, &Object, &mut Window, &mut Context<Shell>)),
+    /// The focused list handles the action itself.
+    List,
+}
+
+#[derive(Clone, Copy)]
+pub struct Command {
+    /// Stable: settings store it.
+    pub id: &'static str,
+    /// Translation key of the name without an object.
+    label: &'static str,
+    /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}` and `{base}`.
+    named: Option<&'static str>,
+    pub icon: IconName,
+    /// English Git words, so commands are found whatever the interface language is.
+    pub words: &'static str,
+    pub scope: Scope,
+    pub wants: Option<Kind>,
+    pub needs: &'static [Need],
+    pub risk: Risk,
+    /// Simple mode only tells that professional mode has it.
+    pub advanced: bool,
+    /// Offered only where its object is shown; for the project in front it would be pointless.
+    pub menu_only: bool,
+    /// For switches: whether it is on.
+    checked: Option<fn(&Settings) -> bool>,
+    /// Default keys; `secondary` is Command on macOS and Ctrl elsewhere.
+    pub keys: &'static [&'static str],
+    action: Option<fn() -> Box<dyn Action>>,
+    run: Run,
+}
+
+const fn command(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    words: &'static str,
+    run: Run,
+) -> Command {
+    let (scope, wants) = match run {
+        Run::App(_) => (Scope::App, None),
+        Run::Workspace(_) | Run::Repo(_) => (Scope::Repository, None),
+        Run::Commit(_) => (Scope::Repository, Some(Kind::Commit)),
+        Run::Ref(_) => (Scope::Repository, Some(Kind::Ref)),
+        Run::Object(_) | Run::Page(_) => (Scope::Repository, None),
+        Run::Tabs(_) => (Scope::App, Some(Kind::Project)),
+        Run::List => (Scope::List, None),
+    };
+    Command {
+        id,
+        label,
+        named: None,
+        icon,
+        words,
+        scope,
+        wants,
+        needs: &[],
+        risk: Risk::Write,
+        advanced: false,
+        menu_only: false,
+        checked: None,
+        keys: &[],
+        action: None,
+        run,
+    }
+}
+
+impl Command {
+    const fn named(mut self, key: &'static str) -> Self {
+        self.named = Some(key);
+        self
+    }
+
+    const fn needs(mut self, needs: &'static [Need]) -> Self {
+        self.needs = needs;
+        self
+    }
+
+    const fn wants(mut self, kind: Kind) -> Self {
+        self.wants = Some(kind);
+        self
+    }
+
+    const fn within(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    const fn keys(mut self, keys: &'static [&'static str]) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    const fn on(mut self, action: fn() -> Box<dyn Action>) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    const fn reads(mut self) -> Self {
+        self.risk = Risk::Read;
+        self
+    }
+
+    const fn danger(mut self) -> Self {
+        self.risk = Risk::Danger;
+        self
+    }
+
+    const fn advanced(mut self) -> Self {
+        self.advanced = true;
+        self
+    }
+
+    const fn menu_only(mut self) -> Self {
+        self.menu_only = true;
+        self
+    }
+
+    const fn checked(mut self, checked: fn(&Settings) -> bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    pub fn is_checked(&self, settings: &Settings) -> bool {
+        self.checked.is_some_and(|checked| checked(settings))
+    }
+
+    /// What keys and the system menu dispatch.
+    pub fn action(&'static self) -> Box<dyn Action> {
+        match self.action {
+            Some(action) => action(),
+            None => Box::new(Invoke(self)),
+        }
+    }
+
+    pub fn has_own_action(&self) -> bool {
+        self.action.is_some()
+    }
+
+    pub fn is_handled_by_lists(&self) -> bool {
+        matches!(self.run, Run::List)
+    }
+
+    pub fn label(&self) -> String {
+        translate(self.label, &[])
+    }
+
+    /// The name with its object, such as "Fetch origin".
+    pub fn label_for(&self, object: Option<&Object>, scene: &Scene) -> String {
+        match (self.named, object) {
+            (Some(key), Some(object)) => {
+                let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
+                let base = scene
+                    .compare_base()
+                    .map_or_else(String::new, |base| base.label.clone());
+                translate(
+                    key,
+                    &[
+                        ("name", &name),
+                        ("count", &count),
+                        ("branch", &branch),
+                        ("base", &base),
+                    ],
+                )
+            }
+            _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
+            _ => self.label(),
+        }
+    }
+
+    /// Whether the palette can ask for the object when nothing is selected.
+    pub fn can_ask(&self) -> bool {
+        self.wants.is_some_and(Kind::can_be_picked)
+    }
+
+    /// Like `check`, for entries that ask for a missing object when they are chosen.
+    pub fn check_offer(&self, scene: &Scene, object: Option<&Object>) -> Result<(), String> {
+        if object.is_none() && self.can_ask() {
+            self.check_situation(scene)?;
+            return self.needs.iter().try_for_each(|need| scene.check(*need, None));
+        }
+        self.check(scene, object)
+    }
+
+    fn check_situation(&self, scene: &Scene) -> Result<(), String> {
+        if self.scope != Scope::App && scene.repo.is_none() {
+            return Err(t!("app.reason.no_repository"));
+        }
+        if self.advanced && scene.settings.simple {
+            return Err(t!("app.reason.professional_only"));
+        }
+        Ok(())
+    }
+
+    /// Everyday words for what the command achieves, one text per language with entries split by "/".
+    fn alias_key(&self) -> String {
+        format!("app.alias.{}", self.id.replace('.', "_"))
+    }
+
+    /// Text the palette searches: names and aliases of the current language and of English, plus Git's words.
+    pub fn search_text(&self) -> String {
+        let current = gitxium_i18n::current_language();
+        let mut parts = vec![self.words.to_owned()];
+        for language in [current, Language::En] {
+            parts.push(translate_in(language, self.label, &[]));
+            parts.push(translate_in(language, &self.alias_key(), &[]));
+        }
+        parts.join(" ").to_lowercase()
+    }
+
+    #[cfg(test)]
+    pub fn translation_keys(&self) -> Vec<String> {
+        let mut keys = vec![self.label.to_owned()];
+        keys.extend(self.named.map(str::to_owned));
+        if !self.is_handled_by_lists() {
+            keys.push(self.alias_key());
+        }
+        keys
+    }
+
+    /// Whether the command can run now, or why not.
+    pub fn check(&self, scene: &Scene, object: Option<&Object>) -> Result<(), String> {
+        self.check_situation(scene)?;
+        if let Some(kind) = self.wants
+            && object.is_none_or(|object| object.kind() != kind)
+        {
+            return Err(missing(kind));
+        }
+        if let (Some(object), Some(repo)) = (object, scene.repo)
+            && self.risk != Risk::Read
+            && !object.is_current(repo)
+        {
+            return Err(t!("app.reason.changed"));
+        }
+        self.needs.iter().try_for_each(|need| scene.check(*need, object))
+    }
+
+    pub(super) fn run(&self, call: Call, window: &mut Window, cx: &mut App) {
+        let Call {
+            shell,
+            workspace,
+            object,
+        } = call;
+        let repo = workspace
+            .as_ref()
+            .map(|workspace| workspace.read(cx).state.clone());
+        match (self.run, repo, object) {
+            (Run::App(run), ..) => shell.update(cx, |shell, cx| run(shell, window, cx)),
+            (Run::Tabs(run), _, Some(object)) => {
+                shell.update(cx, |shell, cx| run(shell, &object, window, cx));
+            }
+            (Run::Page(run), _, Some(object)) => {
+                if let Some(workspace) = workspace {
+                    workspace.update(cx, |workspace, cx| run(workspace, &object, window, cx));
+                }
+            }
+            (Run::Workspace(run), ..) => {
+                if let Some(workspace) = workspace {
+                    workspace.update(cx, |workspace, cx| run(workspace, window, cx));
+                }
+            }
+            (Run::Repo(run), Some(repo), _) => run(&repo, window, cx),
+            (Run::Commit(run), Some(repo), Some(Object::Commit(id))) => run(&repo, id, window, cx),
+            (Run::Ref(run), Some(repo), Some(Object::Ref { info, .. })) => run(&repo, &info, window, cx),
+            (Run::Object(run), Some(repo), Some(object)) => run(&repo, &object, window, cx),
+            // `check` has already refused a missing object or repository
+            _ => {}
+        }
+    }
+}
+
+impl PartialEq for Command {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id)
+    }
+}
+
+/// A command about to run: resolved and checked.
+pub(super) struct Call {
+    pub shell: Entity<Shell>,
+    pub workspace: Option<Entity<Workspace>>,
+    pub object: Option<Object>,
+}
+
+#[cfg(target_os = "macos")]
+const BACK_KEYS: &[&str] = &["cmd-["];
+#[cfg(target_os = "macos")]
+const FORWARD_KEYS: &[&str] = &["cmd-]"];
+#[cfg(not(target_os = "macos"))]
+const BACK_KEYS: &[&str] = &["alt-left"];
+#[cfg(not(target_os = "macos"))]
+const FORWARD_KEYS: &[&str] = &["alt-right"];
+
+macro_rules! commands {
+    ($($name:ident = $command:expr;)*) => {
+        $(pub static $name: Command = $command;)*
+        /// In the order the palette lists them.
+        pub static ALL: &[&Command] = &[$(&$name),*];
+    };
+}
+
+commands! {
+    // ---- Repository ----
+    SYNC = command("repository.sync", "app.command.sync", IconName::ArrowDownUp, "sync push pull",
+        Run::Repo(commands::sync))
+        .on(|| Box::new(Sync)).needs(&[Need::Idle, Need::NoConflicts]);
+    COMMIT = command("repository.commit", "app.command.commit", IconName::Check, "commit save",
+        Run::Workspace(Workspace::commit))
+        .on(|| Box::new(Commit)).keys(&["secondary-enter"]);
+    UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
+        Run::Repo(commands::undo))
+        .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).needs(&[Need::CanUndo]);
+    REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
+        Run::Repo(|repo, _, cx| commands::redo(repo, cx)))
+        .on(|| Box::new(RedoOperation)).keys(&["secondary-shift-z"]).needs(&[Need::CanRedo]);
+    SHOW_CHANGES = command("view.changes", "app.nav.changes", IconName::FileDiff, "changes status",
+        Run::Workspace(|view, window, cx| view.show(Page::Changes, window, cx)))
+        .on(|| Box::new(ShowChanges)).keys(&["secondary-1"]).reads();
+    SHOW_HISTORY = command("view.history", "app.nav.history", IconName::GitCommitHorizontal, "history log",
+        Run::Workspace(|view, window, cx| view.show(Page::History, window, cx)))
+        .on(|| Box::new(ShowHistory)).keys(&["secondary-2"]).reads();
+    SHOW_JOURNAL = command("view.journal", "app.nav.journal", IconName::Clock, "journal operations",
+        Run::Workspace(|view, window, cx| view.show(Page::Journal, window, cx)))
+        .on(|| Box::new(ShowJournal)).keys(&["secondary-3"]).reads();
+    RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Commits, window, cx)))
+        .on(|| Box::new(ShowRescue)).reads();
+    BISECT = command("view.bisect", "app.command.bisect", IconName::Search, "bisect find bad commit",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Bisect, window, cx)))
+        .on(|| Box::new(ShowBisect)).reads();
+    WORKTREES = command("view.worktrees", "app.command.worktrees", IconName::FolderTree, "worktrees overview",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Worktrees, window, cx)))
+        .on(|| Box::new(ShowWorktrees)).reads();
+    STORAGE = command("view.storage", "app.command.storage", IconName::Archive, "snapshot storage clean",
+        Run::Workspace(|view, window, cx| view.show_rescue(Section::Storage, window, cx)))
+        .on(|| Box::new(ShowStorage)).reads();
+    SEARCH = command("view.search", "app.command.search", IconName::Search, "search find",
+        Run::Workspace(Workspace::search))
+        .on(|| Box::new(Search)).keys(&["secondary-f"]).reads();
+    SHOW_HEAD = command("view.head", "app.command.show_head", IconName::GitCommitHorizontal, "go to head current",
+        Run::Workspace(Workspace::reveal_head))
+        .needs(&[Need::Commits]).reads().advanced();
+    SHOW_COMMIT = command("commit.show", "app.command.show_commit", IconName::GitCommitHorizontal, "go to commit",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Commit(id) = object {
+                view.reveal(id, window, cx);
+            }
+        }))
+        .wants(Kind::Commit).reads().advanced();
+    SHOW_REF = command("branch.show", "app.command.show_ref", IconName::GitBranch, "go to branch tag",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Ref { info, .. } = object {
+                view.reveal(&info.target, window, cx);
+            }
+        }))
+        .wants(Kind::Ref).reads().advanced();
+    PREVIEW = command("view.preview", "app.command.preview", IconName::Eye, "quick preview look",
+        Run::Workspace(Workspace::toggle_preview))
+        .on(|| Box::new(QuickPreview)).reads();
+    GO_BACK = command("view.back", "app.nav.back", IconName::ArrowLeft, "back previous",
+        Run::Workspace(|view, window, cx| view.step(true, window, cx)))
+        .on(|| Box::new(NavigateBack)).keys(BACK_KEYS).reads().advanced();
+    GO_FORWARD = command("view.forward", "app.nav.forward", IconName::ArrowRight, "forward next",
+        Run::Workspace(|view, window, cx| view.step(false, window, cx)))
+        .on(|| Box::new(NavigateForward)).keys(FORWARD_KEYS).reads().advanced();
+    FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
+        Run::Workspace(Workspace::filter))
+        .reads().advanced();
+    REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
+        Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
+        .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();
+    FETCH = command("repository.fetch", "app.command.fetch", IconName::CloudDownload, "fetch",
+        Run::Repo(|repo, window, cx| commands::fetch(repo, None, window, cx)))
+        .on(|| Box::new(Fetch)).needs(&[Need::Idle]);
+    PULL = command("repository.pull", "app.command.pull", IconName::ArrowDownToLine, "pull merge",
+        Run::Repo(|repo, _, cx| commands::pull(repo, PullMode::Merge, cx)))
+        .on(|| Box::new(Pull)).needs(&[Need::Idle, Need::Settled, Need::OnBranch, Need::Upstream]);
+    PULL_FAST_FORWARD = command("repository.pull_fast_forward", "app.pull.fast_forward",
+        IconName::ArrowDownToLine, "pull ff-only",
+        Run::Repo(|repo, _, cx| commands::pull(repo, PullMode::FastForward, cx)))
+        .needs(&[Need::Idle, Need::Settled, Need::OnBranch, Need::Upstream]).advanced();
+    PULL_REBASE = command("repository.pull_rebase", "app.pull.rebase", IconName::ArrowDownToLine, "pull rebase",
+        Run::Repo(|repo, _, cx| commands::pull(repo, PullMode::Rebase, cx)))
+        .needs(&[Need::Idle, Need::Settled, Need::OnBranch, Need::Upstream]).advanced();
+    PUSH = command("repository.push", "app.command.push", IconName::ArrowUpToLine, "push publish",
+        Run::Repo(commands::push))
+        .on(|| Box::new(Push)).needs(&[Need::Idle, Need::Commits, Need::OnBranch]);
+    PUSH_TAGS = command("repository.push_tags", "app.tag.push", IconName::Tag, "push tags",
+        Run::Repo(commands::push_tags))
+        .needs(&[Need::Idle, Need::Commits]).danger().advanced();
+    FORCE_PUSH = command("repository.force_push", "app.force_push.menu", IconName::ArrowUpToLine,
+        "force push with lease",
+        Run::Repo(commands::force_push))
+        .needs(&[Need::Idle, Need::Commits, Need::OnBranch]).danger().advanced();
+    STASH = command("repository.stash", "app.command.stash", IconName::Archive, "stash shelve",
+        Run::Repo(commands::stash))
+        .on(|| Box::new(StashChanges)).needs(&[Need::NoConflicts, Need::Commits, Need::Changes]);
+    STAGE_ALL = command("changes.stage_all", "app.changes.stage_all", IconName::Plus, "stage add index",
+        Run::Repo(|repo, _, cx| commands::stage(repo, Vec::new(), cx)))
+        .needs(&[Need::Unstaged]).advanced();
+    UNSTAGE_ALL = command("changes.unstage_all", "app.changes.unstage_all", IconName::Minus, "unstage index",
+        Run::Repo(|repo, _, cx| commands::unstage(repo, Vec::new(), cx)))
+        .needs(&[Need::Staged]).advanced();
+    CONTINUE = command("ongoing.continue", "app.command.continue", IconName::Check,
+        "continue merge rebase cherry-pick revert",
+        Run::Repo(|repo, _, cx| commands::continue_ongoing(repo, cx)))
+        .needs(&[Need::CanContinue]);
+    SKIP = command("ongoing.skip", "app.command.skip", IconName::ArrowDown, "skip rebase cherry-pick",
+        Run::Repo(|repo, _, cx| commands::skip_ongoing(repo, cx)))
+        .needs(&[Need::CanSkip]).advanced();
+    ABORT = command("ongoing.abort", "app.command.abort", IconName::Close, "abort merge rebase cherry-pick revert",
+        Run::Repo(|repo, _, cx| commands::abort_ongoing(repo, cx)))
+        .needs(&[Need::CanAbort]);
+    CREATE_BRANCH = command("branch.create", "app.command.branch", IconName::GitBranch, "branch create",
+        Run::Repo(|repo, window, cx| commands::create_branch(repo, None, window, cx)))
+        .on(|| Box::new(CreateBranch));
+    CREATE_TAG = command("tag.create", "app.command.tag", IconName::Tag, "tag create",
+        Run::Repo(|repo, window, cx| commands::create_tag(repo, None, window, cx)))
+        .on(|| Box::new(CreateTag)).needs(&[Need::Commits]);
+    CHECKPOINT = command("repository.checkpoint", "app.command.checkpoint", IconName::Save, "checkpoint snapshot",
+        Run::Repo(commands::create_checkpoint))
+        .on(|| Box::new(CreateCheckpoint));
+    ADD_REMOTE = command("remote.add", "app.command.add_remote", IconName::Globe, "remote add",
+        Run::Repo(|repo, window, cx| commands::add_remote(repo, false, window, cx)))
+        .on(|| Box::new(AddRemote));
+    ADD_WORKTREE = command("worktree.add", "app.command.add_worktree", IconName::FolderTree, "worktree add",
+        Run::Repo(commands::add_worktree))
+        .on(|| Box::new(AddWorktree)).needs(&[Need::Commits]).advanced();
+
+    // ---- Comparing two places ----
+    COMPARE_BASE_COMMIT = command("compare.base_commit", "app.compare.choose_commit", IconName::Columns2, "compare diff base",
+        Run::Object(commands::choose_compare_base))
+        .wants(Kind::Commit).named("app.compare.set_base").reads().advanced();
+    COMPARE_BASE_REF = command("compare.base_ref", "app.compare.choose_ref", IconName::Columns2, "compare diff base",
+        Run::Object(commands::choose_compare_base))
+        .wants(Kind::Ref).named("app.compare.set_base").reads().advanced();
+    COMPARE_COMMIT = command("compare.commit", "app.compare.commit_with_base", IconName::Columns2, "compare diff commits",
+        Run::Object(commands::compare_with_base))
+        .wants(Kind::Commit).named("app.compare.with_base").needs(&[Need::CompareBase]).reads().advanced();
+    COMPARE_REF = command("compare.ref", "app.compare.ref_with_base", IconName::Columns2, "compare diff branches",
+        Run::Object(commands::compare_with_base))
+        .wants(Kind::Ref).named("app.compare.with_base").needs(&[Need::CompareBase]).reads().advanced();
+    COMPARE_COMMIT_FOLDER = command("compare.commit_folder", "app.compare.commit_with_folder", IconName::Columns2,
+        "compare diff commit worktree",
+        Run::Object(commands::compare_with_folder))
+        .wants(Kind::Commit).named("app.compare.with_folder").reads().advanced();
+    COMPARE_REF_FOLDER = command("compare.ref_folder", "app.compare.ref_with_folder", IconName::Columns2,
+        "compare diff branch worktree",
+        Run::Object(commands::compare_with_folder))
+        .wants(Kind::Ref).named("app.compare.with_folder").reads().advanced();
+    COMPARE_CLEAR = command("compare.clear", "app.compare.clear", IconName::Close, "compare clear base",
+        Run::Repo(|repo, _, cx| commands::set_compare_base(repo, None, cx)))
+        .needs(&[Need::CompareBase]).reads().advanced();
+
+    // ---- One commit ----
+    PREVIEW_COMMIT = command("commit.preview", "app.command.preview", IconName::Eye, "preview commit",
+        Run::Commit(|repo, id, _, cx| commands::preview_commit(repo, id, cx)))
+        .reads().menu_only();
+    COPY_COMMIT = command("commit.copy_id", "app.history.copy_id", IconName::Copy, "copy commit id hash sha",
+        Run::Commit(|_, id, window, cx| copy(id, window, cx)))
+        .reads().keys(&["secondary-shift-c"]);
+    COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
+        Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
+    BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
+        Run::Commit(|repo, id, window, cx| commands::start_bisect(repo, Some(id), window, cx)))
+        .advanced();
+    COMMIT_TAG = command("commit.tag", "app.history.tag_here", IconName::Tag, "tag commit",
+        Run::Commit(|repo, id, window, cx| commands::create_tag(repo, Some(id), window, cx)));
+    CHECKOUT_COMMIT = command("commit.checkout", "app.history.checkout", IconName::Check, "checkout detached head",
+        Run::Commit(|repo, id, _, cx| commands::checkout_commit(repo, id, cx)))
+        .needs(&[Need::Settled]).advanced();
+    CHERRY_PICK = command("commit.cherry_pick", "app.history.cherry_pick", IconName::Copy, "cherry-pick",
+        Run::Commit(|repo, id, _, cx| commands::cherry_pick(repo, vec![id], cx)))
+        .needs(&[Need::Settled, Need::NotHead]).advanced();
+    REVERT = command("commit.revert", "app.history.revert", IconName::Undo2, "revert",
+        Run::Commit(|repo, id, _, cx| commands::revert(repo, vec![id], cx)))
+        .needs(&[Need::Settled]).advanced();
+    MERGE_COMMIT = command("commit.merge", "app.history.merge", IconName::GitMerge, "merge commit",
+        Run::Commit(|repo, id, _, cx| commands::merge(repo, id, MergeMode::Auto, cx)))
+        .needs(&[Need::Settled, Need::NotHead]).advanced();
+    REBASE_COMMIT = command("commit.rebase", "app.history.rebase", IconName::GitMerge, "rebase onto commit",
+        Run::Commit(|repo, id, _, cx| commands::rebase(repo, id, cx)))
+        .needs(&[Need::Settled, Need::NotHead]).advanced();
+    RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
+        .advanced();
+    RESET_MIXED = command("commit.reset_mixed", "app.history.reset_mixed", IconName::Undo2, "reset mixed",
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Mixed, window, cx)))
+        .advanced();
+    RESET_HARD = command("commit.reset_hard", "app.history.reset_hard", IconName::Undo2, "reset hard",
+        Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Hard, window, cx)))
+        .danger().advanced();
+    RESTORE_VERSION = command("commit.restore_version", "app.history.restore_version", IconName::ArchiveRestore,
+        "restore version checkout files",
+        Run::Commit(commands::restore_version))
+        .needs(&[Need::Settled]);
+
+    // ---- One branch, remote branch or tag ----
+    PREVIEW_REF = command("branch.preview", "app.command.preview", IconName::Eye, "preview branch tag",
+        Run::Ref(|repo, info, _, cx| commands::preview_commit(repo, info.target.clone(), cx)))
+        .reads().menu_only();
+    SWITCH = command("branch.switch", "app.branch.switch", IconName::GitBranch, "switch checkout branch",
+        Run::Ref(commands::switch_to))
+        .needs(&[Need::Branch, Need::NotHead, Need::FreeBranch, Need::Settled]);
+    CHECKOUT_TAG = command("tag.checkout", "app.tag.checkout", IconName::Tag, "checkout tag",
+        Run::Ref(|repo, info, _, cx| commands::checkout_commit(repo, info.target.clone(), cx)))
+        .needs(&[Need::Tag, Need::Settled]).advanced();
+    REF_BRANCH = command("branch.from", "app.branch.from", IconName::GitBranch, "branch from",
+        Run::Ref(|repo, info, window, cx| {
+            commands::create_branch(repo, Some(info.name.clone()), window, cx);
+        }))
+        .named("app.branch.from_named");
+    MERGE = command("branch.merge", "app.branch.merge", IconName::GitMerge, "merge branch",
+        Run::Ref(|repo, info, _, cx| commands::merge_ref(repo, info, MergeMode::Auto, cx)))
+        .named("app.branch.merge_into").needs(&[Need::NotHead, Need::Settled, Need::Commits]);
+    MERGE_SQUASH = command("branch.merge_squash", "app.branch.squash", IconName::GitMerge, "merge squash",
+        Run::Ref(|repo, info, _, cx| commands::merge_ref(repo, info, MergeMode::Squash, cx)))
+        .named("app.branch.squash_into").needs(&[Need::NotHead, Need::Settled, Need::Commits]).advanced();
+    REBASE = command("branch.rebase", "app.branch.rebase", IconName::GitMerge, "rebase onto branch",
+        Run::Ref(commands::rebase_ref))
+        .named("app.branch.rebase_onto").needs(&[Need::NotHead, Need::Settled, Need::Commits]).advanced();
+    RENAME_BRANCH = command("branch.rename", "app.branch.rename", IconName::Pencil, "rename branch",
+        Run::Ref(|repo, info, window, cx| commands::rename_branch(repo, info.name.clone(), window, cx)))
+        .needs(&[Need::LocalBranch]);
+    SET_UPSTREAM = command("branch.set_upstream", "app.branch.set_upstream", IconName::Globe, "upstream track",
+        Run::Ref(commands::set_upstream))
+        .needs(&[Need::LocalBranch]).advanced();
+    COPY_REF = command("branch.copy_name", "app.branch.copy_name", IconName::Copy, "copy branch tag name",
+        Run::Ref(|_, info, window, cx| copy(info.name.clone(), window, cx)))
+        .reads();
+    PUSH_TAG = command("tag.push", "app.tag.push_one", IconName::ArrowUpToLine, "push tag",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Ref { info, remote } = object {
+                commands::push_one_tag(repo, info.name.clone(), remote.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Ref).needs(&[Need::Tag, Need::Idle]).danger().advanced();
+    DELETE_REF = command("branch.delete", "app.branch.delete", IconName::Trash, "delete branch tag",
+        Run::Ref(commands::delete_ref))
+        .named("app.branch.delete_named").needs(&[Need::NotHead, Need::FreeBranch, Need::Idle]);
+
+    // ---- One remote ----
+    FETCH_REMOTE = command("remote.fetch", "app.remote.fetch_one", IconName::CloudDownload, "fetch remote",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Remote(remote) = object {
+                commands::fetch(repo, Some(remote.name.clone()), window, cx);
+            }
+        }))
+        .wants(Kind::Remote).named("app.remote.fetch").needs(&[Need::Idle]);
+    EDIT_REMOTE = command("remote.edit", "app.remote.edit", IconName::Pencil, "remote set-url edit",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Remote(remote) = object {
+                commands::edit_remote(repo, remote.name.clone(), remote.fetch_url.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Remote);
+    COPY_REMOTE = command("remote.copy_url", "app.remote.copy_url", IconName::Copy, "copy remote url",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Remote(remote) = object {
+                copy(remote.fetch_url.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Remote).reads();
+    REMOVE_REMOTE = command("remote.remove", "app.remote.remove", IconName::Trash, "remote remove delete",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Remote(remote) = object {
+                commands::remove_remote(repo, remote.name.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Remote).danger();
+
+    // ---- One stash ----
+    PREVIEW_STASH = command("stash.preview", "app.command.preview", IconName::Eye, "preview stash",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Stash(stash) = object {
+                commands::preview_stash(repo, stash, cx);
+            }
+        }))
+        .wants(Kind::Stash).reads().menu_only();
+    POP_STASH = command("stash.pop", "app.stash.pop", IconName::ArchiveRestore, "stash pop",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Stash(stash) = object {
+                commands::apply_stash(repo, stash, true, cx);
+            }
+        }))
+        .wants(Kind::Stash).needs(&[Need::NoConflicts]);
+    APPLY_STASH = command("stash.apply", "app.stash.apply", IconName::ArchiveRestore, "stash apply",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Stash(stash) = object {
+                commands::apply_stash(repo, stash, false, cx);
+            }
+        }))
+        .wants(Kind::Stash).needs(&[Need::NoConflicts]);
+    DROP_STASH = command("stash.drop", "app.stash.drop", IconName::Trash, "stash drop delete",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Stash(stash) = object {
+                commands::drop_stash(repo, stash, cx);
+            }
+        }))
+        .wants(Kind::Stash);
+
+    // ---- One worktree ----
+    OPEN_WORKTREE = command("worktree.open", "app.worktree.open", IconName::FolderOpen, "worktree open",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Worktree(worktree) = object {
+                shell.open(worktree.path.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Worktree).within(Scope::Repository).needs(&[Need::OtherWorktree]).reads();
+    REVEAL_WORKTREE = command("worktree.reveal", "app.worktree.reveal", IconName::FolderOpen,
+        "worktree reveal finder explorer",
+        Run::Object(|_, object, _, cx| {
+            if let Object::Worktree(worktree) = object {
+                cx.reveal_path(&worktree.path);
+            }
+        }))
+        .wants(Kind::Worktree).reads();
+    REMOVE_WORKTREE = command("worktree.remove", "app.worktree.remove", IconName::Trash, "worktree remove delete",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Worktree(worktree) = object {
+                commands::remove_worktree(repo, worktree, window, cx);
+            }
+        }))
+        .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::OtherWorktree]).danger().advanced();
+
+    // ---- The operation journal ----
+    UNDO_ENTRY = command("journal.undo", "app.journal.undo_step", IconName::Undo2, "undo step",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Entry(id) = object {
+                commands::undo_entry(repo, id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Entry).needs(&[Need::NextEntry]).menu_only();
+    RESTORE_ENTRY = command("journal.restore", "app.journal.restore_before", IconName::ArchiveRestore,
+        "restore snapshot checkpoint reset",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Entry(id) = object {
+                commands::restore_snapshot(repo, id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Entry).needs(&[Need::UndoableEntry]);
+
+    // ---- Files ----
+    PREVIEW_FILES = command("file.preview", "app.command.preview", IconName::Eye, "preview file",
+        Run::Page(|view, object, window, cx| with_files(object, |files| view.preview_files(files, window, cx))))
+        .wants(Kind::Files).reads().menu_only();
+    STAGE_FILES = command("changes.stage", "app.changes.stage", IconName::Plus, "stage add index",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| commands::stage(repo, files.paths(), cx))))
+        .wants(Kind::Files).named("app.changes.stage_files").needs(&[Need::FromUnstaged]).advanced();
+    UNSTAGE_FILES = command("changes.unstage", "app.changes.unstage", IconName::Minus, "unstage index reset",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| commands::unstage(repo, files.paths(), cx))))
+        .wants(Kind::Files).named("app.changes.unstage_files").needs(&[Need::FromStaged]).advanced();
+    DISCARD_FILES = command("changes.discard", "app.changes.discard", IconName::Trash, "discard restore checkout",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
+        }))
+        .wants(Kind::Files).named("app.changes.discard_files").needs(&[Need::FromUnstaged]).advanced();
+    BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
+        Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();
+    FILE_HISTORY = command("file.history", "app.file.history", IconName::Clock, "file history log follow",
+        Run::Page(|view, object, window, cx| with_files(object, |files| view.show_file_history(files, window, cx))))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads().advanced();
+    COPY_PATH = command("file.copy_path", "app.file.copy_path", IconName::Copy, "copy path",
+        Run::Object(|_, object, window, cx| with_files(object, |files| {
+            let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+            copy(paths.join("\n"), window, cx);
+        })))
+        .wants(Kind::Files).reads();
+    OPEN_FILE = command("file.open", "app.file.open", IconName::ExternalLink, "open default app editor",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| {
+            let root = repo.read(cx).path();
+            files.files.iter().for_each(|file| cx.open_with_system(&root.join(&file.path)));
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+    REVEAL_FILE = command("file.reveal", "app.file.reveal", IconName::FolderOpen, "reveal finder explorer folder",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| {
+            if let Some(file) = files.files.first() {
+                cx.reveal_path(&repo.read(cx).path().join(&file.path));
+            }
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+
+    // ---- A repository in the recent list or in a tab ----
+    OPEN_PROJECT = command("project.open", "app.project.open", IconName::FolderOpen, "open recent",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.open(path.clone(), window, cx);
+            }
+        }))
+        .reads().menu_only();
+    REVEAL_PROJECT = command("project.reveal", "app.project.reveal", IconName::FolderOpen, "reveal finder explorer",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                cx.reveal_path(path);
+            }
+        }))
+        .reads();
+    COPY_PROJECT_PATH = command("project.copy_path", "app.project.copy_path", IconName::Copy, "copy repository path",
+        Run::Tabs(|_, object, window, cx| {
+            if let Object::Project(path) = object {
+                copy(path.display().to_string(), window, cx);
+            }
+        }))
+        .reads();
+    CLOSE_PROJECT = command("tab.close_this", "app.command.close_tab", IconName::Close, "close tab",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.close_path(path, window, cx);
+            }
+        }))
+        .reads().menu_only();
+    CLOSE_OTHERS = command("tab.close_others", "app.command.close_other_tabs", IconName::Close, "close other tabs",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.close_others(path, window, cx);
+            }
+        }))
+        .needs(&[Need::OtherTabs]).reads();
+    FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
+        Run::Tabs(|_, object, _, cx| {
+            if let Object::Project(path) = object {
+                update_settings(cx, |settings| settings.recent.retain(|recent| recent.path != *path));
+            }
+        }))
+        .reads().menu_only();
+
+    // ---- The application ----
+    OPEN = command("app.open", "app.command.open", IconName::FolderOpen, "open repository",
+        Run::App(Shell::choose_repository))
+        .on(|| Box::new(OpenRepository)).keys(&["secondary-t"]).reads();
+    CLONE = command("app.clone", "app.command.clone", IconName::CloudDownload, "clone",
+        Run::App(Shell::clone_repository))
+        .on(|| Box::new(CloneRepository)).reads();
+    CREATE = command("app.create", "app.command.create", IconName::FolderPlus, "init new repository",
+        Run::App(Shell::create))
+        .on(|| Box::new(CreateRepository)).reads();
+    CLOSE_TAB = command("tab.close", "app.command.close_tab", IconName::Close, "close tab",
+        Run::App(Shell::close_active))
+        .on(|| Box::new(CloseTab)).keys(&["secondary-w"]).reads();
+    NEXT_TAB = command("tab.next", "app.command.next_tab", IconName::ArrowRight, "next tab",
+        Run::App(|shell, window, cx| shell.step_tab(true, window, cx)))
+        .on(|| Box::new(NextTab)).keys(&["ctrl-tab"]).reads();
+    PREVIOUS_TAB = command("tab.previous", "app.command.previous_tab", IconName::ArrowLeft, "previous tab",
+        Run::App(|shell, window, cx| shell.step_tab(false, window, cx)))
+        .on(|| Box::new(PreviousTab)).keys(&["ctrl-shift-tab"]).reads();
+    PALETTE = command("app.palette", "app.command.palette", IconName::Search, "command palette",
+        Run::App(Shell::open_palette))
+        .on(|| Box::new(CommandPalette)).keys(&["secondary-k"]).reads();
+    SETTINGS = command("app.settings", "app.command.settings", IconName::Settings, "settings preferences",
+        Run::App(|_, window, cx| settings_dialog::open(window, cx)))
+        .on(|| Box::new(OpenSettings)).keys(&["secondary-,"]).reads();
+    TOGGLE_MODE = command("app.toggle_mode", "app.command.toggle_mode", IconName::LayoutDashboard,
+        "simple professional mode",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.simple = !settings.simple)))
+        .on(|| Box::new(ToggleMode)).reads();
+    TOGGLE_APPEARANCE = command("app.toggle_appearance", "app.command.toggle_appearance", IconName::Palette,
+        "theme dark light",
+        Run::App(|_, _, cx| crate::themes::toggle_appearance(cx)))
+        .on(|| Box::new(ToggleAppearance)).reads();
+
+    SPLIT_DIFF = command("view.split_diff", "app.command.split_diff", IconName::Columns2, "split unified diff",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.split_diff ^= true)))
+        .checked(|settings| settings.split_diff).reads();
+    WRAP_DIFF = command("view.wrap_diff", "app.command.wrap_diff", IconName::TextWrap, "wrap lines diff",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.wrap_diff ^= true)))
+        .checked(|settings| settings.wrap_diff).reads();
+    FORGET_ALL = command("project.forget_all", "app.command.forget_all", IconName::Close, "clear recent",
+        Run::App(|_, _, cx| update_settings(cx, |settings| settings.recent.clear())))
+        .needs(&[Need::Recent]).reads();
+    MINIMIZE = command("window.minimize", "app.command.minimize", IconName::Minus, "minimize window",
+        Run::App(|_, window, _| window.minimize_window()))
+        .reads();
+    FULL_SCREEN = command("window.full_screen", "app.command.full_screen", IconName::Maximize, "full screen",
+        Run::App(|_, window, _| window.toggle_fullscreen()))
+        .reads();
+    MENU_BAR = command("app.menu_bar", "app.command.menu_bar", IconName::Menu, "menu bar",
+        Run::App(Shell::open_menu_bar))
+        .keys(&["f10"]).reads();
+    ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
+        Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
+        .reads();
+    QUIT = command("app.quit", "app.command.quit", IconName::Close, "quit exit",
+        Run::App(|_, _, cx| cx.quit()))
+        .on(|| Box::new(Quit)).keys(&["secondary-q"]).reads();
+
+    // ---- Lists ----
+    LIST_NEXT = command("list.next", "app.command.list_next", IconName::ArrowDown, "", Run::List)
+        .on(|| Box::new(SelectNext)).keys(&["j", "down"]).reads();
+    LIST_PREVIOUS = command("list.previous", "app.command.list_previous", IconName::ArrowUp, "", Run::List)
+        .on(|| Box::new(SelectPrevious)).keys(&["k", "up"]).reads();
+    LIST_TOGGLE = command("list.toggle", "app.command.list_toggle", IconName::Check, "", Run::List)
+        .on(|| Box::new(ToggleStage)).keys(&["space"]);
+    LIST_OPEN = command("list.open", "app.command.list_open", IconName::ArrowRight, "", Run::List)
+        .on(|| Box::new(Activate)).keys(&["enter"]).reads();
+}
+
+fn with_files(object: &Object, run: impl FnOnce(&Files)) {
+    if let Object::Files(files) = object {
+        run(files);
+    }
+}
+
+fn copy(text: String, window: &mut Window, cx: &mut App) {
+    struct Copied;
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    let notice = gpui_kit::component::notification::Notification::info(t!("app.history.copied"));
+    window.push_notification(notice.id::<Copied>(), cx);
+}
+
+/// Recent repositories with a name for menus; the folder above tells repositories of the same name apart.
+pub fn project_names(settings: &Settings) -> Vec<(PathBuf, String)> {
+    let names: Vec<String> = settings.recent.iter().map(RecentRepo::name).collect();
+    settings
+        .recent
+        .iter()
+        .zip(&names)
+        .map(|(recent, name)| {
+            let shared = names.iter().filter(|other| *other == name).count() > 1;
+            let parent = recent.path.parent().filter(|_| shared);
+            let text = match parent {
+                Some(parent) => format!("{name} — {}", parent.display()),
+                None => name.clone(),
+            };
+            (recent.path.clone(), text)
+        })
+        .collect()
+}
+
+/// Whether a ref can be named as something to switch to, merge and so on.
+pub fn is_selectable(info: &RefInfo) -> bool {
+    !(info.kind == RefKind::RemoteBranch && info.name.ends_with("/HEAD"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use gpui_kit::{AssetSource as _, Keystroke, OperatingSystem};
+
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_stable() {
+        let mut seen = HashSet::new();
+        for command in ALL {
+            assert!(seen.insert(command.id), "duplicate id {}", command.id);
+            let plain = |c: char| c.is_ascii_lowercase() || c == '_' || c == '.';
+            assert!(
+                command.id.contains('.') && command.id.chars().all(plain),
+                "{}",
+                command.id
+            );
+        }
+    }
+
+    #[test]
+    fn names_and_aliases_exist_in_every_language() {
+        for command in ALL {
+            for key in command.translation_keys() {
+                for language in Language::ALL {
+                    let text = translate_in(language, &key, &[]);
+                    assert_ne!(text, key, "{} lacks {key} in {}", command.id, language.code());
+                    // Anything else would show up literally in a menu
+                    let rest = ["{name}", "{count}", "{branch}", "{base}"]
+                        .iter()
+                        .fold(text, |text, known| text.replace(known, ""));
+                    assert!(!rest.contains(['{', '}']), "{key}: unknown placeholder in {rest}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icons_are_bundled() {
+        for command in ALL {
+            let icon = crate::icons::AppAssets.load(&command.icon.path()).expect("load");
+            assert!(icon.is_some(), "{} uses an icon that is not bundled", command.id);
+        }
+    }
+
+    /// A list is inside the window, so a key of a list command would hide the same key of a window command.
+    #[test]
+    fn default_keys_do_not_conflict() {
+        for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+            let mut taken = HashMap::new();
+            for command in ALL {
+                for keys in command.keys {
+                    let parsed = Keystroke::parse_with_os(keys, os).unwrap();
+                    if let Some(other) = taken.insert((parsed.modifiers, parsed.key), command.id) {
+                        panic!("{} and {other} share {keys}", command.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dangerous_commands_are_marked() {
+        for command in [
+            &FORCE_PUSH,
+            &RESET_HARD,
+            &REMOVE_REMOTE,
+            &REMOVE_WORKTREE,
+            &PUSH_TAG,
+            &PUSH_TAGS,
+        ] {
+            assert_eq!(command.risk, Risk::Danger, "{}", command.id);
+        }
+    }
+}

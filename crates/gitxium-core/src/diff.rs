@@ -237,6 +237,13 @@ impl Repository {
                 }
                 git
             }
+            DiffSource::Restoring { id } => {
+                let target = self.resolve(id)?;
+                diff_base(self.git())
+                    .arg("diff")
+                    .args(FORMAT_ARGS)
+                    .args(["-R", &target])
+            }
         };
         Ok(git.args(args).arg("--").args(paths))
     }
@@ -277,17 +284,21 @@ impl Repository {
         Ok((output.code == 0).then(|| output.line()))
     }
 
-    fn head_or_empty_tree(&self) -> Result<String> {
+    pub(crate) fn head_or_empty_tree(&self) -> Result<String> {
         match self.head_commit()? {
             Some(head) => Ok(head),
-            // Ask git instead of hard-coding the ID, which differs between SHA-1 and SHA-256
-            None => Ok(self
-                .git()
-                .args(["hash-object", "-t", "tree", "--stdin"])
-                .stdin(vec![])
-                .run()?
-                .line()),
+            None => self.empty_tree(),
         }
+    }
+
+    /// Asks git instead of hard-coding the ID, which differs between SHA-1 and SHA-256.
+    pub(crate) fn empty_tree(&self) -> Result<String> {
+        Ok(self
+            .git()
+            .args(["hash-object", "-t", "tree", "--stdin"])
+            .stdin(vec![])
+            .run()?
+            .line())
     }
 
     /// Untracked files below the given paths, or all of them. Embedded repositories end with `/`.

@@ -240,6 +240,12 @@ impl Repository {
                     ContentSource::Commit { id: to },
                 )
             }
+            DiffSource::Restoring { id } => (
+                Some(ContentSource::Worktree),
+                ContentSource::Commit {
+                    id: self.resolve(id)?,
+                },
+            ),
             DiffSource::Local {
                 commit,
                 staged,

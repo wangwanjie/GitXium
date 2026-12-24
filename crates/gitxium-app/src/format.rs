@@ -7,7 +7,11 @@ use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 /// Name of a journal action; simple mode replaces Git jargon with everyday words.
 pub fn action(name: &str, cx: &App) -> String {
-    if !crate::settings::settings(cx).simple {
+    action_in(name, crate::settings::settings(cx).simple)
+}
+
+pub fn action_in(name: &str, simple: bool) -> String {
+    if !simple {
         return action_name(name);
     }
     match name {
@@ -67,6 +71,26 @@ pub fn day(seconds: i64) -> String {
         return t!("app.time.yesterday");
     }
     time.strftime("%Y-%m-%d").to_string()
+}
+
+/// `3.4 MB`, in units of 1000 like the file managers of most systems.
+pub fn bytes(count: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if count < 1000 {
+        return format!("{count} B");
+    }
+    // Three digits of precision are plenty, so losing the lowest bits of huge numbers does not matter
+    let mut value = count as f64;
+    let mut unit = "B";
+    for next in UNITS {
+        // What would be shown as "1000.0" belongs to the next unit
+        if value < 999.95 {
+            break;
+        }
+        value /= 1000.;
+        unit = next;
+    }
+    format!("{value:.1} {unit}")
 }
 
 pub fn short_id(id: &str) -> &str {
@@ -155,6 +179,21 @@ mod tests {
         assert_eq!(split_path("a/b/c.rs"), ("a/b/", "c.rs"));
         assert_eq!(split_path("c.rs"), ("", "c.rs"));
         assert_eq!(split_path("a/sub/"), ("a/", "sub/"));
+    }
+
+    #[test]
+    fn sizes_use_the_largest_fitting_unit() {
+        let cases = [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1.0 KB"),
+            (999_960, "1.0 MB"),
+            (3_440_000_000, "3.4 GB"),
+        ];
+        for (count, text) in cases {
+            assert_eq!(bytes(count), text);
+        }
+        assert!(bytes(u64::MAX).ends_with(" TB"));
     }
 
     #[test]

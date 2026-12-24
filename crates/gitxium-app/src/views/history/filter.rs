@@ -42,7 +42,7 @@ impl HistoryView {
         self.run_search(true, cx);
     }
 
-    fn edit_filter(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+    pub(in crate::views) fn edit_filter(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let form = this.update(cx, |this, cx| this.form(cx));
         filter_dialog(this.clone(), form, None, window, cx);
     }

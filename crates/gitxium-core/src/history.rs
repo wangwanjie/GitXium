@@ -163,7 +163,9 @@ impl Repository {
         let object = match source {
             DiffSource::Unstaged | DiffSource::Worktree => return self.read_worktree_file(path),
             DiffSource::Staged => format!(":0:{path}"),
-            DiffSource::Commit { id: revision } | DiffSource::Range { to: revision, .. } => {
+            DiffSource::Commit { id: revision }
+            | DiffSource::Range { to: revision, .. }
+            | DiffSource::Restoring { id: revision } => {
                 check_revision(revision)?;
                 // `<revision>:<path>` must not be split at a colon inside the revision
                 format!("{}:{path}", self.resolve(revision)?)

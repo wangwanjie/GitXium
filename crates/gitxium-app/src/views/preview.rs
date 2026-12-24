@@ -81,6 +81,23 @@ impl<T> Clone for Items<T> {
     }
 }
 
+impl PreviewList {
+    pub fn of_files(source: DiffSource, files: Vec<FileChange>) -> Self {
+        Self::Files(Items {
+            count: files.len(),
+            ix: 0,
+            get: Rc::new(move |ix| Some(PreviewFile::new(source.clone(), files.get(ix)?))),
+        })
+    }
+
+    pub fn starts_at(&self, path: &str) -> bool {
+        match self {
+            Self::Files(items) => (items.get)(items.ix).is_some_and(|file| file.path == path),
+            _ => false,
+        }
+    }
+}
+
 impl<T: Clone + 'static> Items<T> {
     pub fn one(item: T) -> Self {
         Self {
@@ -381,9 +398,9 @@ impl QuickPreview {
             None => source_name(&match &file.source {
                 DiffSource::Staged => ContentSource::Index,
                 DiffSource::Unstaged | DiffSource::Worktree => ContentSource::Worktree,
-                DiffSource::Commit { id } | DiffSource::Range { to: id, .. } => {
-                    ContentSource::Commit { id: id.clone() }
-                }
+                DiffSource::Commit { id }
+                | DiffSource::Range { to: id, .. }
+                | DiffSource::Restoring { id } => ContentSource::Commit { id: id.clone() },
                 DiffSource::Local {
                     commit: Some(id),
                     reverse: true,

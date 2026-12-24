@@ -1,22 +1,21 @@
 //! Rows of the commit list and the commands for one commit.
 
-use gitxium_core::{commit::ResetMode, integrate::MergeMode};
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{
-        ActiveTheme as _, h_flex,
-        menu::{PopupMenu, PopupMenuItem},
-    },
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    component::{ActiveTheme as _, h_flex, menu::PopupMenu},
     div,
     prelude::FluentBuilder as _,
     rems,
 };
 
-use super::{common, compare::compare_items};
+use super::common;
 use crate::{
-    commands::{self, CompareEnd},
+    actions::{
+        item, registry,
+        target::{Object, Target},
+    },
     format,
     state::{HistoryRow, RepoState, repo::RefIndex},
 };
@@ -116,62 +115,43 @@ pub fn commit_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let short = format::short_id(id).to_owned();
-    let on = {
-        let (repo, id) = (repo.clone(), id.to_owned());
-        move |label: String, run: fn(&Entity<RepoState>, String, &mut Window, &mut App)| {
-            let (repo, id) = (repo.clone(), id.clone());
-            PopupMenuItem::new(label).on_click(move |_, window, cx| run(&repo, id.clone(), window, cx))
-        }
-    };
-    let reset = on.clone();
-    menu.label(short)
-        .item(on(t!("app.command.preview"), |repo, id, _, cx| {
-            commands::preview_commit(repo, id, cx);
-        }))
-        .map(|menu| compare_items(menu, repo, CompareEnd::commit(id), cx))
-        .item(on(t!("app.history.checkout"), |repo, id, _, cx| {
-            commands::checkout_commit(repo, id, cx);
-        }))
-        .item(on(t!("app.history.branch_here"), |repo, id, window, cx| {
-            commands::create_branch(repo, Some(id), window, cx);
-        }))
-        .item(on(t!("app.history.tag_here"), |repo, id, window, cx| {
-            commands::create_tag(repo, Some(id), window, cx);
-        }))
-        .separator()
-        .item(on(t!("app.history.cherry_pick"), |repo, id, _, cx| {
-            commands::cherry_pick(repo, vec![id], cx);
-        }))
-        .item(on(t!("app.history.revert"), |repo, id, _, cx| {
-            commands::revert(repo, vec![id], cx);
-        }))
-        .item(on(t!("app.history.merge"), |repo, id, _, cx| {
-            commands::merge(repo, id, MergeMode::Auto, cx);
-        }))
-        .item(on(t!("app.history.rebase"), |repo, id, _, cx| {
-            commands::rebase(repo, id, cx)
-        }))
-        .separator()
-        .submenu(t!("app.history.reset"), window, cx, move |menu, _, _| {
-            menu.item(reset(t!("app.history.reset_soft"), |repo, id, _, cx| {
-                commands::reset(repo, id, ResetMode::Soft, cx);
-            }))
-            .item(reset(t!("app.history.reset_mixed"), |repo, id, _, cx| {
-                commands::reset(repo, id, ResetMode::Mixed, cx);
-            }))
-            .item(
-                reset(t!("app.history.reset_hard"), |repo, id, _, cx| {
-                    commands::reset(repo, id, ResetMode::Hard, cx);
-                })
-                .danger(),
-            )
-        })
-        .item(on(t!("app.history.restore_version"), |repo, id, _, cx| {
-            commands::restore_version(repo, id, cx);
-        }))
-        .separator()
-        .item(on(t!("app.history.copy_id"), |_, id, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(id));
-        }))
+    let target = Target::new(repo, Object::Commit(id.to_owned()));
+    let menu = [
+        &registry::PREVIEW_COMMIT,
+        &registry::COMPARE_BASE_COMMIT,
+        &registry::COMPARE_COMMIT,
+        &registry::COMPARE_COMMIT_FOLDER,
+    ]
+    .into_iter()
+    .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {
+        menu.item(item(command, &target, cx))
+    })
+    .separator();
+    let menu = [
+        &registry::CHECKOUT_COMMIT,
+        &registry::COMMIT_BRANCH,
+        &registry::COMMIT_TAG,
+        &registry::BISECT_FROM,
+    ]
+    .into_iter()
+    .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    .separator();
+    let menu = [
+        &registry::CHERRY_PICK,
+        &registry::REVERT,
+        &registry::MERGE_COMMIT,
+        &registry::REBASE_COMMIT,
+    ]
+    .into_iter()
+    .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    .separator();
+    let reset = target.clone();
+    menu.submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
+        menu.item(item(&registry::RESET_SOFT, &reset, cx))
+            .item(item(&registry::RESET_MIXED, &reset, cx))
+            .item(item(&registry::RESET_HARD, &reset, cx))
+    })
+    .item(item(&registry::RESTORE_VERSION, &target, cx))
+    .separator()
+    .item(item(&registry::COPY_COMMIT, &target, cx))
 }

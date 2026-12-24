@@ -1,288 +1,571 @@
-//! Command palette: every command, plus branches to switch to and recent repositories to open.
+//! Command palette: every command, branches to switch to and recent repositories. Commands that need an object
+//! which is not selected ask for it in a second step.
 
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
-use gitxium_core::model::RefKind;
+use gitxium_core::{
+    history::Commit,
+    model::{RefInfo, RefKind},
+};
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, AppContext as _, Entity, Focusable as _, KeyContext, ParentElement as _, SharedString,
-    Styled as _, Window,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyContext,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
         h_flex,
         kbd::Kbd,
     },
-    div, rems,
+    div,
+    prelude::FluentBuilder as _,
+    rems,
 };
 
-use crate::{actions::*, commands, icons::IconName, settings::settings, state::RepoState};
+use super::common;
+use crate::{
+    actions::{
+        APP_CONTEXT, perform,
+        registry::{self, Command as Registered, Scope},
+        scene::{Need, Scene},
+        target::{Kind, Object, Target},
+    },
+    format,
+    icons::IconName,
+    settings::settings,
+    state::{CommitList, RepoState, repo::RefIndex},
+};
 
-/// Enough to search in; rendering is virtualized but building items is not.
-const MAX_BRANCHES: usize = 2_000;
+/// More hits than this are only announced: nobody reads them, and typing on narrows them down.
+const MAX_FOUND: usize = 100;
+/// Without a query there is nothing to rank by, so only a few objects are shown.
+const MAX_SUGGESTED: usize = 20;
 
-struct Entry {
+/// A command as offered when the palette opened.
+pub struct Offer {
+    command: &'static Registered,
+    /// Taken when the palette opened: what is selected later is not what the entry named.
+    object: Option<Object>,
     label: String,
-    icon: IconName,
-    /// English name, so commands are found whatever the interface language is.
-    keywords: &'static str,
-    action: Box<dyn Action>,
+    search: String,
+    /// Why it cannot run now.
+    reason: Option<String>,
+    /// Simple mode: choosing the entry only leads to professional mode.
+    needs_professional: bool,
 }
 
-fn entry(label: String, icon: IconName, keywords: &'static str, action: impl Action) -> Entry {
-    Entry {
-        label,
-        icon,
-        keywords,
-        action: Box::new(action),
+pub fn offers(scene: &Scene, selection: &dyn Fn(Kind) -> Option<Object>) -> Vec<Offer> {
+    registry::ALL
+        .iter()
+        .filter(|command| {
+            let listed = match command.scope {
+                Scope::App => true,
+                Scope::Repository => scene.repo.is_some(),
+                Scope::List => false,
+            };
+            listed && !command.menu_only && command.id != registry::PALETTE.id
+        })
+        .map(|command| {
+            let object = command.wants.and_then(selection);
+            let label = command.label_for(object.as_ref(), scene);
+            let needs_professional = command.advanced && scene.settings.simple;
+            let label = if needs_professional {
+                t!("app.palette.needs_professional", name = label)
+            } else {
+                label
+            };
+            Offer {
+                command,
+                search: format!("{} {}", label.to_lowercase(), command.search_text()),
+                label,
+                reason: command
+                    .check_offer(scene, object.as_ref())
+                    .err()
+                    .filter(|_| !needs_professional),
+                needs_professional,
+                object,
+            }
+        })
+        .collect()
+}
+
+/// An object found by the current query.
+#[derive(Clone)]
+struct Found {
+    object: Object,
+    label: String,
+    note: String,
+    icon: IconName,
+    reason: Option<String>,
+}
+
+#[derive(Default)]
+struct Results {
+    found: Vec<Found>,
+    /// Hits beyond the ones listed.
+    more: usize,
+}
+
+/// What a row does when chosen.
+#[derive(Clone)]
+enum Choice {
+    Offer(usize),
+    Object(Object),
+    Project(PathBuf),
+}
+
+pub struct Palette {
+    state: Entity<CommandState>,
+    offers: Rc<Vec<Offer>>,
+    /// The command that waits for its object, in the second step.
+    asking: Option<&'static Registered>,
+    repo: Option<Entity<RepoState>>,
+    query: String,
+    results: Results,
+    generation: u64,
+}
+
+impl Palette {
+    pub fn new(
+        offers: Vec<Offer>,
+        asking: Option<&'static Registered>,
+        repo: Option<Entity<RepoState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            state: cx.new(|cx| CommandState::new(window, cx)),
+            offers: Rc::new(offers),
+            asking,
+            repo,
+            query: String::new(),
+            results: Results::default(),
+            generation: 0,
+        };
+        this.find(cx);
+        this
+    }
+
+    fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.query = query.trim().to_lowercase();
+        self.find(cx);
+        cx.notify();
+    }
+
+    /// Looks up objects in the background: a repository can have a hundred thousand branches.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(repo) = &self.repo else {
+            return;
+        };
+        let state = repo.read(cx);
+        let command = self.asking.unwrap_or(&registry::SWITCH);
+        let words: Vec<String> = self.query.split_whitespace().map(str::to_owned).collect();
+        // Everything small is matched right here; refs and commits may be many
+        let source = match command.wants {
+            Some(Kind::Ref) => Source::Refs(state.refs.value.clone().unwrap_or_default()),
+            Some(Kind::Commit) => Source::Commits(state.history.value.clone().unwrap_or_default()),
+            Some(Kind::Remote) => {
+                let remotes = state.remotes.value.clone().unwrap_or_default();
+                Source::Few(remotes.iter().cloned().map(Object::Remote).collect())
+            }
+            Some(Kind::Stash) => {
+                let stashes = state.stashes.value.clone().unwrap_or_default();
+                Source::Few(stashes.iter().cloned().map(Object::Stash).collect())
+            }
+            Some(Kind::Worktree) => {
+                let worktrees = state.worktrees.value.clone().unwrap_or_default();
+                Source::Few(worktrees.iter().cloned().map(Object::Worktree).collect())
+            }
+            _ => return,
+        };
+        let asking = self.asking.is_some();
+        let limit = if words.is_empty() && !asking {
+            MAX_SUGGESTED
+        } else {
+            MAX_FOUND
+        };
+        cx.spawn(async move |this, cx| {
+            let (objects, more) = cx
+                .background_spawn(async move { source.search(command, &words, limit) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.results = Results {
+                    found: this.describe(command, objects, cx),
+                    more,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn describe(&self, command: &Registered, objects: Vec<Object>, cx: &App) -> Vec<Found> {
+        let scene = Scene::of(self.repo.as_ref().map(|repo| repo.read(cx)), cx);
+        let commits = self
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.read(cx).history.value.clone());
+        objects
+            .into_iter()
+            .map(|object| {
+                let (label, note, icon) = match &object {
+                    Object::Commit(id) => {
+                        let commit = commits
+                            .as_ref()
+                            .and_then(|list| list.get(list.position(id)?))
+                            .map(|row| &row.commit);
+                        (
+                            commit.map_or_else(|| id.clone(), subject),
+                            format::short_id(id).to_owned(),
+                            IconName::GitCommitHorizontal,
+                        )
+                    }
+                    Object::Ref { info, .. } => {
+                        (info.name.clone(), String::new(), common::ref_icon(info.kind))
+                    }
+                    Object::Remote(remote) => {
+                        (remote.name.clone(), remote.fetch_url.clone(), IconName::Globe)
+                    }
+                    Object::Stash(stash) => (
+                        stash.message.clone(),
+                        format::relative(stash.time),
+                        IconName::Archive,
+                    ),
+                    Object::Worktree(worktree) => (
+                        object.name(),
+                        worktree.path.display().to_string(),
+                        IconName::FolderTree,
+                    ),
+                    _ => (object.name(), String::new(), command.icon),
+                };
+                Found {
+                    reason: command.check(&scene, Some(&object)).err(),
+                    object,
+                    label,
+                    note,
+                    icon,
+                }
+            })
+            .collect()
+    }
+
+    /// Rows and what they do, group by group.
+    fn groups(&self, cx: &App) -> Vec<(String, Vec<(CommandItem, Choice)>)> {
+        let words: Vec<&str> = self.query.split_whitespace().collect();
+        let mut groups = Vec::new();
+        if self.asking.is_none() {
+            for (scope, title) in [
+                (Scope::Repository, t!("app.palette.repository")),
+                (Scope::App, t!("app.palette.general")),
+            ] {
+                let mut rows: Vec<(u8, usize)> = self
+                    .offers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, offer)| offer.command.scope == scope)
+                    .filter_map(|(ix, offer)| Some((rank(offer, &self.query, &words)?, ix)))
+                    .collect();
+                rows.sort();
+                let rows = rows
+                    .into_iter()
+                    .map(|(_, ix)| (offer_item(&self.offers[ix]), Choice::Offer(ix)))
+                    .collect();
+                groups.push((title, rows));
+            }
+        }
+        let title = match self.asking {
+            Some(command) => command.label().trim_end_matches('…').to_owned(),
+            None => t!("app.palette.branches"),
+        };
+        let found: Vec<_> = self
+            .results
+            .found
+            .iter()
+            .map(|found| {
+                let item = row(
+                    found.icon,
+                    &found.label,
+                    found.reason.clone().unwrap_or_else(|| found.note.clone()),
+                    None,
+                );
+                (
+                    item.disabled(found.reason.is_some()),
+                    Choice::Object(found.object.clone()),
+                )
+            })
+            .collect();
+        groups.push((title, found));
+        if self.asking.is_none() {
+            let projects = registry::project_names(settings(cx))
+                .into_iter()
+                .filter(|(path, name)| {
+                    let text = format!("{name} {}", path.display()).to_lowercase();
+                    words.iter().all(|word| text.contains(word))
+                })
+                .map(|(path, name)| {
+                    (
+                        row(IconName::FolderGit2, &name, String::new(), None),
+                        Choice::Project(path),
+                    )
+                })
+                .collect();
+            groups.push((t!("app.home.recent"), projects));
+        }
+        groups.retain(|(_, rows)| !rows.is_empty());
+        groups
+    }
+
+    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let target = |object: Object| match (&self.repo, object.kind()) {
+            (Some(repo), kind) if kind != Kind::Project => Target::new(repo, object),
+            _ => Target::outside(object),
+        };
+        let (command, target) = match choice {
+            Choice::Project(path) => (&registry::OPEN_PROJECT, Some(target(Object::Project(path)))),
+            Choice::Object(object) => (self.asking.unwrap_or(&registry::SWITCH), Some(target(object))),
+            Choice::Offer(ix) => {
+                let offer = &self.offers[ix];
+                if offer.needs_professional {
+                    // Only the mode changes; the command itself has to be chosen again, knowingly
+                    (&registry::TOGGLE_MODE, None)
+                } else if offer.object.is_none() && offer.command.can_ask() {
+                    self.asking = Some(offer.command);
+                    self.results = Results::default();
+                    self.query.clear();
+                    self.state.update(cx, |state, cx| state.set_query("", window, cx));
+                    self.find(cx);
+                    cx.notify();
+                    return;
+                } else {
+                    (offer.command, offer.object.clone().map(target))
+                }
+            }
+        };
+        // Closing gives the focus back to where it was before the command runs
+        window.close_dialog(cx);
+        perform(command, target, window, cx);
     }
 }
 
-fn general() -> Vec<Entry> {
-    vec![
-        entry(
-            t!("app.command.open"),
-            IconName::FolderOpen,
-            "open",
-            OpenRepository,
-        ),
-        entry(
-            t!("app.command.clone"),
-            IconName::CloudDownload,
-            "clone",
-            CloneRepository,
-        ),
-        entry(
-            t!("app.command.create"),
-            IconName::FolderPlus,
-            "init new",
-            CreateRepository,
-        ),
-        entry(
-            t!("app.command.settings"),
-            IconName::Settings,
-            "settings preferences",
-            OpenSettings,
-        ),
-        entry(
-            t!("app.command.toggle_mode"),
-            IconName::LayoutDashboard,
-            "simple professional mode",
-            ToggleMode,
-        ),
-        entry(
-            t!("app.command.toggle_appearance"),
-            IconName::Palette,
-            "theme dark light",
-            ToggleAppearance,
-        ),
-    ]
+/// Everything objects are looked up in.
+enum Source {
+    Refs(Arc<RefIndex>),
+    Commits(CommitList),
+    Few(Vec<Object>),
 }
 
-fn repository() -> Vec<Entry> {
-    vec![
-        entry(t!("app.command.sync"), IconName::ArrowDownUp, "sync", Sync),
-        entry(t!("app.command.commit"), IconName::Check, "commit save", Commit),
-        entry(t!("app.common.undo"), IconName::Undo2, "undo", UndoOperation),
-        entry(t!("app.common.redo"), IconName::Redo2, "redo", RedoOperation),
-        entry(
-            t!("app.nav.changes"),
-            IconName::FileDiff,
-            "changes status",
-            ShowChanges,
-        ),
-        entry(
-            t!("app.nav.history"),
-            IconName::GitCommitHorizontal,
-            "history log",
-            ShowHistory,
-        ),
-        entry(
-            t!("app.nav.journal"),
-            IconName::Clock,
-            "journal operations",
-            ShowJournal,
-        ),
-        entry(
-            t!("app.nav.back"),
-            IconName::ArrowLeft,
-            "back previous",
-            NavigateBack,
-        ),
-        entry(
-            t!("app.nav.forward"),
-            IconName::ArrowRight,
-            "forward next",
-            NavigateForward,
-        ),
-        entry(
-            t!("app.command.preview"),
-            IconName::Eye,
-            "quick preview look",
-            QuickPreview,
-        ),
-        entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
-        entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
-        entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),
-        entry(t!("app.command.stash"), IconName::Archive, "stash", StashChanges),
-        entry(
-            t!("app.command.branch"),
-            IconName::GitBranch,
-            "branch create",
-            CreateBranch,
-        ),
-        entry(t!("app.command.tag"), IconName::Tag, "tag create", CreateTag),
-        entry(
-            t!("app.command.checkpoint"),
-            IconName::Save,
-            "checkpoint snapshot",
-            CreateCheckpoint,
-        ),
-        entry(
-            t!("app.command.add_remote"),
-            IconName::Globe,
-            "remote add",
-            AddRemote,
-        ),
-        entry(
-            t!("app.command.add_worktree"),
-            IconName::FolderTree,
-            "worktree add",
-            AddWorktree,
-        ),
-        entry(
-            t!("app.command.refresh"),
-            IconName::RefreshCw,
-            "refresh reload",
-            Refresh,
-        ),
-    ]
+impl Source {
+    fn search(self, command: &Registered, words: &[String], limit: usize) -> (Vec<Object>, usize) {
+        let matches = |text: &str| {
+            let text = text.to_lowercase();
+            words.iter().all(|word| text.contains(word.as_str()))
+        };
+        let mut total: usize = 0;
+        let mut out = Vec::new();
+        let mut add = |object: Object| {
+            total += 1;
+            if out.len() < limit {
+                out.push(object);
+            }
+        };
+        match self {
+            Self::Refs(refs) => {
+                let mut kinds = vec![RefKind::LocalBranch, RefKind::RemoteBranch, RefKind::Tag];
+                if command.needs.contains(&Need::LocalBranch) {
+                    kinds = vec![RefKind::LocalBranch];
+                } else if command.needs.contains(&Need::Tag) {
+                    kinds = vec![RefKind::Tag];
+                } else if command.needs.contains(&Need::Branch) {
+                    kinds.pop();
+                }
+                let exact = words.join(" ");
+                let wanted = |info: &&RefInfo| registry::is_selectable(info) && matches(&info.name);
+                // A full name typed out must not hide behind longer names that contain it
+                for kind in &kinds {
+                    let mut hits: Vec<&RefInfo> = refs.of_kind(*kind).filter(wanted).collect();
+                    hits.sort_by_key(|info| !info.name.eq_ignore_ascii_case(&exact));
+                    hits.into_iter().for_each(|info| add(Object::of_ref(info)));
+                }
+            }
+            Self::Commits(list) => {
+                for row in list.iter() {
+                    let commit = &row.commit;
+                    if matches(&commit.subject)
+                        || matches(&commit.author)
+                        || commit.id.starts_with(&words.join(" "))
+                    {
+                        add(Object::Commit(commit.id.clone()));
+                    }
+                }
+            }
+            Self::Few(objects) => {
+                for object in objects {
+                    if matches(&object.name()) {
+                        add(object);
+                    }
+                }
+            }
+        }
+        (out, total.saturating_sub(limit))
+    }
 }
 
-fn command_items(entries: &[Entry]) -> impl Iterator<Item = CommandItem> {
-    entries.iter().map(|entry| {
-        let (label, icon) = (SharedString::from(entry.label.clone()), entry.icon);
-        let action = entry.action.boxed_clone();
-        // The palette is a dialog outside the shell, so the shortcut must be looked up in the shell's context
-        CommandItem::new()
-            .label(entry.label.clone())
-            .keywords(entry.keywords.split(' '))
-            .child(move |window, cx| {
-                let binding = KeyContext::parse(APP_CONTEXT).ok().and_then(|context| {
-                    window.highest_precedence_binding_for_action_in_context(&*action, context)
-                });
-                let key = binding.and_then(|binding| {
-                    let key = binding.keystrokes().first()?;
-                    Some(Kbd::new(key.inner().clone()))
-                });
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                    .children(key)
-            })
+fn subject(commit: &Commit) -> String {
+    if commit.subject.is_empty() {
+        t!("app.history.no_subject")
+    } else {
+        commit.subject.clone()
+    }
+}
+
+/// Lower is better; `None` when a word is missing. The name counts more than aliases and Git words.
+fn rank(offer: &Offer, query: &str, words: &[&str]) -> Option<u8> {
+    if !words.iter().all(|word| offer.search.contains(word)) {
+        return None;
+    }
+    let label = offer.label.to_lowercase();
+    Some(if label == query {
+        0
+    } else if label.starts_with(query) {
+        1
+    } else if offer.command.words.split(' ').any(|word| word == query) {
+        2
+    } else if label.contains(query) {
+        3
+    } else {
+        4
     })
 }
 
-/// `open_path` opens a recent repository.
-pub fn open(
-    repo: Option<Entity<RepoState>>,
-    window: &mut Window,
-    cx: &mut App,
-    open_path: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
-) {
-    let state = cx.new(|cx| CommandState::new(window, cx));
-    let branches: Rc<[String]> = repo
-        .as_ref()
-        .and_then(|repo| repo.read(cx).refs.value.clone())
-        .map(|refs| {
-            let names = refs
-                .of_kind(RefKind::LocalBranch)
-                .chain(refs.of_kind(RefKind::RemoteBranch));
-            names
-                .filter(|info| !info.is_head && !info.name.ends_with("/HEAD"))
-                .take(MAX_BRANCHES)
-                .map(|info| info.name.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let recent: Rc<[_]> = settings(cx).recent.clone().into();
-    let open_path = Rc::new(open_path);
-    let commands: Rc<[Vec<Entry>]> = if repo.is_some() {
-        Rc::new([repository(), general()])
+fn offer_item(offer: &Offer) -> CommandItem {
+    row(
+        offer.command.icon,
+        &offer.label,
+        offer.reason.clone().unwrap_or_default(),
+        Some(offer.command),
+    )
+    .disabled(offer.reason.is_some())
+}
+
+fn row(icon: IconName, label: &str, note: String, command: Option<&'static Registered>) -> CommandItem {
+    let text = SharedString::from(label.to_owned());
+    let accessible = if note.is_empty() {
+        label.to_owned()
     } else {
-        Rc::new([general()])
+        format!("{label}, {note}")
     };
+    // The palette is a dialog outside the shell, so the shortcut must be looked up in the shell's context
+    let action = command.map(Registered::action);
+    CommandItem::new().label(accessible).child(move |window, cx| {
+        let binding = action.as_ref().and_then(|action| {
+            let context = KeyContext::parse(APP_CONTEXT).ok()?;
+            window.highest_precedence_binding_for_action_in_context(&**action, context)
+        });
+        let key = binding.and_then(|binding| {
+            let key = binding.keystrokes().first()?;
+            Some(Kbd::new(key.inner().clone()))
+        });
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
+            .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            .when(!note.is_empty(), |this| {
+                this.child(
+                    div()
+                        .max_w(rems(18.))
+                        .flex_none()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(note.clone()),
+                )
+            })
+            .children(key)
+    })
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.groups(cx);
+        let choices: Rc<Vec<Vec<Choice>>> = Rc::new(
+            groups
+                .iter()
+                .map(|(_, rows)| rows.iter().map(|(_, choice)| choice.clone()).collect())
+                .collect(),
+        );
+        let placeholder = match self.asking.and_then(|command| command.wants) {
+            Some(Kind::Commit) => t!("app.palette.pick_commit"),
+            Some(Kind::Ref) => t!("app.palette.pick_ref"),
+            Some(Kind::Remote) => t!("app.palette.pick_remote"),
+            Some(Kind::Stash) => t!("app.palette.pick_stash"),
+            Some(Kind::Worktree) => t!("app.palette.pick_worktree"),
+            _ => t!("app.palette.placeholder"),
+        };
+        let count = self.results.more;
+        let (typed, confirmed) = (cx.entity().downgrade(), cx.entity().downgrade());
+        groups
+            .into_iter()
+            .fold(
+                Command::new(&self.state)
+                    .bordered(false)
+                    .rounded(cx.theme().radius_lg)
+                    .placeholder(placeholder)
+                    .filterable(false)
+                    .max_h(rems(24.)),
+                |command, (title, rows)| {
+                    let items = rows.into_iter().map(|(item, _)| item);
+                    command.group(CommandGroup::new().label(title).items(items))
+                },
+            )
+            // Below the list, so that it is seen without scrolling to the end
+            .footer(move |_, _, cx| {
+                let more = t!("app.palette.more", count = count);
+                div()
+                    .id("palette-more")
+                    .test_support()
+                    .aria_label(more.clone())
+                    .when(count == 0, |this| this.hidden())
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(more)
+            })
+            .on_query(move |query, _, cx| {
+                let _ = typed.update(cx, |this, cx| this.set_query(query, cx));
+            })
+            .on_confirm(move |index: IndexPath, window, cx| {
+                let choice = choices.get(index.section).and_then(|rows| rows.get(index.row));
+                if let Some(choice) = choice.cloned() {
+                    let _ = confirmed.update(cx, |this, cx| this.choose(choice, window, cx));
+                }
+            })
+    }
+}
+
+pub fn show(palette: Entity<Palette>, window: &mut Window, cx: &mut App) {
     let focus_once = Rc::new(Cell::new(true));
     window.open_dialog(cx, move |dialog, window, _| {
-        let (state, repo, branches, recent) = (state.clone(), repo.clone(), branches.clone(), recent.clone());
-        let (open_path, focus_once, commands) = (open_path.clone(), focus_once.clone(), commands.clone());
+        let (palette, focus_once) = (palette.clone(), focus_once.clone());
         dialog
             .close_button(false)
             .p_0()
             .w(rems(38.).to_pixels(window.rem_size()))
             .content(move |content, window, cx| {
                 if focus_once.replace(false) {
-                    let state = state.clone();
+                    let state = palette.read(cx).state.clone();
                     window.defer(cx, move |window, cx| {
-                        state.read(cx).focus_handle(cx).focus(window, cx);
+                        state.update(cx, |state, cx| state.focus(window, cx));
                     });
                 }
-                let first_section = commands.len();
-                let (branch_section, recent_section) = if branches.is_empty() {
-                    (usize::MAX, first_section)
-                } else {
-                    (first_section, first_section + 1)
-                };
-                let mut command = Command::new(&state)
-                    .bordered(false)
-                    .rounded(cx.theme().radius_lg)
-                    .placeholder(t!("app.palette.placeholder"))
-                    .max_h(rems(24.));
-                for (ix, entries) in commands.iter().enumerate() {
-                    let label = if ix + 1 == commands.len() {
-                        t!("app.palette.general")
-                    } else {
-                        t!("app.palette.repository")
-                    };
-                    command = command.group(CommandGroup::new().label(label).items(command_items(entries)));
-                }
-                if !branches.is_empty() {
-                    command = command.group(
-                        CommandGroup::new().label(t!("app.palette.branches")).items(
-                            branches
-                                .iter()
-                                .map(|name| CommandItem::new().label(name.clone()).icon(IconName::GitBranch)),
-                        ),
-                    );
-                }
-                if !recent.is_empty() {
-                    command =
-                        command.group(CommandGroup::new().label(t!("app.home.recent")).items(
-                            recent.iter().map(|recent| {
-                                CommandItem::new().label(recent.name()).icon(IconName::FolderGit2)
-                            }),
-                        ));
-                }
-                let (repo, branches, recent) = (repo.clone(), branches.clone(), recent.clone());
-                let (open_path, entries) = (open_path.clone(), commands.clone());
-                content.child(command.on_confirm(move |index, window, cx| {
-                    window.close_dialog(cx);
-                    if let Some(entry) = entries.get(index.section).and_then(|group| group.get(index.row)) {
-                        // Closing gives the focus back to the shell, which has to receive the action
-                        let action = entry.action.boxed_clone();
-                        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
-                    } else if index.section == branch_section {
-                        if let (Some(repo), Some(name)) = (&repo, branches.get(index.row)) {
-                            commands::switch_to(repo, name.clone(), cx);
-                        }
-                    } else if index.section == recent_section
-                        && let Some(recent) = recent.get(index.row)
-                    {
-                        open_path(recent.path.clone(), window, cx);
-                    }
-                }))
+                content.child(palette.clone())
             })
     });
 }

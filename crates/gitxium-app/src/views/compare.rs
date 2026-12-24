@@ -13,7 +13,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::{PopupMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -29,7 +28,7 @@ use super::{
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
-    actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious},
+    actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious, perform, registry},
     commands::{self, CompareEnd},
     format,
     icons::IconName,
@@ -580,7 +579,7 @@ impl CompareView {
             return common::empty(
                 IconName::Check,
                 t!("app.compare.same_title"),
-                t!("app.compare.same_hint"),
+                t!("app.compare.no_difference"),
                 cx,
             );
         }
@@ -632,34 +631,6 @@ fn totals(comparison: &Comparison) -> (u32, u32) {
         })
 }
 
-/// Entries for choosing two sides, shared by the menus of commits, branches and tags.
-pub fn compare_items(menu: PopupMenu, repo: &Entity<RepoState>, end: CompareEnd, cx: &App) -> PopupMenu {
-    let base = repo.read(cx).compare_base.clone();
-    let (set_repo, set_end) = (repo.clone(), end.clone());
-    let menu =
-        menu.separator().item(
-            PopupMenuItem::new(t!("app.compare.set_base")).on_click(move |_, _, cx| {
-                commands::set_compare_base(&set_repo, Some(set_end.clone()), cx);
-            }),
-        );
-    let menu = match base.filter(|base| base.side != end.side) {
-        Some(base) => {
-            let (repo, end) = (repo.clone(), end.clone());
-            menu.item(
-                PopupMenuItem::new(t!("app.compare.with_base", name = base.label))
-                    .on_click(move |_, _, cx| commands::compare(&repo, base.clone(), end.clone(), cx)),
-            )
-        }
-        None => menu,
-    };
-    let (repo, worktree) = (repo.clone(), CompareEnd::worktree());
-    menu.item(
-        PopupMenuItem::new(t!("app.compare.with", name = worktree.label))
-            .on_click(move |_, _, cx| commands::compare(&repo, end.clone(), worktree.clone(), cx)),
-    )
-    .separator()
-}
-
 /// Reminds of the chosen base on every page until it is cleared.
 pub fn base_bar(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
     let base = repo.read(cx).compare_base.clone()?;
@@ -670,7 +641,6 @@ pub fn base_bar(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
             .label(t!("app.compare.with", name = other.label))
             .on_click(move |_, _, cx| commands::compare(&repo, base.clone(), other.clone(), cx))
     };
-    let clear = repo.clone();
     let title: SharedString = t!("app.compare.base", name = base.label).into();
     Some(
         h_flex()
@@ -706,7 +676,7 @@ pub fn base_bar(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
             .child(
                 common::icon_button("compare-bar-clear", IconName::Close, t!("app.compare.clear"))
                     .xsmall()
-                    .on_click(move |_, _, cx| commands::set_compare_base(&clear, None, cx)),
+                    .on_click(|_, window, cx| perform(&registry::COMPARE_CLEAR, None, window, cx)),
             )
             .into_any_element(),
     )

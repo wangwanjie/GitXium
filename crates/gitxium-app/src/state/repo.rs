@@ -16,6 +16,7 @@ use gitxium_core::{
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
+    sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
 use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
@@ -107,6 +108,8 @@ impl Op {
 pub struct Completion {
     pub op: Op,
     pub error: Option<GitError>,
+    /// The journal entry this operation left, so a notice can lead to it.
+    pub entry: Option<String>,
 }
 
 pub enum RepoEvent {
@@ -137,6 +140,8 @@ pub struct RepoState {
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
+    /// Where the branch stands towards its remote, as of the last check.
+    pub sync: Load<Arc<SyncPlan>>,
     pub history: Load<CommitList>,
     pub running: Vec<Running>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -165,6 +170,7 @@ impl RepoState {
             stashes: Load::default(),
             worktrees: Load::default(),
             journal: Load::default(),
+            sync: Load::default(),
             history: Load::default(),
             running: Vec::new(),
             history_needed: 0,
@@ -252,6 +258,12 @@ impl RepoState {
             self.load(
                 |this| &mut this.remotes,
                 |repo| repo.remotes().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
+            self.load(
+                |this| &mut this.sync,
+                |repo| repo.sync_plan(None).map(Arc::new),
                 |_, _| {},
                 cx,
             );
@@ -477,18 +489,32 @@ impl RepoState {
         if op.long {
             Self::follow_progress(id, progress.clone(), cx);
         }
-        let repo = self.repo.clone();
+        let (repo, quiet) = (self.repo.clone(), op.quiet);
         let work = cx.background_spawn(async move {
-            work(&repo, &cancel, &mut |update| {
+            let newest = || repo.journal(1).ok()?.pop().map(|entry| entry.id);
+            let before = if quiet { None } else { newest() };
+            let result = work(&repo, &cancel, &mut |update| {
                 if let Ok(mut latest) = progress.lock() {
                     *latest = Some(update);
                 }
-            })
+            });
+            // An agent may have written after us, so its entry must not be taken for ours
+            let entry = (!quiet)
+                .then(|| repo.journal(20).ok())
+                .flatten()
+                .and_then(|entries| {
+                    entries
+                        .into_iter()
+                        .take_while(|entry| Some(&entry.id) != before.as_ref())
+                        .find(|entry| entry.actor == repo.actor() && entry.changed)
+                })
+                .map(|entry| entry.id);
+            (result, entry)
         });
         // Detached from the caller through a channel: closing the view must not cancel a repository change
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (result, entry) = work.await;
             let error = result.as_ref().err().cloned();
             let _ = this.update(cx, |this, cx| {
                 this.running.retain(|running| running.id != id);
@@ -499,7 +525,7 @@ impl RepoState {
                     journal: true,
                 };
                 this.refresh(change, cx);
-                cx.emit(RepoEvent::Finished(Completion { op, error }));
+                cx.emit(RepoEvent::Finished(Completion { op, error, entry }));
                 cx.notify();
             });
             let _ = sender.send(result.ok());

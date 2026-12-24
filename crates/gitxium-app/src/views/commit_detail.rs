@@ -5,15 +5,15 @@ use std::{rc::Rc, sync::Arc};
 use gitxium_core::model::{CommitDetail, DiffSource};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
-        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu},
         scroll::Scrollbar,
         v_flex,
     },
@@ -24,11 +24,14 @@ use gpui_kit::{
 
 use super::{
     common,
-    diff_pane::file_items,
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
-    commands, format,
+    actions::{
+        item, perform, registry,
+        target::{FileSource, Files, Object, Target},
+    },
+    format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
@@ -84,9 +87,12 @@ impl CommitDetailView {
 
     /// The files of the commit, starting at the opened one.
     pub fn preview(&self) -> Option<PreviewList> {
-        let detail = self.detail.value.clone()?;
-        let open = self.open_file.as_ref()?;
-        let ix = detail.files.iter().position(|file| file.path == *open)?;
+        self.preview_of(self.id.as_ref()?, self.open_file.as_ref()?)
+    }
+
+    pub fn preview_of(&self, commit: &str, path: &str) -> Option<PreviewList> {
+        let detail = self.detail.value.clone().filter(|detail| detail.id == commit)?;
+        let ix = detail.files.iter().position(|file| file.path == path)?;
         Some(preview_from(&detail, ix))
     }
 
@@ -152,8 +158,7 @@ impl CommitDetailView {
             .flat_map(|refs| refs.at(&detail.id))
             .map(|info| common::ref_badge(info, cx).into_any_element())
             .collect();
-        let id: SharedString = detail.id.clone().into();
-        let copied = id.clone();
+        let target = Target::new(&self.repo, Object::Commit(detail.id.clone()));
         v_flex()
             .p_4()
             .gap_3()
@@ -203,8 +208,7 @@ impl CommitDetailView {
                             .label(format::short_id(&detail.id).to_owned())
                             .tooltip(t!("app.history.copy_id"))
                             .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
-                                window.push_notification(t!("app.history.copied"), cx);
+                                perform(&registry::COPY_COMMIT, Some(target.clone()), window, cx);
                             }),
                     )
                     .children(detail.parents.iter().enumerate().map(|(ix, parent)| {
@@ -291,8 +295,8 @@ impl CommitDetailView {
                                         .id(("commit-file-row", ix))
                                         .test_support()
                                         .child(row)
-                                        .context_menu(move |menu, _, _| {
-                                            file_menu(menu, &menu_repo, &menu_detail, ix)
+                                        .context_menu(move |menu, _, cx| {
+                                            file_menu(menu, &menu_repo, &menu_detail, ix, cx)
                                         })
                                 })
                                 .collect::<Vec<_>>()
@@ -321,18 +325,32 @@ fn preview_from(detail: &Arc<CommitDetail>, ix: usize) -> PreviewList {
 }
 
 /// Commands for one file of a commit.
-fn file_menu(menu: PopupMenu, repo: &Entity<RepoState>, detail: &Arc<CommitDetail>, ix: usize) -> PopupMenu {
+fn file_menu(
+    menu: PopupMenu,
+    repo: &Entity<RepoState>,
+    detail: &Arc<CommitDetail>,
+    ix: usize,
+    cx: &App,
+) -> PopupMenu {
     let Some(file) = detail.files.get(ix) else {
         return menu;
     };
-    let (preview_repo, list) = (repo.clone(), preview_from(detail, ix));
-    let menu = menu
-        .item(
-            PopupMenuItem::new(t!("app.command.preview"))
-                .on_click(move |_, _, cx| commands::preview(&preview_repo, list.clone(), cx)),
-        )
-        .separator();
-    file_items(menu, file.path.clone(), None)
+    let object = Object::Files(Files {
+        source: FileSource::Commit(detail.id.clone()),
+        files: vec![file.clone()],
+    });
+    let target = Target::new(repo, object);
+    let groups: [&[&'static registry::Command]; 3] = [
+        &[&registry::PREVIEW_FILES],
+        &[&registry::BLAME, &registry::FILE_HISTORY],
+        &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+    ];
+    groups.iter().enumerate().fold(menu, |menu, (ix, commands)| {
+        let menu = if ix > 0 { menu.separator() } else { menu };
+        commands
+            .iter()
+            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    })
 }
 
 impl Render for CommitDetailView {

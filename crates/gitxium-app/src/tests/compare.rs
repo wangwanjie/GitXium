@@ -6,7 +6,7 @@ use super::{preview::label, *};
 
 impl Ui {
     /// Runs a menu entry of a row by its text.
-    pub(super) async fn menu(&self, cx: &mut TestAppContext, row: &str, entry: &str) {
+    pub(super) async fn menu_on(&self, cx: &mut TestAppContext, row: &str, entry: &str) {
         self.wait_for(cx, row).await;
         let row = id(row.to_owned());
         self.act(cx, |window, cx| window.right_click(row, cx));
@@ -14,7 +14,7 @@ impl Ui {
     }
 
     /// Runs an entry of the menu behind a button.
-    pub(super) async fn choose(&self, cx: &mut TestAppContext, button: &str, entry: &str) {
+    pub(super) async fn choose_in(&self, cx: &mut TestAppContext, button: &str, entry: &str) {
         self.click(cx, button);
         self.choose_entry(cx, entry).await;
     }
@@ -54,12 +54,12 @@ fn diverged() -> TestRepo {
 async fn two_branches_are_compared_both_ways(cx: &mut TestAppContext) {
     let repo = diverged();
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.menu(cx, "refs/heads/main", "Use as compare base").await;
+    ui.menu_on(cx, "refs/heads/main", "Use as compare base").await;
     ui.wait(cx, |window, _| {
         label(window, "compare-bar") == "Compare base: main"
     })
     .await;
-    ui.menu(cx, "refs/heads/topic", "Compare with base main").await;
+    ui.menu_on(cx, "refs/heads/topic", "Compare with base main").await;
     ui.wait_for(cx, "compare-view").await;
     ui.wait_files(cx, &[("ours", true), ("theirs", true)]).await;
     let (main, topic) = (
@@ -116,8 +116,8 @@ async fn unrelated_histories_ask_instead_of_guessing(cx: &mut TestAppContext) {
     repo.git(&["checkout", "-q", "--orphan", "alone"]);
     repo.commit("alone", "alone\n", "Alone");
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.menu(cx, "refs/heads/main", "Use as compare base").await;
-    ui.menu(cx, "refs/heads/alone", "Compare with base main").await;
+    ui.menu_on(cx, "refs/heads/main", "Use as compare base").await;
+    ui.menu_on(cx, "refs/heads/alone", "Compare with base main").await;
     ui.wait_for(cx, "compare-view").await;
     ui.click(cx, "compare-since");
     ui.wait_for(cx, "compare-no-base").await;
@@ -135,7 +135,7 @@ async fn unrelated_histories_ask_instead_of_guessing(cx: &mut TestAppContext) {
     ui.press(cx, primary!("r"));
     ui.press(cx, "escape");
     ui.wait_gone(cx, "compare-view").await;
-    ui.menu(cx, "refs/heads/topic", "Compare with base main").await;
+    ui.menu_on(cx, "refs/heads/topic", "Compare with base main").await;
     ui.wait_for(cx, "compare-view").await;
     ui.click(cx, "compare-since");
     ui.wait_for(cx, "compare-bases").await;
@@ -149,7 +149,7 @@ async fn a_commit_is_compared_with_uncommitted_work(cx: &mut TestAppContext) {
     let first = repo.git(&["rev-parse", "HEAD~"]);
     let ui = Ui::repo(cx, &repo, false).await;
     ui.press(cx, primary!("2"));
-    ui.menu(cx, &first, "Compare with Working folder").await;
+    ui.menu_on(cx, &first, "Compare with working folder").await;
     ui.wait_files(cx, &[("one.txt", true), ("two.txt", true), ("new.txt", false)])
         .await;
     ui.wait(cx, |window, _| {

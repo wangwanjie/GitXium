@@ -36,7 +36,7 @@ use super::{
     preview::{Items, PreviewList},
 };
 use crate::{
-    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
+    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious, target::Object},
     icons::IconName,
     settings::{settings, update_settings},
     state::{
@@ -184,8 +184,8 @@ impl HistoryView {
         this
     }
 
-    pub fn diff(&self) -> &Entity<DiffPane> {
-        &self.diff
+    pub fn selection(&self) -> Option<Object> {
+        self.selected.clone().map(Object::Commit)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -254,6 +254,11 @@ impl HistoryView {
                 Some(list.get(ix)?.commit.id.clone())
             }),
         }))
+    }
+
+    /// The files of the selected commit, starting at one of them.
+    pub fn preview_file(&self, commit: &str, path: &str, cx: &App) -> Option<PreviewList> {
+        self.detail.read(cx).preview_of(commit, path)
     }
 
     fn load_file_history(&mut self, cx: &mut Context<Self>) {

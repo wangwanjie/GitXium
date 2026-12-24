@@ -1,6 +1,6 @@
 //! Diff of one file with staging by file, hunk and line.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use gitxium_core::{
     content::is_missing_object,
@@ -8,15 +8,14 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         diff::{Diff, DiffEvent, DiffGutterMarker, DiffMode, DiffSide, DiffState},
         h_flex,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
     },
     div,
@@ -25,6 +24,11 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
+    actions::{
+        item,
+        registry::{self, Command},
+        target::{FileSource, Files, Object, Target},
+    },
     commands,
     icons::IconName,
     settings::{settings, update_settings},
@@ -46,11 +50,6 @@ pub struct DiffTarget {
     pub path: String,
 }
 
-pub enum DiffPaneEvent {
-    Blame(String),
-    FileHistory(String),
-}
-
 pub struct DiffPane {
     repo: Entity<RepoState>,
     target: Option<DiffTarget>,
@@ -63,8 +62,6 @@ pub struct DiffPane {
     offline: bool,
     _subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<DiffPaneEvent> for DiffPane {}
 
 impl DiffPane {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
@@ -252,8 +249,19 @@ impl DiffPane {
         self.diff.read(cx).focus_handle(cx).focus(window, cx);
     }
 
-    fn file_path(&self, cx: &App) -> Option<PathBuf> {
-        Some(self.repo.read(cx).repo.root().join(&self.target.as_ref()?.path))
+    /// The file on show, as an object for menus.
+    pub fn file_target(&self) -> Option<Target> {
+        let source = match &self.target.as_ref()?.source {
+            DiffSource::Unstaged | DiffSource::Local { commit: None, .. } => FileSource::Unstaged,
+            DiffSource::Staged => FileSource::Staged,
+            DiffSource::Worktree => FileSource::Worktree,
+            DiffSource::Commit { id }
+            | DiffSource::Range { to: id, .. }
+            | DiffSource::Restoring { id }
+            | DiffSource::Local { commit: Some(id), .. } => FileSource::Commit(id.clone()),
+        };
+        let files = vec![self.content.value.as_ref()?.file.change.clone()];
+        Some(Target::new(&self.repo, Object::Files(Files { source, files })))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -321,18 +329,13 @@ impl DiffPane {
 
     fn render_more(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
-        let path = self
-            .target
-            .as_ref()
-            .map(|target| target.path.clone())
-            .unwrap_or_default();
-        let full_path = self.file_path(cx);
+        let target = self.file_target();
         let (wrap, ignore, readonly) = (settings(cx).wrap_diff, self.ignore_whitespace, self.readonly);
         common::icon_button("diff-more", IconName::Ellipsis, t!("app.common.more")).dropdown_menu_with_anchor(
             gpui_kit::Anchor::TopRight,
-            move |menu, _, _| {
+            move |menu, _, cx| {
                 let toggle = owner.clone();
-                let mut menu = menu
+                let menu = menu
                     .item(
                         PopupMenuItem::new(t!("app.diff.wrap"))
                             .checked(wrap)
@@ -349,26 +352,23 @@ impl DiffPane {
                             }),
                     )
                     .separator();
-                if !readonly {
-                    let (blame, history) = (owner.clone(), owner.clone());
-                    let (blame_path, history_path) = (path.clone(), path.clone());
-                    menu = menu
-                        .item(
-                            PopupMenuItem::new(t!("app.file.blame")).on_click(move |_, _, cx| {
-                                let _ = blame
-                                    .update(cx, |_, cx| cx.emit(DiffPaneEvent::Blame(blame_path.clone())));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new(t!("app.file.history")).on_click(move |_, _, cx| {
-                                let _ = history.update(cx, |_, cx| {
-                                    cx.emit(DiffPaneEvent::FileHistory(history_path.clone()));
-                                });
-                            }),
-                        )
-                        .separator();
-                }
-                file_items(menu, path.clone(), full_path.clone())
+                let Some(target) = &target else {
+                    return menu;
+                };
+                let add = |menu: PopupMenu, commands: &[&'static Command]| {
+                    commands
+                        .iter()
+                        .fold(menu, |menu, command| menu.item(item(command, target, cx)))
+                };
+                let menu = if readonly {
+                    menu
+                } else {
+                    add(menu, &[&registry::BLAME, &registry::FILE_HISTORY]).separator()
+                };
+                add(
+                    menu,
+                    &[&registry::COPY_PATH, &registry::OPEN_FILE, &registry::REVEAL_FILE],
+                )
             },
         )
     }
@@ -537,27 +537,6 @@ fn diff_mode(cx: &App) -> DiffMode {
     } else {
         DiffMode::Unified
     }
-}
-
-/// Entries every file menu ends with.
-pub fn file_items(
-    menu: gpui_kit::component::menu::PopupMenu,
-    path: String,
-    full_path: Option<PathBuf>,
-) -> gpui_kit::component::menu::PopupMenu {
-    let menu = menu.item(
-        PopupMenuItem::new(t!("app.file.copy_path")).on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-        }),
-    );
-    let Some(full_path) = full_path else {
-        return menu;
-    };
-    let reveal = full_path.clone();
-    menu.item(
-        PopupMenuItem::new(t!("app.file.open")).on_click(move |_, _, cx| cx.open_with_system(&full_path)),
-    )
-    .item(PopupMenuItem::new(t!("app.file.reveal")).on_click(move |_, _, cx| cx.reveal_path(&reveal)))
 }
 
 impl Render for DiffPane {

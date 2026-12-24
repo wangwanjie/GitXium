@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 # Temporary repository helpers for tests in other crates
-testing = ["dep:tempfile"]
+testing = []
 
 [dependencies]
 # Canonical paths without the `\\?\` prefix on Windows, which git does not accept
@@ -23,7 +23,8 @@ anthropic = { version = "0.5", default-features = false, features = ["rustls", "
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "net"] }
 regex = "1"
-tempfile = { version = "3", optional = true }
+# Scratch index for working out a commit before it is made
+tempfile = "3"
 memchr = "2.8.4"
 notify = "9.0.1"
 
@@ -38,7 +39,6 @@ keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-tempfile = "3"
 
 [[bench]]
 name = "read"

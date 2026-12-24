@@ -97,6 +97,17 @@ pub fn clone(
     cancel: &Cancel,
     on_progress: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<Repository> {
+    clone_with(url, path, None, cancel, on_progress)
+}
+
+/// Like `clone`, signing in with an account of the hosting platform.
+pub fn clone_with(
+    url: &str,
+    path: &Path,
+    login: Option<&crate::hosting::GitLogin>,
+    cancel: &Cancel,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+) -> Result<Repository> {
     check_url(url)?;
     // Git runs without a working directory here, so a relative path must be fixed first
     let path = std::path::absolute(path)?;
@@ -121,6 +132,10 @@ pub fn clone(
         .writes()
         .args(["clone", "--progress", "--", url])
         .arg(&path);
+    let git = match login {
+        Some(login) => login.apply(git),
+        None => git,
+    };
     let result = run_network(git, cancel, on_progress).and_then(|()| Repository::open(&path));
     if result.is_err() {
         clean_up(&path, existed);

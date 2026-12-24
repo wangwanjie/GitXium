@@ -650,6 +650,44 @@ fn fill_added(diff: &mut FileDiff, data: &[u8], max_lines: usize) {
     });
 }
 
+/// Reads the hunks of one file from patch text that came from somewhere else, such as a hosting platform. Everything
+/// before the first hunk is ignored; `change` says which file it is.
+pub fn parse_file_patch(change: FileChange, patch: &str, max_lines: usize) -> FileDiff {
+    let mut parser = PatchParser::new(max_lines);
+    parser.raw = None;
+    parser.seen = vec![true];
+    parser.current = Some(0);
+    parser.files = vec![FileDiff {
+        change: change.clone(),
+        old_mode: None,
+        new_mode: None,
+        binary: false,
+        truncated: false,
+        lossy: false,
+        hunks: vec![],
+    }];
+    let body = patch.strip_suffix('\n').unwrap_or(patch);
+    for line in body.split('\n') {
+        // A second file would be taken for a part of this one
+        if !line.starts_with("diff --git ") || parser.old_left > 0 || parser.new_left > 0 {
+            parser.patch_line(line.as_bytes());
+        }
+    }
+    let mut diff = parser.finish().pop().unwrap_or_else(|| FileDiff {
+        change: change.clone(),
+        old_mode: None,
+        new_mode: None,
+        binary: false,
+        truncated: false,
+        lossy: false,
+        hunks: vec![],
+    });
+    // Counted by the platform over the whole file, while its patch may be cut
+    diff.change.additions = change.additions.or(diff.change.additions);
+    diff.change.deletions = change.deletions.or(diff.change.deletions);
+    diff
+}
+
 /// Patch lines for an untracked file, in the format `git apply` accepts.
 fn addition_patch(diff: &FileDiff) -> Vec<Cow<'_, str>> {
     let Some(mode) = diff.new_mode.as_deref().filter(|mode| *mode != "160000") else {

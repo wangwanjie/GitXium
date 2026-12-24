@@ -17,6 +17,7 @@ pub mod fingerprint;
 pub mod graph;
 pub mod handover;
 pub mod history;
+pub mod hosting;
 pub mod identity;
 pub mod ignore;
 pub mod impact;

@@ -2515,9 +2515,11 @@ name = "gitxium-core"
 version = "0.1.0"
 dependencies = [
  "anthropic",
+ "base64 0.22.1",
  "criterion",
  "dunce",
  "encoding_rs",
+ "jiff 1.1.1",
  "keyring",
  "memchr",
  "notify",

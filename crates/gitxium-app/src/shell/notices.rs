@@ -1,7 +1,7 @@
 //! Notifications about finished operations and about changes made by others.
 
 use gitxium_core::{ErrorCode, model::JournalEntry};
-use gitxium_i18n::{action_name, t};
+use gitxium_i18n::t;
 use gpui_kit::{
     App, Entity, Window,
     component::{Sizable as _, WindowExt as _, button::Button, notification::Notification},
@@ -24,7 +24,7 @@ pub fn notify_finished(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let name = toolbar::op_name(completion.op.name);
+    let name = toolbar::op_name(completion.op.name, cx);
     if let Some(error) = completion.error.clone() {
         // The commit box asks for the missing name and email itself
         let asked = error.code == ErrorCode::IdentityMissing
@@ -87,7 +87,7 @@ pub fn notify_external(entry: &JournalEntry, window: &mut Window, cx: &mut App) 
     let text = t!(
         "app.notice.external",
         actor = actor_name(entry.actor),
-        action = action_name(&entry.action)
+        action = format::action(&entry.action, cx)
     );
     window.push_notification(Notification::info(text).id::<ExternalNotice>(), cx);
 }

@@ -1,8 +1,26 @@
 //! Display text for times, IDs and errors.
 
 use gitxium_core::{ErrorCode, GitError, model::ChangeKind};
-use gitxium_i18n::t;
+use gitxium_i18n::{action_name, t};
+use gpui_kit::App;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+
+/// Name of a journal action; simple mode replaces Git jargon with everyday words.
+pub fn action(name: &str, cx: &App) -> String {
+    if !crate::settings::settings(cx).simple {
+        return action_name(name);
+    }
+    match name {
+        "commit" => t!("app.simple.save"),
+        "commit.amend" => t!("app.simple.action.amend"),
+        "stage" => t!("app.simple.action.stage"),
+        "unstage" => t!("app.simple.action.unstage"),
+        "fetch" => t!("app.simple.action.fetch"),
+        "pull" => t!("app.simple.action.pull"),
+        "push" => t!("app.simple.action.push"),
+        _ => action_name(name),
+    }
+}
 
 fn local(seconds: i64) -> Option<ZonedDateTime> {
     let time = Timestamp::from_second(seconds).ok()?;

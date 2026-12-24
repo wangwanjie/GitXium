@@ -272,8 +272,21 @@ async fn modes_switch_in_place_and_are_saved(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;
     ui.wait_for(cx, "change:one.txt").await;
+    // Everyday words instead of Git jargon, in notices and the journal alike
+    ui.act(cx, |_, cx| {
+        assert_eq!(
+            crate::format::action("commit", cx),
+            gitxium_i18n::t!("app.simple.save")
+        );
+    });
     ui.click(cx, "mode");
     ui.wait_for(cx, "sidebar").await;
+    ui.act(cx, |_, cx| {
+        assert_eq!(
+            crate::format::action("commit", cx),
+            gitxium_i18n::action_name("commit")
+        );
+    });
     ui.wait_for(cx, "unstaged:one.txt").await;
     let file = ui.config.path().join("settings.json");
     ui.wait(cx, |_, _| {

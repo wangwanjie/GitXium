@@ -4,7 +4,7 @@ use gitxium_core::{
     model::{Ongoing, RefKind},
     remote::{PullMode, PushOptions},
 };
-use gitxium_i18n::{action_name, t, translate};
+use gitxium_i18n::{t, translate};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -155,7 +155,7 @@ pub fn toolbar(
         .journal
         .value
         .as_ref()
-        .and_then(|entries| journal::next_undo(entries).map(|entry| action_name(&entry.action)));
+        .and_then(|entries| journal::next_undo(entries).map(|entry| format::action(&entry.action, cx)));
     let can_redo = state.journal.value.as_ref().is_some_and(|entries| {
         entries
             .iter()
@@ -299,11 +299,11 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
 }
 
 /// Operation names are journal actions, except for a few combined commands of the UI.
-pub fn op_name(name: &str) -> String {
+pub fn op_name(name: &str, cx: &App) -> String {
     if name.starts_with("app.") {
         translate(name, &[])
     } else {
-        action_name(name)
+        format::action(name, cx)
     }
 }
 
@@ -318,7 +318,7 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
             let progress = running.progress.clone();
             let percent = progress.as_ref().and_then(|progress| progress.percent);
             let stage = progress.map(|progress| progress.stage).unwrap_or_default();
-            (op_name(running.op.name), stage, percent)
+            (op_name(running.op.name, cx), stage, percent)
         });
     let entries = state.journal.value.clone();
     let latest = entries.as_ref().and_then(|entries| entries.first().cloned());
@@ -375,7 +375,7 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
             let text = format!(
                 "{} · {} · {}",
                 journal::actor_name(entry.actor),
-                action_name(&entry.action),
+                format::action(&entry.action, cx),
                 format::relative(entry.time)
             );
             this.child(
@@ -397,7 +397,7 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
         .when_some(agent, |this, entry| {
             let text: SharedString = t!(
                 "app.status.agent",
-                action = action_name(&entry.action),
+                action = format::action(&entry.action, cx),
                 time = format::relative(entry.time)
             )
             .into();

@@ -190,7 +190,7 @@ pub fn run(cli: &Cli) -> Outcome {
             for commit in &page.commits {
                 let _ = writeln!(
                     text,
-                    "{} {} {}  {}",
+                    "{} {} UTC {}  {}",
                     output::short(&commit.id),
                     output::date(commit.time),
                     commit.author,
@@ -434,7 +434,7 @@ pub fn run(cli: &Cli) -> Outcome {
             for entry in &entries {
                 let _ = writeln!(
                     text,
-                    "{} {} {:?} {} {}{}{}",
+                    "{} {} UTC {:?} {} {}{}{}",
                     entry.id,
                     output::date(entry.time),
                     entry.actor,

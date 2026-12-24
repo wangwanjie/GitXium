@@ -257,7 +257,8 @@ fn classify_git_path(relative: &Path, change: &mut RepoChange) {
         return;
     }
     match names.as_slice() {
-        ["gitxium", "journal.jsonl"] => change.journal = true,
+        // inotify misses files written right after their folder is created, so the new folder counts as well
+        ["gitxium"] | ["gitxium", "journal.jsonl"] => change.journal = true,
         // Snapshots are announced by the journal
         ["refs", "gitxium", ..] => {}
         // `config` holds remotes and upstreams; the stash log changes when an older stash is dropped
@@ -475,7 +476,9 @@ mod tests {
         ] {
             assert_eq!(classify(path), (true, false, false), "{path}");
         }
-        assert_eq!(classify("gitxium/journal.jsonl"), (false, false, true));
+        for path in ["gitxium", "gitxium/journal.jsonl"] {
+            assert_eq!(classify(path), (false, false, true), "{path}");
+        }
         for path in [
             "index.lock",
             "refs/heads/main.lock",

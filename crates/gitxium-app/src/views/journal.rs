@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gitxium_core::model::{Actor, JournalEntry};
-use gitxium_i18n::{action_name, t};
+use gitxium_i18n::t;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -134,7 +134,11 @@ fn render_entry(
         .id(SharedString::from(format!("journal:{}", entry.id)))
         .test_support()
         .role(gpui_kit::Role::ListItem)
-        .aria_label(format!("{} {}", action_name(&entry.action), target(entry)))
+        .aria_label(format!(
+            "{} {}",
+            format::action(&entry.action, cx),
+            target(entry, cx)
+        ))
         .h(rems(3.4))
         .w_full()
         .px_4()
@@ -175,14 +179,14 @@ fn render_entry(
                                 .when(undone, |this| {
                                     this.line_through().text_color(theme.muted_foreground)
                                 })
-                                .child(action_name(&entry.action)),
+                                .child(format::action(&entry.action, cx)),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme.muted_foreground)
-                                .child(target(entry)),
+                                .child(target(entry, cx)),
                         ),
                 )
                 .child(
@@ -232,9 +236,9 @@ fn render_entry(
 }
 
 /// Undo and redo name the action they reversed; everything else names a branch, file or message.
-fn target(entry: &JournalEntry) -> String {
+fn target(entry: &JournalEntry, cx: &App) -> String {
     if matches!(entry.action.as_str(), "undo" | "redo") {
-        action_name(&entry.target)
+        format::action(&entry.target, cx)
     } else {
         entry.target.clone()
     }

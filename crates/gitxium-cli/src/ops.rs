@@ -1,0 +1,665 @@
+//! Every mutation the command line and the MCP server offer, with its risk, preview and execution.
+//! Keeping them in one place guarantees both entry points gate dangerous work identically.
+
+use std::path::{Component, Path, PathBuf};
+
+use gitxium_core::{
+    ErrorCode, GitError, Repository, Result,
+    commit::CommitOptions,
+    conflict::Resolution,
+    history::HistoryQuery,
+    integrate::MergeMode,
+    model::{DiffSource, FileChange, JournalEntry, RefKind, Risk},
+    remote::{Progress, PullMode, PushOptions},
+    runner::Cancel,
+    safety::{Finding, FindingKind},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// Commits listed in a preview; enough to recognize what is affected.
+const PREVIEW_COMMITS: usize = 20;
+
+#[derive(Debug, Clone)]
+pub enum Operation {
+    Stage {
+        paths: Vec<String>,
+    },
+    Unstage {
+        paths: Vec<String>,
+    },
+    Discard {
+        paths: Vec<String>,
+    },
+    Commit {
+        message: String,
+        options: CommitOptions,
+        /// Only a person at the command line may set this; agents never can.
+        allow_secrets: bool,
+    },
+    BranchCreate {
+        name: String,
+        start: Option<String>,
+        switch: bool,
+    },
+    BranchRename {
+        from: String,
+        to: String,
+    },
+    BranchDelete {
+        name: String,
+        force: bool,
+    },
+    BranchDeleteRemote {
+        remote: String,
+        branch: String,
+    },
+    Switch {
+        name: String,
+    },
+    Detach {
+        revision: String,
+    },
+    Fetch {
+        remote: Option<String>,
+    },
+    Pull {
+        mode: PullMode,
+    },
+    Push {
+        options: PushOptions,
+    },
+    Merge {
+        revision: String,
+        mode: MergeMode,
+    },
+    Rebase {
+        onto: String,
+    },
+    Continue,
+    Skip,
+    Abort,
+    StashPush {
+        message: Option<String>,
+        include_untracked: bool,
+    },
+    StashApply {
+        index: usize,
+        pop: bool,
+    },
+    StashDrop {
+        index: usize,
+    },
+    WorktreeAdd {
+        path: PathBuf,
+        branch: String,
+        create: bool,
+    },
+    WorktreeRemove {
+        path: PathBuf,
+        force: bool,
+    },
+    Resolve {
+        path: String,
+        resolution: Resolution,
+    },
+    Checkpoint {
+        name: String,
+    },
+    Restore {
+        id: String,
+    },
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewCommit {
+    pub id: String,
+    pub subject: String,
+}
+
+/// What an operation would do, computed without changing anything.
+#[derive(Debug, Clone, Serialize)]
+pub struct Preview {
+    pub action: &'static str,
+    pub target: String,
+    pub risk: Risk,
+    /// Whether `undo` can restore the complete previous state.
+    pub undoable: bool,
+    pub summary: String,
+    pub files: Vec<FileChange>,
+    pub commits: Vec<PreviewCommit>,
+    pub findings: Vec<Finding>,
+    pub notes: Vec<String>,
+}
+
+/// An error plus, when confirmation is missing, what the operation would have done.
+#[derive(Debug)]
+pub struct Failure {
+    pub error: GitError,
+    pub preview: Option<Box<Preview>>,
+}
+
+impl From<GitError> for Failure {
+    fn from(error: GitError) -> Self {
+        Self { error, preview: None }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Gate {
+    pub dry_run: bool,
+    /// The caller explicitly accepted a `Danger` operation.
+    pub confirmed: bool,
+}
+
+pub fn execute(
+    repo: &Repository,
+    operation: &Operation,
+    gate: Gate,
+    cancel: &Cancel,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+) -> std::result::Result<Value, Failure> {
+    operation.validate()?;
+    if gate.dry_run {
+        let preview = operation.preview(repo)?;
+        return Ok(json!({ "dry_run": true, "preview": preview }));
+    }
+    if operation.risk() == Risk::Danger && !gate.confirmed {
+        let preview = operation.preview(repo)?;
+        let error = GitError::new(
+            ErrorCode::ConfirmationRequired,
+            format!(
+                "{} needs explicit confirmation: {}",
+                operation.action(),
+                preview.summary
+            ),
+        )
+        .with_hint("Show the preview to the user, then repeat the call with confirmation.");
+        return Err(Failure {
+            error,
+            preview: Some(Box::new(preview)),
+        });
+    }
+    Ok(operation.run(repo, cancel, on_progress)?)
+}
+
+/// Rejects paths that could reach outside the repository.
+pub fn check_path(path: &str) -> Result<()> {
+    let parsed = Path::new(path);
+    let escapes = parsed.components().any(|part| {
+        matches!(
+            part,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    });
+    if path.is_empty() || path.contains('\0') || escapes {
+        return Err(GitError::invalid(format!("invalid repository path: {path:?}"))
+            .with_hint("Use a path relative to the repository root, without '..'."));
+    }
+    Ok(())
+}
+
+/// Names and revisions must never be readable as options by git.
+fn check_name(name: &str) -> Result<()> {
+    gitxium_core::repo::check_revision(name)
+}
+
+/// Keeps changes under any of the paths; an empty list keeps everything.
+fn matching(changes: Vec<FileChange>, paths: &[String]) -> Vec<FileChange> {
+    changes
+        .into_iter()
+        .filter(|change| {
+            paths.is_empty()
+                || paths.iter().any(|path| {
+                    let path = path.trim_end_matches('/');
+                    path == "."
+                        || change.path == path
+                        || change
+                            .path
+                            .strip_prefix(path)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+        })
+        .collect()
+}
+
+fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result<Vec<PreviewCommit>> {
+    let mut commits = Vec::new();
+    if limit == 0 {
+        return Ok(commits);
+    }
+    let query = HistoryQuery {
+        revisions: vec![revision.to_owned()],
+        limit: Some(limit),
+        ..HistoryQuery::default()
+    };
+    repo.history(&query, &Cancel::new(), &mut |batch| {
+        commits.extend(batch.into_iter().map(|commit| PreviewCommit {
+            id: commit.id,
+            subject: commit.subject,
+        }));
+        commits.len() < limit
+    })?;
+    commits.truncate(limit);
+    Ok(commits)
+}
+
+/// Journal actions whose effect on a remote cannot be taken back.
+pub fn touches_remote(action: &str) -> bool {
+    matches!(action, "push" | "remote.branch.delete")
+}
+
+pub const REMOTE_UNDO_NOTE: &str = "Only local state is restored; the remote keeps what was sent to it.";
+
+fn entry_json(entry: &JournalEntry) -> Value {
+    json!({ "entry": entry })
+}
+
+impl Operation {
+    /// Stable identifier, matching the journal and the localized action names.
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Stage { .. } => "stage",
+            Self::Unstage { .. } => "unstage",
+            Self::Discard { .. } => "discard",
+            Self::Commit { options, .. } if options.amend => "commit.amend",
+            Self::Commit { .. } => "commit",
+            Self::BranchCreate { .. } => "branch.create",
+            Self::BranchRename { .. } => "branch.rename",
+            Self::BranchDelete { .. } => "branch.delete",
+            Self::BranchDeleteRemote { .. } => "remote.branch.delete",
+            Self::Switch { .. } => "switch",
+            Self::Detach { .. } => "checkout.detached",
+            Self::Fetch { .. } => "fetch",
+            Self::Pull { .. } => "pull",
+            Self::Push { .. } => "push",
+            Self::Merge { .. } => "merge",
+            Self::Rebase { .. } => "rebase",
+            Self::Continue => "continue",
+            Self::Skip => "skip",
+            Self::Abort => "abort",
+            Self::StashPush { .. } => "stash.push",
+            Self::StashApply { pop: true, .. } => "stash.pop",
+            Self::StashApply { .. } => "stash.apply",
+            Self::StashDrop { .. } => "stash.drop",
+            Self::WorktreeAdd { .. } => "worktree.add",
+            Self::WorktreeRemove { .. } => "worktree.remove",
+            Self::Resolve { .. } => "conflict.resolve",
+            Self::Checkpoint { .. } => "checkpoint",
+            Self::Restore { .. } => "restore",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+        }
+    }
+
+    pub fn risk(&self) -> Risk {
+        match self {
+            // Snapshots hold neither stash entries nor other worktrees' files, and never remote state
+            Self::Push { .. }
+            | Self::BranchDeleteRemote { .. }
+            | Self::StashDrop { .. }
+            | Self::WorktreeRemove { force: true, .. } => Risk::Danger,
+            Self::Stage { .. }
+            | Self::Fetch { .. }
+            | Self::BranchCreate { switch: false, .. }
+            | Self::WorktreeAdd { .. }
+            | Self::Checkpoint { .. } => Risk::Safe,
+            _ => Risk::Caution,
+        }
+    }
+
+    fn target(&self) -> String {
+        match self {
+            Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
+                if paths.is_empty() {
+                    "all files".to_owned()
+                } else {
+                    paths.join(", ")
+                }
+            }
+            Self::Commit { message, .. } => message.lines().next().unwrap_or_default().to_owned(),
+            Self::BranchCreate { name, .. } | Self::BranchDelete { name, .. } | Self::Switch { name } => {
+                name.clone()
+            }
+            Self::BranchRename { from, to } => format!("{from} -> {to}"),
+            Self::BranchDeleteRemote { remote, branch } => format!("{remote}/{branch}"),
+            Self::Detach { revision } | Self::Merge { revision, .. } => revision.clone(),
+            Self::Fetch { remote } => remote.clone().unwrap_or_else(|| "all remotes".to_owned()),
+            Self::Push { options } => format!(
+                "{} {}",
+                options.remote.as_deref().unwrap_or("default remote"),
+                options.branch.as_deref().unwrap_or("current branch")
+            ),
+            Self::Rebase { onto } => onto.clone(),
+            Self::StashPush { message, .. } => message.clone().unwrap_or_default(),
+            Self::StashApply { index, .. } | Self::StashDrop { index } => format!("stash@{{{index}}}"),
+            Self::WorktreeAdd { path, .. } | Self::WorktreeRemove { path, .. } => path.display().to_string(),
+            Self::Resolve { path, .. } => path.clone(),
+            Self::Checkpoint { name } => name.clone(),
+            Self::Restore { id } => id.clone(),
+            Self::Pull { .. } | Self::Continue | Self::Skip | Self::Abort | Self::Undo | Self::Redo => {
+                String::new()
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
+                paths.iter().try_for_each(|path| check_path(path))
+            }
+            Self::Commit { message, options, .. } => {
+                if message.trim().is_empty() && !options.amend {
+                    return Err(GitError::invalid("the commit message is empty"));
+                }
+                Ok(())
+            }
+            Self::BranchCreate { name, start, .. } => {
+                check_name(name)?;
+                start.as_deref().map_or(Ok(()), check_name)
+            }
+            Self::BranchRename { from, to } => {
+                check_name(from)?;
+                check_name(to)
+            }
+            Self::BranchDelete { name, .. } | Self::Switch { name } => check_name(name),
+            Self::BranchDeleteRemote { remote, branch } => {
+                check_name(remote)?;
+                check_name(branch)
+            }
+            Self::Detach { revision } | Self::Merge { revision, .. } => check_name(revision),
+            Self::Rebase { onto } => check_name(onto),
+            Self::Fetch { remote } => remote.as_deref().map_or(Ok(()), check_name),
+            Self::Push { options } => {
+                options.remote.as_deref().map_or(Ok(()), check_name)?;
+                options.branch.as_deref().map_or(Ok(()), check_name)
+            }
+            Self::WorktreeAdd { branch, .. } => check_name(branch),
+            Self::Resolve { path, .. } => check_path(path),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn preview(&self, repo: &Repository) -> Result<Preview> {
+        self.validate()?;
+        let target = self.target();
+        let mut preview = Preview {
+            action: self.action(),
+            summary: format!("{} {target}", self.action()).trim().to_owned(),
+            target,
+            risk: self.risk(),
+            undoable: self.risk() != Risk::Danger,
+            files: Vec::new(),
+            commits: Vec::new(),
+            findings: Vec::new(),
+            notes: Vec::new(),
+        };
+        match self {
+            Self::Stage { paths } => {
+                let status = repo.status()?;
+                preview.files = matching(status.unstaged, paths);
+                preview.summary = format!("stage {} file(s)", preview.files.len());
+            }
+            Self::Unstage { paths } => {
+                preview.files = matching(repo.status()?.staged, paths);
+                preview.summary = format!("unstage {} file(s)", preview.files.len());
+            }
+            Self::Discard { paths } => {
+                preview.files = matching(repo.status()?.unstaged, paths);
+                preview.summary = format!("discard unstaged changes in {} file(s)", preview.files.len());
+                preview
+                    .notes
+                    .push("Untracked files are deleted; the snapshot taken first can restore them.".into());
+            }
+            Self::Commit { options, .. } => {
+                preview.files = repo.status()?.staged;
+                preview.findings = repo.check_staged()?;
+                let verb = if options.amend { "amend with" } else { "commit" };
+                preview.summary = format!("{verb} {} staged file(s)", preview.files.len());
+                if preview
+                    .findings
+                    .iter()
+                    .any(|finding| finding.kind == FindingKind::Secret)
+                {
+                    preview
+                        .notes
+                        .push("Staged content looks like it contains secrets.".into());
+                }
+            }
+            Self::BranchDelete { name, force } => {
+                let found = repo
+                    .refs()?
+                    .into_iter()
+                    .find(|info| info.kind == RefKind::LocalBranch && info.name == *name)
+                    .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no local branch {name}")))?;
+                preview.commits = recent_commits(repo, &found.target, 1)?;
+                preview.summary = format!("delete local branch {name}");
+                if *force {
+                    preview
+                        .notes
+                        .push("Deletes the branch even when it is not merged.".into());
+                }
+            }
+            Self::BranchDeleteRemote { remote, branch } => {
+                preview.summary = format!("delete branch {branch} on remote {remote}");
+                preview
+                    .notes
+                    .push("Other people lose access to this branch.".into());
+            }
+            Self::Push { options } => {
+                let status = repo.status()?;
+                let branch = options
+                    .branch
+                    .clone()
+                    .or(status.branch.clone())
+                    .ok_or_else(|| GitError::invalid("HEAD is detached; name the branch to push"))?;
+                let destination = options
+                    .remote
+                    .clone()
+                    .or_else(|| status.upstream.clone())
+                    .unwrap_or_else(|| "the first remote".to_owned());
+                preview.summary = format!("push {branch} to {destination}");
+                if status.branch.as_deref() == Some(branch.as_str()) && status.upstream.is_some() {
+                    preview.summary = format!("{} ({} commit(s) ahead)", preview.summary, status.ahead);
+                    preview.commits =
+                        recent_commits(repo, &branch, PREVIEW_COMMITS.min(status.ahead as usize))?;
+                    if status.behind > 0 {
+                        preview
+                            .notes
+                            .push(format!("The upstream has {} commit(s) you lack.", status.behind));
+                    }
+                } else {
+                    preview.commits = recent_commits(repo, &branch, PREVIEW_COMMITS)?;
+                }
+                if options.force {
+                    preview.notes.push(
+                        "Force push (with lease): commits on the remote branch can be replaced.".into(),
+                    );
+                }
+                if options.tags {
+                    preview.notes.push("Tags are pushed too.".into());
+                }
+                preview
+                    .notes
+                    .push("A push cannot be undone on the remote.".into());
+            }
+            Self::Pull { .. } => {
+                let status = repo.status()?;
+                preview.summary = format!(
+                    "pull {} known new commit(s) into the current branch",
+                    status.behind
+                );
+                preview.notes.push("The count reflects the last fetch.".into());
+            }
+            Self::Merge { revision, .. } => {
+                let source = DiffSource::Range {
+                    from: repo.resolve("HEAD")?,
+                    to: repo.resolve(revision)?,
+                    three_dot: true,
+                };
+                preview.files = repo.changed_files(&source)?;
+                preview.summary = format!("merge {revision}, touching {} file(s)", preview.files.len());
+                preview.commits = recent_commits(repo, revision, 1)?;
+            }
+            Self::Rebase { onto } => {
+                let source = DiffSource::Range {
+                    from: repo.resolve(onto)?,
+                    to: repo.resolve("HEAD")?,
+                    three_dot: true,
+                };
+                preview.files = repo.changed_files(&source)?;
+                preview.summary = format!("rebase the current branch onto {onto}; its commits are rewritten");
+            }
+            Self::Continue | Self::Skip | Self::Abort => {
+                let status = repo.status()?;
+                let ongoing = status.ongoing.ok_or_else(|| {
+                    GitError::invalid("no merge, rebase, cherry-pick or revert is in progress")
+                })?;
+                preview.summary = format!("{} the ongoing {ongoing:?}", self.action()).to_lowercase();
+                preview.files = status.conflicts;
+            }
+            Self::StashDrop { index } | Self::StashApply { index, .. } => {
+                let stash = repo
+                    .stashes()?
+                    .into_iter()
+                    .find(|stash| stash.index == *index)
+                    .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no stash {index}")))?;
+                preview.summary = format!("{} \"{}\"", self.action(), stash.message);
+                if matches!(self, Self::StashDrop { .. }) {
+                    preview
+                        .notes
+                        .push("A dropped stash cannot be restored by undo.".into());
+                }
+            }
+            Self::WorktreeRemove { path, force } => {
+                let found = repo
+                    .worktrees()?
+                    .into_iter()
+                    .find(|worktree| same_path(&worktree.path, path))
+                    .ok_or_else(|| {
+                        GitError::new(ErrorCode::NotFound, format!("no worktree at {}", path.display()))
+                    })?;
+                preview.summary = format!("remove the worktree at {}", found.path.display());
+                if *force {
+                    preview
+                        .notes
+                        .push("Uncommitted changes in that worktree are lost for good.".into());
+                }
+            }
+            Self::Undo | Self::Redo => {
+                let entries = repo.journal(100)?;
+                let next = entries.iter().find(|entry| {
+                    let wanted = (entry.action == "undo") == matches!(self, Self::Redo);
+                    wanted && entry.undoable && entry.undone_by.is_none()
+                });
+                match next {
+                    Some(entry) => {
+                        preview.summary = format!("{} {} {}", self.action(), entry.action, entry.target);
+                        if touches_remote(&entry.action) {
+                            preview.notes.push(REMOTE_UNDO_NOTE.into());
+                        }
+                    }
+                    None => preview.summary = format!("nothing to {}", self.action()),
+                }
+            }
+            _ => {}
+        }
+        Ok(preview)
+    }
+
+    fn run(
+        &self,
+        repo: &Repository,
+        cancel: &Cancel,
+        on_progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<Value> {
+        let done = json!({ "action": self.action(), "target": self.target() });
+        match self {
+            Self::Stage { paths } => repo.stage(paths)?,
+            Self::Unstage { paths } => repo.unstage(paths)?,
+            Self::Discard { paths } => repo.discard(paths)?,
+            Self::Commit {
+                message,
+                options,
+                allow_secrets,
+            } => {
+                // A failing check stops the commit: better to refuse than to leak a key
+                let findings = repo.check_staged()?;
+                if !allow_secrets {
+                    refuse_secrets(&findings)?;
+                }
+                let id = repo.commit(message, options)?;
+                return Ok(json!({ "action": self.action(), "commit": id, "warnings": findings }));
+            }
+            Self::BranchCreate { name, start, switch } => {
+                repo.create_branch(name, start.as_deref(), *switch)?;
+            }
+            Self::BranchRename { from, to } => repo.rename_branch(from, to)?,
+            Self::BranchDelete { name, force } => repo.delete_branch(name, *force)?,
+            Self::BranchDeleteRemote { remote, branch } => repo.delete_remote_branch(remote, branch)?,
+            Self::Switch { name } => repo.switch(name)?,
+            Self::Detach { revision } => repo.checkout_detached(revision)?,
+            Self::Fetch { remote } => repo.fetch(remote.as_deref(), cancel, on_progress)?,
+            Self::Pull { mode } => repo.pull(*mode, cancel, on_progress)?,
+            Self::Push { options } => repo.push(options, cancel, on_progress)?,
+            Self::Merge { revision, mode } => repo.merge(revision, *mode)?,
+            Self::Rebase { onto } => repo.rebase(onto)?,
+            Self::Continue => repo.continue_ongoing()?,
+            Self::Skip => repo.skip_ongoing()?,
+            Self::Abort => repo.abort_ongoing()?,
+            Self::StashPush {
+                message,
+                include_untracked,
+            } => repo.stash_push(message.as_deref(), *include_untracked)?,
+            Self::StashApply { index, pop } => repo.stash_apply(*index, *pop)?,
+            Self::StashDrop { index } => repo.stash_drop(*index)?,
+            Self::WorktreeAdd { path, branch, create } => repo.add_worktree(path, branch, *create)?,
+            Self::WorktreeRemove { path, force } => repo.remove_worktree(path, *force)?,
+            Self::Resolve { path, resolution } => repo.resolve_conflict(path, resolution)?,
+            Self::Checkpoint { name } => return Ok(entry_json(&repo.checkpoint(name)?)),
+            Self::Restore { id } => return Ok(entry_json(&repo.restore_snapshot(id)?)),
+            Self::Undo | Self::Redo => {
+                let entry = if matches!(self, Self::Undo) {
+                    repo.undo()?
+                } else {
+                    repo.redo()?
+                };
+                let mut reply = entry_json(&entry);
+                // The returned entry names what was reverted in its target; warn when it was a remote operation
+                if touches_remote(&entry.action) || touches_remote(&entry.target) {
+                    reply["note"] = json!(REMOTE_UNDO_NOTE);
+                }
+                return Ok(reply);
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// Fails when the staged content holds anything that looks like a secret.
+pub fn refuse_secrets(findings: &[Finding]) -> Result<()> {
+    let secrets: Vec<String> = findings
+        .iter()
+        .filter(|finding| finding.kind == FindingKind::Secret)
+        .map(|finding| match finding.line {
+            Some(line) => format!("{}:{line} ({})", finding.path, finding.rule),
+            None => format!("{} ({})", finding.path, finding.rule),
+        })
+        .collect();
+    if secrets.is_empty() {
+        return Ok(());
+    }
+    Err(GitError::new(
+        ErrorCode::SecretDetected,
+        format!("refusing to commit possible secrets: {}", secrets.join(", ")),
+    )
+    .with_hint("Remove the secret from the staged change and rotate it if it was ever shared."))
+}
+
+/// Compares paths after resolving symlinks, so `/tmp` and `/private/tmp` match.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    canonical(a) == canonical(b)
+}

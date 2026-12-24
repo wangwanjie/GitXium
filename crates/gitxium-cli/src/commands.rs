@@ -1,0 +1,670 @@
+//! Runs one parsed command line and produces its data and text forms.
+
+use std::{
+    ffi::OsString,
+    fmt::Write as _,
+    io::{IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command as Process, Stdio},
+};
+
+use gitxium_core::{
+    ErrorCode, GitError, Repository, Result,
+    commit::CommitOptions,
+    conflict::Resolution,
+    integrate::MergeMode,
+    model::{Actor, DiffOptions, DiffSource, RefKind},
+    remote::{Progress, PullMode, PushOptions},
+    runner::Cancel,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{
+    args::{BranchCommand, Cli, Command, Paths, ResolveWith, StashCommand, WorktreeCommand},
+    ops::{self, Failure, Gate, Operation},
+    output, query,
+};
+
+pub struct Reply {
+    pub data: Value,
+    pub text: String,
+}
+
+type Outcome = std::result::Result<Reply, Failure>;
+
+fn to_value<T: Serialize>(data: &T) -> Result<Value> {
+    serde_json::to_value(data).map_err(|error| GitError::new(ErrorCode::Io, error.to_string()))
+}
+
+fn reply<T: Serialize>(data: &T, text: String) -> Outcome {
+    Ok(Reply {
+        data: to_value(data)?,
+        text,
+    })
+}
+
+fn directory(cli: &Cli) -> PathBuf {
+    cli.directory.clone().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
+    let show_progress = !cli.json && std::io::stderr().is_terminal();
+    let mut on_progress = move |progress: Progress| {
+        if show_progress {
+            let percent = progress
+                .percent
+                .map_or_else(String::new, |percent| format!(" {percent}%"));
+            // Progress goes to stderr so stdout carries only data
+            let _ = write!(std::io::stderr(), "\r{}{percent}", progress.stage);
+        }
+    };
+    let gate = Gate {
+        dry_run: cli.dry_run,
+        confirmed: cli.yes,
+    };
+    let data = ops::execute(repo, &operation, gate, &Cancel::new(), &mut on_progress)?;
+    let text = if cli.dry_run {
+        operation
+            .preview(repo)
+            .map(|preview| output::preview_text(&preview))?
+    } else {
+        done_text(&operation, &data)
+    };
+    Ok(Reply { data, text })
+}
+
+fn done_text(operation: &Operation, data: &Value) -> String {
+    let mut text = gitxium_i18n::action_name(operation.action());
+    if let Some(commit) = data["commit"].as_str() {
+        let _ = write!(text, " {}", output::short(commit));
+    } else if let Some(entry) = data["entry"].as_object() {
+        let field = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default();
+        let _ = write!(text, " {} {}", field("id"), field("target"));
+    } else if let Some(target) = data["target"].as_str() {
+        let _ = write!(text, " {target}");
+    }
+    for finding in data["warnings"].as_array().into_iter().flatten() {
+        let _ = write!(
+            text,
+            "\nwarning: {} {}",
+            finding["path"].as_str().unwrap_or_default(),
+            finding["rule"].as_str().unwrap_or_default()
+        );
+    }
+    if let Some(note) = data["note"].as_str() {
+        let _ = write!(text, "\nnote: {note}");
+    }
+    text.push('\n');
+    text
+}
+
+fn paths(chosen: &Paths) -> Vec<String> {
+    // Core treats an empty list as everything, which clap only allows with --all
+    if chosen.all {
+        Vec::new()
+    } else {
+        chosen.paths.clone()
+    }
+}
+
+fn line_range(text: &str) -> Result<(u32, u32)> {
+    text.split_once(',')
+        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+        .filter(|(start, end)| *start >= 1 && end >= start)
+        .ok_or_else(|| GitError::invalid("--lines looks like 10,20"))
+}
+
+fn resolution(with: &ResolveWith) -> Result<Resolution> {
+    if with.ours {
+        return Ok(Resolution::Ours);
+    }
+    if with.theirs {
+        return Ok(Resolution::Theirs);
+    }
+    let Some(file) = &with.content_file else {
+        return Ok(Resolution::Delete);
+    };
+    let content = if file.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        text
+    } else {
+        std::fs::read_to_string(file)?
+    };
+    Ok(Resolution::Content(content))
+}
+
+pub fn run(cli: &Cli) -> Outcome {
+    if let Command::Open { path } = &cli.command {
+        return open_app(cli, path.as_deref());
+    }
+    let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
+    match &cli.command {
+        Command::Status => {
+            let status = repo.status()?;
+            let mut text = match (&status.branch, &status.head) {
+                (Some(branch), _) => format!("On branch {branch}"),
+                (None, Some(head)) => format!("Detached at {}", output::short(head)),
+                (None, None) => "No commits yet".to_owned(),
+            };
+            if let Some(upstream) = &status.upstream {
+                let _ = write!(text, " ({upstream}: +{} -{})", status.ahead, status.behind);
+            }
+            text.push('\n');
+            if let Some(ongoing) = status.ongoing {
+                let _ = writeln!(text, "{ongoing:?} in progress");
+            }
+            for (title, files) in [
+                ("Conflicts", &status.conflicts),
+                ("Staged", &status.staged),
+                ("Unstaged", &status.unstaged),
+            ] {
+                if !files.is_empty() {
+                    let _ = write!(text, "{title}:\n{}", output::files_text(files));
+                }
+            }
+            if status.is_clean() {
+                text.push_str("Nothing to commit\n");
+            }
+            reply(&status, text)
+        }
+        Command::Log {
+            revisions,
+            path,
+            all,
+            first_parent,
+            limit,
+            skip,
+        } => {
+            let request = query::LogRequest {
+                revisions: revisions.clone(),
+                path: path.clone(),
+                all: *all,
+                first_parent: *first_parent,
+                skip: *skip,
+                limit: *limit,
+            };
+            let page = query::log(&repo, &request, &Cancel::new())?;
+            let mut text = String::new();
+            for commit in &page.commits {
+                let _ = writeln!(
+                    text,
+                    "{} {} {}  {}",
+                    output::short(&commit.id),
+                    output::date(commit.time),
+                    commit.author,
+                    commit.subject
+                );
+            }
+            reply(&page, text)
+        }
+        Command::Show { revision, patch } => {
+            gitxium_core::repo::check_revision(revision)?;
+            let commit = repo.commit_detail(revision)?;
+            let mut text = format!(
+                "commit {}\nAuthor: {} <{}>\nDate:   {} UTC\n\n{}\n",
+                commit.id,
+                commit.author.name,
+                commit.author.email,
+                output::date(commit.author.time),
+                commit.subject
+            );
+            if !commit.body.trim().is_empty() {
+                let _ = write!(text, "\n{}\n", commit.body.trim_end());
+            }
+            let _ = write!(text, "\n{}", output::files_text(&commit.files));
+            let mut data = to_value(&commit)?;
+            if *patch {
+                let source = DiffSource::Commit {
+                    id: commit.id.clone(),
+                };
+                let diffs = query::diffs(&repo, &source, &[], DiffOptions::default())?;
+                text.push_str(&patch_text(&diffs));
+                data["diff"] = to_value(&diffs)?;
+            }
+            Ok(Reply { data, text })
+        }
+        Command::Diff {
+            paths,
+            staged,
+            worktree,
+            commit,
+            range,
+            stat,
+            context,
+            ignore_whitespace,
+        } => {
+            let source = query::diff_source(*staged, *worktree, commit.clone(), range.clone())?;
+            if *stat {
+                let files = query::changed(&repo, &source, paths)?;
+                let text = output::files_text(&files);
+                return reply(&json!({ "files": files }), text);
+            }
+            let options = DiffOptions {
+                context: *context,
+                ignore_whitespace: *ignore_whitespace,
+                max_lines: 0,
+            };
+            let diffs = query::diffs(&repo, &source, paths, options)?;
+            let text = patch_text(&diffs);
+            reply(&json!({ "files": diffs }), text)
+        }
+        Command::Blame {
+            path,
+            revision,
+            lines,
+        } => {
+            ops::check_path(path)?;
+            if let Some(revision) = revision {
+                gitxium_core::repo::check_revision(revision)?;
+            }
+            let range = lines.as_deref().map(line_range).transpose()?;
+            let mut blame = repo.blame(path, revision.as_deref())?;
+            if let Some((start, end)) = range {
+                blame.retain(|line| (start..=end).contains(&line.line));
+            }
+            let mut text = String::new();
+            for line in &blame {
+                let _ = writeln!(
+                    text,
+                    "{} {:>5} {}  {}",
+                    output::short(&line.commit),
+                    line.line,
+                    line.author,
+                    line.text
+                );
+            }
+            reply(&json!({ "path": path, "lines": blame }), text)
+        }
+        Command::Stage(chosen) => mutate(cli, &repo, Operation::Stage { paths: paths(chosen) }),
+        Command::Unstage(chosen) => mutate(cli, &repo, Operation::Unstage { paths: paths(chosen) }),
+        Command::Discard(chosen) => mutate(cli, &repo, Operation::Discard { paths: paths(chosen) }),
+        Command::Commit {
+            message,
+            amend,
+            allow_empty,
+            signoff,
+            no_verify,
+            allow_secrets,
+        } => mutate(
+            cli,
+            &repo,
+            Operation::Commit {
+                message: message.join("\n\n"),
+                options: CommitOptions {
+                    amend: *amend,
+                    allow_empty: *allow_empty,
+                    sign_off: *signoff,
+                    skip_hooks: *no_verify,
+                },
+                allow_secrets: *allow_secrets,
+            },
+        ),
+        Command::Branch { command } => branch(cli, &repo, command.as_ref()),
+        Command::Switch { name, detach } => {
+            let operation = if *detach {
+                Operation::Detach {
+                    revision: name.clone(),
+                }
+            } else {
+                Operation::Switch { name: name.clone() }
+            };
+            mutate(cli, &repo, operation)
+        }
+        Command::Fetch { remote } => mutate(
+            cli,
+            &repo,
+            Operation::Fetch {
+                remote: remote.clone(),
+            },
+        ),
+        Command::Pull { merge, rebase } => {
+            let mode = if *merge {
+                PullMode::Merge
+            } else if *rebase {
+                PullMode::Rebase
+            } else {
+                PullMode::FastForward
+            };
+            mutate(cli, &repo, Operation::Pull { mode })
+        }
+        Command::Push {
+            remote,
+            branch,
+            force,
+            tags,
+        } => mutate(
+            cli,
+            &repo,
+            Operation::Push {
+                options: PushOptions {
+                    remote: remote.clone(),
+                    branch: branch.clone(),
+                    force: *force,
+                    tags: *tags,
+                },
+            },
+        ),
+        Command::Merge {
+            revision,
+            ff_only,
+            no_ff,
+            squash,
+            continue_,
+            abort,
+        } => {
+            let operation = match revision {
+                _ if *continue_ => Operation::Continue,
+                _ if *abort => Operation::Abort,
+                Some(revision) => Operation::Merge {
+                    revision: revision.clone(),
+                    mode: if *ff_only {
+                        MergeMode::FastForwardOnly
+                    } else if *no_ff {
+                        MergeMode::NoFastForward
+                    } else if *squash {
+                        MergeMode::Squash
+                    } else {
+                        MergeMode::Auto
+                    },
+                },
+                None => return Err(GitError::invalid("name the revision to merge").into()),
+            };
+            mutate(cli, &repo, operation)
+        }
+        Command::Rebase {
+            onto,
+            continue_,
+            skip,
+            abort,
+        } => {
+            let operation = match onto {
+                _ if *continue_ => Operation::Continue,
+                _ if *skip => Operation::Skip,
+                _ if *abort => Operation::Abort,
+                Some(onto) => Operation::Rebase { onto: onto.clone() },
+                None => return Err(GitError::invalid("name the branch to rebase onto").into()),
+            };
+            mutate(cli, &repo, operation)
+        }
+        Command::Stash { command } => stash(cli, &repo, command.as_ref()),
+        Command::Worktree { command } => worktree(cli, &repo, command.as_ref()),
+        Command::Conflicts { path: None } => {
+            let status = repo.status()?;
+            let text = output::files_text(&status.conflicts);
+            reply(
+                &json!({ "ongoing": status.ongoing, "files": status.conflicts }),
+                text,
+            )
+        }
+        Command::Conflicts { path: Some(path) } => {
+            ops::check_path(path)?;
+            let conflict = repo.conflict(path)?;
+            let mut text = String::new();
+            for part in &conflict.parts {
+                match part {
+                    gitxium_core::model::ConflictPart::Common { text: common } => text.push_str(common),
+                    gitxium_core::model::ConflictPart::Conflict { ours, theirs, .. } => {
+                        let _ = write!(
+                            text,
+                            "<<<<<<< {}\n{ours}=======\n{theirs}>>>>>>> {}\n",
+                            conflict.ours_label, conflict.theirs_label
+                        );
+                    }
+                }
+            }
+            reply(&conflict, text)
+        }
+        Command::Resolve { path, with } => mutate(
+            cli,
+            &repo,
+            Operation::Resolve {
+                path: path.clone(),
+                resolution: resolution(with)?,
+            },
+        ),
+        Command::Checkpoint { name } => mutate(cli, &repo, Operation::Checkpoint { name: name.clone() }),
+        Command::Journal {
+            restore: Some(id), ..
+        } => mutate(cli, &repo, Operation::Restore { id: id.clone() }),
+        Command::Journal { limit, restore: None } => {
+            let entries = repo.journal(*limit)?;
+            let mut text = String::new();
+            for entry in &entries {
+                let _ = writeln!(
+                    text,
+                    "{} {} {:?} {} {}{}{}",
+                    entry.id,
+                    output::date(entry.time),
+                    entry.actor,
+                    gitxium_i18n::action_name(&entry.action),
+                    entry.target,
+                    if entry.success { "" } else { " (failed)" },
+                    if entry.undone_by.is_some() {
+                        " (undone)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            reply(&json!({ "entries": entries }), text)
+        }
+        Command::Undo => mutate(cli, &repo, Operation::Undo),
+        Command::Redo => mutate(cli, &repo, Operation::Redo),
+        Command::Check => {
+            let findings = repo.check_staged()?;
+            let blocked = ops::refuse_secrets(&findings).is_err();
+            let mut text = String::new();
+            for finding in &findings {
+                let line = finding.line.map_or_else(String::new, |line| format!(":{line}"));
+                let _ = writeln!(
+                    text,
+                    "{}{line}  {}  {}",
+                    finding.path, finding.rule, finding.excerpt
+                );
+            }
+            if findings.is_empty() {
+                text.push_str("No problems found\n");
+            }
+            reply(&json!({ "findings": findings, "blocks_commit": blocked }), text)
+        }
+        Command::Mcp { .. } | Command::Open { .. } => {
+            Err(GitError::invalid("handled before opening a repository").into())
+        }
+    }
+}
+
+fn patch_text(diffs: &[gitxium_core::model::FileDiff]) -> String {
+    let mut text = String::new();
+    for diff in diffs {
+        let old = diff.change.old_path.as_deref().unwrap_or(&diff.change.path);
+        let _ = writeln!(text, "--- a/{old}\n+++ b/{}", diff.change.path);
+        if diff.binary {
+            text.push_str("Binary file\n");
+        }
+        for line in query::patch_lines(diff) {
+            let _ = writeln!(text, "{line}");
+        }
+    }
+    text
+}
+
+fn branch(cli: &Cli, repo: &Repository, command: Option<&BranchCommand>) -> Outcome {
+    let operation = match command {
+        None | Some(BranchCommand::List) => {
+            let refs = repo.refs()?;
+            let mut text = String::new();
+            for info in &refs {
+                let mark = if info.is_head { '*' } else { ' ' };
+                let kind = match info.kind {
+                    RefKind::LocalBranch => "",
+                    RefKind::RemoteBranch => "remote ",
+                    RefKind::Tag => "tag ",
+                };
+                let _ = writeln!(
+                    text,
+                    "{mark} {kind}{}  {}",
+                    info.name,
+                    output::short(&info.target)
+                );
+            }
+            return reply(&json!({ "refs": refs }), text);
+        }
+        Some(BranchCommand::Create { name, start, switch }) => Operation::BranchCreate {
+            name: name.clone(),
+            start: start.clone(),
+            switch: *switch,
+        },
+        Some(BranchCommand::Rename { from, to }) => Operation::BranchRename {
+            from: from.clone(),
+            to: to.clone(),
+        },
+        Some(BranchCommand::Delete { name, force }) => Operation::BranchDelete {
+            name: name.clone(),
+            force: *force,
+        },
+        Some(BranchCommand::DeleteRemote { remote, branch }) => Operation::BranchDeleteRemote {
+            remote: remote.clone(),
+            branch: branch.clone(),
+        },
+    };
+    mutate(cli, repo, operation)
+}
+
+fn stash(cli: &Cli, repo: &Repository, command: Option<&StashCommand>) -> Outcome {
+    let operation = match command {
+        None | Some(StashCommand::List) => {
+            let stashes = repo.stashes()?;
+            let mut text = String::new();
+            for stash in &stashes {
+                let _ = writeln!(text, "stash@{{{}}}  {}", stash.index, stash.message);
+            }
+            return reply(&json!({ "stashes": stashes }), text);
+        }
+        Some(StashCommand::Push {
+            message,
+            include_untracked,
+        }) => Operation::StashPush {
+            message: message.clone(),
+            include_untracked: *include_untracked,
+        },
+        Some(StashCommand::Apply { index }) => Operation::StashApply {
+            index: *index,
+            pop: false,
+        },
+        Some(StashCommand::Pop { index }) => Operation::StashApply {
+            index: *index,
+            pop: true,
+        },
+        Some(StashCommand::Drop { index }) => Operation::StashDrop { index: *index },
+    };
+    mutate(cli, repo, operation)
+}
+
+/// Relative worktree paths are resolved against `-C`, as git does.
+fn absolute(cli: &Cli, path: &Path) -> Result<PathBuf> {
+    Ok(std::path::absolute(directory(cli).join(path))?)
+}
+
+fn worktree(cli: &Cli, repo: &Repository, command: Option<&WorktreeCommand>) -> Outcome {
+    let operation = match command {
+        None | Some(WorktreeCommand::List) => {
+            let worktrees = repo.worktrees()?;
+            let mut text = String::new();
+            for worktree in &worktrees {
+                let _ = writeln!(
+                    text,
+                    "{}  {}",
+                    worktree.path.display(),
+                    worktree.branch.as_deref().unwrap_or("(detached)")
+                );
+            }
+            return reply(&json!({ "worktrees": worktrees }), text);
+        }
+        Some(WorktreeCommand::Add { path, branch, create }) => Operation::WorktreeAdd {
+            path: absolute(cli, path)?,
+            branch: branch.clone(),
+            create: *create,
+        },
+        Some(WorktreeCommand::Remove { path, force }) => Operation::WorktreeRemove {
+            path: absolute(cli, path)?,
+            force: *force,
+        },
+    };
+    mutate(cli, repo, operation)
+}
+
+/// How to start the desktop app: an explicit override, the binary shipped with this one, then the installed app.
+fn app_command(target: &Path) -> (OsString, Vec<OsString>) {
+    if let Some(custom) = std::env::var_os("GITXIUM_APP") {
+        return (custom, vec![target.into()]);
+    }
+    // Packaged layouts: Contents/Helpers beside Contents/MacOS, `cli\` below the Windows install folder,
+    // and both binaries in one folder on Linux and in development builds
+    let relative: &[&str] = if cfg!(windows) {
+        &["../GitXium.exe", "gitxium-app.exe"]
+    } else if cfg!(target_os = "macos") {
+        &["../MacOS/GitXium", "gitxium-app"]
+    } else {
+        &["gitxium-app"]
+    };
+    let folder = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned));
+    let shipped = folder.and_then(|folder| {
+        relative
+            .iter()
+            .map(|path| folder.join(path))
+            .find(|path| path.is_file())
+    });
+    if let Some(shipped) = shipped {
+        return (shipped.into(), vec![target.into()]);
+    }
+    if cfg!(target_os = "macos") {
+        let args = ["-n", "-a", "GitXium", "--args"].map(OsString::from);
+        return ("open".into(), args.into_iter().chain([target.into()]).collect());
+    }
+    ("gitxium-app".into(), vec![target.into()])
+}
+
+fn open_app(cli: &Cli, path: Option<&Path>) -> Outcome {
+    let base = directory(cli);
+    let target = path.map_or_else(|| base.clone(), |path| base.join(path));
+    let target = target.canonicalize().map_err(|_| {
+        GitError::new(
+            ErrorCode::NotFound,
+            format!("folder not found: {}", target.display()),
+        )
+    })?;
+    let (program, args) = app_command(&target);
+    let data = json!({
+        "path": target,
+        "program": program.to_string_lossy(),
+        "args": args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
+        "dry_run": cli.dry_run,
+    });
+    let text = format!("Opening {}\n", target.display());
+    if !cli.dry_run {
+        let mut process = Process::new(&program);
+        process
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let missing = || {
+            GitError::new(ErrorCode::NotFound, "the GitXium desktop app was not found")
+                .with_hint("Install GitXium, or set GITXIUM_APP to the path of the app binary.")
+        };
+        if program == "open" {
+            // `open` exits at once and reports a missing application through its status
+            if !process.status().map_err(|_| missing())?.success() {
+                return Err(missing().into());
+            }
+        } else {
+            process.spawn().map_err(|_| missing())?;
+        }
+    }
+    Ok(Reply { data, text })
+}

@@ -425,9 +425,6 @@ pub struct StashParams {
     index: usize,
     #[serde(default)]
     dry_run: bool,
-    /// Required for drop.
-    #[serde(default)]
-    confirm: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -996,7 +993,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Set changes aside (push), bring them back (apply, pop) or delete a stash (drop, permanent, needs confirm).",
+        description = "Set changes aside (push), bring them back (apply, pop) or delete a stash (drop, restorable with undo_operation).",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn stash_changes(
@@ -1014,7 +1011,7 @@ impl Server {
             StashAction::Pop => Operation::StashApply { index, pop: true },
             StashAction::Drop => Operation::StashDrop { index },
         };
-        self.change(context, p.repository, gate(p.dry_run, p.confirm), Ok(operation))
+        self.change(context, p.repository, gate(p.dry_run, false), Ok(operation))
             .await
     }
 

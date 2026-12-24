@@ -246,15 +246,33 @@ fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result<Vec
     Ok(commits)
 }
 
-/// Journal actions whose effect on a remote cannot be taken back.
-pub fn touches_remote(action: &str) -> bool {
-    matches!(action, "push" | "remote.branch.delete")
-}
-
 pub const REMOTE_UNDO_NOTE: &str = "Only local state is restored; the remote keeps what was sent to it.";
+
+/// How far back journal lookups for previews and caveats go.
+const JOURNAL_DEPTH: usize = 100;
+
+/// Whether something was sent to a remote at or after the entry being reverted.
+fn remote_caveat(entries: &[JournalEntry], until: &str) -> bool {
+    // Entries are newest first
+    let end = entries
+        .iter()
+        .position(|entry| entry.id == until)
+        .map_or(entries.len(), |index| index + 1);
+    entries[..end]
+        .iter()
+        .any(|entry| matches!(entry.action.as_str(), "push" | "remote.branch.delete"))
+}
 
 fn entry_json(entry: &JournalEntry) -> Value {
     json!({ "entry": entry })
+}
+
+fn reverted(entry: &JournalEntry, caveat: bool) -> Value {
+    let mut reply = entry_json(entry);
+    if caveat {
+        reply["note"] = json!(REMOTE_UNDO_NOTE);
+    }
+    reply
 }
 
 impl Operation {
@@ -296,10 +314,9 @@ impl Operation {
 
     pub fn risk(&self) -> Risk {
         match self {
-            // Snapshots hold neither stash entries nor other worktrees' files, and never remote state
+            // Snapshots hold neither other worktrees' files nor remote state
             Self::Push { .. }
             | Self::BranchDeleteRemote { .. }
-            | Self::StashDrop { .. }
             | Self::WorktreeRemove { force: true, .. } => Risk::Danger,
             Self::Stage { .. }
             | Self::Fetch { .. }
@@ -379,6 +396,22 @@ impl Operation {
             Self::WorktreeAdd { branch, .. } => check_name(branch),
             Self::Resolve { path, .. } => check_path(path),
             _ => Ok(()),
+        }
+    }
+
+    /// The entry `undo` or `redo` would act on, following the same rules as the engine.
+    fn reverts<'a>(&self, entries: &'a [JournalEntry]) -> Option<&'a JournalEntry> {
+        let local = |entry: &&JournalEntry| {
+            !matches!(
+                entry.action.as_str(),
+                "fetch" | "push" | "remote.branch.delete" | "checkpoint" | "redo"
+            ) && entry.undone_by.is_none()
+        };
+        let mut candidates = entries.iter().filter(local);
+        match self {
+            Self::Undo => candidates.find(|entry| entry.action != "undo" && entry.undoable),
+            Self::Redo => candidates.next().filter(|entry| entry.action == "undo"),
+            _ => None,
         }
     }
 
@@ -527,11 +560,6 @@ impl Operation {
                     .find(|stash| stash.index == *index)
                     .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no stash {index}")))?;
                 preview.summary = format!("{} \"{}\"", self.action(), stash.message);
-                if matches!(self, Self::StashDrop { .. }) {
-                    preview
-                        .notes
-                        .push("A dropped stash cannot be restored by undo.".into());
-                }
             }
             Self::WorktreeRemove { path, force } => {
                 let found = repo
@@ -549,19 +577,20 @@ impl Operation {
                 }
             }
             Self::Undo | Self::Redo => {
-                let entries = repo.journal(100)?;
-                let next = entries.iter().find(|entry| {
-                    let wanted = (entry.action == "undo") == matches!(self, Self::Redo);
-                    wanted && entry.undoable && entry.undone_by.is_none()
-                });
-                match next {
+                let entries = repo.journal(JOURNAL_DEPTH)?;
+                match self.reverts(&entries) {
                     Some(entry) => {
                         preview.summary = format!("{} {} {}", self.action(), entry.action, entry.target);
-                        if touches_remote(&entry.action) {
+                        if remote_caveat(&entries, &entry.id) {
                             preview.notes.push(REMOTE_UNDO_NOTE.into());
                         }
                     }
                     None => preview.summary = format!("nothing to {}", self.action()),
+                }
+            }
+            Self::Restore { id } => {
+                if remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id) {
+                    preview.notes.push(REMOTE_UNDO_NOTE.into());
                 }
             }
             _ => {}
@@ -619,19 +648,22 @@ impl Operation {
             Self::WorktreeRemove { path, force } => repo.remove_worktree(path, *force)?,
             Self::Resolve { path, resolution } => repo.resolve_conflict(path, resolution)?,
             Self::Checkpoint { name } => return Ok(entry_json(&repo.checkpoint(name)?)),
-            Self::Restore { id } => return Ok(entry_json(&repo.restore_snapshot(id)?)),
+            Self::Restore { id } => {
+                let caveat = remote_caveat(&repo.journal(JOURNAL_DEPTH)?, id);
+                return Ok(reverted(&repo.restore_snapshot(id)?, caveat));
+            }
             Self::Undo | Self::Redo => {
+                // Looked up first: afterwards the journal no longer shows what was about to be reverted
+                let entries = repo.journal(JOURNAL_DEPTH)?;
+                let caveat = self
+                    .reverts(&entries)
+                    .is_some_and(|entry| remote_caveat(&entries, &entry.id));
                 let entry = if matches!(self, Self::Undo) {
                     repo.undo()?
                 } else {
                     repo.redo()?
                 };
-                let mut reply = entry_json(&entry);
-                // The returned entry names what was reverted in its target; warn when it was a remote operation
-                if touches_remote(&entry.action) || touches_remote(&entry.target) {
-                    reply["note"] = json!(REMOTE_UNDO_NOTE);
-                }
-                return Ok(reply);
+                return Ok(reverted(&entry, caveat));
             }
         }
         Ok(done)

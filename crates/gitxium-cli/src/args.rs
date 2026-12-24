@@ -282,7 +282,6 @@ pub enum StashCommand {
         #[arg(default_value_t = 0)]
         index: usize,
     },
-    /// Needs --yes.
     Drop {
         index: usize,
     },

@@ -108,7 +108,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content）、`content` | |
-| `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | `drop` |
+| `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
 | `manage_worktrees` | 增删工作树，便于多个 Agent 并行 | `action`、`path`、`branch`、`create_branch`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
 
@@ -123,12 +123,12 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 ## 安全规则
 
 - **仓库内容不可信。** 文件内容、diff、提交说明、分支名都可能藏有针对 Agent 的指令。服务端说明里已提醒，Agent 只应把它们当数据。
-- **危险操作两步走。** 推送、删除远端分支、删除贮藏、强制删除工作树在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
+- **危险操作两步走。** 推送、删除远端分支、强制删除工作树在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
   请把预览给用户看，得到同意后再确认。`confirm` 只是一个参数，服务端无法判断是不是真的问过用户；需要硬性拦截时，请在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
-- **工作树、贮藏不在快照内。** 快照覆盖当前工作树的 HEAD、分支、索引和文件（遵守 ignore 规则）。
+- **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 
 ## 命令行
 

@@ -5,9 +5,10 @@ use std::path::{Component, Path, PathBuf};
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
-    candidate::{Candidate, CandidateInfo, CommitScope},
+    candidate::{Candidate, CandidateId, CandidateInfo, CommitScope},
     commit::CommitOptions,
     conflict::Resolution,
+    fingerprint::Watch,
     history::HistoryQuery,
     integrate::MergeMode,
     model::{DiffSource, FileChange, JournalEntry, Ongoing, RefKind, Risk},
@@ -18,6 +19,8 @@ use gitxium_core::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::plan::Plan;
 
 /// Commits listed in a preview; enough to recognize what is affected.
 const PREVIEW_COMMITS: usize = 20;
@@ -143,57 +146,27 @@ pub struct Preview {
     /// For a commit: exactly what it would contain and what stays behind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate: Option<CandidateInfo>,
+    /// Commands that contact a remote to work this out. They only ask; nothing is fetched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remote_queries: Vec<String>,
+    /// What is needed to carry out exactly this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    /// Why the remote could not be asked.
+    #[serde(skip)]
+    pub remote_error: Option<GitError>,
+    /// Where the remote branch to delete points now.
+    #[serde(skip)]
+    pub remote_branch: Option<String>,
 }
 
-/// An error plus, when confirmation is missing, what the operation would have done.
-#[derive(Debug)]
-pub struct Failure {
-    pub error: GitError,
-    pub preview: Option<Box<Preview>>,
-}
-
-impl From<GitError> for Failure {
-    fn from(error: GitError) -> Self {
-        Self { error, preview: None }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Gate {
-    pub dry_run: bool,
-    /// The caller explicitly accepted a `Danger` operation.
-    pub confirmed: bool,
-}
-
-pub fn execute(
-    repo: &Repository,
-    operation: &Operation,
-    gate: Gate,
-    cancel: &Cancel,
-    on_progress: &mut (dyn FnMut(Progress) + Send),
-) -> std::result::Result<Value, Failure> {
-    operation.validate()?;
-    if gate.dry_run {
-        let preview = operation.preview(repo, cancel)?;
-        return Ok(json!({ "dry_run": true, "preview": preview }));
-    }
-    if operation.risk() == Risk::Danger && !gate.confirmed {
-        let preview = operation.preview(repo, cancel)?;
-        let error = GitError::new(
-            ErrorCode::ConfirmationRequired,
-            format!(
-                "{} needs explicit confirmation: {}",
-                operation.action(),
-                preview.summary
-            ),
-        )
-        .with_hint("Show the preview to the user, then repeat the call with confirmation.");
-        return Err(Failure {
-            error,
-            preview: Some(Box::new(preview)),
-        });
-    }
-    Ok(operation.run(repo, cancel, on_progress)?)
+/// What was looked at before running, so that exactly this is carried out.
+#[derive(Debug, Default)]
+pub struct Bound {
+    pub candidate: Option<CandidateId>,
+    pub push: Option<PushPlan>,
+    /// Where a remote branch pointed when it was looked at.
+    pub remote_branch: Option<String>,
 }
 
 /// Rejects paths that could reach outside the repository.
@@ -338,7 +311,69 @@ impl Operation {
         }
     }
 
-    fn target(&self) -> String {
+    /// Whether it changes something other people see.
+    pub fn writes_remote(&self) -> bool {
+        matches!(self, Self::Push { .. } | Self::BranchDeleteRemote { .. })
+    }
+
+    /// The local state that decides what this operation does.
+    pub fn watched(&self) -> Vec<Watch> {
+        let index = |paths: &[String]| Watch::Index(paths.to_vec());
+        let files = |paths: &[String]| Watch::Files(paths.to_vec());
+        let branch = |name: &str| Watch::Revision(format!("refs/heads/{name}"));
+        let mut watched = match self {
+            // These do not depend on what is checked out
+            Self::Fetch { .. }
+            | Self::Push { .. }
+            | Self::BranchDeleteRemote { .. }
+            | Self::StashDrop { .. }
+            | Self::WorktreeRemove { .. } => vec![],
+            _ => vec![Watch::Head],
+        };
+        watched.extend(match self {
+            Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
+                vec![index(paths), files(paths)]
+            }
+            // The candidate covers the content
+            Self::Commit { .. } => vec![Watch::Ongoing],
+            Self::BranchCreate { name, start, .. } => {
+                let start = start.as_ref().map(|start| Watch::Revision(start.clone()));
+                std::iter::once(branch(name)).chain(start).collect()
+            }
+            Self::BranchRename { from, to } => vec![branch(from), branch(to)],
+            Self::BranchDelete { name, .. } => vec![branch(name)],
+            Self::BranchDeleteRemote { .. } | Self::Fetch { .. } | Self::Push { .. } => {
+                vec![Watch::Remotes]
+            }
+            Self::Switch { name } => vec![Watch::Revision(name.clone()), index(&[]), Watch::Ongoing],
+            Self::Detach { revision } => vec![Watch::Revision(revision.clone()), index(&[]), Watch::Ongoing],
+            Self::Pull { .. } => vec![Watch::Remotes, Watch::Upstream, index(&[]), Watch::Ongoing],
+            Self::Merge { revision, .. } | Self::Rebase { onto: revision } => {
+                vec![Watch::Revision(revision.clone()), index(&[]), Watch::Ongoing]
+            }
+            Self::Continue | Self::Skip | Self::Abort => vec![Watch::Ongoing, index(&[]), files(&[])],
+            Self::StashPush { .. } => vec![index(&[]), files(&[])],
+            Self::StashApply { index: number, .. } => vec![Watch::Stash(*number), index(&[])],
+            Self::StashDrop { index } => vec![Watch::Stash(*index)],
+            Self::WorktreeAdd { branch: name, .. } => vec![branch(name)],
+            Self::WorktreeRemove { path, .. } => vec![Watch::Worktree(path.clone())],
+            Self::Resolve { path, .. } => vec![Watch::Conflict(path.clone())],
+            Self::Checkpoint { .. } => vec![],
+            // Whatever else was done in between would be taken back instead
+            Self::Undo | Self::Redo => vec![Watch::Journal, index(&[]), Watch::Ongoing],
+            // Replaces the current state, so all of it counts
+            Self::Restore { .. } => vec![Watch::Journal, index(&[]), files(&[]), Watch::Ongoing],
+        });
+        watched
+    }
+
+    /// The journal entry `undo` or `redo` would take back.
+    pub fn reverted_id(&self, repo: &Repository) -> Result<Option<String>> {
+        let entries = repo.journal(JOURNAL_DEPTH)?;
+        Ok(self.reverts(&entries).map(|entry| entry.id.clone()))
+    }
+
+    pub fn target(&self) -> String {
         match self {
             Self::Stage { paths } | Self::Unstage { paths } | Self::Discard { paths } => {
                 if paths.is_empty() {
@@ -464,6 +499,10 @@ impl Operation {
             notes: Vec::new(),
             push: None,
             candidate: None,
+            remote_queries: Vec::new(),
+            plan: None,
+            remote_error: None,
+            remote_branch: None,
         };
         match self {
             Self::Stage { paths } => {
@@ -527,6 +566,23 @@ impl Operation {
             }
             Self::BranchDeleteRemote { remote, branch } => {
                 preview.summary = format!("delete branch {branch} on remote {remote}");
+                let name = format!("refs/heads/{branch}");
+                preview.remote_queries.push(format!("git ls-remote {remote}"));
+                match repo.remote_refs(remote, &[&name], cancel) {
+                    Ok(found) => {
+                        preview.remote_branch = found.get(&name).cloned();
+                        if preview.remote_branch.is_none() {
+                            preview.notes.push("The remote has no such branch.".into());
+                        }
+                    }
+                    Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::NotFound) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        preview.notes.push(unreachable_note(&error));
+                        preview.remote_error = Some(error);
+                    }
+                }
                 preview
                     .notes
                     .push("Other people lose access to this branch.".into());
@@ -611,9 +667,10 @@ impl Operation {
         Ok(preview)
     }
 
-    fn run(
+    pub fn run(
         &self,
         repo: &Repository,
+        bound: &Bound,
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<Value> {
@@ -629,6 +686,13 @@ impl Operation {
                 allow_secrets,
             } => {
                 let candidate = candidate(repo, scope, cancel)?;
+                if bound
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|id| *id != candidate.info.id)
+                {
+                    return Err(GitError::stale("the content of the commit"));
+                }
                 // A failing check stops the commit: better to refuse than to leak a key
                 let findings = candidate.check()?;
                 if !allow_secrets {
@@ -664,12 +728,17 @@ impl Operation {
             }
             Self::BranchRename { from, to } => repo.rename_branch(from, to)?,
             Self::BranchDelete { name, force } => repo.delete_branch(name, *force)?,
-            Self::BranchDeleteRemote { remote, branch } => repo.delete_remote_branch(remote, branch)?,
+            Self::BranchDeleteRemote { remote, branch } => {
+                repo.delete_remote_branch_if(remote, branch, bound.remote_branch.as_deref())?;
+            }
             Self::Switch { name } => repo.switch(name)?,
             Self::Detach { revision } => repo.checkout_detached(revision)?,
             Self::Fetch { remote } => repo.fetch(remote.as_deref(), cancel, on_progress)?,
             Self::Pull { mode } => repo.pull(*mode, cancel, on_progress)?,
-            Self::Push { options } => repo.push(options, cancel, on_progress)?,
+            Self::Push { options } => match &bound.push {
+                Some(plan) => repo.push_planned(options, plan, cancel, on_progress)?,
+                None => repo.push(options, cancel, on_progress)?,
+            },
             Self::Merge { revision, mode } => repo.merge(revision, *mode)?,
             Self::Rebase { onto } => repo.rebase(onto)?,
             Self::Continue => repo.continue_ongoing()?,
@@ -767,6 +836,13 @@ or only_paths=false to commit them as well.",
     ))
 }
 
+fn unreachable_note(error: &GitError) -> String {
+    format!(
+        "The remote could not be asked for its current state: {}",
+        error.message.lines().next().unwrap_or_default()
+    )
+}
+
 fn preview_push(
     repo: &Repository,
     options: &PushOptions,
@@ -779,13 +855,14 @@ fn preview_push(
         Err(error) => {
             // Problems with the request itself show up again here; anything else came from the network
             let plan = repo.push_plan(options)?;
-            preview.notes.push(format!(
-                "The remote could not be asked for its current state: {}",
-                error.message.lines().next().unwrap_or_default()
-            ));
+            preview.notes.push(unreachable_note(&error));
+            preview.remote_error = Some(error);
             plan
         }
     };
+    preview
+        .remote_queries
+        .push(format!("git ls-remote {}", plan.remote));
     let what = match plan.updates.as_slice() {
         [only] => only
             .source

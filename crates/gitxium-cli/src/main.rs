@@ -1,20 +1,26 @@
 //! Entry point of the `gitxium` command line and MCP server.
 
+mod approval;
 mod args;
+mod capabilities;
 mod commands;
 mod conflicts;
+mod execute;
 mod mcp;
 mod ops;
 mod output;
 mod page;
+mod plan;
+mod policy;
 mod query;
+mod requests;
 
 use std::{io::Write, process::ExitCode};
 
 use clap::{Parser, error::ErrorKind};
 use gitxium_core::GitError;
 
-use crate::{args::Cli, ops::Failure};
+use crate::{args::Cli, execute::Failure};
 
 /// A closed pipe, such as `gitxium log | head`, is a normal way to stop reading.
 fn emit(stream: &mut dyn Write, text: &str) {
@@ -59,8 +65,8 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
-    if let args::Command::Mcp { allow } = &cli.command {
-        return match mcp::serve(cli.directory.clone(), allow) {
+    if let args::Command::Mcp(options) = &cli.command {
+        return match mcp::serve(cli.directory.clone(), options) {
             Ok(()) => ExitCode::SUCCESS,
             // Standard output belongs to the protocol, so failures are always reported on stderr
             Err(error) => fail(false, &error.into()),

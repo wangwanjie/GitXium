@@ -41,6 +41,8 @@ pub enum Need {
     CanAbort,
     /// The commit or ref is not what is checked out.
     NotHead,
+    /// The current branch has commits after this one.
+    HasLater,
     /// No other worktree has the branch checked out.
     FreeBranch,
     Branch,
@@ -192,6 +194,11 @@ impl<'a> Scene<'a> {
             (Need::NotHead, Object::Commit(id)) => {
                 let head = self.status().ok().and_then(|status| status.head.as_ref());
                 require(head != Some(id), t!("app.reason.is_head"))
+            }
+            (Need::HasLater, Object::Commit(id)) => {
+                // Whether it belongs to this branch at all is told by the preview
+                let head = self.status().ok().and_then(|status| status.head.as_ref());
+                require(head != Some(id), t!("app.reason.nothing_later"))
             }
             (Need::NotHead, Object::Ref { info, .. }) => {
                 require(!info.is_head, t!("app.reason.current_branch"))

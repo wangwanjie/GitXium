@@ -32,16 +32,6 @@ pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &
     run_on_ref(repo, Op::new("switch"), info, cx, |repo, name| repo.switch(name));
 }
 
-pub fn merge_ref(repo: &Entity<RepoState>, info: &RefInfo, mode: MergeMode, cx: &mut App) {
-    run_on_ref(repo, Op::new("merge"), info, cx, move |repo, name| {
-        repo.merge(name, mode)
-    });
-}
-
-pub fn rebase_ref(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
-    run_on_ref(repo, Op::new("rebase"), info, cx, |repo, name| repo.rebase(name));
-}
-
 pub fn checkout_commit(repo: &Entity<RepoState>, id: String, cx: &mut App) {
     run(repo, Op::new("checkout.detached"), cx, move |repo| {
         repo.checkout_detached(&id)

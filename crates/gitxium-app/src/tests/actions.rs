@@ -220,7 +220,7 @@ async fn conflicts_give_the_same_reason_everywhere(cx: &mut TestAppContext) {
     ui.wait_for(cx, "ongoing").await;
     let reason = "Resolve conflicts first: 1";
     ui.open_menu(cx, "refs/heads/other");
-    let (label, enabled) = ui.menu_entry(cx, "Merge other into main");
+    let (label, enabled) = ui.menu_entry(cx, "Bring other into main");
     assert!(label.ends_with(reason) && !enabled, "{label}");
     ui.press(cx, "escape");
     ui.perform(cx, &registry::PULL);

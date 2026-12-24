@@ -44,6 +44,7 @@ mod first_use;
 mod menus;
 mod recovery;
 mod rescue;
+mod rewrite;
 mod sync;
 
 struct Ui {

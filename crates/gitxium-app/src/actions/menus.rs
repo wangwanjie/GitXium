@@ -166,9 +166,7 @@ const BRANCH: &[Node] = &[
     C(&all::RENAME_BRANCH),
     C(&all::DELETE_REF),
     Separator,
-    C(&all::MERGE),
-    C(&all::MERGE_SQUASH),
-    C(&all::REBASE),
+    C(&all::INTEGRATE),
     Separator,
     Node::Group(
         Title::Commit,
@@ -182,10 +180,10 @@ const BRANCH: &[Node] = &[
             Separator,
             C(&all::CHERRY_PICK),
             C(&all::REVERT),
-            C(&all::MERGE_COMMIT),
+            C(&all::INTEGRATE_COMMIT),
+            C(&all::ORGANIZE),
             Separator,
             C(&all::RESTORE_VERSION),
-            C(&all::REBASE_COMMIT),
             Node::Group(
                 Title::Plain("app.history.reset"),
                 &[C(&all::RESET_SOFT), C(&all::RESET_MIXED), C(&all::RESET_HARD)],
@@ -303,6 +301,7 @@ fn entries<'a>(
                 let title = match title {
                     Title::Plain(key) => translate(key, &[]),
                     Title::Commit => match selection(Kind::Commit) {
+                        Some(commits @ Object::Commits(_)) => commits.name(),
                         Some(commit) => t!("app.menu.commit_named", name = commit.name()),
                         None => t!("app.menu.commit"),
                     },

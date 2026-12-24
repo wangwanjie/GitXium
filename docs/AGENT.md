@@ -156,6 +156,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   请把预览给用户看，得到同意后再确认。`confirm` 只是一个参数，服务端无法判断是不是真的问过用户；需要硬性拦截时，请在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
+- **继续时不会漏掉提交。** 拣选或还原因未跟踪文件挡路而没能开始某个提交时，「继续」会重试它，仍被挡住就报错；git 自己的 `--continue` 会直接跳过它。
 - **提交范围。** `commit_changes` 给出 `paths` 时提交这些路径在磁盘上的版本。如果还有其他已暂存文件（可能是用户的），必须明确选择：
   `only_paths: true` 只提交这些路径、其余保持暂存；`only_paths: false` 一并提交。没有选择时返回 `confirmation_required`，不会静默扩大范围。
   预演、密钥检查和提交针对同一份内容；检查之后内容有变化则返回 `stale_plan`，不会提交。整个提交是一条操作记录，一次撤销即可还原。

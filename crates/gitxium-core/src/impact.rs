@@ -167,6 +167,10 @@ pub struct RemoteImpact {
     pub sent_since: bool,
     /// The remote branch that is deleted, as `remote/branch`.
     pub deletes: Option<String>,
+    /// Remotes that call a branch of the deleted name their default.
+    pub default_of: Vec<String>,
+    /// The deleted branch tracked one that is gone. That alone does not mean the work was merged.
+    pub upstream_gone: bool,
 }
 
 impl RemoteImpact {
@@ -653,6 +657,13 @@ impl Repository {
                 });
             }
             impact.worktrees.extend(self.other_checkouts(branch)?);
+            impact.remote.default_of = self.remotes_defaulting_to(branch)?;
+            let track = self
+                .git()
+                .args(["for-each-ref", "--format=%(upstream:track)", name])
+                .run()?
+                .line();
+            impact.remote.upstream_gone = track == "[gone]";
         }
         impact
             .refs
@@ -858,6 +869,23 @@ impl Repository {
             .map(|commit| commit.subject)
             .filter(|subject| !subject.is_empty())
             .unwrap_or_else(|| commit.to_owned()))
+    }
+
+    fn remotes_defaulting_to(&self, branch: &str) -> Result<Vec<String>> {
+        let output = self
+            .git()
+            .args(["for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes"])
+            .run()?
+            .text();
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .filter_map(|(from, to)| {
+                let prefix = from.strip_suffix("/HEAD")?;
+                let default = to.strip_prefix(prefix)?.strip_prefix('/')?;
+                (default == branch).then(|| prefix.trim_start_matches("refs/remotes/").to_owned())
+            })
+            .collect())
     }
 
     fn other_checkouts(&self, branch: &str) -> Result<Vec<WorktreeImpact>> {
@@ -1584,6 +1612,24 @@ mod tests {
         assert_eq!(impact.refs[0].commits[0].subject, "only here");
         repo.repo.undo().unwrap();
         assert_eq!(repo.git(&["log", "-1", "--format=%s", "side"]), "only here");
+    }
+
+    #[test]
+    fn deleting_tells_about_the_default_branch_and_a_lost_upstream() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        repo.add_origin();
+        repo.git(&["remote", "set-head", "origin", "main"]);
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.git(&["push", "-qu", "origin", "topic"]);
+        let remote = |name: &str| {
+            let change = Change::DeleteBranch { name: name.into() };
+            repo.repo.inspect(&change).unwrap().remote
+        };
+        assert_eq!(remote("main").default_of, ["origin"]);
+        assert_eq!(remote("topic"), RemoteImpact::default());
+        repo.git(&["update-ref", "-d", "refs/remotes/origin/topic"]);
+        assert!(remote("topic").upstream_gone && remote("topic").default_of.is_empty());
     }
 
     #[test]

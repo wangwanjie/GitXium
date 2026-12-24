@@ -5,6 +5,7 @@ pub mod changes;
 pub mod commit_box;
 pub mod commit_detail;
 pub mod common;
+pub mod compare;
 pub mod conflict;
 pub mod content_pane;
 pub mod diff_pane;

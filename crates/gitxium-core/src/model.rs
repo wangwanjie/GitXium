@@ -155,6 +155,13 @@ pub enum DiffSource {
         to: String,
         three_dot: bool,
     },
+    /// A commit to the index or the worktree, without untracked files. Without a commit, the index to the worktree.
+    Local {
+        commit: Option<String>,
+        staged: bool,
+        /// Swaps both sides.
+        reverse: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

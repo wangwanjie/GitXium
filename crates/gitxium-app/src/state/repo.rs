@@ -143,6 +143,8 @@ pub struct RepoState {
     pub history_needed: usize,
     /// Changes with every completed status load, so open diffs know when to reload.
     pub status_revision: u64,
+    /// The first side of a comparison, chosen from a menu.
+    pub compare_base: Option<crate::commands::CompareEnd>,
     history_cancel: Cancel,
     /// Refs and HEAD the history was loaded for.
     history_tips: Option<u64>,
@@ -167,6 +169,7 @@ impl RepoState {
             running: Vec::new(),
             history_needed: 0,
             status_revision: 0,
+            compare_base: None,
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,

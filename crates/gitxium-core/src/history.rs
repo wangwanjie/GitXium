@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    content::is_missing_object,
+    content::{ContentSource, is_missing_object},
     diff::{UNCOUNTED, check_path, lossy, parse_changes, parse_entries},
     error::{ErrorCode, GitError, Result},
     model::{CommitDetail, DiffSource, FileChange, Oid, Signature},
@@ -197,6 +197,11 @@ impl Repository {
                 // `<revision>:<path>` must not be split at a colon inside the revision
                 format!("{}:{path}", self.resolve(revision)?)
             }
+            DiffSource::Local { .. } => match self.content_sides(source)?.1 {
+                ContentSource::Worktree => return self.read_worktree_file(path),
+                ContentSource::Index => format!(":0:{path}"),
+                ContentSource::Commit { id } => format!("{id}:{path}"),
+            },
         };
         let output = self.git().args(["cat-file", "blob", &object]).run();
         Ok(output

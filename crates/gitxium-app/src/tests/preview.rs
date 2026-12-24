@@ -6,7 +6,7 @@ use gitxium_core::runner::Git;
 
 use super::*;
 
-fn label(window: &Window, name: &str) -> String {
+pub(super) fn label(window: &Window, name: &str) -> String {
     let found = window.try_find(id(name.to_owned()));
     found
         .and_then(|found| found.label().map(str::to_owned))

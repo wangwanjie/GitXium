@@ -384,6 +384,13 @@ impl QuickPreview {
                 DiffSource::Commit { id } | DiffSource::Range { to: id, .. } => {
                     ContentSource::Commit { id: id.clone() }
                 }
+                DiffSource::Local {
+                    commit: Some(id),
+                    reverse: true,
+                    ..
+                } => ContentSource::Commit { id: id.clone() },
+                DiffSource::Local { staged, reverse, .. } if *staged || *reverse => ContentSource::Index,
+                DiffSource::Local { .. } => ContentSource::Worktree,
             }),
         };
         [file.path, source, place].join(" · ")

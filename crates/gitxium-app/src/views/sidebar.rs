@@ -23,9 +23,9 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::common;
+use super::{common, compare::compare_items};
 use crate::{
-    commands,
+    commands::{self, CompareEnd},
     icons::IconName,
     state::{RepoEvent, RepoState},
 };
@@ -515,6 +515,7 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
     let menu = menu.item(item(t!("app.command.preview"), |repo, info, _, cx| {
         commands::preview_commit(repo, info.target.clone(), cx);
     }));
+    let menu = compare_items(menu, repo, CompareEnd::reference(info), cx);
     let branch = info.kind != RefKind::Tag;
     let menu = if branch {
         menu.item(

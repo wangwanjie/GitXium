@@ -218,6 +218,25 @@ impl Repository {
                     git.args([from, to])
                 }
             }
+            DiffSource::Local {
+                commit,
+                staged,
+                reverse,
+            } => {
+                let mut git = diff_base(self.git()).arg("diff").args(FORMAT_ARGS);
+                if *reverse {
+                    // Git swaps the prefixes along with the sides
+                    git = git.args(["-R", "--src-prefix=b/", "--dst-prefix=a/"]);
+                }
+                if *staged {
+                    git = git.arg("--cached");
+                }
+                if let Some(commit) = commit {
+                    check_revision(commit)?;
+                    git = git.arg(commit);
+                }
+                git
+            }
         };
         Ok(git.args(args).arg("--").args(paths))
     }
@@ -272,7 +291,7 @@ impl Repository {
     }
 
     /// Untracked files below the given paths, or all of them. Embedded repositories end with `/`.
-    fn untracked(&self, paths: &[&str]) -> Result<Vec<String>> {
+    pub(crate) fn untracked(&self, paths: &[&str]) -> Result<Vec<String>> {
         let output = self
             .git()
             .args([

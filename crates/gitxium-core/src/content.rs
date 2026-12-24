@@ -240,6 +240,28 @@ impl Repository {
                     ContentSource::Commit { id: to },
                 )
             }
+            DiffSource::Local {
+                commit,
+                staged,
+                reverse,
+            } => {
+                let old = match commit {
+                    Some(id) => ContentSource::Commit {
+                        id: self.resolve(id)?,
+                    },
+                    None => ContentSource::Index,
+                };
+                let new = if *staged {
+                    ContentSource::Index
+                } else {
+                    ContentSource::Worktree
+                };
+                if *reverse {
+                    (Some(new), old)
+                } else {
+                    (Some(old), new)
+                }
+            }
         })
     }
 

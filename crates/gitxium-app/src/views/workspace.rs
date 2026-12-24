@@ -21,6 +21,7 @@ use gpui_kit::{
 use super::{
     blame::{BlameEvent, BlameView},
     changes::{ChangesEvent, ChangesView},
+    compare::{self, CompareEvent, CompareView},
     history::HistoryView,
     journal::JournalView,
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
@@ -30,7 +31,7 @@ use super::{
 };
 use crate::{
     actions::*,
-    commands::{self, Navigate},
+    commands::{self, CompareEnd, Navigate},
     format,
     icons::IconName,
     settings::{AppSettings, settings, update_settings},
@@ -57,6 +58,7 @@ struct Simple {
 enum FilePage {
     Blame(Entity<BlameView>),
     History(Entity<HistoryView>),
+    Compare(Entity<CompareView>),
 }
 
 /// The quick preview over the current page.
@@ -201,6 +203,7 @@ impl Workspace {
             match page {
                 FilePage::Blame(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::History(view) => view.update(cx, |view, cx| view.focus(window, cx)),
+                FilePage::Compare(view) => view.update(cx, |view, cx| view.focus(window, cx)),
             }
         } else if self.page == Page::Journal {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
@@ -258,7 +261,28 @@ impl Workspace {
     fn navigate(&mut self, target: Navigate, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Navigate::Preview(list) => self.open_preview(list, window, cx),
+            Navigate::Compare(from, to) => self.show_comparison(from, to, window, cx),
         }
+    }
+
+    fn show_comparison(
+        &mut self,
+        from: CompareEnd,
+        to: CompareEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| CompareView::new(self.state.clone(), from, to, window, cx));
+        self._file_subscriptions = vec![cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &CompareEvent, window, cx| match event {
+                CompareEvent::Close => this.dismiss(window, cx),
+            },
+        )];
+        view.update(cx, |view, cx| view.focus(window, cx));
+        self.file_page = Some((String::new(), FilePage::Compare(view)));
+        cx.notify();
     }
 
     /// Opens the preview of what is selected, or closes it.
@@ -287,6 +311,7 @@ impl Workspace {
         match (&self.file_page, self.page) {
             (Some((_, FilePage::History(history))), _) => history.read(cx).preview(cx),
             (Some((_, FilePage::Blame(_))), _) => None,
+            (Some((_, FilePage::Compare(view))), _) => view.read(cx).preview(),
             (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).preview(),
             (None, _) => self.professional.as_ref()?.history.read(cx).preview(cx),
         }
@@ -470,6 +495,7 @@ impl Workspace {
                 t!("app.blame.title", name = format::split_path(path).1),
                 view.clone().into_any_element(),
             ),
+            FilePage::Compare(view) => (t!("app.compare.title"), view.clone().into_any_element()),
             FilePage::History(view) => (
                 t!("app.file.history_of", name = format::split_path(path).1),
                 view.clone().into_any_element(),
@@ -557,6 +583,8 @@ impl Render for Workspace {
             (_, Some(views)) if !simple => self.render_professional(views, cx),
             _ => div().into_any_element(),
         };
+        let comparing = matches!(self.file_page, Some((_, FilePage::Compare(_))));
+        let compare_bar = (!simple && !comparing).then(|| compare::base_bar(&self.state, cx));
         v_flex()
             .id("workspace")
             .test_support()
@@ -564,6 +592,7 @@ impl Render for Workspace {
             .relative()
             .child(toolbar::toolbar(&self.state, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
+            .children(compare_bar.flatten())
             .child(div().flex_1().min_h_0().child(body))
             .child(toolbar::status_bar(&self.state, cx))
             .children(self.preview.as_ref().map(|preview| preview.view.clone()))

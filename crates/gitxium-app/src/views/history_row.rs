@@ -14,9 +14,10 @@ use gpui_kit::{
     rems,
 };
 
-use super::common;
+use super::{common, compare::compare_items};
 use crate::{
-    commands, format,
+    commands::{self, CompareEnd},
+    format,
     state::{HistoryRow, RepoState, repo::RefIndex},
 };
 
@@ -128,6 +129,7 @@ pub fn commit_menu(
         .item(on(t!("app.command.preview"), |repo, id, _, cx| {
             commands::preview_commit(repo, id, cx);
         }))
+        .map(|menu| compare_items(menu, repo, CompareEnd::commit(id), cx))
         .item(on(t!("app.history.checkout"), |repo, id, _, cx| {
             commands::checkout_commit(repo, id, cx);
         }))

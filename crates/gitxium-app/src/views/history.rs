@@ -33,7 +33,6 @@ use super::{
 };
 use crate::{
     actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
-    format,
     icons::IconName,
     settings::{settings, update_settings},
     state::{CommitList, HistoryRow, Load, RepoEvent, RepoState, history::layout, repo::SLOW_AFTER},
@@ -383,15 +382,6 @@ impl HistoryView {
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .when_some(self.path.clone(), |this, path| {
-                this.child(
-                    div()
-                        .max_w(rems(20.))
-                        .truncate()
-                        .text_sm()
-                        .child(t!("app.file.history_of", name = format::split_path(&path).1)),
-                )
-            })
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.search)

@@ -173,9 +173,16 @@ const REPOSITORY: &[Node] = &[
     C(&all::SYNC),
     C(&all::FETCH),
     C(&all::FETCH_REMOTE),
+    C(&all::FETCH_OPTIONS),
     Node::Group(
         Title::Plain("app.command.pull"),
-        &[C(&all::PULL_FAST_FORWARD), C(&all::PULL), C(&all::PULL_REBASE)],
+        &[
+            C(&all::PULL_FAST_FORWARD),
+            C(&all::PULL),
+            C(&all::PULL_REBASE),
+            Separator,
+            C(&all::PULL_OPTIONS),
+        ],
     ),
     C(&all::PUSH),
     C(&all::PUSH_TAGS),
@@ -186,6 +193,24 @@ const REPOSITORY: &[Node] = &[
     C(&all::ADD_REMOTE),
     C(&all::EDIT_REMOTE),
     C(&all::REMOVE_REMOTE),
+    Separator,
+    Node::Group(
+        Title::Plain("repo.submodule.title"),
+        &[
+            C(&all::UPDATE_SUBMODULES),
+            Separator,
+            C(&all::OPEN_SUBMODULE),
+            C(&all::SUBMODULE_COMMITS),
+            C(&all::UPDATE_SUBMODULE),
+            C(&all::INIT_SUBMODULE),
+            C(&all::SYNC_SUBMODULE),
+        ],
+    ),
+    C(&all::LFS),
+    C(&all::SPARSE),
+    C(&all::SPARSE_OFF),
+    C(&all::UNSHALLOW),
+    C(&all::MAINTENANCE),
 ];
 
 const BRANCH: &[Node] = &[
@@ -194,8 +219,20 @@ const BRANCH: &[Node] = &[
     C(&all::SET_UPSTREAM),
     C(&all::RENAME_BRANCH),
     C(&all::DELETE_REF),
+    C(&all::TIDY_BRANCHES),
     Separator,
     C(&all::INTEGRATE),
+    Node::Group(
+        Title::Plain("repo.flow.title"),
+        &[
+            C(&all::FLOW_START),
+            C(&all::FLOW_FINISH),
+            C(&all::FLOW_CONTINUE),
+            C(&all::FLOW_ABORT),
+            Separator,
+            C(&all::FLOW_INIT),
+        ],
+    ),
     Separator,
     Node::Group(
         Title::Commit,
@@ -223,6 +260,7 @@ const BRANCH: &[Node] = &[
     Separator,
     C(&all::CREATE_TAG),
     C(&all::PUSH_TAG),
+    C(&all::DELETE_REMOTE_TAG),
     C(&all::BISECT),
     Separator,
     C(&all::STASH),
@@ -236,7 +274,13 @@ const BRANCH: &[Node] = &[
     C(&all::NEW_TASK),
     C(&all::ADD_WORKTREE),
     C(&all::OPEN_WORKTREE),
+    C(&all::MOVE_WORKTREE),
+    C(&all::LOCK_WORKTREE),
+    C(&all::UNLOCK_WORKTREE),
+    C(&all::DETACH_WORKTREE),
     C(&all::REMOVE_WORKTREE),
+    C(&all::REPAIR_WORKTREES),
+    C(&all::PRUNE_WORKTREES),
 ];
 
 const CHANGES: &[Node] = &[

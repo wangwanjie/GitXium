@@ -823,6 +823,170 @@ commands! {
         }))
         .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::OtherWorktree]).danger().professional();
 
+    MOVE_WORKTREE = command("worktree.move", "repo.worktree.move", IconName::FolderTree, "worktree move",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Worktree(worktree) = object {
+                commands::move_worktree(repo, worktree, window, cx);
+            }
+        }))
+        .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::OtherWorktree]).professional();
+    LOCK_WORKTREE = command("worktree.lock", "repo.worktree.lock", IconName::ShieldAlert, "worktree lock",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Worktree(worktree) = object {
+                commands::lock_worktree(repo, worktree, window, cx);
+            }
+        }))
+        .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::UnlockedWorktree]).professional();
+    UNLOCK_WORKTREE = command("worktree.unlock", "repo.worktree.unlock", IconName::ShieldAlert, "worktree unlock",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Worktree(worktree) = object {
+                commands::unlock_worktree(repo, worktree, cx);
+            }
+        }))
+        .wants(Kind::Worktree).needs(&[Need::LinkedWorktree, Need::LockedWorktree]).professional();
+    DETACH_WORKTREE = command("worktree.detach", "repo.worktree.detach", IconName::GitCommitHorizontal,
+        "worktree detach head",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Worktree(worktree) = object {
+                commands::detach_worktree(repo, worktree, cx);
+            }
+        }))
+        .wants(Kind::Worktree).professional();
+    REPAIR_WORKTREES = command("worktree.repair", "repo.worktree.repair", IconName::FolderTree, "worktree repair",
+        Run::Repo(commands::repair_worktrees))
+        .professional();
+    PRUNE_WORKTREES = command("worktree.prune", "repo.worktree.prune", IconName::Trash, "worktree prune",
+        Run::Repo(commands::prune_worktrees))
+        .professional();
+
+    // ---- Several branches and tags ----
+    TIDY_BRANCHES = command("branch.tidy", "repo.tidy.command", IconName::GitBranch,
+        "delete merged branches cleanup prune gone",
+        Run::Repo(commands::tidy_branches))
+        .needs(&[Need::Commits]).professional();
+    REFS_PUSH = command("refs.push", "repo.refs.push", IconName::ArrowUpToLine, "push branches tags",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Refs(refs) = object {
+                commands::push_refs(repo, refs, window, cx);
+            }
+        }))
+        .wants(Kind::Refs).needs(&[Need::Local, Need::Idle]).danger().professional().menu_only();
+    REFS_FETCH = command("refs.fetch", "repo.refs.fetch", IconName::CloudDownload, "fetch branches",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Refs(refs) = object {
+                commands::fetch_refs(repo, refs, cx);
+            }
+        }))
+        .wants(Kind::Refs).needs(&[Need::OnRemotes, Need::Idle]).professional().menu_only();
+    REFS_DELETE = command("refs.delete", "repo.refs.delete", IconName::Trash, "delete branches tags",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Refs(refs) = object {
+                commands::delete_refs(repo, refs, cx);
+            }
+        }))
+        .wants(Kind::Refs).needs(&[Need::OneSide, Need::Idle]).danger().professional().menu_only();
+    DELETE_REMOTE_TAG = command("tag.delete_remote", "repo.tag.delete_remote", IconName::Trash,
+        "delete remote tag push --delete",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Ref { info, remote } = object {
+                commands::delete_remote_tag(repo, info.name.clone(), remote.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Ref).needs(&[Need::Tag, Need::Idle]).danger().professional();
+
+    // ---- Transfers with options, and parts of a repository ----
+    FETCH_OPTIONS = command("repository.fetch_options", "repo.fetch.command", IconName::CloudDownload,
+        "fetch prune tags remote",
+        Run::Repo(commands::fetch_with_options))
+        .needs(&[Need::Idle]).professional();
+    PULL_OPTIONS = command("repository.pull_options", "repo.pull.command", IconName::ArrowDownToLine,
+        "pull no-ff autostash rebase",
+        Run::Repo(commands::pull_with_options))
+        .needs(&[Need::Idle, Need::Settled, Need::OnBranch, Need::Upstream]).professional();
+    UNSHALLOW = command("repository.unshallow", "repo.shallow.command", IconName::CloudDownload,
+        "unshallow depth complete history",
+        Run::Repo(commands::complete_history))
+        .needs(&[Need::Idle]).professional();
+    SPARSE = command("repository.sparse", "repo.sparse.command", IconName::FolderTree, "sparse checkout cone folders",
+        Run::Repo(commands::edit_sparse))
+        .needs(&[Need::Idle, Need::Commits, Need::Settled]).professional();
+    SPARSE_OFF = command("repository.sparse_off", "repo.sparse.off", IconName::FolderTree, "sparse checkout disable",
+        Run::Repo(|repo, _, cx| commands::disable_sparse(repo, cx)))
+        .needs(&[Need::Idle, Need::Settled]).professional();
+    MAINTENANCE = command("repository.maintenance", "repo.maintenance.title", IconName::Archive,
+        "gc repack commit-graph pack-refs maintenance",
+        Run::Repo(commands::maintain))
+        .needs(&[Need::Idle]).reads().professional();
+    LFS = command("repository.lfs", "repo.lfs.title", IconName::File, "lfs large files track lock",
+        Run::Repo(commands::show_lfs))
+        .reads().professional();
+
+    // ---- Git Flow ----
+    FLOW_INIT = command("flow.init", "repo.flow.init", IconName::GitBranch, "git flow init",
+        Run::Repo(commands::flow_init))
+        .needs(&[Need::Commits]).professional();
+    FLOW_START = command("flow.start", "repo.flow.start", IconName::GitBranch,
+        "git flow start feature release hotfix",
+        Run::Repo(commands::flow_start))
+        .needs(&[Need::Flow, Need::Settled]).professional();
+    FLOW_FINISH = command("flow.finish", "repo.flow.finish", IconName::GitMerge,
+        "git flow finish feature release hotfix",
+        Run::Ref(commands::flow_finish))
+        .named("repo.flow.finish_named").needs(&[Need::Flow, Need::FlowBranch, Need::Settled]).professional();
+    FLOW_CONTINUE = command("flow.continue", "repo.flow.continue", IconName::Check, "git flow continue",
+        Run::Repo(|repo, _, cx| commands::flow_continue(repo, cx)))
+        .needs(&[Need::FlowPending, Need::NoConflicts]).professional();
+    FLOW_ABORT = command("flow.abort", "repo.flow.abort", IconName::Close, "git flow abort",
+        Run::Repo(|repo, _, cx| commands::flow_abort(repo, cx)))
+        .needs(&[Need::FlowPending]).professional();
+
+    // ---- Submodules ----
+    UPDATE_SUBMODULES = command("submodule.update_all", "repo.submodule.update_all", IconName::CloudDownload,
+        "submodule update init recursive",
+        Run::Repo(|repo, _, cx| commands::update_submodules(repo, Vec::new(), cx)))
+        .needs(&[Need::Submodules, Need::Idle]).professional();
+    OPEN_SUBMODULE = command("submodule.open", "repo.submodule.open", IconName::FolderOpen, "submodule open",
+        Run::Page(|view, object, window, cx| {
+            if let Object::Submodule(module) = object {
+                view.open_folder(&module.path, window, cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::Downloaded]).reads().professional();
+    UPDATE_SUBMODULE = command("submodule.update", "repo.submodule.update", IconName::CloudDownload,
+        "submodule update init",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::update_submodules(repo, vec![module.path.clone()], cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::Idle]).professional();
+    INIT_SUBMODULE = command("submodule.init", "repo.submodule.init", IconName::Plus, "submodule init",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::init_submodules(repo, vec![module.path.clone()], cx);
+            }
+        }))
+        .wants(Kind::Submodule).professional();
+    SYNC_SUBMODULE = command("submodule.sync", "repo.submodule.sync", IconName::Globe, "submodule sync url",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::sync_submodules(repo, vec![module.path.clone()], cx);
+            }
+        }))
+        .wants(Kind::Submodule).professional();
+    SUBMODULE_COMMITS = command("submodule.commits", "repo.submodule.commits", IconName::GitCommitHorizontal,
+        "submodule log commits pointer",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::show_submodule_commits(repo, module, cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::Downloaded]).reads().professional();
+    POINTER_CHANGE = command("file.submodule_commits", "repo.submodule.commits", IconName::GitCommitHorizontal,
+        "submodule log commits pointer",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| commands::show_pointer_change(repo, files, cx))))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::SubmoduleFile]).reads().professional().menu_only();
+
     // ---- The operation journal ----
     UNDO_ENTRY = command("journal.undo", "app.journal.undo_step", IconName::Undo2, "undo step",
         Run::Object(|repo, object, window, cx| {

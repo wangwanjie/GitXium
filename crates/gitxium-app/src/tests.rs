@@ -52,6 +52,7 @@ mod navigation;
 mod objects;
 mod preview;
 mod recovery;
+mod repo_tools;
 mod rescue;
 mod rewrite;
 mod session;

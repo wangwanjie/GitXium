@@ -99,6 +99,8 @@ pub struct Settings {
     pub detail_width: f32,
     pub files_width: f32,
     pub ai: AiSettings,
+    /// Minutes between background fetches; 0 switches them off.
+    pub auto_fetch_minutes: u32,
     /// Latest first.
     pub identities: Vec<KnownIdentity>,
     pub recent: Vec<RecentRepo>,
@@ -127,6 +129,7 @@ impl Default for Settings {
             detail_width: 380.,
             files_width: 320.,
             ai: AiSettings::default(),
+            auto_fetch_minutes: 10,
             identities: Vec::new(),
             recent: Vec::new(),
             open_tabs: Vec::new(),

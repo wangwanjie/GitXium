@@ -453,7 +453,8 @@ impl ChangesView {
             ],
             _ => &[],
         };
-        let menu = items(menu, &[&registry::PREVIEW_FILES], &target, cx).separator();
+        let menu = items(menu, &[&registry::PREVIEW_FILES], &target, cx);
+        let menu = crate::commands::with_submodule_item(menu, &target, cx).separator();
         let mut menu = items(menu, index, &target, cx);
         if !index.is_empty() {
             menu = menu.separator();

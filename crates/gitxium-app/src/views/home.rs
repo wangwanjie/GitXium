@@ -2,7 +2,9 @@
 
 use std::{path::PathBuf, rc::Rc};
 
-use gitxium_core::{ErrorCode, GitError, remote::Progress as CloneProgress, runner::Cancel};
+use gitxium_core::{
+    ErrorCode, GitError, cloning::CloneOptions, remote::Progress as CloneProgress, runner::Cancel,
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, EventEmitter, ExternalPaths, InteractiveElement as _,
@@ -17,7 +19,7 @@ use gpui_kit::{
     rems,
 };
 
-use super::common;
+use super::{clone_form, common};
 use crate::{
     actions::{
         item, perform, registry,
@@ -25,7 +27,7 @@ use crate::{
     },
     closing::Work,
     commands::pick_folder,
-    dialogs::{self, Field, Prompt, prompt},
+    dialogs,
     icons::IconName,
     settings::{RecentRepo, settings},
 };
@@ -68,41 +70,36 @@ impl Home {
             return;
         }
         let owner = cx.entity().downgrade();
-        prompt(
-            Prompt {
-                title: t!("app.clone.title"),
-                note: Some(t!("app.clone.note")),
-                fields: vec![
-                    Field::new(t!("app.remote.url")).placeholder("https://example.com/team/project.git"),
-                ],
-                toggles: Vec::new(),
-                submit: t!("app.clone.choose_folder"),
-            },
-            window,
-            cx,
-            move |answers, window, cx| {
-                let (owner, url) = (owner.clone(), answers.text(0).to_owned());
-                window
-                    .spawn(cx, async move |cx| {
-                        let Some(folder) = pick_folder(t!("app.clone.choose_folder"), cx).await else {
-                            return;
-                        };
-                        let _ =
-                            owner.update_in(cx, |this, window, cx| this.start_clone(url, folder, window, cx));
-                    })
-                    .detach();
-            },
-        );
+        clone_form::open(window, cx, move |url, options, window, cx| {
+            let owner = owner.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let Some(folder) = pick_folder(t!("app.clone.choose_folder"), cx).await else {
+                        return;
+                    };
+                    let _ = owner.update_in(cx, |this, window, cx| {
+                        this.start_clone(url, folder, options, window, cx)
+                    });
+                })
+                .detach();
+        });
     }
 
-    fn start_clone(&mut self, url: String, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_clone(
+        &mut self,
+        url: String,
+        folder: PathBuf,
+        options: CloneOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = repository_name(&url);
         let path = folder.join(&name);
         let cancel = Cancel::new();
         let (sender, mut receiver) = futures::channel::mpsc::unbounded::<CloneProgress>();
         let (stop, target) = (cancel.clone(), path.clone());
         let work = cx.background_spawn(async move {
-            gitxium_core::remote::clone(&url, &target, &stop, &mut |progress| {
+            gitxium_core::remote::clone_with(&url, &target, &options, &stop, &mut |progress| {
                 let _ = sender.unbounded_send(progress);
             })
         });

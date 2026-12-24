@@ -38,6 +38,10 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
+| branches / autofetch | 多个分支、标签一起处理（清理、批量推送 / 获取 / 删除），后台静默获取与退避 | write 会话 |
+| cloning / sparse / submodule / lfs | 部分克隆、稀疏检出、子模块、LFS；只看不改的部分不依赖 `git-lfs` | write 会话 |
+| flow | Git Flow，键名与 git-flow 命令行相同；完成到哪一步从仓库推算，不靠计数 | write 会话 |
+| maintenance / worktree::manage | 仓库维护（不动快照和引用日志）；工作树移动、锁定、修复、清理和带上忽略内容 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | ai | 模型接入 | agent 会话 |
 

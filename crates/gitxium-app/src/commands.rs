@@ -2,10 +2,14 @@
 //! Small undoable commands run at once and offer "undo"; whatever takes more away is shown and asked first.
 
 mod bisect;
+mod branches;
 mod files;
+mod flow;
 mod handover;
 mod identity;
 mod ignore;
+mod lfs;
+mod maintenance;
 mod navigate;
 mod patch;
 mod publish;
@@ -15,7 +19,9 @@ mod rescue;
 mod rewrite;
 mod stash;
 mod storage;
+mod submodules;
 mod sync;
+mod transfer;
 mod worktrees;
 
 use std::path::PathBuf;
@@ -37,10 +43,14 @@ use crate::{
 };
 
 pub use bisect::*;
+pub use branches::*;
 pub use files::*;
+pub use flow::*;
 pub use handover::*;
 pub use identity::*;
 pub use ignore::*;
+pub use lfs::*;
+pub use maintenance::*;
 pub use navigate::*;
 pub use patch::*;
 pub use publish::*;
@@ -50,7 +60,9 @@ pub use rescue::*;
 pub use rewrite::*;
 pub use stash::*;
 pub use storage::*;
+pub use submodules::*;
 pub use sync::*;
+pub use transfer::*;
 pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.
@@ -242,38 +254,7 @@ pub fn create_checkpoint(repo: &Entity<RepoState>, window: &mut Window, cx: &mut
     );
 }
 
-// ---- Worktrees ----
-
-pub fn add_worktree(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    let state = repo.read(cx);
-    let root = state.path();
-    let repo = repo.clone();
-    prompt(
-        Prompt {
-            title: t!("app.worktree.add_title"),
-            note: Some(t!("app.worktree.add_note")),
-            fields: vec![
-                Field::new(t!("app.branch.name")).placeholder("feature/login"),
-                Field::new(t!("app.worktree.path"))
-                    .placeholder(t!("app.worktree.path_hint"))
-                    .optional(),
-            ],
-            toggles: vec![(t!("app.worktree.new_branch"), true)],
-            submit: t!("app.common.create"),
-        },
-        window,
-        cx,
-        move |answers, _, cx| {
-            let (branch, create) = (answers.text(0).to_owned(), answers.toggle(0));
-            let path = answers
-                .optional(1)
-                .map_or_else(|| default_worktree_path(&root, &branch), PathBuf::from);
-            run(&repo, Op::new("worktree.add"), cx, move |repo| {
-                repo.add_worktree(&path, &branch, create)
-            });
-        },
-    );
-}
+// ---- Folders ----
 
 /// A sibling folder such as `project-feature-login`, outside the repository so it never shows as untracked.
 pub(crate) fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {

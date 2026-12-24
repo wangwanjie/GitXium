@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use super::{load, pending};
 use crate::{
+    actions::{perform, registry},
     commands, format,
     state::{Load, RepoState},
 };
@@ -140,15 +141,26 @@ impl Render for StorageView {
                         )
                         .children(lines)
                         .child(
-                            h_flex().child(
-                                Button::new("clean-snapshots")
-                                    .small()
-                                    .label(t!("app.storage.clean_prompt"))
-                                    .disabled(busy || operations == 0)
-                                    .on_click(move |_, window, cx| {
-                                        commands::clean_snapshots(&repo, operations, window, cx);
-                                    }),
-                            ),
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("maintenance")
+                                        .small()
+                                        .label(t!("repo.maintenance.title"))
+                                        .disabled(busy)
+                                        .on_click(|_, window, cx| {
+                                            perform(&registry::MAINTENANCE, None, window, cx);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("clean-snapshots")
+                                        .small()
+                                        .label(t!("app.storage.clean_prompt"))
+                                        .disabled(busy || operations == 0)
+                                        .on_click(move |_, window, cx| {
+                                            commands::clean_snapshots(&repo, operations, window, cx);
+                                        }),
+                                ),
                         ),
                 ),
             )

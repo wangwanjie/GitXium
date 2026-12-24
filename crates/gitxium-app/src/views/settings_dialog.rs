@@ -110,6 +110,21 @@ fn theme_choices(dark: bool, current: &str, cx: &App) -> Vec<Choice> {
         .collect()
 }
 
+fn fetch_choices(current: u32) -> Vec<Choice> {
+    [0, 5, 10, 30, 60]
+        .into_iter()
+        .map(|minutes| Choice {
+            label: if minutes == 0 {
+                t!("app.ai.off").into()
+            } else {
+                t!("repo.auto_fetch.every", count = minutes).into()
+            },
+            selected: current == minutes,
+            apply: Box::new(move |settings| settings.auto_fetch_minutes = minutes),
+        })
+        .collect()
+}
+
 /// "Off" and the four providers. Choosing one is the consent to send changes there.
 fn ai_choices(current: &Settings) -> Vec<Choice> {
     let off = Choice {
@@ -292,6 +307,13 @@ impl Render for SettingsForm {
                 t!("app.settings.dark_theme"),
                 t!("app.settings.dark_theme_hint"),
                 theme_choices(true, &current.dark_theme, cx),
+                cx,
+            ))
+            .child(row(
+                "setting-auto-fetch",
+                t!("repo.auto_fetch.title"),
+                t!("repo.auto_fetch.hint"),
+                fetch_choices(current.auto_fetch_minutes),
                 cx,
             ))
             .child(row(

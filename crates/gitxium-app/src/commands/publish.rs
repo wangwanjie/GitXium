@@ -106,7 +106,7 @@ pub fn push_tag(repo: &Entity<RepoState>, tag: String, remote: String, window: &
 }
 
 /// Asks the remote what it has, shows exactly what would be sent and sends just that.
-fn publish(repo: &Entity<RepoState>, options: PushOptions, window: &mut Window, cx: &mut App) {
+pub(super) fn publish(repo: &Entity<RepoState>, options: PushOptions, window: &mut Window, cx: &mut App) {
     if remote_names(repo, cx).is_some_and(|names| names.is_empty()) {
         add_remote(repo, false, window, cx);
         return;

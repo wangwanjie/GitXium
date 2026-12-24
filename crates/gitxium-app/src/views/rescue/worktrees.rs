@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::{RescueEvent, load, pending};
 use crate::{
-    actions::AddWorktree,
+    actions::{AddWorktree, perform, registry},
     commands, format,
     icons::IconName,
     state::{Load, RepoState},
@@ -247,6 +247,20 @@ impl Render for WorktreesView {
                             .text_sm()
                             .text_color(muted)
                             .child(t!("app.worktree.snapshots_note")),
+                    )
+                    .child(
+                        Button::new("worktree-prune")
+                            .small()
+                            .ghost()
+                            .label(t!("repo.worktree.prune"))
+                            .on_click(|_, window, cx| perform(&registry::PRUNE_WORKTREES, None, window, cx)),
+                    )
+                    .child(
+                        Button::new("worktree-repair")
+                            .small()
+                            .ghost()
+                            .label(t!("repo.worktree.repair"))
+                            .on_click(|_, window, cx| perform(&registry::REPAIR_WORKTREES, None, window, cx)),
                     )
                     .child(
                         Button::new("worktree-add")

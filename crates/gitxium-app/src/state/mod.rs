@@ -1,5 +1,6 @@
 //! Data layer: one entity per repository. Views read it and never call git themselves.
 
+pub mod auto_fetch;
 pub mod filter;
 pub mod history;
 pub mod load;
@@ -12,5 +13,5 @@ pub use history::{CommitList, HistoryRow};
 pub use load::Load;
 #[cfg(test)]
 pub use repo::TEST_WATCHERS;
-pub use repo::{Completion, Op, RepoEvent, RepoState, WATCHING};
+pub use repo::{Completion, FlowState, Op, RepoEvent, RepoState, WATCHING};
 pub use resolution::ConflictDraft;

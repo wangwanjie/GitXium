@@ -16,13 +16,23 @@ impl Ui {
         self.wait(cx, |_, cx| state.read(cx).running.is_empty()).await;
     }
 
-    /// Notices slide in and can be clicked only once they are fully there.
+    /// Notices slide in, and a click while they still move misses. Their final place counts, not the first sight.
     pub(super) async fn wait_visible(&self, cx: &mut TestAppContext, name: &str) {
+        const STILL: usize = 30;
         let name = id(name.to_owned());
+        let (mut place, mut frames) = (None, 0);
         self.wait(cx, |window, _| {
-            window
+            let now = window
                 .try_find(name.clone())
-                .is_some_and(|element| element.visible())
+                .filter(|element| element.visible())
+                .map(|element| element.bounds());
+            frames = if now.is_some() && now == place {
+                frames + 1
+            } else {
+                0
+            };
+            place = now;
+            frames >= STILL
         })
         .await;
     }

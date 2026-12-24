@@ -78,6 +78,7 @@ impl GitError {
             "please tell me who you are",
             "empty ident name",
             "unable to auto-detect email",
+            "auto-detection is disabled",
         ]) {
             (ErrorCode::IdentityMissing, "Set user.name and user.email first.")
         } else if has(&[

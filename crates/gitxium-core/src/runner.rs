@@ -130,6 +130,8 @@ impl Git {
         let mut command = Command::new(git_program());
         // Print paths verbatim without octal escapes; disable paging and color so output is easy to parse
         command.args(["-c", "core.quotePath=false", "-c", "color.ui=false", "--no-pager"]);
+        // Never guess an identity from the machine: it would publish the account and host name in the history
+        command.args(["-c", "user.useConfigOnly=true"]);
         command.args(&self.args);
         if let Some(dir) = &self.dir {
             command.current_dir(dir);

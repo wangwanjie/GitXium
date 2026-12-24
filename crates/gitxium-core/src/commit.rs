@@ -174,6 +174,27 @@ mod tests {
     }
 
     #[test]
+    fn refuses_to_guess_an_identity() {
+        let repo = TestRepo::new();
+        repo.write("a.txt", "one\n");
+        repo.git(&["add", "a.txt"]);
+        // Empty values shadow whatever the machine has configured globally
+        repo.git(&["config", "user.name", ""]);
+        repo.git(&["config", "user.email", ""]);
+        let error = repo.repo.commit("first", &CommitOptions::default()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::IdentityMissing, "{error}");
+        assert!(
+            repo.repo
+                .git()
+                .args(["rev-parse", "--verify", "-q", "HEAD"])
+                .run()
+                .is_err()
+        );
+        // Snapshots do not depend on the user's identity
+        repo.repo.checkpoint("without identity").unwrap();
+    }
+
+    #[test]
     fn keeps_the_message_verbatim() {
         let repo = TestRepo::new();
         repo.write("a", "a");

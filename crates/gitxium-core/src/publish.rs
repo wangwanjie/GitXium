@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{ErrorCode, GitError, Result, redact},
@@ -11,10 +11,11 @@ use crate::{
     remote::{Progress, PushOptions, run_network},
     repo::Repository,
     runner::Cancel,
+    sync::is_settled,
 };
 
 /// What sending a ref does to the remote, as far as that is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PushEffect {
     /// The remote does not have this ref yet.
@@ -29,7 +30,7 @@ pub enum PushEffect {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushUpdate {
     /// Full name of the local ref.
     pub source: String,
@@ -43,7 +44,7 @@ pub struct PushUpdate {
 }
 
 /// The complete list of what one push sends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPlan {
     pub remote: String,
     /// Where it goes. Credentials are redacted.
@@ -61,7 +62,7 @@ pub struct PushPlan {
     pub checked: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushCommit {
     pub id: Oid,
     pub subject: String,
@@ -103,40 +104,14 @@ impl Repository {
     /// Like `push_plan`, and also asks the remote what it has now. Changes nothing, not even remote-tracking branches.
     pub fn inspect_push(&self, options: &PushOptions, cancel: &Cancel) -> Result<PushPlan> {
         let mut plan = self.push_plan(options)?;
-        let push_url = self
-            .git()
-            .args(["remote", "get-url", "--push", "--", &plan.remote])
-            .run()?
-            .line();
-        let fetch_url = self
-            .git()
-            .args(["remote", "get-url", "--", &plan.remote])
-            .run()?
-            .line();
-        // By name when possible, because settings such as a proxy belong to the name
-        let place = if push_url == fetch_url {
-            plan.remote.clone()
-        } else {
-            push_url
-        };
-        let mut git = self
-            .git()
-            .cancel(cancel)
-            .args(["ls-remote", "--refs", "--", &place]);
-        git = match plan.updates.as_slice() {
-            [only] => git.arg(&only.destination),
-            _ => git.args(["refs/heads/*", "refs/tags/*"]),
-        };
-        let output = git.run()?.text();
-        let present: HashMap<&str, &str> = output
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(id, name)| (name, id))
+        let names: Vec<&str> = plan
+            .updates
+            .iter()
+            .map(|update| update.destination.as_str())
             .collect();
+        let present = self.remote_refs(&plan.remote, &names, cancel)?;
         for update in &mut plan.updates {
-            update.previous = present
-                .get(update.destination.as_str())
-                .map(|id| (*id).to_owned());
+            update.previous = present.get(&update.destination).cloned();
             update.effect = match &update.previous {
                 None => PushEffect::Create,
                 Some(id) if *id == update.object => PushEffect::UpToDate,
@@ -146,6 +121,41 @@ impl Repository {
         }
         plan.checked = true;
         Ok(plan)
+    }
+
+    /// Asks the place pushes go to for the refs it has now; contains at least the named ones that exist.
+    pub(crate) fn remote_refs(
+        &self,
+        remote: &str,
+        names: &[&str],
+        cancel: &Cancel,
+    ) -> Result<HashMap<String, Oid>> {
+        let push_url = self
+            .git()
+            .args(["remote", "get-url", "--push", "--", remote])
+            .run()?
+            .line();
+        let fetch_url = self.git().args(["remote", "get-url", "--", remote]).run()?.line();
+        // By name when possible, because settings such as a proxy belong to the name
+        let place = if push_url == fetch_url {
+            remote.to_owned()
+        } else {
+            push_url
+        };
+        let mut git = self
+            .git()
+            .cancel(cancel)
+            .args(["ls-remote", "--refs", "--", &place]);
+        git = match names {
+            [only] => git.arg(only),
+            _ => git.args(["refs/heads/*", "refs/tags/*"]),
+        };
+        let output = git.run()?.text();
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(id, name)| (name.to_owned(), id.to_owned()))
+            .collect())
     }
 
     /// Pushes.
@@ -226,13 +236,27 @@ impl Repository {
                 // A repository may have more tags than fit on a command line
                 git = git.arg("refs/tags/*:refs/tags/*");
             }
-            run_network(git, cancel, on_progress).map_err(|mut error| {
+            if cancel.is_cancelled() {
+                return Err(GitError::new(ErrorCode::Cancelled, "cancelled before anything was sent"));
+            }
+            let pending = self.push_started(&plan)?;
+            let result = run_network(git, cancel, on_progress);
+            let settled = result.as_ref().map_or_else(is_settled, |()| true);
+            if settled {
+                self.push_settled(&pending, result.is_ok())?;
+            }
+            result.map_err(|mut error| {
                 if error.message.contains("remote ref updated since checkout") {
                     error.code = ErrorCode::NonFastForward;
                     error.hint = Some("The remote has commits you have not merged yet. Pull first.".into());
                 } else if error.code == ErrorCode::AlreadyExists {
                     error.hint = Some(
                         "The remote already has a tag with this name that points elsewhere. Use another name."
+                            .into(),
+                    );
+                } else if !settled {
+                    error.hint = Some(
+                        "The remote may have received it before the connection ended. Fetch and compare before pushing again."
                             .into(),
                     );
                 }

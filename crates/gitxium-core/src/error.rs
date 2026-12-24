@@ -30,6 +30,8 @@ pub enum ErrorCode {
     CommandFailed,
     /// Something a preview was based on changed before it was carried out.
     StalePlan,
+    /// The connection broke while sending; the remote may or may not have it.
+    OutcomeUnknown,
 }
 
 #[derive(Debug, Clone, Serialize, thiserror::Error)]

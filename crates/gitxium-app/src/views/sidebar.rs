@@ -19,6 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     rems, uniform_list,
 };
+use serde::{Deserialize, Serialize};
 
 use super::common;
 use crate::{
@@ -34,7 +35,8 @@ use crate::{
 /// Branch names longer than this may be cut off at the default width.
 const LONG_NAME: usize = 20;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Page {
     #[default]
     Changes,

@@ -10,6 +10,7 @@ use gpui_kit::{App, WindowId};
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
     impact::entry_name_in,
+    session,
     settings::{Settings, settings},
     state::RepoState,
     windows::{self, OpenWindow},
@@ -22,6 +23,8 @@ pub struct Scene<'a> {
     pub windows: &'a [OpenWindow],
     /// The window asked for, where there is one.
     pub window: Option<WindowId>,
+    /// A tab or window was closed that can be opened again.
+    pub can_reopen: bool,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -68,6 +71,8 @@ pub enum Need {
     NextEntry,
     OtherTabs,
     OtherWindows,
+    /// Something was closed that can be opened again.
+    Closed,
     /// The recent list is not empty.
     Recent,
 }
@@ -81,6 +86,7 @@ impl<'a> Scene<'a> {
             tabs: 0,
             windows: windows::all(cx),
             window: None,
+            can_reopen: session::can_reopen(cx),
         }
     }
 
@@ -157,6 +163,7 @@ impl<'a> Scene<'a> {
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
             Need::OtherTabs => require(self.tabs > 1, || t!("app.reason.only_tab")),
             Need::OtherWindows => require(self.windows.len() > 1, || t!("app.reason.only_window")),
+            Need::Closed => require(self.can_reopen, || t!("app.reason.nothing_closed")),
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }

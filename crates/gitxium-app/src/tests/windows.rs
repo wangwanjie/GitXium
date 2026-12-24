@@ -7,16 +7,16 @@ use super::*;
 use crate::{actions::registry, commands, state::RepoState, windows};
 
 impl Ui {
-    fn window_count(&self, cx: &mut TestAppContext) -> usize {
+    pub(super) fn window_count(&self, cx: &mut TestAppContext) -> usize {
         cx.update(|cx| windows::all(cx).len())
     }
 
-    async fn wait_windows(&self, cx: &mut TestAppContext, count: usize) {
+    pub(super) async fn wait_windows(&self, cx: &mut TestAppContext, count: usize) {
         self.wait(cx, |_, cx| windows::all(cx).len() == count).await;
     }
 
     /// Everything below acts in the window opened as the given one from now on.
-    fn look_at(&mut self, cx: &mut TestAppContext, ix: usize) {
+    pub(super) fn look_at(&mut self, cx: &mut TestAppContext, ix: usize) {
         (self.handle, self.shell) = cx.update(|cx| {
             let window = &windows::all(cx)[ix];
             (window.handle, windows::shell_of(window.id(), cx).unwrap())
@@ -24,7 +24,7 @@ impl Ui {
     }
 
     /// Opens a further window with a repository and looks at it.
-    async fn open_beside(&mut self, cx: &mut TestAppContext, repo: &TestRepo) {
+    pub(super) async fn open_beside(&mut self, cx: &mut TestAppContext, repo: &TestRepo) {
         let count = self.window_count(cx);
         self.perform(cx, &registry::NEW_WINDOW);
         self.wait_windows(cx, count + 1).await;
@@ -33,7 +33,7 @@ impl Ui {
     }
 
     /// Opens a repository as a tab of this window.
-    async fn open_tab(&self, cx: &mut TestAppContext, path: &std::path::Path) {
+    pub(super) async fn open_tab(&self, cx: &mut TestAppContext, path: &std::path::Path) {
         let path = path.to_owned();
         self.act(cx, |window, cx| {
             self.shell
@@ -49,7 +49,7 @@ impl Ui {
         .await;
     }
 
-    fn tab_paths(&self, cx: &mut TestAppContext) -> Vec<Vec<PathBuf>> {
+    pub(super) fn tab_paths(&self, cx: &mut TestAppContext) -> Vec<Vec<PathBuf>> {
         cx.update(|cx| {
             windows::all(cx)
                 .iter()
@@ -58,7 +58,7 @@ impl Ui {
         })
     }
 
-    fn titles(&self, cx: &mut TestAppContext) -> Vec<String> {
+    pub(super) fn titles(&self, cx: &mut TestAppContext) -> Vec<String> {
         cx.update(|cx| {
             windows::all(cx)
                 .iter()
@@ -67,11 +67,11 @@ impl Ui {
         })
     }
 
-    fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
+    pub(super) fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
         self.act(cx, |window, cx| window.has_active_dialog(cx))
     }
 
-    fn message(&self, cx: &mut TestAppContext) -> String {
+    pub(super) fn message(&self, cx: &mut TestAppContext) -> String {
         self.act(cx, |_, cx| {
             let workspace = self.shell.read(cx).workspace().unwrap();
             workspace.read(cx).commit_message(cx)
@@ -79,7 +79,7 @@ impl Ui {
     }
 
     /// Ticked files of simple mode.
-    fn is_ticked(&self, cx: &mut TestAppContext, row: &str) -> bool {
+    pub(super) fn is_ticked(&self, cx: &mut TestAppContext, row: &str) -> bool {
         let row = id(row.to_owned());
         self.act(cx, |window, _| {
             window.within(row).find("include").checked() == Some(true)

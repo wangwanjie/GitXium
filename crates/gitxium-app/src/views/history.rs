@@ -36,7 +36,7 @@ use super::{
 use crate::{
     actions::{Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious},
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{CommitList, HistoryRow, Load, RepoEvent, RepoState, history::layout, repo::SLOW_AFTER},
 };
 
@@ -622,7 +622,8 @@ impl Render for HistoryView {
                 )
                 .into_any_element()
         };
-        let detail_width = settings(cx).detail_width;
+        let repo = self.repo.clone();
+        let detail_width = repo.read(cx).widths.detail.unwrap_or(settings(cx).detail_width);
         div()
             .id("history-view")
             .test_support()
@@ -649,9 +650,16 @@ impl Render for HistoryView {
             }))
             .child(
                 h_resizable("history-split")
-                    .on_resize(|state, _, cx| {
+                    .on_resize(move |state, _, cx| {
                         if let Some(width) = state.read(cx).sizes().get(1).copied() {
-                            update_settings(cx, |settings| settings.detail_width = width.into());
+                            let width = f32::from(width);
+                            repo.update(cx, |repo, cx| {
+                                repo.set_widths(
+                                    cx,
+                                    |widths| widths.detail = Some(width),
+                                    |settings| settings.detail_width = width,
+                                );
+                            });
                         }
                     })
                     .child(resizable_panel().size_range(px(320.)..px(10_000.)).child(main))

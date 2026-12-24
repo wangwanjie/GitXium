@@ -34,7 +34,7 @@ use crate::{
     actions::{LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
     commands, format,
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{RepoEvent, RepoState},
     views::{
         commit_box::CommitBox,
@@ -724,15 +724,24 @@ impl Render for SimpleChanges {
         } else {
             self.diff.clone().into_any_element()
         };
+        let repo = self.repo.clone();
+        let files_width = repo.read(cx).widths.files.unwrap_or(settings(cx).files_width);
         h_resizable("simple-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.files_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.files = Some(width),
+                            |settings| settings.files_width = width,
+                        );
+                    });
                 }
             })
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).files_width.max(300.)))
+                    .size(px(files_width.max(300.)))
                     .size_range(px(300.)..px(640.))
                     .child(
                         v_flex()

@@ -4,11 +4,14 @@
 use std::{collections::HashSet, sync::Arc};
 
 use gitxium_core::model::FileChange;
+use serde::{Deserialize, Serialize};
 
 use super::{commit_box::CommitDraft, conflict::ConflictDraft, sidebar::Page};
+use crate::state::repo::Widths;
 
 /// Where the user was in a tab. Holds nothing that was written.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TabView {
     pub page: Page,
     /// The changed file that is shown, and whether it is the staged version.
@@ -20,6 +23,7 @@ pub struct TabView {
     pub commit: Option<String>,
     pub search: String,
     pub search_content: bool,
+    pub widths: Widths,
 }
 
 /// Work of the simple view of changes that is not saved anywhere.

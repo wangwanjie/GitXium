@@ -10,7 +10,16 @@ use gpui_kit::{
     point, px, size,
 };
 
-use crate::{shell::Shell, state::RepoState};
+use crate::{
+    session::{self, WindowSession},
+    shell::Shell,
+    state::RepoState,
+};
+
+pub const MIN_SIZE: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
+    width: px(880.),
+    height: px(560.),
+};
 
 /// How far a new window is moved from the one in front, so that both can be seen.
 const STEP: f32 = 28.;
@@ -236,22 +245,74 @@ fn options(bounds: Option<WindowBounds>, cx: &App) -> WindowOptions {
         window_bounds: Some(
             bounds.unwrap_or_else(|| WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
         ),
-        window_min_size: Some(size(px(880.), px(560.))),
+        window_min_size: Some(MIN_SIZE),
         app_id: Some("cn.vanjay.GitXium".into()),
         ..TitleBar::window_options()
     }
 }
 
-/// The first window: the tabs of the last session and what was given on the command line.
-pub fn open_first(paths: Vec<PathBuf>, cx: &mut App) {
-    gpui_kit::open_window(options(None, cx), cx, move |window, cx| {
-        cx.new(|cx| Shell::new(paths, window, cx))
+fn open_session(session: WindowSession, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let (bounds, screen) = match &session.place {
+        Some(place) => {
+            let (bounds, screen) = session::restore_place(place, cx);
+            (Some(bounds), screen)
+        }
+        None => (None, None),
+    };
+    let options = WindowOptions {
+        display_id: screen,
+        ..options(bounds, cx)
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Shell::restored(session, window, cx))
+    });
+    cx.spawn(async move |_| opening.await.map(|(handle, _)| handle))
+}
+
+/// Opens the windows of the last session, and in the last of them what was given on the command line.
+pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
+    let mut sessions = session::take_kept(cx);
+    if sessions.is_empty() {
+        sessions.push(WindowSession::default());
+    }
+    if !paths.is_empty()
+        && let Some(last) = sessions.last_mut()
+    {
+        // Something else was asked for; the tabs are still there
+        last.active = None;
+    }
+    cx.spawn(async move |cx| {
+        let mut front = None;
+        for session in sessions {
+            // One window that cannot be opened must not keep the others away
+            if let Ok(handle) = cx.update(|cx| open_session(session, cx)).await {
+                front = Some(handle);
+            }
+        }
+        if let Some(front) = front {
+            cx.update(|cx| {
+                later(front.window_id(), cx, move |shell, window, cx| {
+                    window.activate_window();
+                    shell.check_git(window, cx);
+                    for path in paths {
+                        shell.open(path, window, cx);
+                    }
+                });
+            });
+        }
     })
-    .detach_and_log_err(cx);
+}
+
+/// Opens a window that was closed before.
+pub fn reopen(session: WindowSession, cx: &mut App) {
+    cx.defer(move |cx| open_session(session, cx).detach_and_log_err(cx));
 }
 
 /// Opens a window that shows the home page.
 fn open_empty(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    if all(cx).is_empty() {
+        session::retire_kept(cx);
+    }
     let front = cx.active_window().and_then(|front| {
         let bounds = front.update(cx, |_, window, _| window.window_bounds().get_bounds());
         bounds.ok()
@@ -261,7 +322,7 @@ fn open_empty(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
         WindowBounds::Windowed(Bounds::new(front.origin + step, front.size))
     });
     let opening = gpui_kit::open_window(options(beside, cx), cx, |window, cx| {
-        cx.new(|cx| Shell::empty(window, cx))
+        cx.new(|cx| Shell::restored(WindowSession::default(), window, cx))
     });
     cx.spawn(async move |_| opening.await.map(|(handle, _)| handle))
 }

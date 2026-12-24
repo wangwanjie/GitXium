@@ -14,8 +14,12 @@ use gpui_kit::{
 use super::{Content, Shell, Tab};
 use crate::{
     dialogs,
+    session::{self, Closed, WindowSession},
     state::RepoState,
-    views::{luggage::Luggage, workspace::Workspace},
+    views::{
+        luggage::{Luggage, TabView},
+        workspace::Workspace,
+    },
     windows::{self, Show, ShownTab},
 };
 
@@ -34,6 +38,7 @@ pub struct Parcel {
     path: PathBuf,
     key: PathBuf,
     cargo: Cargo,
+    view: TabView,
     waiting: Option<Show>,
 }
 
@@ -53,6 +58,27 @@ impl Shell {
         if windows::publish_title(self.window, &title, cx) {
             window.set_window_title(&title);
         }
+    }
+
+    /// Keeps the session of this window up to date.
+    pub(super) fn record(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = WindowSession {
+            place: Some(session::place_of(window, cx)),
+            tabs: self.tabs.iter().map(|tab| tab.session(cx)).collect(),
+            active: self.active,
+        };
+        let in_front = cx.active_window() == Some(window.window_handle());
+        session::record(self.window, session, in_front, cx);
+    }
+
+    /// Opens the tab or window that was closed last.
+    pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match session::take_closed(cx) {
+            Some(Closed::Tab(tab)) => self.open_at(tab.path, tab.view, window, cx),
+            Some(Closed::Window(session)) => windows::reopen(session, cx),
+            None => {}
+        }
+        self.refresh_menus(window, cx);
     }
 
     /// Repository and branch, and the folder above when another open repository has the same name.
@@ -257,6 +283,7 @@ impl Shell {
             path: tab.path,
             key: tab.key,
             cargo,
+            view: tab.view,
             waiting: tab.waiting,
         })
     }
@@ -264,6 +291,7 @@ impl Shell {
     pub fn accept(&mut self, parcel: Parcel, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = Tab::new(parcel.path);
         tab.key = parcel.key;
+        tab.view = parcel.view;
         tab.waiting = parcel.waiting;
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;

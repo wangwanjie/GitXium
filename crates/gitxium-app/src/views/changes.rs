@@ -38,7 +38,7 @@ use crate::{
     },
     commands,
     icons::IconName,
-    settings::{settings, update_settings},
+    settings::settings,
     state::{RepoEvent, RepoState},
 };
 
@@ -534,11 +534,19 @@ impl Render for ChangesView {
         } else {
             self.diff.clone().into_any_element()
         };
-        let files_width = settings(cx).files_width;
+        let repo = self.repo.clone();
+        let files_width = repo.read(cx).widths.files.unwrap_or(settings(cx).files_width);
         h_resizable("changes-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.files_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.files = Some(width),
+                            |settings| settings.files_width = width,
+                        );
+                    });
                 }
             })
             .child(

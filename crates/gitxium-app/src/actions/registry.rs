@@ -788,6 +788,9 @@ commands! {
     CLOSE_TAB = command("tab.close", "app.command.close_tab", IconName::Close, "close tab",
         Run::App(Shell::close_active))
         .on(|| Box::new(CloseTab)).keys(&["secondary-w"]).reads();
+    REOPEN = command("tab.reopen", "app.command.reopen", IconName::Undo2, "reopen closed tab window",
+        Run::App(Shell::reopen))
+        .keys(&["secondary-shift-t"]).needs(&[Need::Closed]).reads();
     NEXT_TAB = command("tab.next", "app.command.next_tab", IconName::ArrowRight, "next tab",
         Run::App(|shell, window, cx| shell.step_tab(true, window, cx)))
         .on(|| Box::new(NextTab)).keys(&["ctrl-tab"]).reads();

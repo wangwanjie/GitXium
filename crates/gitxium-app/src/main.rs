@@ -7,6 +7,7 @@ mod dialogs;
 mod format;
 mod icons;
 mod impact;
+mod session;
 mod settings;
 mod shell;
 mod state;
@@ -25,7 +26,14 @@ use crate::settings::AppSettings;
 /// Prepares everything a window needs. Tests pass their own configuration folder.
 fn init(config: PathBuf, cx: &mut App) {
     gpui_kit::init(cx);
-    cx.set_global(AppSettings::load(config));
+    let mut loaded = AppSettings::load(config.clone());
+    let (session, stored) = session::load(&config, loaded.values.legacy_window());
+    if stored {
+        loaded.values.open_tabs.clear();
+    }
+    cx.set_global(loaded);
+    cx.set_global(session);
+    session::init(cx);
     settings::apply_language(cx);
     themes::init(cx);
     windows::init(cx);
@@ -68,12 +76,12 @@ fn main() {
     // Elsewhere closing the last window quits, which is the default
     application.on_reopen(|cx| {
         if windows::all(cx).is_empty() {
-            windows::open_first(Vec::new(), cx);
+            windows::restore(Vec::new(), cx).detach();
         }
     });
     application.run(move |cx| {
         init(settings::config_dir(), cx);
-        windows::open_first(paths, cx);
+        windows::restore(paths, cx).detach();
         cx.activate(true);
     });
 }

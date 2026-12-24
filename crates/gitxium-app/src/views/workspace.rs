@@ -35,7 +35,7 @@ use crate::{
     },
     format,
     icons::IconName,
-    settings::{AppSettings, settings, update_settings},
+    settings::{AppSettings, settings},
     state::RepoState,
 };
 
@@ -83,6 +83,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        state.update(cx, |state, _| state.widths = luggage.view.widths);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.observe_global_in::<AppSettings>(window, |this, window, cx| {
             this.ensure_mode(window, cx);
@@ -124,6 +125,7 @@ impl Workspace {
     pub fn view(&self, cx: &App) -> TabView {
         let mut view = self.luggage.view.clone();
         view.page = self.page;
+        view.widths = self.state.read(cx).widths;
         if let Some(views) = &self.professional {
             views.history.read(cx).describe(&mut view, cx);
         }
@@ -174,6 +176,8 @@ impl Workspace {
                 let changes = cx.new(|cx| SimpleChanges::new(self.state.clone(), window, cx));
                 let (view, work) = (self.luggage.view.clone(), self.luggage.simple.take());
                 changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
+                cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged))
+                    .detach();
                 self.simple = Some(Simple {
                     changes,
                     timeline: cx.new(|cx| TimelineView::new(self.state.clone(), cx)),
@@ -452,15 +456,24 @@ impl Workspace {
             (None, Page::Journal) => self.journal.clone().into_any_element(),
             (None, Page::Rescue) => self.rescue.clone().into_any_element(),
         };
+        let repo = self.state.clone();
+        let sidebar_width = repo.read(cx).widths.sidebar.unwrap_or(settings(cx).sidebar_width);
         h_resizable("workspace-split")
-            .on_resize(|state, _, cx| {
+            .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
-                    update_settings(cx, |settings| settings.sidebar_width = width.into());
+                    let width = f32::from(width);
+                    repo.update(cx, |repo, cx| {
+                        repo.set_widths(
+                            cx,
+                            |widths| widths.sidebar = Some(width),
+                            |settings| settings.sidebar_width = width,
+                        );
+                    });
                 }
             })
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).sidebar_width))
+                    .size(px(sidebar_width))
                     .size_range(px(170.)..px(420.))
                     .child(views.sidebar.clone()),
             )

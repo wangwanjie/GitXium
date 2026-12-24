@@ -9,13 +9,14 @@ use gitxium_core::{GitError, Repository};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, WindowId,
+    IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    WindowId,
     component::{
         ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        menu::ContextMenuExt as _,
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         tooltip::Tooltip,
         v_flex,
     },
@@ -33,19 +34,23 @@ use crate::{
     },
     commands, dialogs,
     icons::IconName,
-    settings::{AppSettings, Appearance, settings, update_settings},
+    session::{self, TabSession, WindowSession},
+    settings::{AppSettings, Appearance, settings},
     state::{RepoEvent, RepoState},
     themes,
     views::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
-        luggage::Luggage,
+        luggage::{Luggage, TabView},
         menu_bar::MenuBar,
         palette::{self, Palette},
         workspace::{SelectionChanged, Workspace},
     },
     windows::{self, Show, Windows},
 };
+
+/// From here on the title bar offers a list of all tabs.
+const MANY_TABS: usize = 6;
 
 enum Content {
     /// Restored from the last session and not opened yet, so starting stays fast with many tabs.
@@ -60,6 +65,8 @@ struct Tab {
     /// Tells worktrees apart whatever path they were opened by. The path itself until the repository is open.
     key: PathBuf,
     content: Content,
+    /// Where the user was, for a tab that is not open yet.
+    view: TabView,
     /// A question that came up while another tab was in front.
     waiting: Option<Show>,
     _subscriptions: Vec<Subscription>,
@@ -71,8 +78,19 @@ impl Tab {
             key: path.clone(),
             path,
             content: Content::Idle,
+            view: TabView::default(),
             waiting: None,
             _subscriptions: Vec::new(),
+        }
+    }
+
+    fn session(&self, cx: &App) -> TabSession {
+        TabSession {
+            path: self.path.clone(),
+            view: match &self.content {
+                Content::Ready(workspace) => workspace.read(cx).view(cx),
+                _ => self.view.clone(),
+            },
         }
     }
 
@@ -87,6 +105,7 @@ impl Tab {
 pub struct Shell {
     window: WindowId,
     tabs: Vec<Tab>,
+    tab_scroll: ScrollHandle,
     /// `None` shows the home page.
     active: Option<usize>,
     home: Entity<Home>,
@@ -100,30 +119,22 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// `paths` were given on the command line and take precedence over the tabs of the last session.
-    pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let saved = settings(cx);
-        let mut tabs: Vec<Tab> = saved.open_tabs.iter().cloned().map(Tab::new).collect();
-        let active = Some(saved.active_tab).filter(|ix| *ix < tabs.len());
-        if !paths.is_empty() {
-            tabs.retain(|tab| !paths.contains(&tab.path));
-        }
+    /// Tabs are opened when they are first shown, so starting stays fast with many of them.
+    pub fn restored(session: WindowSession, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tabs: Vec<Tab> = session
+            .tabs
+            .into_iter()
+            .map(|saved| Tab {
+                view: saved.view,
+                ..Tab::new(saved.path)
+            })
+            .collect();
+        let active = session.active.filter(|ix| *ix < tabs.len());
         let mut this = Self::with_tabs(tabs, window, cx);
-        if paths.is_empty()
-            && let Some(active) = active
-        {
+        if let Some(active) = active {
             this.activate(active, window, cx);
         }
-        for path in paths {
-            this.open(path, window, cx);
-        }
-        this.check_git(window, cx);
         this
-    }
-
-    /// A further window, which shows the home page.
-    pub fn empty(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_tabs(Vec::new(), window, cx)
     }
 
     fn with_tabs(tabs: Vec<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -151,6 +162,8 @@ impl Shell {
             this.refresh_menus(window, cx);
         })
         .detach();
+        cx.observe_window_bounds(window, |this, window, cx| this.record(window, cx))
+            .detach();
         // Removing the focused element would otherwise leave every shortcut without a receiver
         cx.on_focus_lost(window, |this, window, cx| this.focus_content(window, cx))
             .detach();
@@ -163,6 +176,7 @@ impl Shell {
         let mut this = Self {
             window: window.window_handle().window_id(),
             tabs,
+            tab_scroll: ScrollHandle::new(),
             active: None,
             home,
             menu_bar: (!cfg!(target_os = "macos")).then(|| Self::own_menu_bar(cx)),
@@ -176,7 +190,7 @@ impl Shell {
     }
 
     /// A missing or old Git otherwise shows up later as a confusing failure of something else.
-    fn check_git(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn check_git(&self, window: &mut Window, cx: &mut Context<Self>) {
         let checked = cx.background_spawn(async { gitxium_core::runner::check_git() });
         cx.spawn_in(window, async move |_, cx| {
             if let Err(error) = checked.await {
@@ -220,6 +234,7 @@ impl Shell {
     /// Keeps the system menu in step with the repository, the selection, the mode and the language.
     fn refresh_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.publish(window, cx);
+        self.record(window, cx);
         let other_window = cx
             .active_window()
             .is_some_and(|active| active != window.window_handle());
@@ -258,6 +273,7 @@ impl Shell {
             tabs: self.tabs.len(),
             windows: windows::all(cx),
             window: Some(self.window),
+            can_reopen: session::can_reopen(cx),
         }
     }
 
@@ -300,11 +316,15 @@ impl Shell {
     /// Opens the repository containing a path, or offers to start one there. The command line, dropped folders, the
     /// recent list and other worktrees all come through here, so a worktree that is open anywhere is shown there.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(path, TabView::default(), window, cx);
+    }
+
+    fn open_at(&mut self, path: PathBuf, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
         let opening = path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move { open_worktree(&opening) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((repo, key)) => this.add(repo, key, window, cx),
+                Ok((repo, key)) => this.add(repo, key, view, window, cx),
                 Err(error) => match open_failure(error) {
                     Some(error) => dialogs::show_error(error, window, cx),
                     None => this.offer_init(path, window, cx),
@@ -314,7 +334,14 @@ impl Shell {
         .detach();
     }
 
-    fn add(&mut self, repo: Repository, key: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(
+        &mut self,
+        repo: Repository,
+        key: PathBuf,
+        view: TabView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(other) = windows::elsewhere(&key, self.window, cx) {
             windows::bring_forward(other.window_id(), Some(key), cx);
             return;
@@ -325,7 +352,10 @@ impl Shell {
             .iter()
             .position(|tab| tab.key == key || tab.path == path);
         let ix = known.unwrap_or_else(|| {
-            self.tabs.push(Tab::new(path));
+            self.tabs.push(Tab {
+                view,
+                ..Tab::new(path)
+            });
             self.tabs.len() - 1
         });
         if !matches!(self.tabs[ix].content, Content::Ready(_)) {
@@ -343,7 +373,11 @@ impl Shell {
 
     fn install(&mut self, ix: usize, repo: Repository, window: &mut Window, cx: &mut Context<Self>) {
         let state = cx.new(|cx| RepoState::new(repo, cx));
-        let workspace = cx.new(|cx| Workspace::new(state, Luggage::default(), window, cx));
+        let luggage = Luggage {
+            view: self.tabs[ix].view.clone(),
+            ..Luggage::default()
+        };
+        let workspace = cx.new(|cx| Workspace::new(state, luggage, window, cx));
         self.settle(ix, workspace, window, cx);
     }
 
@@ -398,6 +432,7 @@ impl Shell {
             return;
         };
         self.active = Some(ix);
+        self.tab_scroll.scroll_to_item(ix);
         if matches!(tab.content, Content::Idle | Content::Failed(_)) {
             tab.content = Content::Opening;
             let path = tab.path.clone();
@@ -430,7 +465,6 @@ impl Shell {
         }
         self.focus_content(window, cx);
         self.refresh_menus(window, cx);
-        self.save_tabs(cx);
         self.ask_waiting(ix, window, cx);
         cx.notify();
     }
@@ -447,7 +481,7 @@ impl Shell {
             return false;
         }
         let was_active = self.active == Some(ix);
-        self.close_tab(ix, window, cx);
+        self.remove(ix, window, cx);
         match other {
             _ if !was_active => {}
             Some(other) => windows::bring_forward(other.window_id(), Some(key.to_owned()), cx),
@@ -471,6 +505,9 @@ impl Shell {
 
     pub fn close_others(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|tab| tab.path == path) {
+            for tab in self.tabs.iter().filter(|tab| tab.path != path) {
+                session::remember_closed(tab.session(cx), cx);
+            }
             self.tabs.retain(|tab| tab.path == path);
             self.activate(0, window, cx);
         }
@@ -486,7 +523,8 @@ impl Shell {
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.tabs.len() {
-            self.remove(ix, window, cx);
+            let tab = self.remove(ix, window, cx);
+            session::remember_closed(tab.session(cx), cx);
         }
     }
 
@@ -508,7 +546,6 @@ impl Shell {
         self.active = None;
         self.focus.focus(window, cx);
         self.refresh_menus(window, cx);
-        self.save_tabs(cx);
         cx.notify();
     }
 
@@ -523,26 +560,6 @@ impl Shell {
             None => 0,
         };
         self.activate(next, window, cx);
-    }
-
-    fn save_tabs(&self, cx: &mut Context<Self>) {
-        // All windows are remembered together, so that none of them hides the tabs of another
-        let all = windows::all(cx);
-        let paths: Vec<PathBuf> = all
-            .iter()
-            .flat_map(|window| window.tabs.iter().map(|tab| tab.path.clone()))
-            .collect();
-        let before: usize = all
-            .iter()
-            .take_while(|window| window.id() != self.window)
-            .map(|window| window.tabs.len())
-            .sum();
-        // Out of range means the home page was showing
-        let active = self.active.map_or(usize::MAX, |active| before + active);
-        update_settings(cx, |settings| {
-            settings.open_tabs = paths;
-            settings.active_tab = active;
-        });
     }
 
     // ---- Creating repositories ----
@@ -579,7 +596,7 @@ impl Shell {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((repo, key)) => this.add(repo, key, window, cx),
+                Ok((repo, key)) => this.add(repo, key, TabView::default(), window, cx),
                 Err(error) => dialogs::show_error(error, window, cx),
             });
         })
@@ -726,6 +743,7 @@ impl Shell {
                     &registry::MOVE_TO_WINDOW,
                     &registry::CLOSE_PROJECT,
                     &registry::CLOSE_OTHERS,
+                    &registry::REOPEN,
                 ]
                 .into_iter()
                 .fold(menu, |menu, command| {
@@ -733,6 +751,32 @@ impl Shell {
                 })
             })
             .into_any_element()
+    }
+
+    /// All tabs by name, once there are more than fit comfortably.
+    fn render_tab_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tabs.len() < MANY_TABS {
+            return None;
+        }
+        let shell = cx.weak_entity();
+        let names: Vec<(PathBuf, String, bool)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(ix, tab)| (tab.key.clone(), self.tab_name(tab, cx), self.active == Some(ix)))
+            .collect();
+        let button = common::icon_button("tab-list", IconName::ChevronDown, t!("app.window.all_tabs"))
+            .dropdown_menu(move |menu, _, _| {
+                names.iter().fold(menu, |menu, (key, name, active)| {
+                    let (shell, key) = (shell.clone(), key.clone());
+                    menu.item(PopupMenuItem::new(name.clone()).checked(*active).on_click(
+                        move |_, window, cx| {
+                            let _ = shell.update(cx, |shell, cx| shell.show_key(&key, window, cx));
+                        },
+                    ))
+                })
+            });
+        Some(button.into_any_element())
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -756,10 +800,18 @@ impl Shell {
                             .id("tabs")
                             .min_w_0()
                             .gap_1()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tab_scroll)
                             .role(gpui_kit::Role::TabList)
                             // Pressing a tab must not start moving the window
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .children(tabs)
+                            .children(tabs),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .children(self.render_tab_list(cx))
                             .child(
                                 common::icon_button("new-tab", IconName::Plus, t!("app.nav.home"))
                                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),

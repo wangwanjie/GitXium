@@ -104,6 +104,7 @@ const FILE: &[Node] = &[
     C(&all::REVEAL_PROJECT),
     C(&all::COPY_PROJECT_PATH),
     Separator,
+    C(&all::REOPEN),
     C(&all::CLOSE_TAB),
 ];
 

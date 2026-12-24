@@ -2,6 +2,8 @@
 
 use gitxium_core::{Repository, message::FixupTarget};
 
+use gpui_kit::StatefulInteractiveElement as _;
+
 use super::*;
 
 /// Entries per group; more would only hide the ones that matter.
@@ -79,7 +81,7 @@ impl CommitBox {
         );
         let sign_off = self.sign_off;
         let options = self.option_items(cx);
-        Button::new("message-menu")
+        let button = Button::new("message-menu")
             .ghost()
             .icon(IconName::Ellipsis)
             .accessibility_label(t!("app.commit.help"))
@@ -116,7 +118,16 @@ impl CommitBox {
                     }
                 }
                 menu
-            })
+            });
+        div()
+            .id("message-options")
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.read_keys(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, _, _, cx| this.read_keys(cx)))
+            .child(button)
             .into_any_element()
     }
 }

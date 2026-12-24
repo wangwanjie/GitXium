@@ -36,6 +36,9 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | history / search / graph / status / diff / blame / content / tree / compare / watch | 读取 | read 会话 |
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
+| conflict::{words, sides, reopen, tool} | 按词合并、两侧原文定位、重新打开已解决的冲突、外部合并工具（在临时副本上运行） | commit-merge 会话 |
+| prediction / topology / rework | 冲突预测（临时对象库）、保留合并拓扑的变基、不经过 rebase 的单提交改写 | commit-merge 会话 |
+| signing / convention / mailbox | 签名与密钥、提交说明约定、`git am` 导入 | commit-merge 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |

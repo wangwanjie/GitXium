@@ -30,14 +30,17 @@ fn type_label(kind: &str) -> String {
 }
 
 impl CommitBox {
-    /// Reads the keys once; asking `gpg` takes a moment, so it only happens when the menu can be opened.
+    /// Reads the keys once. This starts `gpg`, so it waits until somebody is about to open the menu.
     pub(super) fn read_keys(&mut self, cx: &mut Context<Self>) {
+        if self.keys.is_some() || std::mem::replace(&mut self.reading_keys, true) {
+            return;
+        }
         let repo = self.repo.read(cx).repo.clone();
         let keys = cx.background_spawn(async move { repo.signing_keys() });
         cx.spawn(async move |this, cx| {
             let keys = keys.await;
             let _ = this.update(cx, |this, cx| {
-                this.keys = keys;
+                this.keys = Some(keys);
                 cx.notify();
             });
         })
@@ -200,10 +203,13 @@ impl CommitBox {
                         Rc::new(|this| this.once.sign = Sign::Never),
                     ))
                     .separator();
-                if keys.is_empty() {
-                    menu = menu.label(t!("commit.no_keys"));
+                match keys.as_deref() {
+                    None => menu = menu.label(t!("commit.reading_keys")),
+                    Some([]) => menu = menu.label(t!("commit.no_keys")),
+                    Some(_) => {}
                 }
-                for key in &keys {
+                let keys = keys.as_deref().unwrap_or_default();
+                for key in keys {
                     let name = format!("{}  {}", key.kind.format(), key.label);
                     let once = Sign::With(key.clone());
                     menu = menu.item(toggle(

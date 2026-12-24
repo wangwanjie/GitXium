@@ -633,6 +633,8 @@ pub struct ShownSides {
     /// Byte ranges in our and their text.
     pub ours_words: Vec<Range<usize>>,
     pub theirs_words: Vec<Range<usize>>,
+    /// Rows an editor shows for our and their text. Counted once, as the files may be long.
+    pub row_counts: [usize; 2],
 }
 
 impl ShownSides {
@@ -661,7 +663,9 @@ impl ShownSides {
                 .filter(|word| word.end <= text.len())
                 .collect()
         };
+        let rows = |text: &str| text.split('\n').count();
         Self {
+            row_counts: [rows(&sides.ours.text), rows(&sides.theirs.text)],
             ours_words: mark(&sides.ours.text, &sides.ours.conflicts, true),
             theirs_words: mark(&sides.theirs.text, &sides.theirs.conflicts, false),
             sides,

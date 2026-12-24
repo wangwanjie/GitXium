@@ -44,6 +44,8 @@ use crate::{
 
 /// Longer sections are shortened on screen; the result always contains every line.
 const MAX_SHOWN_LINES: usize = 200;
+/// Above the result and the versions beside it, so that their first lines are level.
+const HEAD_HEIGHT: gpui_kit::Pixels = px(32.);
 /// Three texts side by side need at least this much of a window; smaller ones show them above each other.
 const COLUMNS_NEED: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
     width: px(1000.),
@@ -604,7 +606,7 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
-        let (touched, simple) = (draft.read(cx).touched, draft.read(cx).simple_count());
+        let touched = draft.read(cx).touched;
         v_flex()
             .id("conflict-result")
             .test_support()
@@ -615,30 +617,20 @@ impl ConflictView {
             .child(
                 h_flex()
                     .flex_none()
+                    .h(HEAD_HEIGHT)
                     .px_3()
-                    .py_1()
                     .gap_1()
                     .text_sm()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .truncate()
                             .font_semibold()
                             .child(t!("app.conflict.result")),
                     )
-                    .when(simple > 0, |this| {
-                        this.child(
-                            Button::new("combine-words")
-                                .small()
-                                .label(t!("merge.combine_all", count = simple))
-                                .tooltip(t!("merge.combine_hint"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(draft) = &this.draft {
-                                        draft.update(cx, |draft, cx| draft.combine_words(window, cx));
-                                    }
-                                })),
-                        )
-                    })
+                    // With columns it stands in the row above them, where there is room
+                    .children(self.render_combine(draft, cx).filter(|_| self.panes.is_none()))
                     .child(
                         common::icon_button("result-undo", IconName::Undo2, t!("app.conflict.undo"))
                             .disabled(!touched)
@@ -861,6 +853,22 @@ impl ConflictView {
             .into_any_element()
     }
 
+    /// Decides everything at once that is no question of content.
+    fn render_combine(&self, draft: &Entity<ConflictDraft>, cx: &Context<Self>) -> Option<Button> {
+        let count = draft.read(cx).simple_count();
+        (count > 0).then(|| {
+            Button::new("combine-words")
+                .small()
+                .label(t!("merge.combine_all", count = count))
+                .tooltip(t!("merge.combine_hint"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(draft) = &this.draft {
+                        draft.update(cx, |draft, cx| draft.combine_words(window, cx));
+                    }
+                }))
+        })
+    }
+
     /// The ways to decide one conflict.
     fn render_choices(
         &self,
@@ -935,6 +943,7 @@ impl ConflictView {
                         count = count
                     )))
                     .child(self.render_choices(part, draft, &details, self.show_base, cx))
+                    .children(self.render_combine(draft, cx))
             }))
             .children(base.map(|base| {
                 v_flex()

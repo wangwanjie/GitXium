@@ -64,6 +64,7 @@
   "commit.no_keys": "這台電腦上沒有找到 GPG 或 SSH 金鑰",
   "commit.no_type": "去掉類型",
   "commit.not_signed": "下一次提交不簽章",
+  "commit.reading_keys": "正在尋找金鑰，稍後再開啟此選單",
   "commit.recent": "歷史訊息（Alt+↑/↓ 快速切換）",
   "commit.scope": "範圍…",
   "commit.scope_name": "範圍",

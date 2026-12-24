@@ -117,8 +117,9 @@ pub struct CommitBox {
     /// Adds a `Signed-off-by` line.
     sign_off: bool,
     once: OneTime,
-    /// Keys that can sign, once they were read.
-    keys: Vec<SigningKey>,
+    /// Keys that can sign, once somebody was about to look at them.
+    keys: Option<Vec<SigningKey>>,
+    reading_keys: bool,
     /// The commit is uploaded as soon as it is made.
     then_push: bool,
     help: MessageHelp,
@@ -183,7 +184,8 @@ impl CommitBox {
             proposal: None,
             sign_off: false,
             once: OneTime::default(),
-            keys: Vec::new(),
+            keys: None,
+            reading_keys: false,
             then_push: false,
             help: MessageHelp::default(),
             browsing: None,
@@ -195,7 +197,6 @@ impl CommitBox {
         };
         this.read_author(cx);
         this.read_help(cx);
-        this.read_keys(cx);
         this
     }
 

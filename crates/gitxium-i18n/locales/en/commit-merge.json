@@ -64,6 +64,7 @@
   "commit.no_keys": "No GPG or SSH key was found on this computer",
   "commit.no_type": "Without type",
   "commit.not_signed": "The next commit is not signed",
+  "commit.reading_keys": "Looking for keys; open this menu again in a moment",
   "commit.recent": "Earlier messages (Alt+↑/↓ steps through them)",
   "commit.scope": "Scope…",
   "commit.scope_name": "Scope",

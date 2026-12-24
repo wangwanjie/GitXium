@@ -64,6 +64,7 @@
   "commit.no_keys": "このコンピューターに GPG / SSH 鍵はありません",
   "commit.no_type": "種類なし",
   "commit.not_signed": "次のコミットは署名しません",
+  "commit.reading_keys": "鍵を検索中です。少し後で開き直してください",
   "commit.recent": "過去のメッセージ（Alt+↑/↓ で切り替え）",
   "commit.scope": "スコープ…",
   "commit.scope_name": "スコープ",

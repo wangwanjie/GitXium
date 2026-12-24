@@ -6,10 +6,10 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, StyledExt as _,
+        ActiveTheme as _, StyledExt as _, h_flex,
         input::{
             Editor, EditorState, LineDecoration, LineDecorationProvider, RangeDecoration,
-            RangeDecorationStyle, Spacer, SpacerProvider,
+            RangeDecorationStyle, RopeExt as _, Spacer, SpacerProvider,
         },
         resizable::{h_resizable, resizable_panel},
         v_flex,
@@ -17,7 +17,7 @@ use gpui_kit::{
     div, px,
 };
 
-use super::{ConflictView, sides};
+use super::{ConflictView, HEAD_HEIGHT, sides};
 use crate::state::{ConflictDraft, resolution::ShownSides};
 
 /// Ours, the result and theirs.
@@ -159,11 +159,11 @@ impl Panes {
     pub fn level(&mut self, cx: &mut App) {
         let draft = self.draft.read(cx);
         let sides = &draft.sides.sides;
-        let lines = |text: &str| text.split('\n').count();
+        let [ours_rows, theirs_rows] = draft.sides.row_counts;
         let now = level([
-            (&sides.ours.conflicts, lines(&sides.ours.text)),
+            (&sides.ours.conflicts, ours_rows),
             (&draft.rows, draft.row_count),
-            (&sides.theirs.conflicts, lines(&sides.theirs.text)),
+            (&sides.theirs.conflicts, theirs_rows),
         ]);
         for (pane, rows) in now.into_iter().enumerate() {
             if *self.pads[pane].borrow() != rows {
@@ -200,8 +200,10 @@ impl Panes {
             let Some(place) = side.conflicts.get(conflict) else {
                 continue;
             };
-            let start = line_start(&side.text, place.start);
-            editor.update(cx, |editor, cx| editor.set_selected_range(start..start, cx));
+            editor.update(cx, |editor, cx| {
+                let start = editor.text().line_start_offset(place.start);
+                editor.set_selected_range(start..start, cx);
+            });
         }
     }
 
@@ -215,16 +217,6 @@ impl Panes {
             _ => &draft.sides.sides.theirs.conflicts,
         };
         places.iter().position(|place| place.contains(&row))
-    }
-}
-
-fn line_start(text: &str, line: usize) -> usize {
-    match line.checked_sub(1) {
-        None => 0,
-        Some(breaks) => text
-            .match_indices('\n')
-            .nth(breaks)
-            .map_or(text.len(), |(at, _)| at + 1),
     }
 }
 
@@ -303,15 +295,14 @@ impl ConflictView {
                     cx.listener(move |this, _, _, cx| this.pick(pane, cx)),
                 )
                 .child(
-                    div()
+                    h_flex()
                         .flex_none()
+                        .h(HEAD_HEIGHT)
                         .px_3()
-                        .py_1()
                         .text_sm()
                         .font_semibold()
-                        .truncate()
                         .bg(color.opacity(0.16))
-                        .child(name.clone()),
+                        .child(div().min_w_0().truncate().child(name.clone())),
                 )
                 .child(
                     div().flex_1().min_h_0().child(
@@ -390,12 +381,5 @@ mod tests {
         // Without places nothing is moved
         let none = level([(&ours, 8), (&[], 20), (&theirs, 7)]);
         assert_eq!(none, <[Vec<(usize, usize)>; 3]>::default());
-    }
-
-    #[test]
-    fn lines_are_found_by_number() {
-        assert_eq!(line_start("a\nbc\nd", 0), 0);
-        assert_eq!(line_start("a\nbc\nd", 2), 5);
-        assert_eq!(line_start("a\nbc\nd", 9), 6);
     }
 }

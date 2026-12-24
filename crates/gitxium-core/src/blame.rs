@@ -95,7 +95,7 @@ fn parse_blame(data: &[u8]) -> Vec<BlameLine> {
 }
 
 /// Undoes Git's quoting of names with quotes, backslashes or control characters.
-fn unquote(name: &str) -> String {
+pub(crate) fn unquote(name: &str) -> String {
     let Some(quoted) = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) else {
         return name.to_owned();
     };

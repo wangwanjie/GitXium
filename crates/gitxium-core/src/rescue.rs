@@ -165,7 +165,7 @@ impl Repository {
     }
 
     /// The commits whose own object and top folder are stored.
-    fn existing(&self, ids: Vec<Oid>) -> Result<Vec<Oid>> {
+    pub(crate) fn existing(&self, ids: Vec<Oid>) -> Result<Vec<Oid>> {
         if ids.is_empty() {
             return Ok(ids);
         }

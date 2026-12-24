@@ -157,7 +157,7 @@ impl Repository {
 }
 
 /// An unfinished file next to its destination, so that finishing it is a mere rename.
-fn part_file(folder: &Path) -> Result<(PathBuf, File)> {
+pub(crate) fn part_file(folder: &Path) -> Result<(PathBuf, File)> {
     let id = std::process::id();
     let mut number = 0;
     loop {

@@ -1,12 +1,14 @@
 //! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod ai;
+pub mod archive;
 pub mod bisect;
 pub mod blame;
 pub mod candidate;
 pub mod commit;
 pub mod compare;
 pub mod conflict;
+pub mod containing;
 pub mod content;
 pub mod diff;
 pub mod error;
@@ -21,10 +23,12 @@ pub mod index;
 pub mod integrate;
 pub mod integration;
 pub mod journal;
+pub mod line_history;
 pub mod message;
 pub mod model;
 pub mod patch;
 pub mod publish;
+pub mod reflog;
 pub mod refs;
 pub mod remote;
 pub mod repo;

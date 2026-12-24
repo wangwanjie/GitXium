@@ -27,6 +27,17 @@ const FLUSH_AFTER: Duration = Duration::from_millis(150);
 /// All branches, tags and HEAD. Leaves out stashes, notes and our own snapshots; HEAD may not exist yet.
 pub(crate) const ALL_REFS: &[&str] = &["--ignore-missing", "--branches", "--tags", "--remotes", "HEAD"];
 
+/// How commits are sorted. A commit always comes before its parents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOrder {
+    /// Keeps the commits of one line of work together.
+    #[default]
+    Topology,
+    /// Newest first, whatever branch it is on.
+    Date,
+}
+
 /// History query.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryQuery {
@@ -38,6 +49,7 @@ pub struct HistoryQuery {
     pub first_parent: bool,
     /// Treats a file as new where it was renamed, instead of continuing with its old name.
     pub no_follow: bool,
+    pub order: HistoryOrder,
     pub limit: Option<usize>,
 }
 
@@ -53,7 +65,7 @@ pub struct Commit {
 }
 
 impl Repository {
-    /// Calls back in topological order: a fast first batch of about 200 commits, then about 5000 each. Stops when it returns `false`.
+    /// Calls back in the order of the query: a fast first batch of about 200 commits, then about 5000 each. Stops when it returns `false`.
     ///
     /// Without a commit-graph file git has to read the whole history before it can print the first commit in
     /// topological order. The first batch therefore uses date order, which git prints at once, and the rest
@@ -103,8 +115,12 @@ impl Repository {
         }
 
         // Git otherwise flushes after every commit when writing to a pipe
+        let order = match query.order {
+            HistoryOrder::Topology => "--topo-order",
+            HistoryOrder::Date => "--date-order",
+        };
         let git = self
-            .log_command(query, &["--topo-order"], None)?
+            .log_command(query, &[order], None)?
             .env("GIT_FLUSH", "0")
             .cancel(cancel);
         reader.left = limit - shown.len();
@@ -1174,6 +1190,33 @@ mod tests {
         let folder = load(&repo.repo, &query("dir/"));
         assert_eq!(subjects(&folder), ["edit", "rename", "create"]);
         assert!(load(&repo.repo, &query("dir/*")).is_empty());
+    }
+
+    #[test]
+    fn orders_differ_only_beyond_the_first_batch() {
+        let repo = TestRepo::new();
+        // Two lines of work in parallel, whose commits alternate in time
+        let count = 700;
+        let commits: Vec<(i64, Vec<usize>)> = (0..count)
+            .map(|ix| (ix as i64, if ix < 2 { vec![] } else { vec![ix - 2] }))
+            .chain([(count as i64, vec![count - 1, count - 2])])
+            .collect();
+        import(&repo, &commits);
+        let read = |order| {
+            let query = HistoryQuery {
+                order,
+                ..HistoryQuery::default()
+            };
+            let commits = load(&repo.repo, &query);
+            assert_eq!(commits.len(), count + 1);
+            assert!(is_topological(&commits));
+            commits
+        };
+        let by_date = read(HistoryOrder::Date);
+        assert!(by_date.windows(2).all(|pair| pair[0].time >= pair[1].time));
+        let by_line = read(HistoryOrder::Topology);
+        assert_ne!(by_date, by_line);
+        assert_eq!(by_date[..200], by_line[..200]);
     }
 
     #[test]

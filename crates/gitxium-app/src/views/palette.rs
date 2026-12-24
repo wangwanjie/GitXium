@@ -115,6 +115,12 @@ fn repository() -> Vec<Entry> {
             "bisect find bad commit",
             ShowBisect,
         ),
+        entry(
+            t!("app.command.worktrees"),
+            IconName::FolderTree,
+            "worktrees overview",
+            ShowWorktrees,
+        ),
         entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
         entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
         entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),

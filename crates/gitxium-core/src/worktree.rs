@@ -7,8 +7,11 @@ use crate::{
     journal,
     model::Worktree,
     repo::Repository,
-    runner::Git,
 };
+
+mod overview;
+
+pub use overview::*;
 
 impl Repository {
     /// Lists worktrees.
@@ -67,6 +70,11 @@ impl Repository {
     ///
     /// The folder is moved into the git directory instead of being deleted, so undo restores it completely.
     pub fn remove_worktree(&self, path: &Path, force: bool) -> Result<()> {
+        self.take_away_worktree(path, force, true)
+    }
+
+    /// `may_delete` allows deleting the folder for good when it cannot be moved.
+    fn take_away_worktree(&self, path: &Path, force: bool, may_delete: bool) -> Result<()> {
         let full = self.root().join(path);
         let real = canonical(&full);
         let worktree = self
@@ -92,17 +100,12 @@ impl Repository {
             .with_hint("Unlock it first: git worktree unlock <path>"));
         }
         self.mutate("worktree.remove", &worktree.path.to_string_lossy(), |git| {
-            if !force && real.is_dir() {
-                let status = Git::at(&real)
-                    .args(["status", "--porcelain", "--untracked-files=normal"])
-                    .run()?;
-                if !status.stdout.is_empty() {
-                    return Err(GitError::new(
-                        ErrorCode::DirtyWorktree,
-                        "the worktree contains uncommitted changes",
-                    )
-                    .with_hint("Commit them there, or force the removal."));
-                }
+            if !force && real.is_dir() && self.uncommitted_in(&real)? > 0 {
+                return Err(GitError::new(
+                    ErrorCode::DirtyWorktree,
+                    "the worktree contains uncommitted changes",
+                )
+                .with_hint("Commit them there, or force the removal."));
             }
             let name = journal::linked_worktrees(self)
                 .into_iter()
@@ -111,7 +114,10 @@ impl Repository {
                 .ok_or_else(|| {
                     GitError::new(ErrorCode::NotFound, format!("no worktree at {}", full.display()))
                 })?;
-            if journal::retire_worktree(self, &name, &real).is_err() {
+            if let Err(error) = journal::retire_worktree(self, &name, &real) {
+                if !may_delete {
+                    return Err(error);
+                }
                 // Another disk or a file in use: fall back to deleting, which the journal records as final
                 git.args(["worktree", "remove", "--force", "--"])
                     .arg(&worktree.path)
@@ -120,16 +126,35 @@ impl Repository {
             Ok(())
         })
     }
-}
 
-/// Counts files that differ from the last commit, including new ones. An error means that nobody can tell.
-pub(crate) fn uncommitted(path: &Path) -> Result<usize> {
-    let status = Git::at(path)
-        .args(["status", "--porcelain", "--untracked-files=normal"])
-        // Settings such as `diff.ignoreSubmodules` must not hide anything
-        .arg("--ignore-submodules=none")
-        .run()?;
-    Ok(status.text().lines().count())
+    /// Counts files in one of this repository's worktrees that differ from its last commit, including new ones.
+    /// An error means that nobody can tell, which must never be taken for "none".
+    pub(crate) fn uncommitted_in(&self, path: &Path) -> Result<usize> {
+        let status = self
+            .open_worktree(path)?
+            .git()
+            .args(["status", "--porcelain", "--untracked-files=normal"])
+            // Settings such as `diff.ignoreSubmodules` must not hide anything
+            .arg("--ignore-submodules=none")
+            .run()?;
+        Ok(status.text().lines().count())
+    }
+
+    /// Opens a worktree of this repository. A folder that lost its `.git` file is refused; Git would answer for
+    /// whatever repository lies around it.
+    pub(crate) fn open_worktree(&self, path: &Path) -> Result<Repository> {
+        let repo = Self::open(path)?;
+        let is_ours = canonical(repo.common_dir()) == canonical(self.common_dir())
+            && (repo.is_bare() || canonical(repo.root()) == canonical(path));
+        if is_ours {
+            return Ok(repo.with_actor(self.actor()));
+        }
+        Err(GitError::new(
+            ErrorCode::NotFound,
+            format!("{} is no longer a worktree of this repository", path.display()),
+        )
+        .with_hint("Look at the folder yourself before removing anything."))
+    }
 }
 
 /// Compares paths despite links such as `/tmp` on macOS; missing folders are compared by their parent.

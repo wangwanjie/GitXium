@@ -20,7 +20,7 @@ use crate::{
     repo::Repository,
     rescue::CommitSummary,
     runner::{Cancel, Git},
-    worktree::{canonical, uncommitted},
+    worktree::canonical,
 };
 
 /// Commits listed when skipping makes a single answer impossible.
@@ -290,7 +290,7 @@ impl Repository {
     pub fn bisect_changes(&self, path: &Path) -> Result<usize> {
         let place = self.bisect_place(path)?;
         if place.is_own() && place.path.is_dir() {
-            uncommitted(&place.path)
+            self.uncommitted_in(&place.path)
         } else {
             Ok(0)
         }
@@ -319,7 +319,7 @@ impl Repository {
             .with_hint("Unlock it first: git worktree unlock <path>"));
         }
         let check = || {
-            if !force && place.path.is_dir() && uncommitted(&place.path)? > 0 {
+            if !force && place.path.is_dir() && self.uncommitted_in(&place.path)? > 0 {
                 return Err(GitError::new(
                     ErrorCode::DirtyWorktree,
                     format!("files were changed in {}", place.path.display()),
@@ -379,17 +379,7 @@ impl Repository {
         if place.is_here(self) {
             return Ok((place, self.clone()));
         }
-        let repo = Repository::open(&place.path)?.with_actor(self.actor());
-        // The folder may have been replaced by an unrelated repository
-        if canonical(repo.git_dir()) != canonical(&place.git_dir) {
-            return Err(GitError::new(
-                ErrorCode::NotFound,
-                format!(
-                    "{} is no longer a worktree of this repository",
-                    place.path.display()
-                ),
-            ));
-        }
+        let repo = self.open_worktree(&place.path)?;
         Ok((place, repo))
     }
 

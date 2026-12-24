@@ -129,6 +129,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
   这项检查只覆盖 `commit_changes`：合并、变基、继续操作时由 git 生成的提交不经过它。
 - **推送无法撤销远端。** 撤销只恢复本地状态。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
+- **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 
 ## 命令行
 

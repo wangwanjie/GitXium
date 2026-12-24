@@ -5,6 +5,7 @@ mod bisect;
 mod publish;
 mod refs;
 mod rescue;
+mod worktrees;
 
 use std::path::PathBuf;
 
@@ -12,7 +13,7 @@ use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
     integrate::MergeMode,
-    model::{RefInfo, RefKind, Stash, Worktree},
+    model::{RefInfo, RefKind, Stash},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
 };
@@ -28,6 +29,7 @@ pub use bisect::*;
 pub use publish::*;
 pub use refs::*;
 pub use rescue::*;
+pub use worktrees::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -411,28 +413,6 @@ fn default_worktree_path(root: &std::path::Path, branch: &str) -> PathBuf {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     root.with_file_name(format!("{name}-{}", branch.replace(['/', '\\', ':'], "-")))
-}
-
-pub fn remove_worktree(repo: &Entity<RepoState>, worktree: &Worktree, window: &mut Window, cx: &mut App) {
-    let (repo, path) = (repo.clone(), worktree.path.clone());
-    confirm(
-        Confirmation {
-            title: t!("app.worktree.remove_title"),
-            effect: t!("app.worktree.remove_effect", path = path.display()),
-            scope: t!("app.worktree.remove_scope"),
-            undo: t!("app.worktree.remove_undo"),
-            confirm: t!("app.common.remove"),
-        },
-        window,
-        cx,
-        move |_, cx| {
-            let path = path.clone();
-            // Without force, Git itself refuses when the worktree has unsaved changes
-            run(&repo, Op::new("worktree.remove"), cx, move |repo| {
-                repo.remove_worktree(&path, false)
-            });
-        },
-    );
 }
 
 /// Asks the system for one folder; `None` when cancelled or the picker is unavailable.

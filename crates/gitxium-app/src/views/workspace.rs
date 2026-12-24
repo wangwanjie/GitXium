@@ -384,6 +384,11 @@ impl Workspace {
             window,
             cx
         ));
+        let element = view!(element, ShowWorktrees, |this, window, cx| this.show_rescue(
+            Section::Worktrees,
+            window,
+            cx
+        ));
         let element = view!(element, Search, |this, window, cx| this.search(window, cx));
         let element = view!(element, Commit, |this, window, cx| this.commit(window, cx));
         view!(element, Dismiss, |this, window, cx| this.dismiss(window, cx))

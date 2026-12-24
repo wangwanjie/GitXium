@@ -139,3 +139,39 @@ async fn the_commit_that_broke_something_is_found_step_by_step(cx: &mut TestAppC
     assert_eq!(repo.git(&["symbolic-ref", "--short", "HEAD"]), "main");
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), commits[5]);
 }
+
+#[gpui_kit::test]
+async fn worktrees_are_listed_and_removed_only_when_clean(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("one.txt", "1\n", "First");
+    let path = repo.sibling("side");
+    repo.repo.add_worktree(&path, "side", true).unwrap();
+    std::fs::write(path.join("new.txt"), "not committed").unwrap();
+    let listed = repo.repo.worktrees().unwrap()[1].path.clone();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("k"));
+    ui.act(cx, |window, cx| window.input("overview", cx));
+    let row = format!("overview:{}", listed.display());
+    ui.wait(cx, |window, cx| {
+        window.press("enter", cx);
+        window.try_find(id(row.clone())).is_some()
+    })
+    .await;
+    let idle = |ui: &Ui, cx: &mut App| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        state.read(cx).running.is_empty()
+    };
+    ui.click_in(cx, &row, "worktree-remove");
+    ui.wait(cx, |_, cx| idle(&ui, cx)).await;
+    // Only the reason is shown, without anything to confirm
+    ui.act(cx, |window, _| assert!(window.try_find("ok").is_none()));
+    assert!(path.join("new.txt").exists());
+
+    std::fs::remove_file(path.join("new.txt")).unwrap();
+    ui.click_in(cx, &row, "worktree-remove");
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    ui.wait_gone(cx, &row).await;
+    assert!(!path.exists());
+    assert!(!repo.git(&["branch", "--list", "side"]).is_empty());
+}

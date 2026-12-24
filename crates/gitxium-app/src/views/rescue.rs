@@ -2,6 +2,7 @@
 
 mod bisect;
 mod commits;
+mod worktrees;
 
 use std::path::PathBuf;
 
@@ -21,7 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use self::{bisect::BisectView, commits::CommitsView};
+use self::{bisect::BisectView, commits::CommitsView, worktrees::WorktreesView};
 use super::common;
 use crate::{
     actions::ShowJournal,
@@ -34,15 +35,17 @@ use crate::{
 pub enum Section {
     Commits,
     Bisect,
+    Worktrees,
 }
 
 impl Section {
-    const ALL: [Self; 2] = [Self::Commits, Self::Bisect];
+    const ALL: [Self; 3] = [Self::Commits, Self::Bisect, Self::Worktrees];
 
     fn title(self) -> String {
         match self {
             Self::Commits => t!("app.rescue.commits"),
             Self::Bisect => t!("app.bisect.title"),
+            Self::Worktrees => t!("app.sidebar.worktrees"),
         }
     }
 }
@@ -61,6 +64,7 @@ pub struct RescueView {
     section: Section,
     commits: Entity<CommitsView>,
     bisect: Entity<BisectView>,
+    worktrees: Entity<WorktreesView>,
 }
 
 impl EventEmitter<RescueEvent> for RescueView {}
@@ -75,12 +79,15 @@ impl RescueView {
         .detach();
         let bisect = cx.new(|cx| BisectView::new(repo.clone(), cx));
         cx.subscribe(&bisect, Self::forward).detach();
+        let worktrees = cx.new(|cx| WorktreesView::new(repo.clone(), cx));
+        cx.subscribe(&worktrees, Self::forward).detach();
         Self {
             focus: cx.focus_handle(),
             active: false,
             section: Section::Commits,
             commits: cx.new(|cx| CommitsView::new(repo, cx)),
             bisect,
+            worktrees,
         }
     }
 
@@ -115,6 +122,7 @@ impl RescueView {
         match self.section {
             Section::Commits => self.commits.update(cx, |view, cx| view.reload(cx)),
             Section::Bisect => self.bisect.update(cx, |view, cx| view.reload(cx)),
+            Section::Worktrees => self.worktrees.update(cx, |view, cx| view.reload(cx)),
         }
     }
 
@@ -203,6 +211,7 @@ impl Render for RescueView {
         let body = match self.section {
             Section::Commits => self.commits.clone().into_any_element(),
             Section::Bisect => self.bisect.clone().into_any_element(),
+            Section::Worktrees => self.worktrees.clone().into_any_element(),
         };
         v_flex()
             .id("rescue-view")

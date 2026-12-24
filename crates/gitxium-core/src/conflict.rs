@@ -275,7 +275,7 @@ impl Repository {
             Some(OngoingKind::Revert) => (current, theirs("REVERT_HEAD^")),
             _ => {
                 let object = other.map(|stage| stage.oid.as_str());
-                let from = match object.and_then(|object| self.stash_with(path, object)) {
+                let from = match object.and_then(|object| self.stash_containing(path, object)) {
                     Some(_) => "stash".to_owned(),
                     None => self
                         .squashed()

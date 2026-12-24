@@ -120,7 +120,7 @@ impl Repository {
             }
             Some(OngoingKind::Mailbox) => {}
             Some(OngoingKind::Bisect) | None => {
-                if let Some((id, message)) = theirs.and_then(|object| self.stash_with(path, object)) {
+                if let Some((id, message)) = theirs.and_then(|object| self.stash_containing(path, object)) {
                     origin.cause = ConflictCause::Stash;
                     // The other side is what is here now, which need not be committed
                     origin.ours.commit = None;
@@ -190,7 +190,7 @@ impl Repository {
     }
 
     /// The newest stash that has exactly this object at `path`.
-    pub(super) fn stash_with(&self, path: &str, object: &str) -> Option<(Oid, String)> {
+    pub(super) fn stash_containing(&self, path: &str, object: &str) -> Option<(Oid, String)> {
         // The request is one line per object
         if path.contains('\n') {
             return None;

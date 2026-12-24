@@ -218,6 +218,11 @@ impl Shell {
         .detach();
     }
 
+    #[cfg(test)]
+    pub fn tab_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().map(|tab| tab.path.clone()).collect()
+    }
+
     pub fn workspace(&self) -> Option<Entity<Workspace>> {
         self.active_workspace().cloned()
     }
@@ -344,16 +349,28 @@ impl Shell {
     }
 
     fn open_at(&mut self, path: PathBuf, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
-        let opening = path.clone();
+        self.open_in_order(vec![(path, view)], window, cx);
+    }
+
+    /// Opens several repositories as tabs in this order, so that the last one is in front however long each takes.
+    pub fn open_all(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = paths.into_iter().map(|path| (path, TabView::default()));
+        self.open_in_order(tabs.collect(), window, cx);
+    }
+
+    fn open_in_order(&mut self, tabs: Vec<(PathBuf, TabView)>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move { open_worktree(&opening) }).await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((repo, key)) => this.add(repo, key, view, window, cx),
-                Err(error) => match open_failure(error) {
-                    Some(error) => dialogs::show_error(error, window, cx),
-                    None => this.offer_init(path, window, cx),
-                },
-            });
+            for (path, view) in tabs {
+                let opening = path.clone();
+                let result = cx.background_spawn(async move { open_worktree(&opening) }).await;
+                let _ = this.update_in(cx, |this, window, cx| match result {
+                    Ok((repo, key)) => this.add(repo, key, view, window, cx),
+                    Err(error) => match open_failure(error) {
+                        Some(error) => dialogs::show_error(error, window, cx),
+                        None => this.offer_init(path, window, cx),
+                    },
+                });
+            }
         })
         .detach();
     }
@@ -938,9 +955,7 @@ impl Render for Shell {
         };
         // Folders can be dropped on the home page as well as on an open repository
         root.on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-            for path in dropped.paths() {
-                this.open(path.clone(), window, cx);
-            }
+            this.open_all(dropped.paths().to_vec(), window, cx);
         }))
         .child(self.render_title_bar(cx))
         .child(div().flex_1().min_h_0().child(content))

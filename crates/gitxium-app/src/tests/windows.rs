@@ -484,3 +484,15 @@ async fn worktrees_of_one_repository_stand_side_by_side(cx: &mut TestAppContext)
     assert_eq!(repo.repo.journal(10).unwrap().len(), 1);
     assert_eq!(linked.journal(10).unwrap().len(), 2);
 }
+
+#[gpui_kit::test]
+async fn the_last_of_several_repositories_is_in_front(cx: &mut TestAppContext) {
+    let repos: Vec<_> = (0..4).map(|_| changed_repo()).collect();
+    let paths: Vec<_> = repos.iter().map(|repo| repo.path().to_owned()).collect();
+    let ui = Ui::open(cx, paths.clone(), |_| {}).await;
+    ui.wait(cx, |_, cx| ui.shell.read(cx).tab_paths() == paths).await;
+    ui.act(cx, |_, cx| {
+        let front = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        assert_eq!(front.read(cx).path(), paths[3]);
+    });
+}

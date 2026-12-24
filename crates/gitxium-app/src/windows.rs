@@ -334,9 +334,7 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
                     window.activate_window();
                     shortcuts::explain_space(window, cx);
                     shell.check_git(window, cx);
-                    for path in paths {
-                        shell.open(path, window, cx);
-                    }
+                    shell.open_all(paths, window, cx);
                 });
             });
         }

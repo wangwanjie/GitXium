@@ -64,31 +64,32 @@ impl Repository {
         } else {
             path
         };
-        let output = Git::at(dir)
-            .args([
-                "rev-parse",
-                "--path-format=absolute",
-                "--is-bare-repository",
-                "--git-dir",
-                "--git-common-dir",
-            ])
-            .run()?
-            .text();
-        let mut lines = output.lines();
+        let git = Git::at(dir).args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--is-bare-repository",
+            "--git-dir",
+            "--git-common-dir",
+            // Fails without a worktree, after the answers above
+            "--show-toplevel",
+        ]);
+        let output = git.clone().output()?;
+        let text = output.text();
+        let mut lines = text.lines();
         let bare = lines.next() == Some("true");
         let (Some(git_dir), Some(common_dir)) = (lines.next(), lines.next()) else {
+            git.run()?;
             return Err(GitError::invalid("unexpected rev-parse output"));
         };
         let git_dir = PathBuf::from(git_dir);
-        let root = if bare {
-            git_dir.clone()
-        } else {
-            PathBuf::from(
-                Git::at(dir)
-                    .args(["rev-parse", "--path-format=absolute", "--show-toplevel"])
-                    .run()?
-                    .line(),
-            )
+        let root = match lines.next() {
+            _ if bare => git_dir.clone(),
+            Some(root) if output.code == 0 => PathBuf::from(root),
+            _ => {
+                // Inside the git directory, for example; this names the reason
+                git.run()?;
+                return Err(GitError::invalid("unexpected rev-parse output"));
+            }
         };
         Ok(Self {
             inner: Arc::new(Inner {

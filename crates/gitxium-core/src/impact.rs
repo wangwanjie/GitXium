@@ -16,7 +16,7 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     index::{LITERAL, clean_paths, covers, summary},
     integrate::OngoingKind,
-    journal::{Raw, fingerprint, nul_split, stamp},
+    journal::{Raw, nul_split, stamp},
     model::{JournalEntry, Oid},
     publish::PushCommit,
     repo::Repository,
@@ -844,7 +844,7 @@ impl Repository {
                 }
             }
         }
-        impact.state = fingerprint(self, basis)?;
+        impact.state = crate::fingerprint::digest(basis);
         Ok(Survey {
             impact,
             affected,

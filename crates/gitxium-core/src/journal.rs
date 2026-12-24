@@ -5,7 +5,9 @@
 //! `refs/gitxium/snapshots`, invisible to pushes, and `journal.jsonl` lists the operations.
 
 mod apply;
+mod files;
 mod inspect;
+mod known;
 mod outline;
 mod raw;
 mod retention;
@@ -29,11 +31,11 @@ use serde::{Deserialize, Serialize};
 pub use self::steps::{Changed, Step, Steps};
 use self::{
     apply::Mode,
-    state::{Snapshot, State},
+    state::{Captured, Snapshot, State},
 };
 pub(crate) use self::{
     inspect::{next_undo_action, traces},
-    outline::{Outline, fingerprint, stamp},
+    outline::{Outline, stamp},
     raw::{Raw, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::{copy_index, unsaveable},
@@ -319,14 +321,6 @@ fn next_id(records: &[Record]) -> String {
     format!("{:016}", now().as_micros().max(last + 1))
 }
 
-fn set_ref(repo: &Repository, id: &str, commit: &Oid) -> Result<()> {
-    repo.git()
-        .writes()
-        .args(["update-ref", &format!("{REFS}/{id}"), commit])
-        .run()?;
-    Ok(())
-}
-
 /// Records the state before an operation. Called by `Repository::mutate`.
 pub(crate) fn begin(repo: &Repository, action: &str, target: &str) -> Result<Pending> {
     let lock = lock(repo)?;
@@ -336,7 +330,7 @@ pub(crate) fn begin(repo: &Repository, action: &str, target: &str) -> Result<Pen
         records = read(repo)?;
     }
     let id = next_id(&records);
-    let before = state::capture(repo, &id, None)?;
+    let before = state::snapshot(repo, &id, None)?;
     record(repo, lock, id, action, target, before)
 }
 
@@ -348,7 +342,6 @@ fn record(
     target: &str,
     before: Snapshot,
 ) -> Result<Pending> {
-    set_ref(repo, &id, &before.commit)?;
     append(
         repo,
         &Line::Begin {
@@ -379,9 +372,8 @@ fn record(
 
 /// Records the outcome of an operation.
 pub(crate) fn finish(repo: &Repository, pending: Pending, success: bool) -> Result<()> {
-    let line = match state::capture(repo, &pending.id, Some(&pending.before.commit)) {
+    let line = match state::snapshot(repo, &pending.id, Some(&pending.before.commit)) {
         Ok(after) => {
-            set_ref(repo, &pending.id, &after.commit)?;
             let changed = pending.before.state != after.state;
             let reason = incomplete(repo, &pending.before.state, &after.state);
             // Undoing a redo is offered on the original entry
@@ -748,20 +740,26 @@ impl Repository {
         records: &[Record],
         record: &Record,
         mode: Mode,
-    ) -> Result<(String, Snapshot, apply::Plan)> {
-        let before = state::load(self, &record.before)?;
+    ) -> Result<(String, Captured, apply::Plan)> {
+        let wanted = match mode {
+            Mode::Undo => record.after.as_ref(),
+            Mode::Restore => None,
+        };
+        let mut loaded = state::load_all(self, [&record.before].into_iter().chain(wanted))?;
+        let after = wanted.and_then(|_| loaded.pop());
+        let Some(before) = loaded.pop() else {
+            return Err(GitError::invalid("no snapshot was read"));
+        };
         let id = next_id(records);
-        let current = state::capture(self, &id, None)?;
+        let current = state::capture(self)?;
         let after = match mode {
             Mode::Undo => {
                 if let Some(reason) = &record.reason {
                     return Err(not_restorable(reason));
                 }
-                let after = record
-                    .after
-                    .as_ref()
-                    .ok_or_else(|| not_restorable("the state after the operation is unknown"))?;
-                state::load(self, after)?.state
+                after
+                    .ok_or_else(|| not_restorable("the state after the operation is unknown"))?
+                    .state
             }
             Mode::Restore => {
                 if let Some(reason) = incomplete(
@@ -777,7 +775,7 @@ impl Repository {
                 current.state.clone()
             }
         };
-        let plan = apply::plan(self, &before, &after, &current.state, mode)?;
+        let plan = apply::plan(self, &before, &after, &current, mode)?;
         Ok((id, current, plan))
     }
 
@@ -812,6 +810,7 @@ impl Repository {
         {
             return Err(GitError::stale("what this step would restore"));
         }
+        let current = state::save(self, &id, None, current)?;
         let pending = self::record(self, lock, id.clone(), action, target, current)?;
         let result = apply::apply(self, &plan);
         if result.is_ok() && mode == Mode::Undo {

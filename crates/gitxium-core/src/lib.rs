@@ -24,6 +24,8 @@ pub mod journal;
 pub mod message;
 pub mod model;
 pub mod patch;
+#[cfg(test)]
+mod processes;
 pub mod publish;
 pub mod refs;
 pub mod remote;

@@ -241,15 +241,24 @@ impl Repository {
             GitError::invalid(format!("invalid name: {name:?}"))
                 .with_hint("Avoid spaces and the characters ~ ^ : ? * [ \\, and do not start with a dash.")
         };
-        if name.is_empty() || name.starts_with('-') || name == "HEAD" || name.contains('\0') {
+        if name.starts_with('-') || name == "HEAD" || !is_ref_name(&format!("{namespace}{name}")) {
             return Err(invalid());
         }
-        let output = self
-            .git()
-            .args(["check-ref-format", &format!("{namespace}{name}")])
-            .output()?;
-        if output.code == 0 { Ok(()) } else { Err(invalid()) }
+        Ok(())
     }
+}
+
+/// The rules of `git check-ref-format` for a full name.
+fn is_ref_name(name: &str) -> bool {
+    let forbidden = |byte: u8| byte <= b' ' || byte == 0x7f || b"~^:?*[\\".contains(&byte);
+    name.contains('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.bytes().any(forbidden)
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 fn parse_ref(line: &str) -> Option<RefInfo> {
@@ -313,6 +322,25 @@ fn parse_ref(line: &str) -> Option<RefInfo> {
 mod tests {
     use super::*;
     use crate::testing::TestRepo;
+
+    #[test]
+    fn judges_names_like_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names: Vec<String> = [
+            "a", "a/b", "", "/", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a./b", "a..b", "a.lock",
+            "a.lock/b", "a.locked", "@", "@{", "a@{1}", "a@b", "{", "HEAD", "-a", "分支", "a b", "a\u{a0}b",
+            "\u{85}", "a\\b", "...", "a/@",
+        ]
+        .map(str::to_owned)
+        .into();
+        // Every character that fits into an argument, alone in the middle of a name
+        names.extend((1..=127u8).map(|byte| format!("x{}y", char::from(byte))));
+        for name in names {
+            let full = format!("refs/heads/{name}");
+            let git = crate::runner::Git::at(dir.path()).args(["check-ref-format", &full]);
+            assert_eq!(is_ref_name(&full), git.output().unwrap().code == 0, "{name:?}");
+        }
+    }
 
     #[test]
     fn lists_branches_and_tags() {

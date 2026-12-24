@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
+    fingerprint::digest,
     integrate::MergeMode,
-    journal::{self, fingerprint},
+    journal,
     model::Oid,
     publish::{PushCommit, PushEffect, PushPlan, PushUpdate},
     remote::{Progress, PullMode, PushOptions},
@@ -137,14 +138,7 @@ impl Repository {
     /// Works out where the branch stands from what is known locally; contacts nobody. `remote` is the choice for a
     /// branch that tracks nothing.
     pub fn sync_plan(&self, remote: Option<&str>) -> Result<SyncPlan> {
-        let remotes: Vec<String> = self
-            .git()
-            .arg("remote")
-            .run()?
-            .text()
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let remotes = self.remote_names()?;
         let mut plan = SyncPlan {
             id: String::new(),
             state: SyncState::Unborn,
@@ -162,17 +156,14 @@ impl Repository {
         };
         self.fill(&mut plan, remote)?;
         plan.checked_at = plan.remote.as_deref().and_then(|remote| self.last_check(remote));
-        plan.id = fingerprint(
-            self,
-            format!(
-                "{:?}",
-                (
-                    (&plan.state, &plan.branch, &plan.head, &plan.remote),
-                    (&plan.target, &plan.target_id),
-                    plan.push.as_ref().map(|push| (&push.urls, &push.updates)),
-                )
-            ),
-        )?;
+        plan.id = digest(format!(
+            "{:?}",
+            (
+                (&plan.state, &plan.branch, &plan.head, &plan.remote),
+                (&plan.target, &plan.target_id),
+                plan.push.as_ref().map(|push| (&push.urls, &push.updates)),
+            )
+        ));
         Ok(plan)
     }
 
@@ -184,8 +175,9 @@ impl Repository {
             plan.state = SyncState::Detached;
             return Ok(());
         };
-        let tracked = self
-            .upstream_of(&branch)?
+        let upstream = self.upstream_of(&branch)?;
+        let tracked = upstream
+            .clone()
             // `.` is another local branch; a removed remote is no remote
             .filter(|(remote, _)| plan.remotes.contains(remote));
         let (remote, name) = match (&tracked, chosen, plan.remotes.as_slice()) {
@@ -194,7 +186,7 @@ impl Repository {
                 (remote.clone(), name.to_owned())
             }
             (None, Some(chosen), _) => {
-                self.check_remote(chosen)?;
+                self.check_remote_in(chosen, &plan.remotes)?;
                 (chosen.to_owned(), branch.clone())
             }
             (None, None, []) => {
@@ -211,12 +203,7 @@ impl Repository {
         plan.target_id = self.resolve(&format!("refs/remotes/{remote}/{name}")).ok();
         plan.remote = Some(remote);
         if let Some(theirs) = &plan.target_id {
-            let list = |range: String| -> Result<Commits> {
-                let (commits, count) = self.log_range(&[&range], MAX_COMMITS)?;
-                Ok(Commits { count, commits })
-            };
-            plan.outgoing = list(format!("{theirs}..HEAD"))?;
-            plan.incoming = list(format!("HEAD..{theirs}"))?;
+            [plan.outgoing, plan.incoming] = self.log_sides(theirs)?;
         }
         plan.state = match (&tracked, &plan.target_id) {
             (None, Some(_)) => SyncState::SameName,
@@ -233,7 +220,7 @@ impl Repository {
             plan.state,
             SyncState::Unpublished | SyncState::UpstreamGone | SyncState::Ahead | SyncState::Diverged
         ) {
-            let push = self.push_plan(&upload(plan))?;
+            let push = self.push_plan_with(&upload(plan), &plan.remotes, upstream)?;
             if plan.target_id.is_none() {
                 plan.outgoing = Commits {
                     count: push.commit_count,
@@ -243,6 +230,33 @@ impl Repository {
             plan.push = Some(push);
         }
         Ok(())
+    }
+
+    /// What HEAD has and `theirs` lacks, and the other way round.
+    fn log_sides(&self, theirs: &str) -> Result<[Commits; 2]> {
+        let (mut ours, mut incoming) = (Commits::default(), Commits::default());
+        self.git()
+            .args(["log", "--left-right", "--no-show-signature", "--encoding=UTF-8"])
+            .args(["--format=%m%H%x00%s", &format!("HEAD...{theirs}"), "--"])
+            .stream(b'\n', |line| {
+                let line = String::from_utf8_lossy(line);
+                let side = if line.starts_with('<') {
+                    &mut ours
+                } else {
+                    &mut incoming
+                };
+                side.count += 1;
+                if side.commits.len() < MAX_COMMITS
+                    && let Some((id, subject)) = line.get(1..).and_then(|line| line.split_once('\0'))
+                {
+                    side.commits.push(PushCommit {
+                        id: id.to_owned(),
+                        subject: subject.to_owned(),
+                    });
+                }
+                true
+            })?;
+        Ok([ours, incoming])
     }
 
     /// Asks the remote for news and works out the plan again. Updates remote-tracking branches, nothing else.

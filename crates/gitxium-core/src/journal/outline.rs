@@ -48,7 +48,7 @@ fn text(entry: Option<&Entry>) -> String {
 /// Identifies what the plan does. Edits it leaves alone do not matter, so they do not void a preview.
 pub(super) fn digest(repo: &Repository, record: &Record, plan: &Plan) -> Result<String> {
     let mut lines = format!("{}\n", record.entry.id);
-    if let Some(WorktreePlan { from, to }) = &plan.worktree {
+    if let Some(WorktreePlan { from, to, .. }) = &plan.worktree {
         for (path, (old, new)) in tree_delta(repo, from, to)? {
             lines.push_str(&format!(
                 "file {path:?} {} -> {}\n",
@@ -64,17 +64,7 @@ pub(super) fn digest(repo: &Repository, record: &Record, plan: &Plan) -> Result<
     }
     lines.push_str(&format!("head {:?}\nlinked {:?}\n", plan.head, plan.linked));
     lines.push_str(&plan.other_changes());
-    fingerprint(repo, lines)
-}
-
-/// Hashes a description with git, which saves a dependency on a hash library.
-pub(crate) fn fingerprint(repo: &Repository, text: String) -> Result<String> {
-    Ok(repo
-        .git()
-        .args(["hash-object", "--stdin"])
-        .stdin(text.into_bytes())
-        .run()?
-        .line())
+    Ok(crate::fingerprint::digest(lines))
 }
 
 pub(super) fn describe(
@@ -112,7 +102,7 @@ pub(super) fn describe(
         _ => vec![],
     };
     let files = match &plan.worktree {
-        Some(WorktreePlan { from, to }) => tree_delta(repo, from, to)?
+        Some(WorktreePlan { from, to, .. }) => tree_delta(repo, from, to)?
             .into_iter()
             .map(|(path, (old, new))| (path, old, new))
             .collect(),

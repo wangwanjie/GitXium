@@ -13,7 +13,7 @@ use std::{
 use super::{
     raw::{Raw, nul_joined, nul_split},
     shadow::{self, Shadow},
-    state::{self, Special, Stashed, State},
+    state::{self, Captured, Special, Stashed, State},
     trash,
 };
 use crate::{
@@ -77,6 +77,8 @@ impl Plan {
 pub(super) struct WorktreePlan {
     pub(super) from: Oid,
     pub(super) to: Oid,
+    /// See `Captured`.
+    overrides: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -183,16 +185,28 @@ pub(super) fn plan(
     repo: &Repository,
     before: &super::state::Snapshot,
     after: &State,
-    current: &State,
+    captured: &Captured,
     mode: Mode,
 ) -> Result<Plan> {
+    let current = &captured.state;
     let target = &before.state;
     let mut conflicts: Vec<String> = vec![];
+
+    let worktrees = [&target.worktree, &after.worktree, &current.worktree];
+    // Without anything unsaved both are the same trees
+    let mut compared = None;
 
     let mut index = Changes::new();
     let mut flags = BTreeMap::new();
     if let (Some(old), Some(new), Some(now)) = (&target.index, &after.index, &current.index) {
         let trees = tree_values(repo, &old.tree, &new.tree, &now.tree)?;
+        if worktrees
+            == [&old.tree, &new.tree, &now.tree]
+                .map(|tree| Some(tree.clone()))
+                .each_ref()
+        {
+            compared = Some(trees.clone());
+        }
         let mut values = trees.map(|tree| {
             tree.into_iter()
                 .map(|(path, entry)| (path, IndexValue::Normal(entry)))
@@ -222,7 +236,10 @@ pub(super) fn plan(
 
     let mut files = Changes::new();
     if let (Some(old), Some(new), Some(now)) = (&target.worktree, &after.worktree, &current.worktree) {
-        let [old, new, now] = tree_values(repo, old, new, now)?;
+        let [old, new, now] = match compared {
+            Some(values) => values,
+            None => tree_values(repo, old, new, now)?,
+        };
         match three_way(&old, &new, &now) {
             Ok(changes) => files = changes,
             Err(paths) => conflicts.extend(paths.iter().map(Raw::text)),
@@ -285,7 +302,7 @@ pub(super) fn plan(
 
     let kept = protect_other_worktrees(repo, current, &linked, &mut refs, head.as_deref(), mode)?;
     check_trash(repo, &linked, &current.linked)?;
-    let worktree = plan_worktree(repo, current, files, mode)?;
+    let worktree = plan_worktree(repo, captured, files, mode)?;
     Ok(Plan {
         index,
         flags,
@@ -383,31 +400,36 @@ fn check_trash(
 
 fn plan_worktree(
     repo: &Repository,
-    current: &State,
+    captured: &Captured,
     mut files: Changes<Raw, Entry>,
     mode: Mode,
 ) -> Result<Option<WorktreePlan>> {
+    let current = &captured.state;
     // Submodule checkouts are independent repositories
     files.retain(|_, value| value.as_ref().is_none_or(|(mode, _)| mode != "160000"));
     let Some(from) = current.worktree.clone().filter(|_| !files.is_empty()) else {
         return Ok(None);
     };
-    let shadow = Shadow::open(repo)?;
-    let mut to = target_tree(repo, &shadow, &files)?;
+    let shadow = Shadow::with(repo, captured.overrides.clone());
+    let mut to = target_tree(&shadow, &files)?;
     let kept = ignored_in_target(repo, &shadow, current, &files, &to, mode)?;
     if !kept.is_empty() {
         files.retain(|path, _| !kept.contains(path));
-        to = target_tree(repo, &shadow, &files)?;
+        to = target_tree(&shadow, &files)?;
     }
     let from = clear_way(repo, &shadow, current, &files, from, &to)?;
-    Ok(Some(WorktreePlan { from, to }))
+    Ok(Some(WorktreePlan {
+        from,
+        to,
+        overrides: shadow.overrides,
+    }))
 }
 
 /// The current worktree tree with the changes applied, built in a scratch index.
-fn target_tree(repo: &Repository, shadow: &Shadow, files: &Changes<Raw, Entry>) -> Result<Oid> {
+fn target_tree(shadow: &Shadow, files: &Changes<Raw, Entry>) -> Result<Oid> {
     let scratch = shadow.dir.join("target-index");
     fs::copy(shadow.index(), &scratch)?;
-    let zero = "0".repeat(oid_len(repo)?);
+    let zero = "0".repeat(shadow.hash_len() * 2);
     let mut lines = vec![];
     for path in files
         .iter()
@@ -433,16 +455,6 @@ fn index_line(lines: &mut Vec<u8>, mode: &str, oid: &str, stage: u8, path: &Raw)
     lines.extend_from_slice(format!("{mode} {oid} {stage}\t").as_bytes());
     lines.extend_from_slice(&path.0);
     lines.push(0);
-}
-
-fn oid_len(repo: &Repository) -> Result<usize> {
-    Ok(repo
-        .git()
-        .args(["hash-object", "-t", "tree", "--stdin"])
-        .stdin(vec![])
-        .run()?
-        .line()
-        .len())
 }
 
 /// Files about to be deleted that the target's ignore rules cover. The target snapshot says nothing about ignored
@@ -619,7 +631,7 @@ fn collect_foreign(dir: &Path, name: &Raw, present: &Delta, blocked: &mut Vec<Ra
 
 pub(super) fn apply(repo: &Repository, plan: &Plan) -> Result<()> {
     if let Some(worktree) = &plan.worktree {
-        Shadow::open(repo)?
+        Shadow::with(repo, worktree.overrides.clone())
             .git()
             .args(["read-tree", "-m", "-u", &worktree.from, &worktree.to])
             .run()?;
@@ -665,7 +677,7 @@ fn apply_index(repo: &Repository, plan: &Plan) -> Result<()> {
         return Ok(());
     }
     let git = || repo.git().writes();
-    let zero = "0".repeat(oid_len(repo)?);
+    let zero = "0".repeat(plan.tags_from.len());
     let mut lines = vec![];
     let mut intents = vec![];
     // Removals come first so a file can take the place of a folder
@@ -739,7 +751,7 @@ fn apply_refs(repo: &Repository, plan: &Plan) -> Result<()> {
     }
     restore_tags(repo, plan)?;
     let symbolic = |value: Option<&String>| value.is_some_and(|value| value.starts_with("ref: "));
-    let zero = "0".repeat(oid_len(repo)?);
+    let zero = "0".repeat(plan.tags_from.len());
     let mut deletes = vec![];
     let mut updates = vec![];
     let mut links = vec![];

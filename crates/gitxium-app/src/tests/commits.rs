@@ -10,21 +10,21 @@ use gitxium_core::ai::{AiSettings, Provider};
 
 use super::*;
 
-/// A model on this computer. Sends every request it gets, and answers one per permission.
+/// A model on this computer that hands on every request it gets.
 struct FakeModel {
     settings: AiSettings,
     requests: mpsc::Receiver<String>,
-    answers: mpsc::Sender<(u16, &'static str)>,
 }
 
 impl FakeModel {
-    fn start() -> Self {
+    /// `answer` gets the number of the request. Background work blocks the test itself, so whatever has to happen
+    /// while a request is under way happens in there.
+    fn start(answer: impl Fn(usize) -> (u16, &'static str) + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let (sent, requests) = mpsc::channel();
-        let (answers, permitted) = mpsc::channel::<(u16, &'static str)>();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
+            for (number, stream) in listener.incoming().enumerate() {
                 let mut reader = BufReader::new(stream.unwrap());
                 let mut length = 0;
                 loop {
@@ -41,9 +41,7 @@ impl FakeModel {
                 if sent.send(String::from_utf8_lossy(&body).into_owned()).is_err() {
                     return;
                 }
-                let Ok((status, text)) = permitted.recv() else {
-                    return;
-                };
+                let (status, text) = answer(number);
                 let reply = serde_json::json!({
                     "choices": [{ "message": { "role": "assistant", "content": text } }]
                 })
@@ -64,18 +62,7 @@ impl FakeModel {
                 ..AiSettings::default()
             },
             requests,
-            answers,
         }
-    }
-
-    async fn request(&self, ui: &Ui, cx: &mut TestAppContext) -> String {
-        let mut request = None;
-        ui.wait(cx, |_, _| {
-            request = request.take().or_else(|| self.requests.try_recv().ok());
-            request.is_some()
-        })
-        .await;
-        request.unwrap()
     }
 }
 
@@ -123,69 +110,77 @@ fn message(ui: &Ui, cx: &mut TestAppContext) -> String {
 
 #[gpui_kit::test]
 async fn a_draft_sees_only_the_chosen_files_and_changes_nothing(cx: &mut TestAppContext) {
-    let (repo, model) = (mixed_repo(), FakeModel::start());
+    let repo = mixed_repo();
+    let model = FakeModel::start(|number| if number == 0 { (200, "Add b") } else { (500, "") });
     let before = state(&repo);
     let ui = open_with_model(cx, &repo, &model).await;
     ui.click(cx, "ai-draft");
-    let request = model.request(&ui, cx).await;
-    assert!(request.contains("content of b"), "{request}");
-    assert!(
-        !request.contains("SECRET_A") && !request.contains("a.txt"),
-        "{request}"
-    );
-    model.answers.send((200, "Add b")).unwrap();
     ui.wait(cx, |_, cx| {
         let workspace = ui.shell.read(cx).workspace().unwrap().read(cx);
         workspace.commit_message(cx) == "Add b"
     })
     .await;
+    let request = model.requests.recv().unwrap();
+    assert!(request.contains("content of b"), "{request}");
+    assert!(
+        !request.contains("SECRET_A") && !request.contains("a.txt"),
+        "{request}"
+    );
     assert_eq!(state(&repo), before);
 
-    // Failing and stopping leave everything alone as well
+    // Failing leaves everything alone as well
     ui.click(cx, "ai-draft");
-    model.request(&ui, cx).await;
-    model.answers.send((500, "")).unwrap();
     ui.wait_for(cx, "close-error").await;
     ui.click(cx, "close-error");
     ui.wait_gone(cx, "close-error").await;
-    ui.click(cx, "ai-draft");
-    model.request(&ui, cx).await;
-    ui.click(cx, "ai-draft");
-    model.answers.send((200, "Too late")).unwrap();
+    model.requests.recv().unwrap();
     assert_eq!(message(&ui, cx), "Add b");
     assert_eq!(state(&repo), before);
 }
 
 #[gpui_kit::test]
-async fn a_draft_never_replaces_what_was_typed_meanwhile(cx: &mut TestAppContext) {
-    let (repo, model) = (mixed_repo(), FakeModel::start());
+async fn a_stopped_draft_sends_nothing(cx: &mut TestAppContext) {
+    let repo = mixed_repo();
+    let model = FakeModel::start(|_| (200, "Too late"));
+    let before = state(&repo);
     let ui = open_with_model(cx, &repo, &model).await;
-    ui.click(cx, "ai-draft");
-    model.request(&ui, cx).await;
-    ui.type_message(cx, "My own words");
-    model.answers.send((200, "Add b")).unwrap();
-    ui.wait_for(cx, "use-draft").await;
-    assert_eq!(message(&ui, cx), "My own words");
-    ui.click(cx, "drop-draft");
-    ui.wait_gone(cx, "use-draft").await;
-    assert_eq!(message(&ui, cx), "My own words");
+    ui.act(cx, |window, cx| {
+        window.click("ai-draft", cx);
+        window.render_frame(cx);
+        window.click("ai-draft", cx);
+    });
+    cx.run_until_parked();
+    assert!(model.requests.try_recv().is_err());
+    assert_eq!(message(&ui, cx), "");
+    assert_eq!(state(&repo), before);
+}
 
-    ui.click(cx, "ai-draft");
-    model.request(&ui, cx).await;
-    model.answers.send((200, "Add b again")).unwrap();
-    ui.wait_for(cx, "use-draft").await;
-    ui.click(cx, "use-draft");
-    assert_eq!(message(&ui, cx), "Add b again");
+#[gpui_kit::test]
+async fn a_draft_never_replaces_what_the_user_wrote(cx: &mut TestAppContext) {
+    let repo = mixed_repo();
+    let model = FakeModel::start(|_| (200, "Add b"));
+    let ui = open_with_model(cx, &repo, &model).await;
+    ui.type_message(cx, "My own words");
+    for (button, expected) in [("drop-draft", "My own words"), ("use-draft", "Add b")] {
+        ui.click(cx, "ai-draft");
+        ui.wait_for(cx, "use-draft").await;
+        assert_eq!(message(&ui, cx), "My own words");
+        ui.click(cx, button);
+        ui.wait_gone(cx, "use-draft").await;
+        assert_eq!(message(&ui, cx), expected);
+    }
 }
 
 #[gpui_kit::test]
 async fn a_draft_for_content_that_changed_is_only_suggested(cx: &mut TestAppContext) {
-    let (repo, model) = (mixed_repo(), FakeModel::start());
+    let repo = mixed_repo();
+    let changed = repo.path().join("b.txt");
+    let model = FakeModel::start(move |_| {
+        std::fs::write(&changed, "something else\n").unwrap();
+        (200, "Add b")
+    });
     let ui = open_with_model(cx, &repo, &model).await;
     ui.click(cx, "ai-draft");
-    model.request(&ui, cx).await;
-    repo.write("b.txt", "something else\n");
-    model.answers.send((200, "Add b")).unwrap();
     ui.wait_for(cx, "use-draft").await;
     assert_eq!(message(&ui, cx), "");
 }

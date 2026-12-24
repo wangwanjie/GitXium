@@ -10,6 +10,16 @@ impl Ui {
         self.wait_for(cx, row).await;
         let row = id(row.to_owned());
         self.act(cx, |window, cx| window.right_click(row, cx));
+        self.choose_entry(cx, entry).await;
+    }
+
+    /// Runs an entry of the menu behind a button.
+    pub(super) async fn choose(&self, cx: &mut TestAppContext, button: &str, entry: &str) {
+        self.click(cx, button);
+        self.choose_entry(cx, entry).await;
+    }
+
+    async fn choose_entry(&self, cx: &mut TestAppContext, entry: &str) {
         self.wait_for(cx, "popup-menu").await;
         let entry = entry.to_owned();
         self.act(cx, |window, cx| {

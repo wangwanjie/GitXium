@@ -142,6 +142,7 @@ fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>) -> PopupMenu {
 /// `center` holds simple mode's three pages.
 pub fn toolbar(
     repo: &Entity<RepoState>,
+    leading: Option<AnyElement>,
     center: Option<AnyElement>,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -178,6 +179,7 @@ pub fn toolbar(
         .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)
+        .children(leading)
         .child(
             Button::new("branch")
                 .small()

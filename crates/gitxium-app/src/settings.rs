@@ -13,6 +13,8 @@ use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
 
+use crate::state::filter::RepoFilters;
+
 /// Overrides the configuration folder, so tests and scripts never touch the user's own.
 pub const CONFIG_DIR_ENV: &str = "GITXIUM_CONFIG_DIR";
 const MAX_RECENT: usize = 20;
@@ -61,6 +63,8 @@ pub struct Settings {
     pub recent: Vec<RecentRepo>,
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
+    /// Saved and recent history filters of each repository.
+    pub filters: Vec<RepoFilters>,
 }
 
 impl Default for Settings {
@@ -80,6 +84,7 @@ impl Default for Settings {
             recent: Vec::new(),
             open_tabs: Vec::new(),
             active_tab: 0,
+            filters: Vec::new(),
         }
     }
 }

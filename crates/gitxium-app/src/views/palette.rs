@@ -104,6 +104,18 @@ fn repository() -> Vec<Entry> {
             ShowJournal,
         ),
         entry(
+            t!("app.nav.back"),
+            IconName::ArrowLeft,
+            "back previous",
+            NavigateBack,
+        ),
+        entry(
+            t!("app.nav.forward"),
+            IconName::ArrowRight,
+            "forward next",
+            NavigateForward,
+        ),
+        entry(
             t!("app.command.preview"),
             IconName::Eye,
             "quick preview look",

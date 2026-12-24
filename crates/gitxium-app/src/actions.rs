@@ -39,6 +39,8 @@ gpui_kit::actions!(
         CreateCheckpoint,
         AddRemote,
         AddWorktree,
+        NavigateBack,
+        NavigateForward,
         QuickPreview,
         ClosePreview,
         Quit,
@@ -91,6 +93,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(primary!("q"), Quit, None),
     ]);
     bind_preview(cx);
+    let (back, forward) = match cfg!(target_os = "macos") {
+        true => ("cmd-[", "cmd-]"),
+        false => ("alt-left", "alt-right"),
+    };
+    cx.bind_keys([
+        KeyBinding::new(back, NavigateBack, app),
+        KeyBinding::new(forward, NavigateForward, app),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     set_menus(cx);
 }
@@ -142,6 +152,9 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(t!("app.nav.changes"), ShowChanges),
             MenuItem::action(t!("app.nav.history"), ShowHistory),
             MenuItem::action(t!("app.nav.journal"), ShowJournal),
+            MenuItem::separator(),
+            MenuItem::action(t!("app.nav.back"), NavigateBack),
+            MenuItem::action(t!("app.nav.forward"), NavigateForward),
             MenuItem::separator(),
             MenuItem::action(t!("app.command.preview"), QuickPreview),
             MenuItem::separator(),

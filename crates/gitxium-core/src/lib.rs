@@ -20,6 +20,7 @@ pub mod remote;
 pub mod repo;
 pub mod runner;
 pub mod safety;
+pub mod search;
 pub mod stash;
 pub mod status;
 #[cfg(any(test, feature = "testing"))]

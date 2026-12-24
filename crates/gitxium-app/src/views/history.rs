@@ -1,28 +1,31 @@
 //! Commit history: graph, search, details and diffs, for the whole repository or one file.
 
+mod filter;
 mod search;
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use gitxium_core::{graph::GraphBuilder, history::HistoryQuery, model::DiffSource, runner::Cancel};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle,
+    Window,
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex,
-        input::{Input, InputEvent, InputState},
+        ActiveTheme as _, h_flex,
+        input::{InputEvent, InputState},
         menu::ContextMenuExt as _,
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
-        spinner::Spinner,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     px, rems, uniform_list,
 };
+
+use search::{Found, Matches, Search};
 
 use super::{
     commit_detail::{CommitDetailEvent, CommitDetailView},
@@ -36,16 +39,42 @@ use crate::{
     actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
     icons::IconName,
     settings::{settings, update_settings},
-    state::{CommitList, HistoryRow, Load, RepoEvent, RepoState, history::layout, repo::SLOW_AFTER},
+    state::{
+        CommitList, HistoryRow, Load, RepoEvent, RepoState, filter::FilterForm, history::layout,
+        repo::SLOW_AFTER,
+    },
 };
 
 /// Rows loaded past the viewport before a refreshed list may replace the shown one.
 const READ_AHEAD: usize = 200;
 
-/// Results of the current search; `None` in the view means no search.
-struct Matches {
-    rows: Arc<Vec<usize>>,
-    searching: bool,
+/// What the user was looking at, to come back to later.
+#[derive(Clone)]
+pub struct HistoryPlace {
+    text: SharedString,
+    form: FilterForm,
+    in_content: bool,
+    found: Option<Found>,
+    selected: Option<String>,
+    /// Commit and path of the open diff.
+    open_file: Option<(String, String)>,
+    offset: Point<Pixels>,
+}
+
+impl HistoryPlace {
+    /// Same search and same commit; a different scroll position alone is no other place.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.form == other.form
+            && self.in_content == other.in_content
+            && self.selected == other.selected
+            && self.open_file == other.open_file
+    }
+}
+
+pub enum HistoryEvent {
+    /// Another commit or a file was opened; contains what was shown before.
+    Moved(HistoryPlace),
 }
 
 pub struct HistoryView {
@@ -53,11 +82,16 @@ pub struct HistoryView {
     /// Set for a file's history; the whole repository uses the shared list instead.
     path: Option<String>,
     file_history: Load<CommitList>,
-    search: Entity<InputState>,
-    search_content: bool,
-    search_generation: u64,
-    search_cancel: Cancel,
+    /// Whether a file's history continues under its earlier names.
+    follow: bool,
+    /// The refs changed while the view was not on screen.
+    outdated: bool,
+    input: Entity<InputState>,
+    search: Search,
+    /// Rows that match the search; `None` means no search.
     matches: Option<Matches>,
+    /// Where to scroll once a restored search is complete.
+    restore_offset: Option<Point<Pixels>>,
     selected: Option<String>,
     selected_ix: Option<usize>,
     /// First visible commit, used to keep the viewport in place when commits appear above it.
@@ -69,6 +103,8 @@ pub struct HistoryView {
     _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<HistoryEvent> for HistoryView {}
+
 impl HistoryView {
     pub fn new(
         repo: Entity<RepoState>,
@@ -76,7 +112,7 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| {
+        let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("app.history.search"))
                 .clean_on_escape()
@@ -87,38 +123,50 @@ impl HistoryView {
             cx.observe(&repo, |_, _, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::History if this.path.is_none() => this.on_rows_changed(cx),
-                RepoEvent::Refs if this.path.is_some() => this.load_file_history(cx),
+                RepoEvent::Refs if this.path.is_some() => {
+                    // Loaded when it is drawn, which never happens for one kept for going back
+                    this.outdated = true;
+                    cx.notify();
+                }
+                _ => {}
+            }),
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
+                // Searching contents reads every diff, so it waits for Enter
+                InputEvent::Change if !this.search.in_content => this.run_search(false, cx),
+                InputEvent::PressEnter { .. } => this.run_search(true, cx),
+                InputEvent::Change if this.input.read(cx).value().is_empty() => {
+                    this.run_search(false, cx);
+                }
                 _ => {}
             }),
             cx.subscribe_in(
-                &search,
+                &detail,
                 window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    // Searching contents reads every diff, so it waits for Enter
-                    InputEvent::Change if !this.search_content => this.run_search(cx),
-                    InputEvent::PressEnter { .. } => this.run_search(cx),
-                    InputEvent::Change if this.search.read(cx).value().is_empty() => {
-                        this.run_search(cx);
+                |this, _, event: &CommitDetailEvent, window, cx| match event {
+                    CommitDetailEvent::OpenFile { commit, path } => {
+                        // Going through the files of a commit is one step, not many
+                        if this.diff.read(cx).target().is_none() {
+                            cx.emit(HistoryEvent::Moved(this.place(cx)));
+                        }
+                        this.open_file(commit.clone(), path.clone(), cx);
                     }
-                    _ => {}
+                    CommitDetailEvent::SelectCommit(id) => {
+                        cx.emit(HistoryEvent::Moved(this.place(cx)));
+                        this.reveal(id, window, cx);
+                    }
                 },
             ),
-            cx.subscribe(&detail, |this, _, event: &CommitDetailEvent, cx| match event {
-                CommitDetailEvent::OpenFile { commit, path } => {
-                    this.open_file(commit.clone(), path.clone(), cx);
-                }
-                CommitDetailEvent::SelectCommit(id) => this.reveal(id, cx),
-            }),
         ];
         let mut this = Self {
             repo,
             path,
             file_history: Load::default(),
-            search,
-            search_content: false,
-            search_generation: 0,
-            search_cancel: Cancel::new(),
+            follow: true,
+            outdated: false,
+            input,
+            search: Search::default(),
             matches: None,
+            restore_offset: None,
             selected: None,
             selected_ix: None,
             anchor: None,
@@ -145,12 +193,12 @@ impl HistoryView {
     }
 
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        self.search.update(cx, |input, cx| input.focus(window, cx));
+        self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Texts copied into inputs must follow a language change.
     pub fn relabel(&self, window: &mut Window, cx: &mut App) {
-        self.search.update(cx, |input, cx| {
+        self.input.update(cx, |input, cx| {
             input.set_placeholder(t!("app.history.search"), window, cx);
         });
     }
@@ -213,6 +261,7 @@ impl HistoryView {
         let query = HistoryQuery {
             path: self.path.clone(),
             revisions: vec!["HEAD".into()],
+            no_follow: !self.follow,
             ..HistoryQuery::default()
         };
         let repo = self.repo.read(cx).repo.clone();
@@ -267,7 +316,7 @@ impl HistoryView {
                 .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
         }
         if self.matches.is_some() {
-            self.run_search(cx);
+            self.run_search(false, cx);
         } else if let Some((id, before)) = &self.anchor
             && *before > 0
             && list.get(*before).is_none_or(|row| row.commit.id != *id)
@@ -314,7 +363,7 @@ impl HistoryView {
     }
 
     /// Selects and scrolls to a commit, leaving search and diff if they hide it.
-    pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_diff(cx);
         let ix = self.rows(cx).and_then(|list| list.position(id));
         self.selected = Some(id.to_owned());
@@ -323,8 +372,7 @@ impl HistoryView {
             .update(cx, |detail, cx| detail.show(Some(id.to_owned()), cx));
         if let Some(ix) = ix {
             if self.row_of_commit(ix).is_none() {
-                self.search_generation += 1;
-                self.matches = None;
+                self.clear_search(window, cx);
             }
             if let Some(row) = self.row_of_commit(ix) {
                 self.scroll.scroll_to_item(row, ScrollStrategy::Center);
@@ -361,8 +409,62 @@ impl HistoryView {
     }
 
     fn toggle_content_search(&mut self, cx: &mut Context<Self>) {
-        self.search_content ^= true;
-        self.run_search(cx);
+        self.search.in_content ^= true;
+        self.run_search(false, cx);
+    }
+
+    pub fn place(&self, cx: &App) -> HistoryPlace {
+        HistoryPlace {
+            text: self.input.read(cx).value().clone(),
+            form: self.search.form.clone(),
+            in_content: self.search.in_content,
+            found: self.found(),
+            selected: self.selected.clone(),
+            open_file: self
+                .diff
+                .read(cx)
+                .target()
+                .and_then(|target| match &target.source {
+                    DiffSource::Commit { id } => Some((id.clone(), target.path.clone())),
+                    _ => None,
+                }),
+            offset: self.scroll.0.borrow().base_handle.offset(),
+        }
+    }
+
+    /// Goes back to what was shown: search, selection, open file and scroll position.
+    pub fn restore(&mut self, place: HistoryPlace, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value(place.text.clone(), window, cx));
+        self.search.form = place.form;
+        self.search.in_content = place.in_content;
+        self.selected = place.selected;
+        self.selected_ix = match (&self.selected, self.rows(cx)) {
+            (Some(id), Some(list)) => list.position(id),
+            _ => None,
+        };
+        self.detail
+            .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
+        match place.open_file {
+            Some((commit, path)) => self.open_file(commit, path, cx),
+            None => {
+                self.close_diff(cx);
+            }
+        }
+        self.anchor = None;
+        self.restore_offset = Some(place.offset);
+        self.show_found(place.found, cx);
+        self.scroll_to_offset(place.offset);
+        if self.matches.is_none() {
+            self.restore_offset = None;
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_offset(&self, offset: Point<Pixels>) {
+        let mut scroll = self.scroll.0.borrow_mut();
+        scroll.deferred_scroll_to_item = None;
+        scroll.base_handle.set_offset(offset);
     }
 
     /// Remembers what is on screen so a refresh can keep it there.
@@ -384,58 +486,6 @@ impl HistoryView {
             let needed = top.max(self.selected_ix.unwrap_or(0)) + READ_AHEAD;
             self.repo.update(cx, |repo, _| repo.history_needed = needed);
         }
-    }
-
-    fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
-        let status: Option<SharedString> = self.matches.as_ref().map(|matches| {
-            if matches.searching && matches.rows.is_empty() {
-                t!("app.history.searching").into()
-            } else {
-                t!("app.history.matches", count = matches.rows.len()).into()
-            }
-        });
-        let searching = self.matches.as_ref().is_some_and(|matches| matches.searching);
-        h_flex()
-            .h_10()
-            .flex_none()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .id("history-search")
-                        .small()
-                        .cleanable(true)
-                        .aria_label(t!("app.history.search"))
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .small()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                ),
-            )
-            .when(searching, |this| this.child(Spinner::new().small()))
-            .when_some(status, |this, status| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status),
-                )
-            })
-            .child(
-                common::icon_button(
-                    "search-content",
-                    IconName::FileDiff,
-                    t!("app.history.search_content"),
-                )
-                .selected(self.search_content)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_content_search(cx))),
-            )
-            .into_any_element()
     }
 
     fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -475,13 +525,8 @@ impl HistoryView {
             );
         }
         let count = self.row_count(cx);
-        if count == 0 && self.matches.as_ref().is_some_and(|matches| !matches.searching) {
-            return common::empty(
-                IconName::Search,
-                t!("app.history.no_match_title"),
-                t!("app.history.no_match_hint"),
-                cx,
-            );
+        if count == 0 && self.matches.is_some() {
+            return self.render_no_match(window, cx);
         }
         let matches = self.matches.as_ref().map(|matches| matches.rows.clone());
         // Filtered rows are not neighbours, so lanes between them would be meaningless
@@ -539,6 +584,9 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.outdated) {
+            self.load_file_history(cx);
+        }
         self.track_viewport(window, cx);
         let showing_diff = self.diff.read(cx).target().is_some();
         let main = if showing_diff {

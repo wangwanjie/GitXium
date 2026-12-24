@@ -241,6 +241,12 @@ pub struct BlameLine {
     pub time: i64,
     pub summary: String,
     pub text: String,
+    /// Commit and name of the file before `commit` changed it; `None` when that commit added the file.
+    #[serde(skip)]
+    pub previous: Option<(Oid, String)>,
+    /// Line number in the version of `commit`.
+    #[serde(skip)]
+    pub original_line: u32,
 }
 
 /// A section of a conflicted file.

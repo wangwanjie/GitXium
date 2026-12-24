@@ -25,7 +25,7 @@ const BATCH: usize = 5000;
 /// Filtering by path can take long between hits, so partial batches are delivered after this time.
 const FLUSH_AFTER: Duration = Duration::from_millis(150);
 /// All branches, tags and HEAD. Leaves out stashes, notes and our own snapshots; HEAD may not exist yet.
-const ALL_REFS: &[&str] = &["--ignore-missing", "--branches", "--tags", "--remotes", "HEAD"];
+pub(crate) const ALL_REFS: &[&str] = &["--ignore-missing", "--branches", "--tags", "--remotes", "HEAD"];
 
 /// History query.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +36,8 @@ pub struct HistoryQuery {
     /// Commits keep their real parents, which may be missing from the result, so do not draw a graph for it.
     pub path: Option<String>,
     pub first_parent: bool,
+    /// Treats a file as new where it was renamed, instead of continuing with its old name.
+    pub no_follow: bool,
     pub limit: Option<usize>,
 }
 
@@ -154,37 +156,6 @@ impl Repository {
         })
     }
 
-    /// Searches changed content (`git log -S`), reporting commit IDs newest first.
-    pub fn search_content(
-        &self,
-        text: &str,
-        cancel: &Cancel,
-        on_hit: &mut dyn FnMut(String) -> bool,
-    ) -> Result<()> {
-        if text.is_empty() || text.contains('\0') {
-            return Err(GitError::invalid("search text must not be empty"));
-        }
-        self.git()
-            .args(["-c", "log.showSignature=false"])
-            .args([
-                "log",
-                "-z",
-                "--format=%H",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--find-renames",
-            ])
-            // Attached to the option, so text starting with `-` stays text
-            .arg(format!("-S{text}"))
-            .args(ALL_REFS)
-            .arg("--")
-            .cancel(cancel)
-            .stream(0, |record| {
-                let id = lossy(record);
-                id.is_empty() || on_hit(id)
-            })
-    }
-
     /// Reads a file: `Staged` from the index, `Worktree` and `Unstaged` from disk, `Commit` from that commit, `Range` from `to`.
     /// Symbolic links yield their target, as git stores them.
     pub fn read_file(&self, source: &DiffSource, path: &str) -> Result<Vec<u8>> {
@@ -258,7 +229,7 @@ impl Repository {
         if let Some(path) = path {
             check_path(path)?;
             // Following renames only works for single files
-            if !self.root().join(path).is_dir() {
+            if !query.no_follow && !self.root().join(path).is_dir() {
                 git = git.arg("--follow");
             }
         }
@@ -1286,27 +1257,6 @@ mod tests {
         assert_eq!(
             repo.repo.commit_detail("nope").unwrap_err().code,
             ErrorCode::NotFound
-        );
-    }
-
-    #[test]
-    fn content_search() {
-        let repo = TestRepo::new();
-        let added = repo.commit("a", "x\n--needle 针\n", "add");
-        repo.commit("a", "x\n--needle 针\ny\n", "unrelated");
-        let removed = repo.commit("a", "x\n", "remove");
-        let mut hits = vec![];
-        repo.repo
-            .search_content("--needle 针", &Cancel::new(), &mut |id| {
-                hits.push(id);
-                true
-            })
-            .unwrap();
-        assert_eq!(hits, [removed, added]);
-        assert!(
-            repo.repo
-                .search_content("", &Cancel::new(), &mut |_| true)
-                .is_err()
         );
     }
 

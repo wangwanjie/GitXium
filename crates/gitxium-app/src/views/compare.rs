@@ -58,6 +58,8 @@ pub struct CompareView {
     /// Files matching the filter; `None` while there is no filter.
     matches: Option<Arc<Vec<usize>>>,
     filter_generation: u64,
+    /// The repository changed since the last load.
+    outdated: bool,
     selected: Option<String>,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
@@ -82,13 +84,14 @@ impl CompareView {
         });
         let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
         let subscriptions = vec![
-            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
-                RepoEvent::Refs => this.load(cx),
-                RepoEvent::Status if this.is_local() => {
-                    this.load(cx);
-                    this.diff.update(cx, |diff, cx| diff.reload(cx));
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
+                let changed =
+                    matches!(event, RepoEvent::Refs) || matches!(event, RepoEvent::Status) && this.is_local();
+                if changed {
+                    // Loaded when it is drawn, which never happens for one kept for going back
+                    this.outdated = true;
+                    cx.notify();
                 }
-                _ => {}
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -107,6 +110,7 @@ impl CompareView {
             filter,
             matches: None,
             filter_generation: 0,
+            outdated: false,
             selected: None,
             diff,
             focus: cx.focus_handle().tab_stop(true),
@@ -710,6 +714,12 @@ pub fn base_bar(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
 
 impl Render for CompareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.outdated) {
+            self.load(cx);
+            if self.is_local() {
+                self.diff.update(cx, |diff, cx| diff.reload(cx));
+            }
+        }
         v_flex()
             .id("compare-view")
             .test_support()

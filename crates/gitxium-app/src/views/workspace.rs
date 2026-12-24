@@ -1,14 +1,17 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
-use std::path::PathBuf;
+mod places;
+
+use std::{path::PathBuf, rc::Rc};
 
 use gitxium_core::{Repository, remote::PullMode};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel},
@@ -18,11 +21,14 @@ use gpui_kit::{
     div, px,
 };
 
+use places::Places;
+
 use super::{
     blame::{BlameEvent, BlameView},
     changes::{ChangesEvent, ChangesView},
+    common,
     compare::{self, CompareEvent, CompareView},
-    history::HistoryView,
+    history::{HistoryEvent, HistoryView},
     journal::JournalView,
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
     sidebar::{Page, Sidebar, SidebarEvent},
@@ -55,10 +61,28 @@ struct Simple {
 }
 
 /// A page about one file, shown over the current page until it is closed.
+#[derive(Clone)]
+struct OpenFile {
+    path: String,
+    view: FilePage,
+    _subscriptions: Rc<Vec<Subscription>>,
+}
+
+#[derive(Clone)]
 enum FilePage {
     Blame(Entity<BlameView>),
     History(Entity<HistoryView>),
     Compare(Entity<CompareView>),
+}
+
+impl FilePage {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Blame(view) => view.entity_id(),
+            Self::History(view) => view.entity_id(),
+            Self::Compare(view) => view.entity_id(),
+        }
+    }
 }
 
 /// The quick preview over the current page.
@@ -76,8 +100,8 @@ pub struct Workspace {
     professional: Option<Professional>,
     simple: Option<Simple>,
     journal: Entity<JournalView>,
-    file_page: Option<(String, FilePage)>,
-    _file_subscriptions: Vec<Subscription>,
+    file: Option<OpenFile>,
+    places: Places,
     preview: Option<Overlay>,
     /// The mode on screen; the preview belongs to a list of that mode.
     simple_shown: bool,
@@ -101,6 +125,7 @@ impl Workspace {
             if this.simple_shown != settings(cx).simple {
                 this.simple_shown = settings(cx).simple;
                 this.preview = None;
+                this.forget_places();
             }
             this.ensure_mode(window, cx);
             cx.notify();
@@ -113,8 +138,8 @@ impl Workspace {
             professional: None,
             simple: None,
             journal,
-            file_page: None,
-            _file_subscriptions: Vec::new(),
+            file: None,
+            places: Places::default(),
             preview: None,
             simple_shown: settings(cx).simple,
         };
@@ -154,6 +179,7 @@ impl Workspace {
                     },
                 ),
                 self.follow_diff(&history, window, cx),
+                self.follow_steps(&history, cx),
             ];
             self.professional = Some(Professional {
                 sidebar,
@@ -182,25 +208,38 @@ impl Workspace {
         )
     }
 
+    fn follow_steps(&self, history: &Entity<HistoryView>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(history, |this, view, event: &HistoryEvent, cx| match event {
+            HistoryEvent::Moved(place) => this.left(view, place.clone(), cx),
+        })
+    }
+
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page || self.file.is_some() {
+            self.leave(cx);
+        }
+        self.set_page(page, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.close_file_page();
+        self.file = None;
         self.preview = None;
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
                 .update(cx, |sidebar, cx| sidebar.set_page(page, cx));
         }
-        self.focus(window, cx);
-        cx.notify();
     }
 
     /// Gives the current page the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(preview) = &self.preview {
             preview.view.update(cx, |preview, cx| preview.focus(window, cx));
-        } else if let (Some((_, page)), false) = (&self.file_page, settings(cx).simple) {
-            match page {
+        } else if let (Some(file), false) = (&self.file, settings(cx).simple) {
+            match &file.view {
                 FilePage::Blame(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::History(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Compare(view) => view.update(cx, |view, cx| view.focus(window, cx)),
@@ -223,39 +262,69 @@ impl Workspace {
     }
 
     fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(Page::History, window, cx);
+        self.leave(cx);
+        self.set_page(Page::History, cx);
+        self.focus(window, cx);
         if let Some(professional) = &self.professional {
             professional
                 .history
-                .update(cx, |history, cx| history.reveal(id, cx));
+                .update(cx, |history, cx| history.reveal(id, window, cx));
         }
     }
 
-    fn show_blame(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), cx));
-        self._file_subscriptions = vec![cx.subscribe_in(
-            &blame,
-            window,
-            |this, _, event: &BlameEvent, window, cx| match event {
-                BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
-            },
-        )];
-        blame.update(cx, |blame, cx| blame.focus(window, cx));
-        self.file_page = Some((path, FilePage::Blame(blame)));
+    fn open_file(
+        &mut self,
+        path: String,
+        view: FilePage,
+        subscriptions: Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.leave(cx);
+        self.preview = None;
+        self.file = Some(OpenFile {
+            path,
+            view,
+            _subscriptions: Rc::new(subscriptions),
+        });
+        self.focus(window, cx);
         cx.notify();
+    }
+
+    fn show_blame(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_blame_at(path, None, window, cx);
+    }
+
+    /// `at` is a commit and the line to start at; without it, the file on disk is shown.
+    fn show_blame_at(
+        &mut self,
+        path: String,
+        at: Option<(String, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let blame = cx.new(|cx| BlameView::new(self.state.clone(), path.clone(), at, cx));
+        let subscription =
+            cx.subscribe_in(
+                &blame,
+                window,
+                |this, _, event: &BlameEvent, window, cx| match event {
+                    BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
+                    BlameEvent::Before { commit, path, line } => {
+                        this.show_blame_at(path.clone(), Some((commit.clone(), *line)), window, cx);
+                    }
+                },
+            );
+        self.open_file(path, FilePage::Blame(blame), vec![subscription], window, cx);
     }
 
     fn show_file_history(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let history = cx.new(|cx| HistoryView::new(self.state.clone(), Some(path.clone()), window, cx));
-        self._file_subscriptions = vec![self.follow_diff(&history, window, cx)];
-        history.update(cx, |history, cx| history.focus(window, cx));
-        self.file_page = Some((path, FilePage::History(history)));
-        cx.notify();
-    }
-
-    fn close_file_page(&mut self) -> bool {
-        self._file_subscriptions.clear();
-        self.file_page.take().is_some()
+        let subscriptions = vec![
+            self.follow_diff(&history, window, cx),
+            self.follow_steps(&history, cx),
+        ];
+        self.open_file(path, FilePage::History(history), subscriptions, window, cx);
     }
 
     fn navigate(&mut self, target: Navigate, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,16 +342,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| CompareView::new(self.state.clone(), from, to, window, cx));
-        self._file_subscriptions = vec![cx.subscribe_in(
-            &view,
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &CompareEvent, window, cx| match event {
+                    CompareEvent::Close => this.dismiss(window, cx),
+                },
+            );
+        self.open_file(
+            String::new(),
+            FilePage::Compare(view),
+            vec![subscription],
             window,
-            |this, _, event: &CompareEvent, window, cx| match event {
-                CompareEvent::Close => this.dismiss(window, cx),
-            },
-        )];
-        view.update(cx, |view, cx| view.focus(window, cx));
-        self.file_page = Some((String::new(), FilePage::Compare(view)));
-        cx.notify();
+            cx,
+        );
     }
 
     /// Opens the preview of what is selected, or closes it.
@@ -298,7 +372,7 @@ impl Workspace {
     }
 
     fn selected_for_preview(&self, cx: &App) -> Option<PreviewList> {
-        if self.page == Page::Journal && self.file_page.is_none() {
+        if self.page == Page::Journal && self.file.is_none() {
             return None;
         }
         if settings(cx).simple {
@@ -308,10 +382,10 @@ impl Workspace {
                 _ => simple.timeline.read(cx).preview(cx),
             };
         }
-        match (&self.file_page, self.page) {
-            (Some((_, FilePage::History(history))), _) => history.read(cx).preview(cx),
-            (Some((_, FilePage::Blame(_))), _) => None,
-            (Some((_, FilePage::Compare(view))), _) => view.read(cx).preview(),
+        match (self.file.as_ref().map(|file| &file.view), self.page) {
+            (Some(FilePage::History(history)), _) => history.read(cx).preview(cx),
+            (Some(FilePage::Blame(_)), _) => None,
+            (Some(FilePage::Compare(view)), _) => view.read(cx).preview(),
             (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).preview(),
             (None, _) => self.professional.as_ref()?.history.read(cx).preview(cx),
         }
@@ -351,8 +425,10 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the page of a file by returning to where it was opened.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_file_page() {
+        if self.file.is_some() && !self.go(true, window, cx) {
+            self.file = None;
             self.focus(window, cx);
             cx.notify();
         }
@@ -377,7 +453,7 @@ impl Workspace {
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Nobody should commit while looking at something else
         self.close_preview(window, cx);
-        if self.page != Page::Changes || self.file_page.is_some() {
+        if self.page != Page::Changes || self.file.is_some() {
             self.show(Page::Changes, window, cx);
         }
         let commit_box = if settings(cx).simple {
@@ -484,6 +560,12 @@ impl Workspace {
         ));
         let element = view!(element, QuickPreview, |this, window, cx| this
             .toggle_preview(window, cx));
+        let element = view!(element, NavigateBack, |this, window, cx| {
+            this.go(true, window, cx);
+        });
+        let element = view!(element, NavigateForward, |this, window, cx| {
+            this.go(false, window, cx);
+        });
         let element = view!(element, Search, |this, window, cx| this.search(window, cx));
         let element = view!(element, Commit, |this, window, cx| this.commit(window, cx));
         view!(element, Dismiss, |this, window, cx| this.dismiss(window, cx))
@@ -492,7 +574,14 @@ impl Workspace {
     fn render_file_page(&self, path: &str, page: &FilePage, cx: &mut Context<Self>) -> AnyElement {
         let (title, body) = match page {
             FilePage::Blame(view) => (
-                t!("app.blame.title", name = format::split_path(path).1),
+                match view.read(cx).revision() {
+                    Some(id) => t!(
+                        "app.blame.at",
+                        name = format::split_path(path).1,
+                        id = format::short_id(id)
+                    ),
+                    None => t!("app.blame.title", name = format::split_path(path).1),
+                },
                 view.clone().into_any_element(),
             ),
             FilePage::Compare(view) => (t!("app.compare.title"), view.clone().into_any_element()),
@@ -519,7 +608,16 @@ impl Workspace {
                             .label(t!("app.common.back"))
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
-                    .child(div().min_w_0().truncate().text_sm().child(title)),
+                    .child(
+                        div()
+                            .id("file-page-title")
+                            .test_support()
+                            .aria_label(title.clone())
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(title),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -534,8 +632,8 @@ impl Workspace {
     }
 
     fn render_professional(&self, views: &Professional, cx: &mut Context<Self>) -> AnyElement {
-        let main = match (&self.file_page, self.page) {
-            (Some((path, page)), _) => self.render_file_page(path, page, cx),
+        let main = match (&self.file, self.page) {
+            (Some(file), _) => self.render_file_page(&file.path, &file.view, cx),
             (None, Page::Changes) => views.changes.clone().into_any_element(),
             (None, Page::History) => views.history.clone().into_any_element(),
             (None, Page::Journal) => self.journal.clone().into_any_element(),
@@ -553,6 +651,26 @@ impl Workspace {
                     .child(views.sidebar.clone()),
             )
             .child(resizable_panel().size_range(px(500.)..px(10_000.)).child(main))
+            .into_any_element()
+    }
+
+    fn render_steps(&self, cx: &mut Context<Self>) -> AnyElement {
+        let step = |id: &'static str, icon: IconName, label: String, back: bool| {
+            common::icon_button(id, icon, label)
+                .disabled(!self.can_go(back))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go(back, window, cx);
+                }))
+        };
+        h_flex()
+            .flex_none()
+            .child(step("go-back", IconName::ArrowLeft, t!("app.nav.back"), true))
+            .child(step(
+                "go-forward",
+                IconName::ArrowRight,
+                t!("app.nav.forward"),
+                false,
+            ))
             .into_any_element()
     }
 
@@ -578,19 +696,35 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let simple = settings(cx).simple;
         let nav = simple.then(|| self.render_simple_nav(cx));
+        let steps = (!simple).then(|| self.render_steps(cx));
         let body = match (&self.simple, &self.professional) {
             (Some(views), _) if simple => self.render_simple(views),
             (_, Some(views)) if !simple => self.render_professional(views, cx),
             _ => div().into_any_element(),
         };
-        let comparing = matches!(self.file_page, Some((_, FilePage::Compare(_))));
+        let comparing = self
+            .file
+            .as_ref()
+            .is_some_and(|file| matches!(file.view, FilePage::Compare(_)));
         let compare_bar = (!simple && !comparing).then(|| compare::base_bar(&self.state, cx));
         v_flex()
             .id("workspace")
             .test_support()
             .size_full()
             .relative()
-            .child(toolbar::toolbar(&self.state, nav, cx))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    this.go(true, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| {
+                    this.go(false, window, cx);
+                }),
+            )
+            .child(toolbar::toolbar(&self.state, steps, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
             .children(compare_bar.flatten())
             .child(div().flex_1().min_h_0().child(body))

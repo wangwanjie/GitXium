@@ -39,6 +39,7 @@ macro_rules! primary {
 
 // After the macro, which is only visible to what follows
 mod compare;
+mod navigation;
 mod preview;
 
 struct Ui {

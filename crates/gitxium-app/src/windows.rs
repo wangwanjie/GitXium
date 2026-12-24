@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    session::{self, WindowSession},
+    session::{self, Place, WindowSession},
     shell::Shell,
     state::RepoState,
     views::shortcuts,
@@ -24,6 +24,15 @@ pub const MIN_SIZE: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
 
 /// How far a new window is moved from the one in front, so that both can be seen.
 const STEP: f32 = 28.;
+
+/// Where a tab goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Destination {
+    /// Another window, with the number of tabs before it. Without one it goes to the end.
+    Window(WindowId, Option<usize>),
+    /// A window of its own, here or next to the one in front.
+    New(Option<Place>),
+}
 
 /// Something to show once the repository it is about is in front.
 pub type Show = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -43,6 +52,8 @@ pub struct OpenWindow {
     pub tabs: Vec<ShownTab>,
     /// Tab name of the repository in front.
     front: Option<String>,
+    /// Higher than for the windows that were in front before.
+    turn: u64,
     shell: WeakEntity<Shell>,
 }
 
@@ -80,12 +91,38 @@ pub fn register(shell: WeakEntity<Shell>, window: &Window, cx: &mut App) {
         title: String::new(),
         tabs: Vec::new(),
         front: None,
+        turn: 0,
         shell,
     });
 }
 
 pub fn shell_of(id: WindowId, cx: &App) -> Option<Entity<Shell>> {
     all(cx).iter().find(|window| window.id() == id)?.shell.upgrade()
+}
+
+/// The window has just come to the front.
+pub fn note_active(id: WindowId, cx: &mut App) {
+    let windows = &mut cx.default_global::<Windows>().0;
+    let turn = windows.iter().map(|window| window.turn).max().unwrap_or(0) + 1;
+    if let Some(window) = windows.iter_mut().find(|window| window.id() == id) {
+        window.turn = turn;
+    }
+}
+
+/// Windows as they cover each other. Where the system does not tell, the one in use comes first and then the others
+/// as they were used last.
+pub fn front_to_back(own: WindowId, cx: &App) -> Vec<(WindowId, AnyWindowHandle)> {
+    if let Some(stack) = cx.window_stack().filter(|stack| !stack.is_empty()) {
+        let known = |handle: &AnyWindowHandle| all(cx).iter().any(|window| window.handle == *handle);
+        let stack = stack.into_iter().filter(known);
+        return stack.map(|handle| (handle.window_id(), handle)).collect();
+    }
+    let mut windows: Vec<_> = all(cx).iter().collect();
+    windows.sort_by_key(|window| (window.id() != own, std::cmp::Reverse(window.turn)));
+    windows
+        .into_iter()
+        .map(|window| (window.id(), window.handle))
+        .collect()
 }
 
 /// Not worth telling the other windows: it only names questions in this one.
@@ -348,7 +385,7 @@ pub fn reopen(session: WindowSession, cx: &mut App) {
 }
 
 /// Opens a window that shows the home page.
-fn open_empty(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+fn open_empty(place: Option<Place>, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     if all(cx).is_empty() {
         session::retire_kept(cx);
     }
@@ -360,7 +397,18 @@ fn open_empty(cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
         let step = point(px(STEP), px(STEP));
         WindowBounds::Windowed(Bounds::new(front.origin + step, front.size))
     });
-    let opening = gpui_kit::open_window(options(beside, cx), cx, |window, cx| {
+    let (bounds, screen) = match place {
+        Some(place) => {
+            let (bounds, screen) = session::restore_place(&place, cx);
+            (Some(bounds), screen)
+        }
+        None => (beside, None),
+    };
+    let options = WindowOptions {
+        display_id: screen,
+        ..options(bounds, cx)
+    };
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Shell::restored(WindowSession::default(), window, cx))
     });
     cx.spawn(async move |_| opening.await.map(|(handle, _)| handle))
@@ -372,7 +420,7 @@ pub fn open_new(
     then: impl FnOnce(&mut Shell, &mut Window, &mut gpui_kit::Context<Shell>) + 'static,
 ) {
     cx.defer(move |cx| {
-        let opening = open_empty(cx);
+        let opening = open_empty(None, cx);
         cx.spawn(async move |cx| {
             opening.await.map(|handle| {
                 cx.update(|cx| {
@@ -404,17 +452,17 @@ pub fn close(id: WindowId, cx: &mut App) {
 
 /// Moves a tab into another window, or into a new one. Its draft, its selection and its running work go along.
 /// The tab always belongs to one of the two windows: nothing is taken out before the other window is there.
-pub fn move_tab(key: PathBuf, from: WindowId, to: Option<WindowId>, cx: &mut App) {
+pub fn move_tab(key: PathBuf, from: WindowId, to: Destination, cx: &mut App) {
     cx.defer(move |cx| match to {
-        Some(to) => {
-            hand_over(&key, from, to, cx);
+        Destination::Window(to, at) => {
+            hand_over(&key, from, to, at, cx);
         }
-        None => {
-            let opening = open_empty(cx);
+        Destination::New(place) => {
+            let opening = open_empty(place, cx);
             cx.spawn(async move |cx| {
                 opening.await.map(|created| {
                     cx.update(|cx| {
-                        if !hand_over(&key, from, created.window_id(), cx) {
+                        if !hand_over(&key, from, created.window_id(), None, cx) {
                             // The tab was closed in the meantime or may not leave any more
                             let _ = created.update(cx, |_, window, _| window.remove_window());
                         }
@@ -426,7 +474,7 @@ pub fn move_tab(key: PathBuf, from: WindowId, to: Option<WindowId>, cx: &mut App
     });
 }
 
-fn hand_over(key: &Path, from: WindowId, to: WindowId, cx: &mut App) -> bool {
+fn hand_over(key: &Path, from: WindowId, to: WindowId, at: Option<usize>, cx: &mut App) -> bool {
     let find = |id: WindowId, cx: &App| {
         let window = all(cx).iter().find(|window| window.id() == id)?;
         Some((window.handle, window.shell.upgrade()?))
@@ -443,19 +491,20 @@ fn hand_over(key: &Path, from: WindowId, to: WindowId, cx: &mut App) -> bool {
     let Ok(Some(parcel)) = parcel else {
         return false;
     };
+    let back = Some(parcel.at);
     // Kept outside, so that the tab survives when the target is gone
     let mut parcel = Some(parcel);
-    let mut deliver = |handle: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App| {
+    let mut deliver = |handle: AnyWindowHandle, shell: Entity<Shell>, at: Option<usize>, cx: &mut App| {
         let _ = handle.update(cx, |_, window, cx| {
             if let Some(parcel) = parcel.take() {
-                shell.update(cx, |shell, cx| shell.accept(parcel, window, cx));
+                shell.update(cx, |shell, cx| shell.accept(parcel, at, window, cx));
                 window.activate_window();
             }
         });
         parcel.is_none()
     };
-    if !deliver(target, taker, cx) {
-        deliver(source, giver, cx);
+    if !deliver(target, taker, at, cx) {
+        deliver(source, giver, back, cx);
         return false;
     }
     let _ = source.update(cx, |_, window, cx| {

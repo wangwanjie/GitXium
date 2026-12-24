@@ -51,6 +51,42 @@ impl Shell {
         cx.notify();
     }
 
+    /// Puts a tab where this many of the present tabs are before it.
+    pub(super) fn move_to_slot(
+        &mut self,
+        path: &Path,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.path == path) else {
+            return;
+        };
+        let to = if slot > from { slot - 1 } else { slot };
+        if to != from {
+            self.rearrange(from, to, window, cx);
+        }
+    }
+
+    /// The keyboard's way of dragging a tab within its window.
+    pub fn shift_tab(&mut self, path: &Path, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.path == path) else {
+            return;
+        };
+        let to = if forward {
+            Some(from + 1)
+        } else {
+            from.checked_sub(1)
+        };
+        // The ends of the pinned and of the other tabs are ends for this too
+        if let Some(to) = to.filter(|to| {
+            let other = self.tabs.get(*to);
+            other.is_some_and(|other| other.pinned == self.tabs[from].pinned)
+        }) {
+            self.rearrange(from, to, window, cx);
+        }
+    }
+
     /// A tab joins the end of the pinned ones, or becomes the first of the others.
     pub fn toggle_pin(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|tab| tab.path == path) else {

@@ -84,6 +84,9 @@ pub enum Need {
     /// The entry is the step that undo takes back next.
     NextEntry,
     OtherTabs,
+    /// The tab is not the first or last of the pinned or of the other ones.
+    RoomBefore,
+    RoomAfter,
     /// The tab can be closed.
     Unpinned,
     /// Closing the other tabs would close at least one.
@@ -285,6 +288,19 @@ impl<'a> Scene<'a> {
                 require(
                     next.is_some_and(|entry| entry.undoable && entry.id == *id),
                     t!("app.reason.not_latest"),
+                )
+            }
+            (Need::RoomBefore | Need::RoomAfter, Object::Project(path)) => {
+                let tabs = self.tabs_with(path)?;
+                let ix = tabs.iter().position(|tab| tab.path == *path)?;
+                let next = if need == Need::RoomAfter {
+                    tabs.get(ix + 1)
+                } else {
+                    ix.checked_sub(1).and_then(|ix| tabs.get(ix))
+                };
+                require(
+                    next.is_some_and(|next| next.pinned == tabs[ix].pinned),
+                    t!("app.reason.tab_at_end"),
                 )
             }
             (Need::Unpinned, Object::Project(path)) => {

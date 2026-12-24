@@ -54,4 +54,5 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   其他后续步骤用 `windows::in_window_of`。它们按仓库找到当前窗口，标签页已关闭则什么也不做。命令里不要再写 `window.spawn(...)` 后弹确认框。
 - `RepoState` 与窗口无关，移动标签页时原样带走；视图属于窗口，移动后重建，用户的选择和文字经 `views/luggage` 传过去。
   新增「只存在于视图里」的内容时，要同时放进 `Luggage` 和 `Workspace::at_stake`。
+- `shell/arranging`：标签页顺序与固定；`shell/dragging`：拖动，只负责算出落点，移动仍由 `windows::move_tab` 完成。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

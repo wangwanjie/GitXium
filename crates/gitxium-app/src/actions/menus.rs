@@ -278,6 +278,8 @@ const WINDOW: &[Node] = &[
     Separator,
     C(&all::NEXT_TAB),
     C(&all::PREVIOUS_TAB),
+    C(&all::MOVE_TAB_LEFT),
+    C(&all::MOVE_TAB_RIGHT),
     C(&all::PIN_TAB),
     C(&all::CLOSE_OTHERS),
     Separator,

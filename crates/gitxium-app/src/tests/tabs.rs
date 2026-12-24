@@ -1,5 +1,7 @@
 //! Order of the tabs: pinned ones, and moving them by keyboard and mouse.
 
+use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point};
+
 use super::*;
 use crate::{
     actions::{
@@ -134,4 +136,214 @@ async fn pinned_tabs_survive_a_restart_and_a_move(cx: &mut TestAppContext) {
     ui.look_at(cx, 0);
     ui.wait_windows(cx, 1).await;
     assert_eq!(ui.tab_paths(cx), [paths([&c, &a, &b])]);
+}
+
+// ---- Order and dragging ----
+
+/// The middle of a tab, moved a little to one side of it.
+fn beside_tab(window: &Window, ix: usize, right: bool) -> Point<Pixels> {
+    let bounds = window.find(("tab", ix)).bounds();
+    bounds.center() + point(bounds.size.width * if right { 0.3 } else { -0.3 }, px(0.))
+}
+
+impl Ui {
+    /// Drags a tab of this window to a point given in its coordinates.
+    fn drag_tab(&self, cx: &mut TestAppContext, ix: usize, to: impl FnOnce(&Window) -> Point<Pixels>) {
+        self.act(cx, |window, cx| {
+            let from = window.find(("tab", ix)).bounds().center();
+            let to = to(window);
+            window.drag(from, to, cx);
+        });
+    }
+
+    /// Makes this window so low that it covers nothing below its title bar.
+    fn uncover(&self, cx: &mut TestAppContext) {
+        cx.simulate_window_resize(self.handle, gpui_kit::size(px(1536.), px(28.)));
+    }
+
+    /// A point of another window in the coordinates of this one.
+    fn seen_from_here(
+        &self,
+        cx: &mut TestAppContext,
+        other: AnyWindowHandle,
+        at: impl FnOnce(&Window) -> Point<Pixels>,
+    ) -> Point<Pixels> {
+        let there = cx
+            .update_window(other, |_, window, cx| {
+                window.render_frame(cx);
+                window.bounds().origin + at(window)
+            })
+            .unwrap();
+        self.act(cx, |window, _| there - window.bounds().origin)
+    }
+}
+
+#[gpui_kit::test]
+async fn tabs_are_reordered_by_keyboard_within_their_group(cx: &mut TestAppContext) {
+    let (ui, [a, b, c]) = three_tabs(cx).await;
+    ui.press(cx, "ctrl-shift-pageup");
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &c, &b])]);
+    assert_eq!(ui.front(cx), c.path());
+    ui.press(cx, "ctrl-shift-pagedown");
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &b, &c])]);
+    ui.press(cx, "ctrl-shift-pagedown");
+    let reason = ui.last_refusal(cx);
+    assert!(reason.contains("already at this end"), "{reason}");
+    // A pinned tab ends the way for the others
+    ui.on_tab(cx, &registry::PIN_TAB, &a);
+    ui.on_tab(cx, &registry::MOVE_TAB_LEFT, &b);
+    ui.on_tab(cx, &registry::MOVE_TAB_RIGHT, &a);
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &b, &c])]);
+}
+
+#[gpui_kit::test]
+async fn dragging_reorders_tabs_and_keeps_the_one_in_front(cx: &mut TestAppContext) {
+    let (ui, [a, b, c]) = three_tabs(cx).await;
+    ui.drag_tab(cx, 0, |window| beside_tab(window, 1, true));
+    assert_eq!(ui.tab_paths(cx), [paths([&b, &a, &c])]);
+    assert_eq!(ui.front(cx), c.path());
+    ui.drag_tab(cx, 2, |window| beside_tab(window, 0, false));
+    assert_eq!(ui.tab_paths(cx), [paths([&c, &b, &a])]);
+    assert_eq!(ui.front(cx), c.path());
+    // Back to its own place, or anywhere else in the window: nothing happens
+    ui.drag_tab(cx, 0, |window| beside_tab(window, 1, false));
+    ui.drag_tab(cx, 0, |_| point(px(600.), px(500.)));
+    assert_eq!(ui.tab_paths(cx), [paths([&c, &b, &a])]);
+    // Neither kind of tab gets among the other
+    ui.on_tab(cx, &registry::PIN_TAB, &c);
+    ui.drag_tab(cx, 0, |window| beside_tab(window, 2, true));
+    ui.drag_tab(cx, 2, |window| beside_tab(window, 0, false));
+    assert_eq!(ui.tab_paths(cx), [paths([&c, &a, &b])]);
+    assert_eq!(ui.window_count(cx), 1);
+}
+
+#[gpui_kit::test]
+async fn escape_ends_a_drag(cx: &mut TestAppContext) {
+    let (ui, [a, b, c]) = three_tabs(cx).await;
+    let send = |ui: &Ui, cx: &mut TestAppContext, event: PlatformInput| {
+        ui.act(cx, |window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    };
+    let (from, to) = ui.act(cx, |window, _| {
+        (
+            window.find(("tab", 0usize)).bounds().center(),
+            beside_tab(window, 2, true),
+        )
+    });
+    let pointer = |position, pressed_button| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button,
+            ..MouseMoveEvent::default()
+        })
+    };
+    send(&ui, cx, pointer(from, None));
+    send(
+        &ui,
+        cx,
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: from,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+    for _ in 0..2 {
+        send(&ui, cx, pointer(to, Some(MouseButton::Left)));
+    }
+    assert!(ui.act(cx, |_, cx| cx.has_active_drag()));
+    ui.press(cx, "escape");
+    assert!(!ui.act(cx, |_, cx| cx.has_active_drag()));
+    send(
+        &ui,
+        cx,
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &b, &c])]);
+    // The next drag works as usual
+    ui.drag_tab(cx, 0, |window| beside_tab(window, 2, true));
+    assert_eq!(ui.tab_paths(cx), [paths([&b, &c, &a])]);
+}
+
+#[gpui_kit::test]
+async fn a_tab_dragged_onto_another_window_brings_its_draft(cx: &mut TestAppContext) {
+    let (a, b, c) = (changed_repo(), changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.open_beside(cx, &c).await;
+    let other = ui.handle;
+    ui.look_at(cx, 0);
+    ui.open_tab(cx, b.path()).await;
+    ui.wait_for(cx, "change:two.txt").await;
+    ui.click_in(cx, "change:two.txt", "include");
+    ui.type_message(cx, "Half a thought");
+    ui.act(cx, |window, _| window.activate_window());
+    let state = ui.state(cx);
+
+    ui.uncover(cx);
+    // Before the tab that is there
+    let to = ui.seen_from_here(cx, other, |window| beside_tab(window, 0, false));
+    ui.drag_tab(cx, 1, |_| to);
+    ui.wait(cx, |_, cx| windows::all(cx)[1].tabs.len() == 2).await;
+    assert_eq!(ui.tab_paths(cx), [paths([&a]), paths([&b, &c])]);
+    ui.look_at(cx, 1);
+    ui.wait_for(cx, "change:two.txt").await;
+    assert_eq!(ui.state(cx), state, "the repository was opened again");
+    assert_eq!(ui.message(cx), "Half a thought");
+    assert!(!ui.is_ticked(cx, "change:two.txt") && ui.is_ticked(cx, "change:one.txt"));
+
+    // The last tab takes its window along
+    ui.look_at(cx, 0);
+    let to = ui.seen_from_here(cx, other, |window| beside_tab(window, 1, true));
+    ui.drag_tab(cx, 0, |_| to);
+    let last = ui.window_count(cx) - 1;
+    ui.look_at(cx, last);
+    ui.wait_windows(cx, 1).await;
+    assert_eq!(ui.tab_paths(cx), [paths([&b, &c, &a])]);
+}
+
+#[gpui_kit::test]
+async fn a_tab_dragged_out_gets_a_window_where_it_is_dropped(cx: &mut TestAppContext) {
+    let (mut ui, [a, b, c]) = three_tabs(cx).await;
+    ui.uncover(cx);
+    let start = ui.act(cx, |window, _| window.bounds().origin);
+    let to = point(px(400.), px(300.)) - start;
+    ui.drag_tab(cx, 1, |_| to);
+    ui.wait(cx, |_, cx| {
+        windows::all(cx)
+            .get(1)
+            .is_some_and(|window| window.tabs.len() == 1)
+    })
+    .await;
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &c]), paths([&b])]);
+    ui.look_at(cx, 1);
+    ui.wait_for(cx, "workspace").await;
+    let bounds = ui.act(cx, |window, _| window.bounds());
+    assert_eq!(bounds.origin, point(px(280.), px(280.)));
+
+    // Alone in its window it is there already
+    let below = point(px(300.), bounds.size.height + px(100.));
+    ui.drag_tab(cx, 0, |_| below);
+    let reason = ui.last_refusal(cx);
+    assert!(reason.contains("only tab"), "{reason}");
+    ui.settle(cx).await;
+    assert_eq!(ui.window_count(cx), 2);
+}
+
+#[gpui_kit::test]
+async fn a_tab_that_has_to_stay_is_not_dragged_away(cx: &mut TestAppContext) {
+    let (ui, [a, b, c]) = three_tabs(cx).await;
+    ui.wait_for(cx, "change:one.txt").await;
+    ui.type_message(cx, "Being saved");
+    ui.uncover(cx);
+    ui.press(cx, primary!("enter"));
+    ui.drag_tab(cx, 2, |_| point(px(300.), px(500.)));
+    let reason = ui.last_refusal(cx);
+    assert!(reason.contains("still saving"), "{reason}");
+    ui.wait_subject(cx, &c, "Being saved").await;
+    ui.settle(cx).await;
+    assert_eq!(ui.tab_paths(cx), [paths([&a, &b, &c])]);
 }

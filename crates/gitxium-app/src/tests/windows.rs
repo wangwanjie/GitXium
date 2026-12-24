@@ -3,7 +3,12 @@
 use gitxium_core::impact::Change;
 
 use super::*;
-use crate::{actions::registry, commands, state::RepoState, windows};
+use crate::{
+    actions::registry,
+    commands,
+    state::RepoState,
+    windows::{self, Destination},
+};
 
 impl Ui {
     pub(super) fn window_count(&self, cx: &mut TestAppContext) -> usize {
@@ -367,7 +372,7 @@ async fn running_work_reports_where_its_tab_is_now(cx: &mut TestAppContext) {
         });
         restore_first(&state, &b, window, cx);
         ui.shell.update(cx, |shell, cx| {
-            shell.move_path(b.path(), Some(target), window, cx)
+            shell.move_path(b.path(), Destination::Window(target, None), window, cx)
         });
     });
     assert_eq!(ui.tab_paths(cx)[1].len(), 2);
@@ -390,8 +395,9 @@ async fn a_tab_stays_while_a_version_is_being_saved(cx: &mut TestAppContext) {
     ui.type_message(cx, "Being saved");
     ui.press(cx, primary!("enter"));
     ui.act(cx, |window, cx| {
-        ui.shell
-            .update(cx, |shell, cx| shell.move_path(b.path(), None, window, cx));
+        ui.shell.update(cx, |shell, cx| {
+            shell.move_path(b.path(), Destination::New(None), window, cx)
+        });
         let reason = &cx.global::<crate::actions::LastRefusal>().0;
         assert!(reason.contains("still saving"), "{reason}");
     });

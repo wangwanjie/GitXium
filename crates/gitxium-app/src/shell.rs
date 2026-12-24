@@ -1,6 +1,7 @@
 //! The window: repository tabs, the home page, global commands and notifications.
 
 mod arranging;
+mod dragging;
 mod moving;
 mod notices;
 
@@ -25,6 +26,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     rems,
 };
+
+use dragging::DraggedTab;
 
 use crate::{
     actions::{
@@ -170,6 +173,9 @@ impl Shell {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                windows::note_active(this.window, cx);
+            }
             // Another window may have put its own menus there
             this.menus.clear();
             this.refresh_menus(window, cx);
@@ -195,6 +201,8 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<dragging::TabDrag>(|_, cx| cx.notify())
+            .detach();
         let mut this = Self {
             window: window.window_handle().window_id(),
             place: session::place_of(window, cx),
@@ -362,6 +370,10 @@ impl Shell {
     pub fn open_all(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let tabs = paths.into_iter().map(|path| (path, TabView::default()));
         self.open_in_order(tabs.collect(), window, cx);
+    }
+
+    fn open_dropped(&mut self, dropped: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_all(dropped.paths().to_vec(), window, cx);
     }
 
     fn open_in_order(&mut self, tabs: Vec<(PathBuf, TabView)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,6 +746,13 @@ impl Shell {
         let name: SharedString = self.tab_name(tab, cx).into();
         let waiting = tab.waiting.is_some();
         let count = self.tabs.len();
+        let mark = self.drop_mark(cx);
+        let (mark_before, mark_after) = (mark == Some(ix), mark == Some(count) && ix + 1 == count);
+        let dragged = DraggedTab {
+            path: tab.path.clone(),
+            name: name.clone(),
+            pinned: tab.pinned,
+        };
         let tooltip: SharedString = tab.path.display().to_string().into();
         let dirty = match &tab.content {
             Content::Ready(workspace) => workspace.read(cx).state.read(cx).change_count() > 0,
@@ -749,6 +768,7 @@ impl Shell {
                 name.clone()
             })
             .aria_selected(active)
+            .relative()
             .h_7()
             .map(|this| {
                 if tab.pinned {
@@ -794,7 +814,20 @@ impl Shell {
                 )
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when(mark_before || mark_after, |this| {
+                // Over the tab, so that nothing moves while the pointer looks for a place
+                let line = div().absolute().top_0().bottom_0().w_0p5().bg(theme.drag_border);
+                this.child(if mark_before {
+                    line.left_0()
+                } else {
+                    line.right_0()
+                })
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+            .on_drag(dragged, |tab, _, window, cx| {
+                let image = dragging::begin(tab, window, cx);
+                cx.new(|_| image)
+            })
             .context_menu(move |menu, _, cx| {
                 let scene = Scene {
                     tabs: count,
@@ -804,6 +837,8 @@ impl Shell {
                     &registry::REVEAL_PROJECT,
                     &registry::COPY_PROJECT_PATH,
                     &registry::PIN_TAB,
+                    &registry::MOVE_TAB_LEFT,
+                    &registry::MOVE_TAB_RIGHT,
                     &registry::MOVE_TO_NEW_WINDOW,
                     &registry::MOVE_TO_WINDOW,
                     &registry::CLOSE_PROJECT,
@@ -853,6 +888,8 @@ impl Shell {
             .collect();
         let simple = settings(cx).simple;
         let id = self.window;
+        let takes_first = self.tabs.is_empty() && self.drop_mark(cx).is_some();
+        let target = cx.theme().drop_target;
         TitleBar::new()
             // Only drawn, and only called, where the system does not have a close button of its own
             .on_close_window(move |_, _, cx| closing::request(What::Window(id), cx))
@@ -862,6 +899,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
+                    .when(takes_first, |this| this.bg(target))
                     .children(self.menu_bar.clone())
                     .child(
                         h_flex()
@@ -871,6 +909,9 @@ impl Shell {
                             .overflow_x_scroll()
                             .track_scroll(&self.tab_scroll)
                             .role(gpui_kit::Role::TabList)
+                            // Windows treats the bar behind it as a handle of the window, which would swallow drags
+                            .occlude()
+                            .on_drop(cx.listener(Self::open_dropped))
                             // Pressing a tab must not start moving the window
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .children(tabs),
@@ -972,11 +1013,10 @@ impl Render for Shell {
             Some(workspace) => Workspace::attach(workspace, root),
             None => root,
         };
+        let root = dragging::attach(&cx.entity(), root);
         // Folders can be dropped on the home page as well as on an open repository
-        root.on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-            this.open_all(dropped.paths().to_vec(), window, cx);
-        }))
-        .child(self.render_title_bar(cx))
-        .child(div().flex_1().min_h_0().child(content))
+        root.on_drop(cx.listener(Self::open_dropped))
+            .child(self.render_title_bar(cx))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

@@ -28,7 +28,7 @@ use crate::{
     views::{
         rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
     },
-    windows,
+    windows::{self, Destination},
 };
 
 /// Where a command makes sense. Keys only conflict within overlapping scopes.
@@ -997,6 +997,21 @@ commands! {
             }
         }))
         .needs(&[Need::Unpinned]).reads().menu_only();
+    MOVE_TAB_LEFT = command("tab.move_left", "app.command.move_tab_left", IconName::ArrowLeft, "move tab left reorder",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.shift_tab(path, false, window, cx);
+            }
+        }))
+        .needs(&[Need::RoomBefore]).keys(&["ctrl-shift-pageup"]).reads();
+    MOVE_TAB_RIGHT = command("tab.move_right", "app.command.move_tab_right", IconName::ArrowRight,
+        "move tab right reorder",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.shift_tab(path, true, window, cx);
+            }
+        }))
+        .needs(&[Need::RoomAfter]).keys(&["ctrl-shift-pagedown"]).reads();
     PIN_TAB = command("tab.pin", "app.command.pin_tab", IconName::Pin, "pin unpin tab",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
@@ -1024,7 +1039,7 @@ commands! {
         "move tab new window detach",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
-                shell.move_path(path, None, window, cx);
+                shell.move_path(path, Destination::New(None), window, cx);
             }
         }))
         .needs(&[Need::OtherTabs]).reads();

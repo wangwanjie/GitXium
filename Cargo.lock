@@ -2488,6 +2488,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff 1.1.1",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
  "tempfile",

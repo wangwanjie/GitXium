@@ -904,7 +904,7 @@ impl Render for SplitView {
             .child(
                 h_flex()
                     .items_start()
-                    .h(rems(28.))
+                    .h(rems(24.))
                     .gap_3()
                     .child(self.render_changes(cx))
                     .child(self.render_parts(&counts, cx)),

@@ -1026,7 +1026,7 @@ mod tests {
         collections::HashMap,
         io::{BufRead, BufReader},
         net::TcpListener,
-        sync::{Arc, Mutex, mpsc},
+        sync::{Mutex, mpsc},
     };
 
     use super::*;
@@ -1289,7 +1289,7 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
         assert!(error.message.contains("not signed in"), "{}", error.message);
 
         claude.command = Some(script(dir.path(), "exec sleep 30"));
-        let cancel = Arc::new(Cancel::new());
+        let cancel = Cancel::new();
         let flag = cancel.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(200));

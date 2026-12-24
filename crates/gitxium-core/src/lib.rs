@@ -1,6 +1,7 @@
 //! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod ai;
+pub mod bisect;
 pub mod blame;
 pub mod candidate;
 pub mod commit;
@@ -17,10 +18,12 @@ pub mod publish;
 pub mod refs;
 pub mod remote;
 pub mod repo;
+pub mod rescue;
 pub mod runner;
 pub mod safety;
 pub mod stash;
 pub mod status;
+pub mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod watch;

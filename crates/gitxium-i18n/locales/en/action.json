@@ -45,5 +45,10 @@
   "action.checkpoint": "Checkpoint",
   "action.restore": "Restore snapshot",
   "action.undo": "Undo",
-  "action.redo": "Redo"
+  "action.redo": "Redo",
+  "action.rescue.branch": "Create rescue branch",
+  "action.bisect.start": "Start finding a bad commit",
+  "action.bisect.mark": "Mark tested version",
+  "action.bisect.end": "End finding a bad commit",
+  "action.snapshots.clean": "Clean old snapshots"
 }

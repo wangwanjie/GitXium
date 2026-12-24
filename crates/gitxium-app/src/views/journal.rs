@@ -22,7 +22,12 @@ use gpui_kit::{
 };
 
 use super::common;
-use crate::{actions::CreateCheckpoint, commands, format, icons::IconName, state::RepoState};
+use crate::{
+    actions::{CreateCheckpoint, ShowRescue},
+    commands, format,
+    icons::IconName,
+    state::RepoState,
+};
 
 pub struct JournalView {
     repo: Entity<RepoState>,
@@ -268,6 +273,14 @@ impl Render for JournalView {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(t!("app.journal.intro")),
+                    )
+                    .child(
+                        Button::new("open-rescue")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArchiveRestore)
+                            .label(t!("app.command.rescue"))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowRescue), cx)),
                     )
                     .child(
                         Button::new("checkpoint")

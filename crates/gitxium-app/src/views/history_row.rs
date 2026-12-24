@@ -134,6 +134,9 @@ pub fn commit_menu(
         .item(on(t!("app.history.tag_here"), |repo, id, window, cx| {
             commands::create_tag(repo, Some(id), window, cx);
         }))
+        .item(on(t!("app.bisect.from_here"), |repo, id, window, cx| {
+            commands::start_bisect(repo, Some(id), window, cx);
+        }))
         .separator()
         .item(on(t!("app.history.cherry_pick"), |repo, id, _, cx| {
             commands::cherry_pick(repo, vec![id], cx);

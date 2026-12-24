@@ -38,6 +38,8 @@ pub enum Page {
     Changes,
     History,
     Journal,
+    /// Reached from the operations page, so it has no row of its own.
+    Rescue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,11 +181,12 @@ impl Sidebar {
 
     fn render_page(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.page == page;
+        let selected = self.page == page || (page == Page::Journal && self.page == Page::Rescue);
         let (icon, label) = match page {
             Page::Changes => (IconName::FileDiff, t!("app.nav.changes")),
             Page::History => (IconName::GitCommitHorizontal, t!("app.nav.history")),
             Page::Journal => (IconName::Clock, t!("app.nav.journal")),
+            Page::Rescue => (IconName::ArchiveRestore, t!("app.rescue.title")),
         };
         let count = match page {
             Page::Changes => self.repo.read(cx).change_count(),

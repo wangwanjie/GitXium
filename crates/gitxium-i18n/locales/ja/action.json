@@ -45,5 +45,10 @@
   "action.checkpoint": "チェックポイント",
   "action.restore": "スナップショットを復元",
   "action.undo": "元に戻す",
-  "action.redo": "やり直す"
+  "action.redo": "やり直す",
+  "action.rescue.branch": "救出用ブランチを作成",
+  "action.bisect.start": "原因コミットの調査を開始",
+  "action.bisect.mark": "テスト結果を記録",
+  "action.bisect.end": "原因コミットの調査を終了",
+  "action.snapshots.clean": "古いスナップショットを整理"
 }

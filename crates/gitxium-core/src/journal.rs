@@ -5,7 +5,9 @@
 //! `refs/gitxium/snapshots`, invisible to pushes, and `journal.jsonl` lists the operations.
 
 mod apply;
+mod inspect;
 mod raw;
+mod retention;
 mod shadow;
 mod state;
 #[cfg(test)]
@@ -27,7 +29,9 @@ use self::{
     state::{Snapshot, State},
 };
 pub(crate) use self::{
+    inspect::{next_undo, traces},
     raw::{Raw, nul_joined, nul_split},
+    retention::{clean, plan as plan_cleaning, usage},
     shadow::unsaveable,
 };
 use crate::{
@@ -39,6 +43,7 @@ use crate::{
 const REFS: &str = "refs/gitxium/snapshots";
 /// Beyond this many entries the oldest are removed automatically; checkpoints are spared.
 const LIMIT: usize = 1000;
+const KEPT_WHEN_FULL: usize = LIMIT * 4 / 5;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Undo skips these: they only change what is known about a remote, or nothing at all.
@@ -92,6 +97,17 @@ struct Record {
     /// Why undo is impossible.
     reason: Option<String>,
     configs: Vec<String>,
+}
+
+impl Record {
+    /// Whether undo in this worktree could take the entry back, the latest one first.
+    fn can_be_undone(&self, worktree: &str) -> bool {
+        self.worktree == worktree
+            && self.changed
+            && self.entry.undone_by.is_none()
+            && !PASSIVE.contains(&self.entry.action.as_str())
+            && !matches!(self.entry.action.as_str(), "undo" | "redo")
+    }
 }
 
 pub(super) fn now() -> Duration {
@@ -272,7 +288,7 @@ pub(crate) fn begin(repo: &Repository, action: &str, target: &str) -> Result<Pen
     let lock = lock(repo)?;
     let mut records = read(repo)?;
     if records.len() >= LIMIT {
-        prune(repo, &records, LIMIT * 4 / 5, true)?;
+        prune(repo, &records, KEPT_WHEN_FULL, true)?;
         records = read(repo)?;
     }
     let id = next_id(&records);
@@ -377,8 +393,14 @@ fn prune(repo: &Repository, records: &[Record], keep: usize, spare_checkpoints: 
         .filter(|record| !(spare_checkpoints && record.entry.action == "checkpoint"))
         .map(|record| record.entry.id.as_str())
         .collect();
+    forget(repo, records, &gone)?;
+    Ok(gone.len())
+}
+
+/// Removes entries and their snapshots; the journal lock must be held.
+fn forget(repo: &Repository, records: &[Record], gone: &HashSet<&str>) -> Result<()> {
     if gone.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
     // The journal goes first: a leftover ref is harmless, an entry without its snapshot is not
     let data = fs::read(file(repo))?;
@@ -412,7 +434,7 @@ fn prune(repo: &Repository, records: &[Record], keep: usize, spare_checkpoints: 
             let _ = fs::remove_file(entry.path());
         }
     }
-    Ok(gone.len())
+    Ok(())
 }
 
 /// Moves a linked worktree into the trash, so undo can bring it back. Called inside `mutate`.
@@ -494,13 +516,7 @@ impl Repository {
         let key = worktree_key(self)?;
         let record = records
             .iter()
-            .rfind(|record| {
-                record.worktree == key
-                    && record.changed
-                    && record.entry.undone_by.is_none()
-                    && !PASSIVE.contains(&record.entry.action.as_str())
-                    && !matches!(record.entry.action.as_str(), "undo" | "redo")
-            })
+            .rfind(|record| record.can_be_undone(&key))
             .ok_or_else(|| {
                 GitError::new(ErrorCode::NotFound, "nothing to undo")
                     .with_hint("Operations appear here once you change something.")

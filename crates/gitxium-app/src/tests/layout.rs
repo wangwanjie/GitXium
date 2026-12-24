@@ -32,6 +32,7 @@ async fn a_row_of_the_history_keeps_its_subject_and_date(cx: &mut TestAppContext
     ui.wait_for(cx, &commit).await;
     let (_, end) = span(&ui, cx, &commit);
     let row = id(commit);
+    let row_name = row.clone();
     let (subject, time) = ui.act(cx, |window, _| {
         let row = window.within(row);
         (
@@ -40,6 +41,15 @@ async fn a_row_of_the_history_keeps_its_subject_and_date(cx: &mut TestAppContext
         )
     });
     assert!(subject.size.width > px(30.), "{subject:?}");
+    let names = ui.act(cx, |window, _| {
+        let row = window.within(row_name);
+        let badge = row.try_find("badge:refs/heads/feature/one-long-name");
+        badge.map(|badge| badge.bounds())
+    });
+    assert!(
+        names.is_some_and(|badge| badge.right() < subject.left()),
+        "{names:?}"
+    );
     assert!(f32::from(time.right()) <= end, "{time:?} ends after {end}");
 }
 

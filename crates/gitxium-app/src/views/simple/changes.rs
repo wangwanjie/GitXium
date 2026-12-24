@@ -459,7 +459,13 @@ impl SimpleChanges {
 
     fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(row) {
-            Some(Row::File(ix)) => self.render_file(*ix, cx),
+            Some(Row::File(ix)) => {
+                // Files at the top and conflicts come before the first folder
+                let inside = self.rows[..row]
+                    .iter()
+                    .any(|row| matches!(row, Row::Folder { .. }));
+                self.render_file(*ix, inside, cx)
+            }
             Some(Row::Folder {
                 path,
                 files,
@@ -525,7 +531,8 @@ impl SimpleChanges {
             .into_any_element()
     }
 
-    fn render_file(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// `inside` a folder of the list, whose name is not repeated.
+    fn render_file(&self, ix: usize, inside: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(file) = self.files.get(ix) else {
             return div().into_any_element();
         };
@@ -543,6 +550,7 @@ impl SimpleChanges {
             .h(rems(2.4))
             .w_full()
             .px_3()
+            .when(inside, |this| this.pl(rems(2.4)))
             .gap_2()
             .text_sm()
             .when(selected, |this| this.bg(active))
@@ -556,15 +564,20 @@ impl SimpleChanges {
                         this.set_included(&path, *checked, cx);
                     })),
             )
-            .child(common::path_label(&file.path, cx))
+            .child(if inside {
+                let name = format::split_path(&file.path).1.to_owned();
+                div().flex_1().min_w_0().truncate().child(name).into_any_element()
+            } else {
+                common::path_label(&file.path, cx).into_any_element()
+            })
             .children(self.notes.get(&file.path).map(|note| {
                 div()
                     .flex_none()
                     .text_xs()
                     .text_color(cx.theme().warning)
                     .child(match note {
-                        FindingKind::LargeFile => t!("app.safety.large_file"),
-                        _ => t!("app.safety.unwanted"),
+                        FindingKind::LargeFile => t!("app.simple.large"),
+                        _ => t!("app.simple.unusual"),
                     })
             }))
             .child(

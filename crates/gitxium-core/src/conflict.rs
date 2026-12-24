@@ -2,9 +2,13 @@
 
 mod details;
 mod origin;
+mod reopen;
 #[cfg(test)]
 mod scenarios;
+mod sides;
 mod text;
+mod tool;
+mod words;
 
 use std::fs;
 
@@ -19,7 +23,9 @@ use crate::{
 
 pub use details::*;
 pub use origin::{ConflictCause, ConflictOrigin, ConflictSource};
+pub use sides::{ConflictSide, ConflictSides};
 pub use text::{keep_line_endings, leftover_markers};
+pub use words::{changed_words, merge_words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {

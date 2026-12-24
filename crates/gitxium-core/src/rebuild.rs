@@ -22,15 +22,9 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obstacle {
     /// This commit does not fit on the changed one before it.
-    Conflict {
-        commit: CommitTitle,
-        files: Vec<String>,
-    },
+    Conflict { commit: CommitTitle, files: Vec<String> },
     /// These files of the merge were combined by hand, or would have to be now.
-    MergeAgain {
-        commit: CommitTitle,
-        files: Vec<String>,
-    },
+    MergeAgain { commit: CommitTitle, files: Vec<String> },
     /// One side of the merge would have nothing of its own left.
     NothingToMerge(CommitTitle),
     /// The commit would be left without any change.
@@ -328,8 +322,15 @@ impl Repository {
             }
             if branch_only {
                 // Refused by git if the branch is not at `old` any more
-                git.args(["update-ref", "-m", &format!("gitxium: {action}"), "HEAD", new, old])
-                    .run()?;
+                git.args([
+                    "update-ref",
+                    "-m",
+                    &format!("gitxium: {action}"),
+                    "HEAD",
+                    new,
+                    old,
+                ])
+                .run()?;
                 return Ok(());
             }
             self.guard_ignored_since(Some(old), new)?;
@@ -621,12 +622,7 @@ impl Rebuild {
         Ok(())
     }
 
-    fn merge_again(
-        &mut self,
-        commit: &RawCommit,
-        parents: &[Oid],
-        touched: &HashSet<Raw>,
-    ) -> Built<Oid> {
+    fn merge_again(&mut self, commit: &RawCommit, parents: &[Oid], touched: &HashSet<Raw>) -> Built<Oid> {
         let refuse = |this: &Self, files: Vec<Raw>| -> Built<Oid> {
             Err(Obstacle::MergeAgain {
                 commit: this.title(&commit.id)?,
@@ -854,7 +850,8 @@ impl Rebuild {
         self.index_git().args(["read-tree", tree]).run()?;
         self.put(entries)?;
         let new = self.write_tree()?;
-        let wanted: HashMap<&Raw, &Option<Entry>> = entries.iter().map(|(path, entry)| (path, entry)).collect();
+        let wanted: HashMap<&Raw, &Option<Entry>> =
+            entries.iter().map(|(path, entry)| (path, entry)).collect();
         let mut others: Vec<Raw> = vec![];
         let changes = self.view.tree_changes(tree, &new)?;
         others.extend(
@@ -904,10 +901,13 @@ impl Rebuild {
 
     /// For the scratch index, which always holds complete trees.
     fn index_git(&self) -> crate::runner::Git {
-        self.view
-            .git()
-            .writes()
-            .args(["-c", "core.sparseCheckout=false", "-c", "index.sparse=false", LITERAL])
+        self.view.git().writes().args([
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "index.sparse=false",
+            LITERAL,
+        ])
     }
 
     fn clear_index(&self) -> Result<()> {

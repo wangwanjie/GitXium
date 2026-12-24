@@ -7,6 +7,7 @@ pub mod patch;
 pub mod rebase_draft;
 pub mod repo;
 pub mod resolution;
+pub mod split_draft;
 
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;

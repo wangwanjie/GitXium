@@ -194,12 +194,9 @@ async fn a_new_branch_for_pushed_commits_does_not_throw_the_draft_away(cx: &mut 
 }
 
 #[gpui_kit::test]
-async fn merges_are_explained_instead_of_flattened(cx: &mut TestAppContext) {
+async fn uncommitted_changes_are_explained_instead_of_rewritten(cx: &mut TestAppContext) {
     let repo = attempts();
-    repo.git(&["switch", "-qc", "side", "HEAD~1"]);
-    repo.commit("side", "x", "side");
-    repo.git(&["switch", "-q", "main"]);
-    repo.git(&["merge", "-q", "--no-edit", "side"]);
+    repo.write("login", "in progress");
     let ui = Ui::repo(cx, &repo, false).await;
     organize(&ui, cx, "HEAD~3").await;
     ui.wait_for(cx, "rewrite-blocked").await;

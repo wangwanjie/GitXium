@@ -12,7 +12,9 @@ fn merged() -> TestRepo {
     repo.git(&["switch", "-q", "main"]);
     repo.commit("main1", "1", "main one");
     repo.commit("both", "main\n", "main both");
-    let merge = crate::runner::Git::at(repo.path()).writes().args(["merge", "side"]);
+    let merge = crate::runner::Git::at(repo.path())
+        .writes()
+        .args(["merge", "side"]);
     assert_ne!(merge.output().unwrap().code, 0, "a conflict");
     repo.write("both", "by hand\n");
     repo.git(&["add", "."]);
@@ -87,10 +89,7 @@ fn dropping_below_a_merge_works_where_nothing_was_decided_by_hand() {
     let preview = repo.repo.rebuild_preview(&plan, &drop_one).unwrap().unwrap();
     assert!(!preview.same_files);
     repo.repo.rebase_planned(&plan, &drop_one).unwrap();
-    assert_eq!(
-        repo.git(&["ls-files"]),
-        "both\nlate1\nlate2\nmain1\nside2"
-    );
+    assert_eq!(repo.git(&["ls-files"]), "both\nlate1\nlate2\nmain1\nside2");
     assert!(!repo.path().join("side1").exists());
     assert_eq!(repo.read("both"), "by hand\n");
     assert_eq!(repo.git(&["status", "--porcelain"]), "?? ignored-not");
@@ -104,7 +103,10 @@ fn dropping_below_a_merge_works_where_nothing_was_decided_by_hand() {
     let Obstacle::MergeAgain { commit, files } = &obstacle else {
         panic!("{obstacle:?}");
     };
-    assert_eq!((commit.subject.as_str(), files.as_slice()), ("merge", &["both".to_owned()][..]));
+    assert_eq!(
+        (commit.subject.as_str(), files.as_slice()),
+        ("merge", &["both".to_owned()][..])
+    );
     let journal = repo.repo.journal(9).unwrap().len();
     let error = repo.repo.rebase_planned(&plan, &drop_both).unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
@@ -123,7 +125,10 @@ fn a_side_without_commits_is_no_merge() {
         ("side both", RebaseAction::Drop, None),
     ];
     let obstacle = repo.repo.rebuild_preview(&plan, &steps(&plan, &all)).unwrap();
-    assert!(matches!(obstacle, Err(Obstacle::NothingToMerge(_))), "{obstacle:?}");
+    assert!(
+        matches!(obstacle, Err(Obstacle::NothingToMerge(_))),
+        "{obstacle:?}"
+    );
 }
 
 #[test]
@@ -142,8 +147,14 @@ fn nothing_crosses_a_merge() {
         assert_eq!(error.code, ErrorCode::InvalidArgument);
     };
     // The merge itself, and combining with it
-    refused(&steps(&plan, &[("merge", RebaseAction::Drop, None)]), row("merge"));
-    refused(&steps(&plan, &[("merge", RebaseAction::Reword, Some("x"))]), row("merge"));
+    refused(
+        &steps(&plan, &[("merge", RebaseAction::Drop, None)]),
+        row("merge"),
+    );
+    refused(
+        &steps(&plan, &[("merge", RebaseAction::Reword, Some("x"))]),
+        row("merge"),
+    );
     refused(
         &steps(&plan, &[("late one", RebaseAction::Fixup, None)]),
         row("late one"),
@@ -162,7 +173,13 @@ fn nothing_crosses_a_merge() {
     let mut moved = same.clone();
     moved.swap(row("side one"), row("side two"));
     assert_eq!(misplaced(&plan.commits, &moved), None);
-    assert!(repo.repo.rebuild_preview(&plan, &moved).unwrap().unwrap().same_files);
+    assert!(
+        repo.repo
+            .rebuild_preview(&plan, &moved)
+            .unwrap()
+            .unwrap()
+            .same_files
+    );
     // Incomplete, or something twice
     assert!(repo.repo.rebuild_preview(&plan, &same[1..]).is_err());
     let mut twice = same.clone();
@@ -175,7 +192,11 @@ fn an_unchanged_plan_and_a_stale_one_change_nothing() {
     let repo = merged();
     let head = repo.git(&["rev-parse", "HEAD"]);
     let plan = repo.repo.rebase_plan("main~5").unwrap();
-    let preview = repo.repo.rebuild_preview(&plan, &steps(&plan, &[])).unwrap().unwrap();
+    let preview = repo
+        .repo
+        .rebuild_preview(&plan, &steps(&plan, &[]))
+        .unwrap()
+        .unwrap();
     assert_eq!((preview.rewritten, preview.same_files), (0, true));
     let change = steps(&plan, &[("late one", RebaseAction::Reword, Some("x"))]);
     repo.write("both", "edited");

@@ -158,6 +158,8 @@ pub fn commit_menu(
         &registry::REVERT,
         &registry::INTEGRATE_COMMIT,
         &registry::ORGANIZE,
+        &registry::SPLIT_COMMIT,
+        &registry::AMEND_INTO,
     ]
     .into_iter()
     .fold(menu, |menu, command| menu.item(item(command, &target, cx)))

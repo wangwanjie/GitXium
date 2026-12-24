@@ -433,7 +433,14 @@ mod tests {
         assert!(plan.has_merges());
         // The same branch in another folder, whose files would stay behind
         let other = repo.sibling("other");
-        repo.git(&["worktree", "add", "-q", "--force", &other.to_string_lossy(), "main"]);
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--force",
+            &other.to_string_lossy(),
+            "main",
+        ]);
         let plan = repo.repo.rebase_plan(&before).unwrap();
         assert!(matches!(plan.blockers[..], [RebaseBlocker::OtherWorktree(_)]));
         let error = repo.repo.rebase_planned(&plan, &[]).unwrap_err();

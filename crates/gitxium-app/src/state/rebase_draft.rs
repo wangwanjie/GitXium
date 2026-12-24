@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gitxium_core::{
     integrate::{Combined, RebaseAction, RebaseStep, combine},
     rewrite::RebaseCommit,
+    topology::misplaced,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum DraftProblem {
     Unchanged,
     /// The commit in this row is to be combined, but nothing kept comes before it.
     NothingBefore(usize),
+    /// The commit in this row was moved or combined across a merge or a branching.
+    Misplaced(usize),
     EmptyMessage,
 }
 
@@ -68,6 +71,22 @@ impl RebaseDraft {
         self.commits.get(self.steps.get(row)?.commit)
     }
 
+    /// A merge stays where and what it is.
+    pub fn is_merge(&self, row: usize) -> bool {
+        self.commit(row).is_some_and(RebaseCommit::is_merge)
+    }
+
+    /// How many signed commits get a new version, when nothing before the first change is touched.
+    pub fn signed(&self) -> usize {
+        let first = self
+            .steps
+            .iter()
+            .enumerate()
+            .position(|(row, step)| step.commit != row || step.action != RebaseAction::Pick);
+        let changed = &self.commits[first.unwrap_or(self.commits.len())..];
+        changed.iter().filter(|commit| commit.signed).count()
+    }
+
     pub fn is_changed(&self) -> bool {
         self.steps
             .iter()
@@ -104,7 +123,7 @@ impl RebaseDraft {
 
     /// Moves a commit; the others keep their order.
     pub fn move_step(&mut self, from: usize, to: usize) {
-        if from == to || from >= self.steps.len() || to >= self.steps.len() {
+        if from == to || from >= self.steps.len() || to >= self.steps.len() || self.is_merge(from) {
             return;
         }
         let mut steps = self.steps.clone();
@@ -114,6 +133,9 @@ impl RebaseDraft {
     }
 
     pub fn set_action(&mut self, row: usize, action: RebaseAction) {
+        if self.is_merge(row) {
+            return;
+        }
         let mut steps = self.steps.clone();
         let Some(step) = steps.get_mut(row).filter(|step| step.action != action) else {
             return;
@@ -150,7 +172,7 @@ impl RebaseDraft {
         if self.message(row).as_deref() == Some(text) {
             return;
         }
-        let Some(target) = self.message_row(row) else {
+        let Some(target) = self.message_row(row).filter(|row| !self.is_merge(*row)) else {
             return;
         };
         let mut steps = self.steps.clone();
@@ -270,6 +292,9 @@ impl RebaseDraft {
         {
             return Some(DraftProblem::NothingBefore(row));
         }
+        if let Some(row) = misplaced(&self.commits, &self.plan()) {
+            return Some(DraftProblem::Misplaced(row));
+        }
         self.steps
             .iter()
             .any(|step| step.message.as_ref().is_some_and(|text| text.trim().is_empty()))
@@ -316,7 +341,9 @@ mod tests {
                 .map(|name| RebaseCommit {
                     id: name.into(),
                     message: name.into(),
+                    parents: vec![],
                     published: false,
+                    signed: false,
                 })
                 .into(),
         )
@@ -381,6 +408,40 @@ mod tests {
         assert_eq!(draft.message(2).as_deref(), Some(""));
         draft.set_message(2, "c");
         assert_eq!(draft.problem(), Some(DraftProblem::Unchanged));
+    }
+
+    #[test]
+    fn a_merge_stays_and_nothing_crosses_it() {
+        let commit = |id: &str, parents: &[&str]| RebaseCommit {
+            id: id.into(),
+            message: id.into(),
+            parents: parents.iter().map(|id| (*id).to_owned()).collect(),
+            published: false,
+            signed: id == "e",
+        };
+        let commits = vec![
+            commit("a", &["base"]),
+            commit("b", &["a"]),
+            commit("side", &["base"]),
+            commit("m", &["b", "side"]),
+            commit("d", &["m"]),
+            commit("e", &["d"]),
+        ];
+        let mut draft = RebaseDraft::new(commits);
+        draft.set_action(3, Drop);
+        draft.move_step(3, 4);
+        draft.set_message(3, "other");
+        assert!(!draft.is_changed());
+        assert_eq!(draft.signed(), 0);
+        draft.set_action(5, Fixup);
+        assert_eq!((draft.problem(), draft.signed()), (None, 1));
+        draft.set_action(4, Squash);
+        assert_eq!(draft.problem(), Some(DraftProblem::Misplaced(4)));
+        draft.reset();
+        draft.move_step(0, 1);
+        assert_eq!(draft.problem(), None);
+        draft.move_step(1, 2);
+        assert_eq!(draft.problem(), Some(DraftProblem::Misplaced(1)));
     }
 
     #[test]

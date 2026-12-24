@@ -22,7 +22,7 @@ impl Ui {
         closes
     }
 
-    fn shown_text(&self, cx: &mut TestAppContext) -> Vec<String> {
+    pub(super) fn shown_text(&self, cx: &mut TestAppContext) -> Vec<String> {
         cx.update(|cx| {
             let work = windows::all(cx).iter().flat_map(|window| {
                 let shell = windows::shell_of(window.id(), cx).unwrap();

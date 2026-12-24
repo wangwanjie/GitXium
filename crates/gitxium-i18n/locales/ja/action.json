@@ -60,5 +60,7 @@
   "action.handover": "作業を引き渡し",
   "action.handover.reply": "タスクに返信",
   "action.handover.accept": "タスクの変更を取り込み",
-  "action.restore_file.index": "ファイル1つのステージ内容を復元"
+  "action.restore_file.index": "ファイル1つのステージ内容を復元",
+  "action.commit.split": "コミットを分割",
+  "action.commit.amend_into": "過去のコミットを修正"
 }

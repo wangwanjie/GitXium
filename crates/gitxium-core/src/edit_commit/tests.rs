@@ -89,7 +89,11 @@ fn mixed() -> (TestRepo, String) {
         "--date=2001-02-03T04:05:06+0700",
     ]);
     let commit = repo.git(&["rev-parse", "HEAD"]);
-    repo.commit("text", &numbered(&[(2, "two"), (3, "three"), (25, "later")]), "after");
+    repo.commit(
+        "text",
+        &numbered(&[(2, "two"), (3, "three"), (25, "later")]),
+        "after",
+    );
     repo.commit("other", "x", "last");
     // The worktree of the file system may not know the executable bit that is in the commit
     repo.git(&["reset", "-q", "--hard"]);
@@ -132,7 +136,10 @@ fn files_blocks_and_lines_become_commits_of_their_own() {
                 lines: one_line,
             }],
         ),
-        part("a block and a file", vec![piece(&plan, "text", Some(1)), piece(&plan, "bin", None)]),
+        part(
+            "a block and a file",
+            vec![piece(&plan, "text", Some(1)), piece(&plan, "bin", None)],
+        ),
         part(
             "only the names",
             vec![
@@ -147,7 +154,11 @@ fn files_blocks_and_lines_become_commits_of_their_own() {
             ],
         ),
     ];
-    let preview = repo.repo.split_preview(&plan, &parts, "the rest").unwrap().unwrap();
+    let preview = repo
+        .repo
+        .split_preview(&plan, &parts, "the rest")
+        .unwrap()
+        .unwrap();
     assert_eq!(preview.len(), 4);
     assert_eq!(repo.git(&["count-objects"]), objects, "a preview writes nothing");
     assert_eq!(repo.repo.journal(5).unwrap(), vec![]);
@@ -163,7 +174,10 @@ fn files_blocks_and_lines_become_commits_of_their_own() {
     assert_eq!(work_in_progress(&repo), before);
     let show = |revision: &str| repo.git(&["show", revision]);
     assert_eq!(show("HEAD~5:text"), numbered(&[(2, "two")]).trim_end());
-    assert_eq!(show("HEAD~4:text"), numbered(&[(2, "two"), (25, "late")]).trim_end());
+    assert_eq!(
+        show("HEAD~4:text"),
+        numbered(&[(2, "two"), (25, "late")]).trim_end()
+    );
     let names = |revision: &str| {
         repo.git(&["show", "--format=", "--name-status", "-M", revision])
             .replace('\t', " ")
@@ -202,7 +216,9 @@ fn every_part_of_a_new_deleted_or_renamed_file_can_come_later() {
         // The content first, under the old name
         part("edit", vec![edit]),
     ];
-    repo.repo.split_commit(&plan, &parts, &plan.basis.message).unwrap();
+    repo.repo
+        .split_commit(&plan, &parts, &plan.basis.message)
+        .unwrap();
     assert_eq!(repo.git(&["show", "HEAD~4:-new [1]"]), "x");
     assert_eq!(repo.git(&["show", "HEAD~4:gone"]), "b");
     assert!(repo.git(&["show", "HEAD~3:moved from"]).contains("edited"));
@@ -231,17 +247,20 @@ fn refuses_what_does_not_add_up() {
         blocked(&[part("a", vec![bin()]), part("b", vec![])], "r"),
         Obstacle::EmptyPart(1)
     );
-    let all = plan.files.iter().map(|file| piece(&plan, &file.change.path, None));
+    let all = plan
+        .files
+        .iter()
+        .map(|file| piece(&plan, &file.change.path, None));
     assert_eq!(blocked(&[part("a", all.collect())], "r"), Obstacle::EmptyPart(1));
     let invalid = |pieces: Vec<SplitPiece>| {
-        let error = repo.repo.split_preview(&plan, &[part("a", pieces)], "r").unwrap_err();
+        let error = repo
+            .repo
+            .split_preview(&plan, &[part("a", pieces)], "r")
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
     };
     invalid(vec![bin(), bin()]);
-    invalid(vec![SplitPiece {
-        file: 99,
-        ..bin()
-    }]);
+    invalid(vec![SplitPiece { file: 99, ..bin() }]);
     invalid(vec![SplitPiece {
         lines: vec![(0, 0)],
         ..bin()
@@ -268,13 +287,19 @@ fn files_that_take_the_place_of_others_stay_together() {
     let plan = repo.repo.split_plan("HEAD").unwrap();
     let alone = [part("a", vec![piece(&plan, "place/inner", None)])];
     let obstacle = repo.repo.split_preview(&plan, &alone, "r").unwrap().unwrap_err();
-    assert!(matches!(obstacle, Obstacle::Together { part: 0, .. }), "{obstacle:?}");
+    assert!(
+        matches!(obstacle, Obstacle::Together { part: 0, .. }),
+        "{obstacle:?}"
+    );
     let both = [part(
         "a",
         vec![piece(&plan, "place/inner", None), piece(&plan, "place", None)],
     )];
     repo.repo.split_commit(&plan, &both, "b").unwrap();
-    assert_eq!(repo.git(&["ls-tree", "-r", "--name-only", "HEAD~1"]), "place/inner");
+    assert_eq!(
+        repo.git(&["ls-tree", "-r", "--name-only", "HEAD~1"]),
+        "place/inner"
+    );
 }
 
 #[test]
@@ -339,7 +364,11 @@ fn a_split_below_merges_keeps_them() {
     repo.commit("f", "side\n", "side");
     repo.git(&["switch", "-q", "main"]);
     repo.commit("f", "main\n", "main");
-    assert!(repo.repo.merge("side", crate::integrate::MergeMode::Auto).is_err());
+    assert!(
+        repo.repo
+            .merge("side", crate::integrate::MergeMode::Auto)
+            .is_err()
+    );
     repo.write("f", "by hand\n");
     repo.git(&["add", "."]);
     repo.git(&["commit", "-qm", "merge"]);
@@ -392,7 +421,14 @@ fn an_outdated_or_blocked_plan_changes_nothing() {
     repo.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
     assert_eq!(blockers("HEAD"), [EditBlocker::NothingToSplit]);
     let other = repo.sibling("other");
-    repo.git(&["worktree", "add", "-q", "--force", &other.to_string_lossy(), "main"]);
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--force",
+        &other.to_string_lossy(),
+        "main",
+    ]);
     assert!(matches!(blockers("HEAD")[..], [EditBlocker::OtherWorktree(_)]));
 }
 
@@ -418,8 +454,17 @@ fn signatures_go_and_hooks_and_settings_do_nothing() {
     repo.git(&["branch", "along", "HEAD"]);
     repo.git(&["config", "rebase.updateRefs", "true"]);
     repo.git(&["config", "commit.gpgSign", "true"]);
-    for hook in ["pre-commit", "commit-msg", "post-commit", "post-rewrite", "pre-rebase"] {
-        repo.write(&format!(".git/hooks/{hook}"), "#!/bin/sh\necho x >> \"$(git rev-parse --git-dir)/ran\"\nexit 1\n");
+    for hook in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "post-rewrite",
+        "pre-rebase",
+    ] {
+        repo.write(
+            &format!(".git/hooks/{hook}"),
+            "#!/bin/sh\necho x >> \"$(git rev-parse --git-dir)/ran\"\nexit 1\n",
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -435,7 +480,10 @@ fn signatures_go_and_hooks_and_settings_do_nothing() {
     assert_eq!(repo.git(&["rev-parse", "along"]), signed);
     assert!(!repo.path().join(".git/ran").exists());
     let last = repo.git(&["cat-file", "commit", "HEAD"]);
-    assert!(last.contains("\nkey value\n") && !last.contains("gpgsig"), "{last}");
+    assert!(
+        last.contains("\nkey value\n") && !last.contains("gpgsig"),
+        "{last}"
+    );
     assert!(!repo.git(&["cat-file", "commit", "HEAD~1"]).contains("key value"));
 }
 
@@ -484,7 +532,10 @@ fn staged_changes_join_an_older_commit() {
     repo.write("text", numbered(&[(5, "FIVE"), (20, "twenty")]));
     repo.write("added", b"\0binary");
     repo.git(&["add", "."]);
-    repo.write("text", numbered(&[(5, "FIVE"), (20, "twenty"), (30, "not staged")]));
+    repo.write(
+        "text",
+        numbered(&[(5, "FIVE"), (20, "twenty"), (30, "not staged")]),
+    );
     repo.write("untracked", "mine");
     let old = repo.git(&["rev-parse", "HEAD"]);
     // Writes to the index as well, so it comes first
@@ -501,7 +552,10 @@ fn staged_changes_join_an_older_commit() {
     let result = repo.repo.amend_into(&plan).unwrap();
     assert_eq!(result.after[0].subject, "first");
     assert_eq!(subjects(&repo), "base,first,second,third");
-    assert_eq!(repo.git(&["show", "HEAD~2:text"]), numbered(&[(5, "FIVE")]).trim_end());
+    assert_eq!(
+        repo.git(&["show", "HEAD~2:text"]),
+        numbered(&[(5, "FIVE")]).trim_end()
+    );
     assert_eq!(
         repo.git(&["show", "HEAD~2", "--format=", "--name-only"]),
         "added\ntext"
@@ -513,7 +567,10 @@ fn staged_changes_join_an_older_commit() {
     assert_eq!(repo.git(&["status", "--porcelain"]), " M text\n?? untracked");
     check(&repo);
     let journal = repo.repo.journal(5).unwrap();
-    assert_eq!((journal.len(), journal[0].action.as_str()), (1, "commit.amend_into"));
+    assert_eq!(
+        (journal.len(), journal[0].action.as_str()),
+        (1, "commit.amend_into")
+    );
     repo.repo.undo().unwrap();
     assert_eq!(repo.git(&["rev-parse", "main"]), old);
     assert_eq!(repo.git(&["status", "--porcelain"]), status);
@@ -606,4 +663,81 @@ fn an_amendment_reaches_through_a_merge_and_shows_secrets() {
     assert_eq!(repo.git(&["show", "HEAD^2:topic"]), "topic, corrected");
     // The other side did not change, so it is the same commit as before
     assert_eq!(repo.git(&["rev-parse", "HEAD^1"]), main);
+}
+
+#[test]
+fn staged_renames_and_modes_join_an_older_commit() {
+    let repo = series();
+    repo.write("tool", "echo 1\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "tool"]);
+    repo.commit("last", "x", "last");
+    repo.git(&["mv", "tool", "数 a[1]\tb"]);
+    repo.git(&["update-index", "--chmod=+x", "数 a[1]\tb"]);
+    let status = repo.git(&["diff"]);
+    let staged = repo.git(&["write-tree"]);
+    let plan = repo.repo.amend_plan("HEAD~1").unwrap();
+    assert_eq!(plan.basis.blockers, []);
+    repo.repo.amend_into(&plan).unwrap();
+    assert_eq!(tree(&repo, "HEAD"), staged);
+    assert_eq!(repo.git(&["diff"]), status);
+    let files = repo.git(&["show", "--format=", "--raw", "HEAD~1"]);
+    assert!(
+        files.contains(":000000 100755") && !files.contains("\ttool"),
+        "{files}"
+    );
+    // Before the file existed there is nothing to rename
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.git(&["mv", "last", "moved"]);
+    let plan = repo.repo.amend_plan("HEAD~2").unwrap();
+    assert!(matches!(plan.basis.blockers[..], [EditBlocker::Obstacle(_)]));
+}
+
+#[test]
+fn works_with_longer_object_ids() {
+    let repo = TestRepo::new();
+    let path = repo.sibling("sha256");
+    let git = |args: &[&str]| {
+        let git = crate::runner::Git::at(&path).writes().args(args).run();
+        git.unwrap_or_else(|error| panic!("{args:?}: {error}")).line()
+    };
+    let target = path.to_string_lossy().into_owned();
+    repo.git(&["init", "-q", "-b", "main", "--object-format=sha256", &target]);
+    git(&["config", "user.name", "a"]);
+    git(&["config", "user.email", "a@example.com"]);
+    git(&["config", "commit.gpgSign", "false"]);
+    for (name, message) in [("base", "base"), ("later", "later")] {
+        std::fs::write(path.join(name), "x").unwrap();
+        std::fs::write(path.join(format!("{name}2")), "x").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", message]);
+    }
+    let own = Repository::open(&path).unwrap();
+    let plan = own.split_plan("HEAD~1").unwrap();
+    let parts = [part("a", vec![piece(&plan, "base", None)])];
+    own.split_commit(&plan, &parts, "b").unwrap();
+    std::fs::remove_file(path.join("base")).unwrap();
+    git(&["add", "-A"]);
+    let plan = own.amend_plan("HEAD~1").unwrap();
+    assert_eq!(plan.basis.blockers, []);
+    own.amend_into(&plan).unwrap();
+    assert_eq!(git(&["log", "--reverse", "--format=%s"]), "a\nb\nlater");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_shallow_end_is_not_mistaken_for_a_first_commit() {
+    let (repo, _) = mixed();
+    let path = repo.sibling("shallow");
+    let source = format!("file://{}", repo.path().display());
+    repo.git(&["clone", "-q", "--depth=3", &source, &path.to_string_lossy()]);
+    let shallow = Repository::open(&path).unwrap();
+    shallow
+        .git()
+        .writes()
+        .args(["remote", "remove", "origin"])
+        .run()
+        .unwrap();
+    let plan = shallow.split_plan("HEAD~2").unwrap();
+    assert_eq!(plan.basis.blockers, [EditBlocker::Shallow]);
 }

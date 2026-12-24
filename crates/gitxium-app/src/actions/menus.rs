@@ -212,6 +212,8 @@ const BRANCH: &[Node] = &[
             C(&all::REVERT),
             C(&all::INTEGRATE_COMMIT),
             C(&all::ORGANIZE),
+            C(&all::SPLIT_COMMIT),
+            C(&all::AMEND_INTO),
             Separator,
             C(&all::RESTORE_VERSION),
             Node::Group(

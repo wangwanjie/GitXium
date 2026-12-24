@@ -20,9 +20,9 @@ use crate::{
 };
 
 /// Files with more changed and unchanged lines than this can only be assigned as a whole.
-const MAX_LINES: usize = 20_000;
+const MAX_LINES: usize = 10_000;
 /// Beyond this many lines in one commit, the remaining files can only be assigned as a whole.
-const MAX_TOTAL_LINES: usize = 200_000;
+const MAX_TOTAL_LINES: usize = 50_000;
 
 /// Why a commit cannot be changed now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,7 +461,10 @@ impl Repository {
             .filter(|name| Some(*name) != own.as_deref())
             .map(|name| {
                 let short = name.strip_prefix("refs/heads/");
-                short.or(name.strip_prefix("refs/tags/")).unwrap_or(name).to_owned()
+                short
+                    .or(name.strip_prefix("refs/tags/"))
+                    .unwrap_or(name)
+                    .to_owned()
             })
             .collect();
         let here = crate::worktree::canonical(self.root());
@@ -615,7 +618,10 @@ impl Changes {
                 if complete {
                     gone.insert(old.path.clone());
                 } else {
-                    set.push((old.path.clone(), partial(rebuild, before, &before.mode, file, own)?));
+                    set.push((
+                        old.path.clone(),
+                        partial(rebuild, before, &before.mode, file, own)?,
+                    ));
                 }
                 continue;
             };

@@ -32,6 +32,7 @@ gpui_kit::assets::icon_assets!(
         Pencil,
         Rows2,
         Save,
+        Scissors,
         ShieldAlert,
         Sparkles,
         Tag,

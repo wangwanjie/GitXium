@@ -162,13 +162,29 @@ pub enum Command {
     },
     /// Download from remotes.
     /// Without a name every remote is fetched.
-    Fetch { remote: Option<String> },
+    Fetch {
+        remote: Option<String>,
+        /// Keep the local record of branches that were deleted on the remote.
+        #[arg(long)]
+        no_prune: bool,
+        /// Also fetch tags on commits no fetched branch contains.
+        #[arg(long, conflicts_with = "no_tags")]
+        tags: bool,
+        #[arg(long)]
+        no_tags: bool,
+    },
     /// Fetch and integrate the current branch; fast-forward only by default.
     Pull {
         #[arg(long, conflicts_with = "rebase")]
         merge: bool,
         #[arg(long)]
         rebase: bool,
+        /// Merge and always record a merge commit.
+        #[arg(long, conflicts_with_all = ["merge", "rebase"])]
+        no_ff: bool,
+        /// Put uncommitted changes aside and bring them back afterwards.
+        #[arg(long)]
+        autostash: bool,
     },
     /// Send commits to a remote; needs --yes.
     Push {
@@ -223,6 +239,12 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<WorktreeCommand>,
     },
+    /// Submodules with the recorded and the checked out commit.
+    Submodules,
+    /// Git LFS rules, files and what is missing here. Works without git-lfs and never contacts a server.
+    Lfs,
+    /// Branches that are merged or whose remote branch is gone, and which of them must stay.
+    MergedBranches,
     /// List conflicted files, or show both sides of one.
     Conflicts { path: Option<String> },
     /// Resolve one conflicted file.

@@ -164,7 +164,12 @@ fn remove_unfinished(git: &Git, path: &Path) {
         }
         std::thread::sleep(PAUSE);
     }
-    let _ = git.clone().args(["worktree", "prune"]).run();
+    // Once more for an entry without its folder. Pruning would also forget other worktrees that are only away
+    let _ = git
+        .clone()
+        .args(["worktree", "remove", "--force", "--force", "--"])
+        .arg(path)
+        .run();
 }
 
 impl Repository {

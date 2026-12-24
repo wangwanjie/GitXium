@@ -9,13 +9,13 @@ impl Ui {
         self.act(cx, |window, _| window.try_find("popup-menu").is_some())
     }
 
-    async fn close_menu(&self, cx: &mut TestAppContext) {
+    pub(super) async fn close_menu(&self, cx: &mut TestAppContext) {
         self.press(cx, "escape");
         self.wait_gone(cx, "popup-menu").await;
     }
 
     /// Right click at a distance from the corner of an element.
-    fn right_click_at(&self, cx: &mut TestAppContext, name: &str, x: f32, y: f32) {
+    pub(super) fn right_click_at(&self, cx: &mut TestAppContext, name: &str, x: f32, y: f32) {
         let name = id(name.to_owned());
         self.act(cx, |window, cx| {
             let options = ClickOptions::new()

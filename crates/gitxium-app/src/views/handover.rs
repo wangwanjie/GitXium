@@ -6,7 +6,7 @@ use gitxium_core::{
     GitError, Result,
     handover::{CheckResult, Content, Decision, Note, Piece, Task, TaskFile, TaskSource, TaskSummary},
     journal::{Changed, Step},
-    model::{DiffSource, Oid, RefKind},
+    model::{DiffSource, LineSelection, Oid, RefKind},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -29,7 +29,7 @@ use gpui_kit::{
 
 use super::{
     common,
-    diff_pane::{DiffPane, DiffTarget, Elsewhere, TakeBlock},
+    diff_pane::{DiffPane, DiffTarget, Elsewhere, TakePart},
     journal::{actor_icon, actor_name},
 };
 use crate::{
@@ -41,7 +41,7 @@ use crate::{
     format,
     icons::IconName,
     settings::settings,
-    state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
+    state::{Load, RepoEvent, RepoState, patch::PreparedDiff, repo::SLOW_AFTER},
 };
 
 /// Rows per list; nobody picks single files out of more.
@@ -252,9 +252,9 @@ impl HandoverView {
         let owner = cx.entity().downgrade();
         let elsewhere = Elsewhere {
             folder,
-            take: takes.then(|| -> TakeBlock {
-                Rc::new(move |hunk, window, cx| {
-                    let _ = owner.update(cx, |this, cx| this.take_block(hunk, window, cx));
+            take: takes.then(|| -> TakePart {
+                Rc::new(move |lines, shown, window, cx| {
+                    let _ = owner.update(cx, |this, cx| this.take_lines(lines, &shown, window, cx));
                 })
             }),
         };
@@ -264,21 +264,28 @@ impl HandoverView {
         cx.notify();
     }
 
-    fn take_block(&mut self, hunk: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // While something newer is loading, the number may no longer mean the block on screen
-        if self.task.is_loading() || self.diff.read(cx).is_loading() {
-            return;
-        }
-        if let Some((part, path)) = self.open.clone() {
-            self.take(part, &[path], Some(hunk), window, cx);
+    fn take_lines(
+        &mut self,
+        lines: LineSelection,
+        shown: &PreparedDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((part, path)) = self
+            .open
+            .clone()
+            .filter(|(_, path)| *path == shown.file.change.path)
+        {
+            self.take(part, &[path], Some((lines, shown)), window, cx);
         }
     }
 
+    /// Takes whole files, or a part of one together with the diff it was chosen in.
     fn take(
         &self,
         part: Part,
         paths: &[String],
-        hunk: Option<usize>,
+        lines: Option<(LineSelection, &PreparedDiff)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -288,10 +295,9 @@ impl HandoverView {
         let Some(source) = source_of(task, part) else {
             return;
         };
-        let seen = if hunk.is_some() {
-            self.diff.read(cx).hunks()
-        } else {
-            Vec::new()
+        let (lines, seen) = match lines {
+            Some((lines, shown)) => (Some(lines), shown.file.hunks.clone()),
+            None => (None, Vec::new()),
         };
         let pieces: Vec<Piece> = paths
             .iter()
@@ -299,7 +305,7 @@ impl HandoverView {
             .map(|file| Piece {
                 path: file.change.path.clone(),
                 old_path: file.change.old_path.clone(),
-                hunks: hunk.map(|hunk| vec![hunk]),
+                part: lines.clone(),
                 seen: seen.clone(),
             })
             .collect();

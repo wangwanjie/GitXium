@@ -161,6 +161,55 @@ async fn one_block_or_file_is_taken_after_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn one_line_is_taken_from_the_menu_or_the_bar(cx: &mut TestAppContext) {
+    let scene = scene();
+    let repo = &scene.repo;
+    let ui = Ui::repo(cx, repo, false).await;
+    show_tasks(&ui, cx).await;
+    ui.wait_for(cx, "task-file:c:shared.txt").await;
+    ui.click(cx, "task-file:c:shared.txt");
+    ui.wait(cx, |window, _| {
+        window.try_find(("hunk-actions", 1usize)).is_some()
+    })
+    .await;
+    // Without selected lines there is nothing to take
+    ui.act(cx, |window, _| assert!(window.try_find("take-lines").is_none()));
+    let mut found = None;
+    for step in 1..30u8 {
+        let y = f32::from(step) * 8.;
+        ui.right_click_at(cx, "diff-lines", 200., y);
+        let entries = ui.menu(cx);
+        assert!(!entries.iter().any(|(label, _)| label.contains("tage")));
+        if entries
+            .iter()
+            .any(|(label, _)| label.starts_with("Take these lines"))
+        {
+            found = Some(y);
+            break;
+        }
+        ui.close_menu(cx).await;
+    }
+    let y = found.expect("no changed line found");
+    // The first one is the old line, without the new one that replaces it
+    ui.choose(cx, "Take these lines");
+    ui.wait_for(cx, "cancel").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "cancel").await;
+    assert_eq!(repo.read("shared.txt"), lines("a", "z"));
+    // The bar offers the same while the line is selected
+    ui.right_click_at(cx, "diff-lines", 200., y);
+    ui.close_menu(cx).await;
+    ui.click(cx, "take-lines");
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    let expected = lines("a", "z")[2..].to_owned();
+    ui.wait(cx, |_, _| repo.read("shared.txt") == expected).await;
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M mine.txt\n M shared.txt");
+    repo.repo.undo().unwrap();
+    assert_eq!(repo.read("shared.txt"), lines("a", "z"));
+}
+
+#[gpui_kit::test]
 async fn parts_that_do_not_fit_are_only_explained(cx: &mut TestAppContext) {
     let scene = scene();
     scene.repo.write("shared.txt", lines("draft", "z"));

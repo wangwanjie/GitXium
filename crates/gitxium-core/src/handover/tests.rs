@@ -35,7 +35,7 @@ fn whole(path: &str) -> Piece {
     Piece {
         path: path.into(),
         old_path: None,
-        hunks: None,
+        part: None,
         seen: vec![],
     }
 }
@@ -265,7 +265,7 @@ fn blocks_and_files_arrive_next_to_a_draft_and_are_undone_as_one_step() {
         .unwrap()
         .hunks;
     let block = Piece {
-        hunks: Some(vec![1]),
+        part: Some(crate::model::LineSelection::Hunks(vec![1])),
         seen: seen.clone(),
         ..whole("file")
     };

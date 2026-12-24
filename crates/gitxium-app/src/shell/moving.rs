@@ -21,7 +21,7 @@ use crate::{
         luggage::{Luggage, TabView},
         workspace::Workspace,
     },
-    windows::{self, Show, ShownTab},
+    windows::{self, Destination, Show, ShownTab},
 };
 
 /// Tells the notices about waiting questions apart by their tab.
@@ -38,6 +38,9 @@ enum Cargo {
 pub struct Parcel {
     path: PathBuf,
     key: PathBuf,
+    pinned: bool,
+    /// Where it was, in case it has to go back.
+    pub at: usize,
     cargo: Cargo,
     view: TabView,
     waiting: Option<Show>,
@@ -52,6 +55,7 @@ impl Shell {
             .map(|tab| ShownTab {
                 key: tab.key.clone(),
                 path: tab.path.clone(),
+                pinned: tab.pinned,
             })
             .collect();
         windows::publish_tabs(self.window, tabs, cx);
@@ -272,18 +276,17 @@ impl Shell {
             .then(|| t!("app.window.tab_working", name = self.tabs[ix].name()))
     }
 
-    /// `None` moves the tab into a window of its own.
-    pub fn move_path(
-        &mut self,
-        path: &Path,
-        to: Option<WindowId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn move_path(&mut self, path: &Path, to: Destination, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        match self.held(ix, window, cx) {
+        let alone = self.tabs.len() == 1 && matches!(to, Destination::New(_));
+        let reason = if alone {
+            Some(t!("app.reason.only_tab"))
+        } else {
+            self.held(ix, window, cx)
+        };
+        match reason {
             Some(reason) => windows::refuse(reason, window, cx),
             None => windows::move_tab(self.tabs[ix].key.clone(), self.window, to, cx),
         }
@@ -294,7 +297,7 @@ impl Shell {
         let mut others = windows::names(windows::all(cx));
         others.retain(|(id, _)| *id != self.window);
         if let [(only, _)] = &others[..] {
-            self.move_path(path, Some(*only), window, cx);
+            self.move_path(path, Destination::Window(*only, None), window, cx);
             return;
         }
         let (shell, path) = (cx.weak_entity(), path.to_owned());
@@ -304,7 +307,9 @@ impl Shell {
             window,
             cx,
             move |id, window, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.move_path(&path, Some(id), window, cx));
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.move_path(&path, Destination::Window(id, None), window, cx);
+                });
             },
         );
     }
@@ -338,19 +343,22 @@ impl Shell {
         Some(Parcel {
             path: tab.path,
             key: tab.key,
+            pinned: tab.pinned,
+            at: ix,
             cargo,
             view: tab.view,
             waiting: tab.waiting,
         })
     }
 
-    pub fn accept(&mut self, parcel: Parcel, window: &mut Window, cx: &mut Context<Self>) {
+    /// Without a place the tab goes to the end.
+    pub fn accept(&mut self, parcel: Parcel, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = Tab::new(parcel.path);
         tab.key = parcel.key;
+        tab.pinned = parcel.pinned;
         tab.view = parcel.view;
         tab.waiting = parcel.waiting;
-        self.tabs.push(tab);
-        let ix = self.tabs.len() - 1;
+        let ix = self.insert(tab, at);
         if let Cargo::Open(state, luggage) = parcel.cargo {
             let workspace = cx.new(|cx| Workspace::new(state, *luggage, window, cx));
             self.settle(ix, workspace, window, cx);

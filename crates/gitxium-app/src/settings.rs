@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     session::{TabSession, WindowSession},
     state::filter::RepoFilters,
-    views::luggage::TabView,
 };
 
 /// Overrides the configuration folder, so tests and scripts never touch the user's own.
@@ -144,7 +143,7 @@ impl Settings {
             .iter()
             .map(|path| TabSession {
                 path: path.clone(),
-                view: TabView::default(),
+                ..TabSession::default()
             })
             .collect();
         // Out of range meant the home page

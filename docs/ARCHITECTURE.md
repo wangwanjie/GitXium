@@ -54,4 +54,8 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   其他后续步骤用 `windows::in_window_of`。它们按仓库找到当前窗口，标签页已关闭则什么也不做。命令里不要再写 `window.spawn(...)` 后弹确认框。
 - `RepoState` 与窗口无关，移动标签页时原样带走；视图属于窗口，移动后重建，用户的选择和文字经 `views/luggage` 传过去。
   新增「只存在于视图里」的内容时，要同时放进 `Luggage` 和 `Workspace::at_stake`。
+- `shell/arranging`：标签页顺序与固定；`shell/dragging`：拖动，只负责算出落点，移动仍由 `windows::move_tab` 完成。
+- `instance`：每个配置目录只有一个运行中的应用。第一个进程锁住 `instance.lock`（进程结束时由系统释放，崩溃后不会残留）；
+  后来的进程把绝对路径写进只有本人能进入的 `inbox/`，由界面线程触发接收，文件被取走就算收到。不开端口，请求里只有要打开的文件夹，
+  与命令行走同一条 `Shell::open_all`。从外部打开文件夹都经过 `windows::open_requested`。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

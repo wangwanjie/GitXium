@@ -2488,9 +2488,12 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff 1.1.1",
+ "notify",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
  "tempfile",
+ "url",
  "winresource",
 ]
 

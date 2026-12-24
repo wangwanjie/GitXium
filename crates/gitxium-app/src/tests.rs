@@ -57,6 +57,7 @@ mod rewrite;
 mod scenarios;
 mod session;
 mod sync;
+mod tabs;
 mod tidy;
 mod windows;
 

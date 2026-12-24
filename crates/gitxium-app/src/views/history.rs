@@ -534,6 +534,8 @@ impl HistoryView {
                 self.close_diff(cx);
             }
         }
+        // After a move to another window the list may still have to be read
+        self.returning = self.selected.is_some() && self.rows(cx).is_none();
         self.anchor = None;
         self.restore_offset = Some(place.offset);
         self.show_found(place.found, cx);

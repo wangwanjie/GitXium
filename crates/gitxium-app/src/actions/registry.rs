@@ -28,7 +28,7 @@ use crate::{
     views::{
         rescue::Section, settings_dialog, shortcuts, sidebar::Page, simple::Include, workspace::Workspace,
     },
-    windows,
+    windows::{self, Destination},
 };
 
 /// Where a command makes sense. Keys only conflict within overlapping scopes.
@@ -272,6 +272,9 @@ impl Command {
                         ("base", &base),
                     ],
                 )
+            }
+            (_, Some(Object::Project(path))) if self.id == PIN_TAB.id && scene.is_pinned(path) => {
+                t!("app.command.unpin_tab")
             }
             _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
             _ => self.label(),
@@ -993,14 +996,36 @@ commands! {
                 shell.close_path(path, window, cx);
             }
         }))
-        .reads().menu_only();
+        .needs(&[Need::Unpinned]).reads().menu_only();
+    MOVE_TAB_LEFT = command("tab.move_left", "app.command.move_tab_left", IconName::ArrowLeft, "move tab left reorder",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.shift_tab(path, false, window, cx);
+            }
+        }))
+        .needs(&[Need::RoomBefore]).keys(&["ctrl-shift-pageup"]).reads();
+    MOVE_TAB_RIGHT = command("tab.move_right", "app.command.move_tab_right", IconName::ArrowRight,
+        "move tab right reorder",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.shift_tab(path, true, window, cx);
+            }
+        }))
+        .needs(&[Need::RoomAfter]).keys(&["ctrl-shift-pagedown"]).reads();
+    PIN_TAB = command("tab.pin", "app.command.pin_tab", IconName::Pin, "pin unpin tab",
+        Run::Tabs(|shell, object, window, cx| {
+            if let Object::Project(path) = object {
+                shell.toggle_pin(path, window, cx);
+            }
+        }))
+        .reads();
     CLOSE_OTHERS = command("tab.close_others", "app.command.close_other_tabs", IconName::Close, "close other tabs",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
                 shell.close_others(path, window, cx);
             }
         }))
-        .needs(&[Need::OtherTabs]).reads();
+        .needs(&[Need::OtherTabs, Need::UnpinnedOthers]).reads();
     OPEN_IN_NEW_WINDOW = command("project.open_in_new_window", "app.project.open_in_new_window", IconName::AppWindow,
         "open new window",
         Run::Tabs(|_, object, _, cx| {
@@ -1014,7 +1039,7 @@ commands! {
         "move tab new window detach",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
-                shell.move_path(path, None, window, cx);
+                shell.move_path(path, Destination::New(None), window, cx);
             }
         }))
         .needs(&[Need::OtherTabs]).reads();

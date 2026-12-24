@@ -6,7 +6,7 @@ use std::{collections::HashSet, sync::Arc};
 use gitxium_core::model::FileChange;
 use serde::{Deserialize, Serialize};
 
-use super::{commit_box::CommitDraft, sidebar::Page};
+use super::{commit_box::CommitDraft, sidebar::Page, workspace::Trail};
 use crate::state::{filter::FilterForm, repo::Widths};
 
 /// Where the user was in a tab. Holds nothing that was written.
@@ -49,6 +49,8 @@ pub struct ProfessionalWork {
 #[derive(Default)]
 pub struct Luggage {
     pub view: TabView,
+    /// The open page about a file, and where back and forward lead.
+    pub trail: Trail,
     pub simple: Option<SimpleWork>,
     pub professional: Option<ProfessionalWork>,
 }

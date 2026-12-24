@@ -22,8 +22,14 @@ futures = "0.3"
 # The same formats GPUI brings along; decoding them ourselves puts a limit on memory
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 jiff = "1"
+notify = "9.0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Where each screen is among the others, which GPUI does not tell on macOS
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDirectDisplay"] }
+url = "2"
 
 [dev-dependencies]
 gitxium-core = { workspace = true, features = ["testing"] }

@@ -2,8 +2,13 @@
 
 use gitxium_core::impact::Change;
 
-use super::*;
-use crate::{actions::registry, commands, state::RepoState, windows};
+use super::{preview::label, *};
+use crate::{
+    actions::registry,
+    commands,
+    state::RepoState,
+    windows::{self, Destination},
+};
 
 impl Ui {
     pub(super) fn window_count(&self, cx: &mut TestAppContext) -> usize {
@@ -367,7 +372,7 @@ async fn running_work_reports_where_its_tab_is_now(cx: &mut TestAppContext) {
         });
         restore_first(&state, &b, window, cx);
         ui.shell.update(cx, |shell, cx| {
-            shell.move_path(b.path(), Some(target), window, cx)
+            shell.move_path(b.path(), Destination::Window(target, None), window, cx)
         });
     });
     assert_eq!(ui.tab_paths(cx)[1].len(), 2);
@@ -390,8 +395,9 @@ async fn a_tab_stays_while_a_version_is_being_saved(cx: &mut TestAppContext) {
     ui.type_message(cx, "Being saved");
     ui.press(cx, primary!("enter"));
     ui.act(cx, |window, cx| {
-        ui.shell
-            .update(cx, |shell, cx| shell.move_path(b.path(), None, window, cx));
+        ui.shell.update(cx, |shell, cx| {
+            shell.move_path(b.path(), Destination::New(None), window, cx)
+        });
         let reason = &cx.global::<crate::actions::LastRefusal>().0;
         assert!(reason.contains("still saving"), "{reason}");
     });
@@ -495,4 +501,162 @@ async fn the_last_of_several_repositories_is_in_front(cx: &mut TestAppContext) {
         let front = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
         assert_eq!(front.read(cx).path(), paths[3]);
     });
+}
+
+#[gpui_kit::test]
+async fn folders_from_outside_open_in_the_window_used_last(cx: &mut TestAppContext) {
+    let (a, b, c, d) = (changed_repo(), changed_repo(), changed_repo(), changed_repo());
+    let request = |cx: &mut TestAppContext, repos: &[&TestRepo]| {
+        let folders = repos.iter().map(|repo| repo.path().to_owned()).collect();
+        cx.update(|cx| windows::open_requested(folders, cx))
+    };
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.open_beside(cx, &b).await;
+    ui.look_at(cx, 0);
+    ui.act(cx, |window, _| window.activate_window());
+    request(cx, &[&c, &b]).await;
+    // One is new and the other one is open already, so its window comes forward
+    let second = cx.update(|cx| windows::all(cx)[1].handle);
+    ui.wait(cx, |_, cx| cx.active_window() == Some(second)).await;
+    let expected = [
+        vec![a.path().to_owned(), c.path().to_owned()],
+        vec![b.path().to_owned()],
+    ];
+    assert_eq!(ui.tab_paths(cx), expected);
+    // Started again without anything to open
+    request(cx, &[]).await;
+    assert_eq!(ui.tab_paths(cx), expected);
+
+    // A question that is open stays the only one in its window
+    ui.look_at(cx, 1);
+    let state = ui.state(cx);
+    ui.act(cx, |window, cx| restore_first(&state, &b, window, cx));
+    ui.wait_for(cx, "ok").await;
+    request(cx, &[&d]).await;
+    ui.wait(cx, |_, cx| {
+        windows::all(cx)
+            .get(2)
+            .is_some_and(|window| window.tabs.len() == 1)
+    })
+    .await;
+    assert!(ui.has_dialog(cx));
+    assert_eq!(ui.tab_paths(cx)[2], [d.path().to_owned()]);
+}
+
+#[gpui_kit::test]
+async fn a_folder_from_outside_brings_the_windows_back_first(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, true).await;
+    ui.settle(cx).await;
+    // As on macOS, where the application stays without a window
+    ui.act(cx, |window, _| window.remove_window());
+    cx.update(|cx| windows::open_requested(vec![b.path().to_owned()], cx))
+        .await;
+    ui.look_at(cx, 0);
+    ui.wait_for(cx, "workspace").await;
+    assert_eq!(ui.tab_paths(cx), [vec![a.path().to_owned(), b.path().to_owned()]]);
+}
+
+impl Ui {
+    async fn wait_page_title(&self, cx: &mut TestAppContext, has: &str, lacks: &str) {
+        self.wait(cx, |window, _| {
+            let title = label(window, "file-page-title");
+            title.contains(has) && !title.contains(lacks)
+        })
+        .await;
+    }
+
+    /// Moves the tab in front to a window of its own and looks there.
+    async fn detach(&mut self, cx: &mut TestAppContext) {
+        let count = self.window_count(cx);
+        self.perform(cx, &registry::MOVE_TO_NEW_WINDOW);
+        self.wait(cx, |_, cx| {
+            windows::all(cx)
+                .get(count)
+                .is_some_and(|window| window.tabs.len() == 1)
+        })
+        .await;
+        self.look_at(cx, count);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_moved_tab_keeps_its_open_file_and_the_way_back(cx: &mut TestAppContext) {
+    let (back, forward) = match cfg!(target_os = "macos") {
+        true => ("cmd-[", "cmd-]"),
+        false => ("alt-left", "alt-right"),
+    };
+    let (repo, other) = (TestRepo::new(), changed_repo());
+    let tail = "shared\n".repeat(9);
+    let one = repo.commit("file", &format!("one\n{tail}"), "One");
+    let two = repo.commit("file", &format!("two\n{tail}"), "Two");
+    repo.write("file", format!("three\n{tail}"));
+    let mut ui = Ui::repo(cx, &other, false).await;
+    ui.open_tab(cx, repo.path()).await;
+    ui.wait_for(cx, "unstaged:file").await;
+    ui.click(cx, "unstaged:file");
+    ui.wait_for(cx, "diff-more").await;
+    // Changes, the history of the file at its first version, its blame, and the blame of an earlier version
+    ui.choose_in(cx, "diff-more", "File history").await;
+    ui.wait_for(cx, &one).await;
+    ui.click(cx, &one);
+    ui.press(cx, primary!("1"));
+    ui.wait_for(cx, "diff-more").await;
+    ui.choose_in(cx, "diff-more", "Blame").await;
+    let line = ("blame-before", 1usize);
+    ui.wait(cx, |window, _| window.try_find(line).is_some()).await;
+    ui.act(cx, |window, cx| window.click(line, cx));
+    ui.wait_page_title(cx, &two[..8], "History").await;
+
+    ui.detach(cx).await;
+    ui.wait_page_title(cx, &two[..8], "History").await;
+    ui.wait(cx, |window, _| window.try_find(line).is_some()).await;
+    ui.press(cx, back);
+    ui.wait_page_title(cx, "file", &two[..8]).await;
+    ui.press(cx, back);
+    ui.wait_for(cx, "unstaged:file").await;
+    ui.press(cx, back);
+    ui.wait_page_title(cx, "History", &two[..8]).await;
+    let selected = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            let shell = ui.shell.read(cx);
+            shell.selection(crate::actions::target::Kind::Commit, window, cx)
+        })
+    };
+    assert_eq!(
+        selected(&ui, cx),
+        Some(crate::actions::target::Object::Commit(one.clone()))
+    );
+    ui.wait_for(cx, &one).await;
+    // Forward again, to the page the tab came with
+    for _ in 0..3 {
+        ui.press(cx, forward);
+    }
+    ui.wait_page_title(cx, &two[..8], "History").await;
+    assert!(other.repo.journal(5).unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_moved_comparison_keeps_its_direction(cx: &mut TestAppContext) {
+    let (a, b) = (changed_repo(), changed_repo());
+    let mut ui = Ui::repo(cx, &a, false).await;
+    ui.open_tab(cx, b.path()).await;
+    let state = ui.state(cx);
+    ui.act(cx, |_, cx| {
+        let (from, to) = (
+            commands::CompareEnd::commit("HEAD~"),
+            commands::CompareEnd::commit("HEAD"),
+        );
+        commands::compare(&state, from, to, cx);
+    });
+    ui.wait_for(cx, "compare-swap").await;
+    let from = |window: &Window| label(window, "compare-from");
+    ui.wait(cx, |window, _| from(window).starts_with("HEAD~")).await;
+    ui.click(cx, "compare-swap");
+    ui.wait(cx, |window, _| !from(window).starts_with("HEAD~")).await;
+    ui.detach(cx).await;
+    ui.wait_for(cx, "compare-swap").await;
+    ui.wait(cx, |window, _| label(window, "compare-to").starts_with("HEAD~"))
+        .await;
+    assert!(ui.act(cx, |window, _| !from(window).starts_with("HEAD~")));
 }

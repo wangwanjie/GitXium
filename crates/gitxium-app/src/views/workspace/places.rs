@@ -1,25 +1,44 @@
 //! Going back and forward between the places the user has looked at.
 
-use gpui_kit::{Context, Entity, Window};
+use std::rc::Rc;
+
+use gpui_kit::{App, Context, Entity, Window};
 
 use super::{
     super::{
         history::{HistoryPlace, HistoryView},
         journal::JournalPlace,
     },
-    FilePage, OpenFile, Page, Workspace,
+    FilePage, FileSpec, OpenFile, Page, Subject, Workspace,
 };
 use crate::settings::settings;
 
 /// Each place keeps its views, so the number is a limit on memory too.
 const MAX_PLACES: usize = 20;
 
+/// A page about a file, whose view is only made again when somebody goes there after a move to another window.
+#[derive(Clone)]
+enum FileAt {
+    Open(OpenFile),
+    Packed(Rc<FileSpec>),
+}
+
+impl FileAt {
+    /// Stays the same for as long as the page exists, whichever views show it.
+    fn spec(&self) -> &Rc<FileSpec> {
+        match self {
+            Self::Open(file) => &file.spec,
+            Self::Packed(spec) => spec,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Place {
     page: Page,
-    file: Option<OpenFile>,
-    /// State of the commit list that was on screen, if there was one.
-    history: Option<(Entity<HistoryView>, HistoryPlace)>,
+    file: Option<FileAt>,
+    /// State of the commit list that was on screen, if there was one. Without a view it is the one of this place.
+    history: Option<(Option<Entity<HistoryView>>, HistoryPlace)>,
     /// The tab of the operations page, if that was on screen.
     journal: Option<JournalPlace>,
 }
@@ -27,7 +46,7 @@ struct Place {
 impl Place {
     fn is_same(&self, other: &Self) -> bool {
         let same_file = match (&self.file, &other.file) {
-            (Some(one), Some(other)) => one.view.id() == other.view.id(),
+            (Some(one), Some(other)) => Rc::ptr_eq(one.spec(), other.spec()),
             (None, None) => true,
             _ => false,
         };
@@ -44,6 +63,14 @@ impl Place {
 pub(super) struct Places {
     back: Vec<Place>,
     forward: Vec<Place>,
+}
+
+/// The places of a tab on its way to another window, without anything that belongs to the old one.
+#[derive(Default)]
+pub struct Trail {
+    places: Places,
+    /// The page about a file that is in front, and where its commit list is.
+    file: Option<(Rc<FileSpec>, Option<HistoryPlace>)>,
 }
 
 fn push(places: &mut Vec<Place>, place: Place) {
@@ -72,10 +99,10 @@ impl Workspace {
         Place {
             page: self.page,
             journal: (self.page == Page::Journal).then(|| self.journal.read(cx).place(cx)),
-            file: self.file.clone(),
+            file: self.file.clone().map(FileAt::Open),
             history: history.map(|view| {
                 let place = view.read(cx).place(cx);
-                (view, place)
+                (Some(view), place)
             }),
         }
     }
@@ -94,8 +121,8 @@ impl Workspace {
     pub(super) fn left(&mut self, view: Entity<HistoryView>, history: HistoryPlace, cx: &mut Context<Self>) {
         let place = Place {
             page: self.page,
-            file: self.file.clone(),
-            history: Some((view, history)),
+            file: self.file.clone().map(FileAt::Open),
+            history: Some((Some(view), history)),
             journal: None,
         };
         push(&mut self.places.back, place);
@@ -166,12 +193,91 @@ impl Workspace {
             self.journal.update(cx, |journal, cx| journal.restore(place, cx));
         }
         self.set_page(next.page, cx);
-        self.file = next.file;
-        if let Some((view, place)) = next.history {
+        self.file = next.file.map(|file| match file {
+            FileAt::Open(file) => file,
+            FileAt::Packed(spec) => self.unpack_file(spec, window, cx),
+        });
+        if let Some((view, place)) = next.history
+            && let Some(view) = view.or_else(|| self.shown_history())
+        {
             view.update(cx, |view, cx| view.restore(place, window, cx));
         }
         self.focus(window, cx);
         cx.notify();
         true
+    }
+
+    /// Makes the view of a page again, for all places that lead to it.
+    fn unpack_file(&mut self, spec: Rc<FileSpec>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
+        let file = self.build_file(spec, window, cx);
+        let places = self.places.back.iter_mut().chain(&mut self.places.forward);
+        for at in places.filter_map(|place| place.file.as_mut()) {
+            if Rc::ptr_eq(at.spec(), &file.spec) {
+                *at = FileAt::Open(file.clone());
+            }
+        }
+        file
+    }
+
+    pub(super) fn pack_trail(&self, cx: &App) -> Trail {
+        // Every place of a page keeps pointing to the same description, also when that has to be a new one
+        let mut turned: Vec<(Rc<FileSpec>, Rc<FileSpec>)> = Vec::new();
+        let mut pack = |file: &OpenFile| {
+            if let Some((_, spec)) = turned.iter().find(|(old, _)| Rc::ptr_eq(old, &file.spec)) {
+                return spec.clone();
+            }
+            let spec = match &file.view {
+                // The user may have swapped its sides
+                FilePage::Compare(view) => {
+                    let (from, to) = view.read(cx).ends();
+                    Rc::new(FileSpec {
+                        path: file.spec.path.clone(),
+                        subject: Subject::Compare(from, to),
+                    })
+                }
+                _ => file.spec.clone(),
+            };
+            turned.push((file.spec.clone(), spec.clone()));
+            spec
+        };
+        let front = self.file.as_ref().map(|file| {
+            let history = match &file.view {
+                FilePage::History(view) => Some(view.read(cx).place(cx)),
+                _ => None,
+            };
+            (pack(file), history)
+        });
+        let mut pack_all = |places: &[Place]| -> Vec<Place> {
+            let places = places.iter().cloned();
+            places
+                .map(|place| Place {
+                    file: place.file.map(|file| match file {
+                        FileAt::Open(file) => FileAt::Packed(pack(&file)),
+                        packed => packed,
+                    }),
+                    history: place.history.map(|(_, history)| (None, history)),
+                    ..place
+                })
+                .collect()
+        };
+        Trail {
+            places: Places {
+                back: pack_all(&self.places.back),
+                forward: pack_all(&self.places.forward),
+            },
+            file: front,
+        }
+    }
+
+    /// Professional mode only: the other one has no places.
+    pub(super) fn unpack_trail(&mut self, trail: Trail, window: &mut Window, cx: &mut Context<Self>) {
+        self.places = trail.places;
+        if let Some((spec, history)) = trail.file {
+            let file = self.unpack_file(spec, window, cx);
+            if let (FilePage::History(view), Some(place)) = (&file.view, history) {
+                view.update(cx, |view, cx| view.restore(place, window, cx));
+            }
+            self.file = Some(file);
+        }
     }
 }

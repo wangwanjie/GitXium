@@ -1,6 +1,6 @@
 //! "My changes": one list with check marks, a preview and one button to save a version.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gitxium_core::model::{ChangeKind, DiffSource, FileChange, Status};
 use gitxium_i18n::t;
@@ -13,6 +13,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
+        menu::{ContextMenuExt as _, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -33,6 +34,7 @@ use crate::{
         common,
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffTarget},
+        preview::{Items, PreviewFile, PreviewList},
     },
 };
 
@@ -146,6 +148,11 @@ impl SimpleChanges {
         self.select(ix, cx);
     }
 
+    /// Starts at the current file and walks through all of them.
+    pub fn preview(&self) -> Option<PreviewList> {
+        self.current_ix().map(|ix| preview_from(&self.files, ix))
+    }
+
     fn set_included(&mut self, path: &str, included: bool, cx: &mut Context<Self>) {
         if included {
             self.excluded.remove(path);
@@ -234,6 +241,7 @@ impl SimpleChanges {
         let (hover, active) = (theme.list_hover, common::selection(cx));
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
+        let (menu_repo, menu_files) = (self.repo.clone(), self.files.clone());
         h_flex()
             .id(SharedString::from(format!("change:{path}")))
             .test_support()
@@ -272,6 +280,13 @@ impl SimpleChanges {
                 this.focus.focus(window, cx);
                 this.select(ix, cx);
             }))
+            .context_menu(move |menu, _, _| {
+                let (repo, list) = (menu_repo.clone(), preview_from(&menu_files, ix));
+                menu.item(
+                    PopupMenuItem::new(t!("app.command.preview"))
+                        .on_click(move |_, _, cx| commands::preview(&repo, list.clone(), cx)),
+                )
+            })
             .into_any_element()
     }
 
@@ -312,6 +327,15 @@ impl SimpleChanges {
         .track_scroll(&self.scroll)
         .into_any_element()
     }
+}
+
+fn preview_from(files: &Arc<Vec<FileChange>>, ix: usize) -> PreviewList {
+    let files = files.clone();
+    PreviewList::Files(Items {
+        count: files.len(),
+        ix,
+        get: Rc::new(move |ix| Some(PreviewFile::new(DiffSource::Worktree, files.get(ix)?))),
+    })
 }
 
 /// One entry per path: simple mode does not tell staged from unstaged changes.

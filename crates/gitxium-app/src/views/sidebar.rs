@@ -391,14 +391,16 @@ impl Sidebar {
                 let (repo, stash) = (repo.clone(), stash.clone());
                 PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, &stash, cx))
             };
-            menu.item(item(t!("app.stash.pop"), |repo, stash, cx| {
-                commands::apply_stash(repo, stash, true, cx);
-            }))
-            .item(item(t!("app.stash.apply"), |repo, stash, cx| {
-                commands::apply_stash(repo, stash, false, cx);
-            }))
-            .separator()
-            .item(item(t!("app.stash.drop"), commands::drop_stash).danger())
+            menu.item(item(t!("app.command.preview"), commands::preview_stash))
+                .separator()
+                .item(item(t!("app.stash.pop"), |repo, stash, cx| {
+                    commands::apply_stash(repo, stash, true, cx);
+                }))
+                .item(item(t!("app.stash.apply"), |repo, stash, cx| {
+                    commands::apply_stash(repo, stash, false, cx);
+                }))
+                .separator()
+                .item(item(t!("app.stash.drop"), commands::drop_stash).danger())
         })
         .into_any_element()
     }
@@ -510,6 +512,9 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
         .status()
         .and_then(|status| status.branch.clone())
         .unwrap_or_default();
+    let menu = menu.item(item(t!("app.command.preview"), |repo, info, _, cx| {
+        commands::preview_commit(repo, info.target.clone(), cx);
+    }));
     let branch = info.kind != RefKind::Tag;
     let menu = if branch {
         menu.item(

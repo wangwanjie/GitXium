@@ -37,6 +37,9 @@ macro_rules! primary {
     };
 }
 
+// After the macro, which is only visible to what follows
+mod preview;
+
 struct Ui {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,

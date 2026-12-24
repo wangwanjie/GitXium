@@ -102,6 +102,10 @@ impl Repository {
         }
     }
 
+    pub(crate) fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     pub fn actor(&self) -> Actor {
         self.actor
     }

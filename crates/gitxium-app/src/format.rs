@@ -73,6 +73,20 @@ pub fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
+/// `1.5 MB`, in units of 1024.
+pub fn size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB"] {
+        if value < 1024. {
+            // One decimal is only useful for small numbers
+            let digits = usize::from(unit != "B" && value < 10.);
+            return format!("{value:.digits$} {unit}");
+        }
+        value /= 1024.;
+    }
+    format!("{value:.0} TB")
+}
+
 /// The serialized form of an error code, which the texts are keyed by.
 pub fn error_code(code: ErrorCode) -> String {
     match serde_json::to_value(code) {

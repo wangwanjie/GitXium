@@ -1,18 +1,19 @@
 //! Information about one commit and its files.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-use gitxium_core::model::CommitDetail;
+use gitxium_core::model::{CommitDetail, DiffSource};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window,
+    TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         scroll::Scrollbar,
         v_flex,
     },
@@ -21,9 +22,13 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::common;
+use super::{
+    common,
+    diff_pane::file_items,
+    preview::{Items, PreviewFile, PreviewList},
+};
 use crate::{
-    format,
+    commands, format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
@@ -75,6 +80,14 @@ impl CommitDetailView {
     pub fn first_file(&self) -> Option<(String, String)> {
         let detail = self.detail.value.as_ref()?;
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
+    }
+
+    /// The files of the commit, starting at the opened one.
+    pub fn preview(&self) -> Option<PreviewList> {
+        let detail = self.detail.value.clone()?;
+        let open = self.open_file.as_ref()?;
+        let ix = detail.files.iter().position(|file| file.path == *open)?;
+        Some(preview_from(&detail, ix))
     }
 
     /// Moves the opened file up or down.
@@ -211,7 +224,7 @@ impl CommitDetailView {
 
     fn render_files(&self, detail: &Arc<CommitDetail>, cx: &mut Context<Self>) -> AnyElement {
         let (detail, open) = (detail.clone(), self.open_file.clone());
-        let owner = cx.entity().downgrade();
+        let (owner, repo) = (cx.entity().downgrade(), self.repo.clone());
         let (additions, deletions) = detail.files.iter().fold((0u32, 0u32), |(a, d), file| {
             (
                 a.saturating_add(file.additions.unwrap_or(0)),
@@ -250,7 +263,8 @@ impl CommitDetailView {
                                     let file = &detail.files[ix];
                                     let (commit, path) = (detail.id.clone(), file.path.clone());
                                     let owner = owner.clone();
-                                    ListItem::new(("commit-file", ix))
+                                    let (menu_repo, menu_detail) = (repo.clone(), detail.clone());
+                                    let row = ListItem::new(("commit-file", ix))
                                         .selected(open.as_ref() == Some(&file.path))
                                         .accessibility_label(file.path.clone())
                                         .h(rems(1.87))
@@ -272,6 +286,13 @@ impl CommitDetailView {
                                                     path: path.clone(),
                                                 });
                                             });
+                                        });
+                                    div()
+                                        .id(("commit-file-row", ix))
+                                        .test_support()
+                                        .child(row)
+                                        .context_menu(move |menu, _, _| {
+                                            file_menu(menu, &menu_repo, &menu_detail, ix)
                                         })
                                 })
                                 .collect::<Vec<_>>()
@@ -283,6 +304,35 @@ impl CommitDetailView {
             )
             .into_any_element()
     }
+}
+
+fn preview_from(detail: &Arc<CommitDetail>, ix: usize) -> PreviewList {
+    let detail = detail.clone();
+    PreviewList::Files(Items {
+        count: detail.files.len(),
+        ix,
+        get: Rc::new(move |ix| {
+            let source = DiffSource::Commit {
+                id: detail.id.clone(),
+            };
+            Some(PreviewFile::new(source, detail.files.get(ix)?))
+        }),
+    })
+}
+
+/// Commands for one file of a commit.
+fn file_menu(menu: PopupMenu, repo: &Entity<RepoState>, detail: &Arc<CommitDetail>, ix: usize) -> PopupMenu {
+    let Some(file) = detail.files.get(ix) else {
+        return menu;
+    };
+    let (preview_repo, list) = (repo.clone(), preview_from(detail, ix));
+    let menu = menu
+        .item(
+            PopupMenuItem::new(t!("app.command.preview"))
+                .on_click(move |_, _, cx| commands::preview(&preview_repo, list.clone(), cx)),
+        )
+        .separator();
+    file_items(menu, file.path.clone(), None)
 }
 
 impl Render for CommitDetailView {

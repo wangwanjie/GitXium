@@ -1,6 +1,7 @@
 //! Repository commands shared by the toolbar, sidebar, menus, palette and both modes.
 //! Undoable commands run at once and offer "undo"; only the rest ask first.
 
+mod navigate;
 mod publish;
 mod refs;
 
@@ -22,6 +23,7 @@ use crate::{
     state::{Op, RepoState},
 };
 
+pub use navigate::*;
 pub use publish::*;
 pub use refs::*;
 

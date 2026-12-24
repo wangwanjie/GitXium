@@ -125,6 +125,9 @@ pub fn commit_menu(
     };
     let reset = on.clone();
     menu.label(short)
+        .item(on(t!("app.command.preview"), |repo, id, _, cx| {
+            commands::preview_commit(repo, id, cx);
+        }))
         .item(on(t!("app.history.checkout"), |repo, id, _, cx| {
             commands::checkout_commit(repo, id, cx);
         }))

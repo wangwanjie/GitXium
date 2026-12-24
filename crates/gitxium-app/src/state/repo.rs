@@ -117,6 +117,8 @@ pub enum RepoEvent {
     Finished(Completion),
     /// An agent or the command line changed the repository.
     External(JournalEntry),
+    /// A menu asks the workspace to show something.
+    Navigate(crate::commands::Navigate),
 }
 
 /// Work in progress, shown in the status bar.

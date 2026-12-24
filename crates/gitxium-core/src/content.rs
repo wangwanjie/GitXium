@@ -985,6 +985,15 @@ mod tests {
                 .file_diff(&DiffSource::Commit { id: "HEAD".into() }, "a", Default::default())
                 .unwrap_err();
             assert!(is_missing_object(&error), "{error:?}");
+            match repo.offline().commit_detail("HEAD") {
+                // Files are listed as long as the folders are there, only without counting lines
+                Ok(detail) if filter == "blob:none" => {
+                    assert_eq!(detail.subject, "Two");
+                    assert_eq!((detail.files.len(), detail.files[0].additions), (1, None));
+                }
+                Err(error) if filter == "tree:0" => assert!(is_missing_object(&error), "{error:?}"),
+                other => panic!("{filter}: {other:?}"),
+            }
             assert_eq!(count(), before, "{filter}: something was fetched");
         }
     }

@@ -11,9 +11,10 @@ use std::{
 };
 
 use crate::{
-    diff::{check_path, lossy, parse_changes},
+    content::is_missing_object,
+    diff::{UNCOUNTED, check_path, lossy, parse_changes, parse_entries},
     error::{ErrorCode, GitError, Result},
-    model::{CommitDetail, DiffSource, Oid, Signature},
+    model::{CommitDetail, DiffSource, FileChange, Oid, Signature},
     repo::{Repository, check_revision},
     runner::{Cancel, Git},
 };
@@ -112,11 +113,23 @@ impl Repository {
 
     /// Full commit information and its files, relative to the first parent.
     pub fn commit_detail(&self, revision: &str) -> Result<CommitDetail> {
+        match self.commit_with(revision, &["--raw", "--numstat", "-z"], parse_changes) {
+            Err(error) if self.is_offline() && is_missing_object(&error) => {
+                self.commit_with(revision, &UNCOUNTED, parse_entries)
+            }
+            detail => detail,
+        }
+    }
+
+    fn commit_with(
+        &self,
+        revision: &str,
+        args: &[&str],
+        parse: fn(&[u8]) -> Vec<FileChange>,
+    ) -> Result<CommitDetail> {
         const FIELDS: usize = 10;
         let format = "%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%b%x00";
-        let output = self
-            .show_command(revision, format, &["--raw", "--numstat", "-z"], &[])?
-            .run()?;
+        let output = self.show_command(revision, format, args, &[])?.run()?;
         let mut fields = output.stdout.splitn(FIELDS + 1, |byte| *byte == 0);
         let mut next = || lossy(fields.next().unwrap_or_default());
         let id = next();
@@ -137,7 +150,7 @@ impl Repository {
             committer,
             subject,
             body,
-            files: parse_changes(fields.next().unwrap_or_default()),
+            files: parse(fields.next().unwrap_or_default()),
         })
     }
 

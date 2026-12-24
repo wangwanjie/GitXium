@@ -39,12 +39,16 @@ gpui_kit::actions!(
         CreateCheckpoint,
         AddRemote,
         AddWorktree,
+        QuickPreview,
+        ClosePreview,
         Quit,
     ]
 );
 
 /// Key context of lists that move with J/K and the arrow keys.
 pub const LIST_CONTEXT: &str = "GitXiumList";
+/// Key context of the quick preview.
+pub const PREVIEW_CONTEXT: &str = "GitXiumPreview";
 pub const APP_CONTEXT: &str = "GitXium";
 
 /// Command on macOS, Ctrl elsewhere.
@@ -86,8 +90,24 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Activate, list),
         KeyBinding::new(primary!("q"), Quit, None),
     ]);
+    bind_preview(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     set_menus(cx);
+}
+
+fn bind_preview(cx: &mut App) {
+    let preview = Some(PREVIEW_CONTEXT);
+    cx.bind_keys([
+        // Lists can contain input fields, where the letter has to stay a letter
+        KeyBinding::new("p", QuickPreview, Some("GitXiumList && !Input")),
+        KeyBinding::new("p", QuickPreview, preview),
+        KeyBinding::new("space", ClosePreview, preview),
+        KeyBinding::new("j", SelectNext, preview),
+        KeyBinding::new("down", SelectNext, preview),
+        KeyBinding::new("k", SelectPrevious, preview),
+        KeyBinding::new("up", SelectPrevious, preview),
+        KeyBinding::new("enter", Activate, preview),
+    ]);
 }
 
 /// Rebuilds the system menu. Must run after binding keys and after every language change,
@@ -122,6 +142,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(t!("app.nav.changes"), ShowChanges),
             MenuItem::action(t!("app.nav.history"), ShowHistory),
             MenuItem::action(t!("app.nav.journal"), ShowJournal),
+            MenuItem::separator(),
+            MenuItem::action(t!("app.command.preview"), QuickPreview),
             MenuItem::separator(),
             MenuItem::action(t!("app.command.toggle_mode"), ToggleMode),
             MenuItem::action(t!("app.command.toggle_appearance"), ToggleAppearance),

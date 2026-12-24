@@ -28,6 +28,7 @@ use super::{
     common,
     conflict::ConflictView,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget, file_items},
+    preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
     actions::{Activate, LIST_CONTEXT, SelectNext, SelectPrevious, ToggleStage},
@@ -272,6 +273,12 @@ impl ChangesView {
             .collect()
     }
 
+    /// Starts at the current file and walks through all of them.
+    pub fn preview(&self) -> Option<PreviewList> {
+        let (group, path) = self.current.as_ref()?;
+        Some(preview_from(&self.status, *group, path))
+    }
+
     fn toggle_stage(&mut self, cx: &mut Context<Self>) {
         let Some((group, _)) = &self.current else {
             return;
@@ -293,6 +300,13 @@ impl ChangesView {
             let (repo, paths) = (repo.clone(), paths.clone());
             PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, paths.clone(), cx))
         };
+        let (preview_repo, list) = (self.repo.clone(), preview_from(&self.status, group, path));
+        let menu = menu
+            .item(
+                PopupMenuItem::new(t!("app.command.preview"))
+                    .on_click(move |_, _, cx| commands::preview(&preview_repo, list.clone(), cx)),
+            )
+            .separator();
         let menu = match group {
             Group::Conflicts => menu,
             Group::Staged => menu
@@ -460,6 +474,35 @@ impl ChangesView {
         .track_scroll(&self.scroll)
         .into_any_element()
     }
+}
+
+fn preview_from(status: &Arc<Status>, group: Group, path: &str) -> PreviewList {
+    const GROUPS: [Group; 3] = [Group::Conflicts, Group::Staged, Group::Unstaged];
+    let before: usize = GROUPS
+        .iter()
+        .take_while(|other| **other != group)
+        .map(|group| group.files(status).len())
+        .sum();
+    let in_group = group.files(status).iter().position(|file| file.path == path);
+    let status = status.clone();
+    PreviewList::Files(Items {
+        count: GROUPS.iter().map(|group| group.files(&status).len()).sum(),
+        ix: before + in_group.unwrap_or(0),
+        get: Rc::new(move |mut ix| {
+            for group in GROUPS {
+                let files = group.files(&status);
+                if let Some(file) = files.get(ix) {
+                    let source = match group {
+                        Group::Staged => DiffSource::Staged,
+                        Group::Conflicts | Group::Unstaged => DiffSource::Unstaged,
+                    };
+                    return Some(PreviewFile::new(source, file));
+                }
+                ix -= files.len();
+            }
+            None
+        }),
+    })
 }
 
 impl Render for ChangesView {

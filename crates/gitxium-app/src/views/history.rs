@@ -2,7 +2,7 @@
 
 mod search;
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gitxium_core::{graph::GraphBuilder, history::HistoryQuery, model::DiffSource, runner::Cancel};
 use gitxium_i18n::t;
@@ -30,6 +30,7 @@ use super::{
     diff_pane::{DiffPane, DiffTarget},
     graph,
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
+    preview::{Items, PreviewList},
 };
 use crate::{
     actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
@@ -186,6 +187,25 @@ impl HistoryView {
             Some(matches) => matches.rows.binary_search(&commit_ix).ok(),
             None => Some(commit_ix),
         }
+    }
+
+    /// The files of the commit whose diff is open, or the commits of the list.
+    pub fn preview(&self, cx: &App) -> Option<PreviewList> {
+        if self.diff.read(cx).target().is_some() {
+            return self.detail.read(cx).preview();
+        }
+        let (list, rows) = (
+            self.rows(cx)?.clone(),
+            self.matches.as_ref().map(|matches| matches.rows.clone()),
+        );
+        Some(PreviewList::Commits(Items {
+            count: self.row_count(cx),
+            ix: self.row_of_commit(self.selected_ix?)?,
+            get: Rc::new(move |row| {
+                let ix = rows.as_ref().map_or(Some(row), |rows| rows.get(row).copied())?;
+                Some(list.get(ix)?.commit.id.clone())
+            }),
+        }))
     }
 
     fn load_file_history(&mut self, cx: &mut Context<Self>) {

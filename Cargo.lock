@@ -2486,6 +2486,7 @@ dependencies = [
  "gitxium-core",
  "gitxium-i18n",
  "gpui-kit",
+ "image",
  "jiff 1.1.1",
  "serde",
  "serde_json",

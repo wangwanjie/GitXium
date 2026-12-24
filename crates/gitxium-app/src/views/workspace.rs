@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use gitxium_core::{Repository, remote::PullMode};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel},
@@ -23,16 +23,18 @@ use super::{
     changes::{ChangesEvent, ChangesView},
     history::HistoryView,
     journal::JournalView,
+    preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{SimpleChanges, TimelineView},
     toolbar,
 };
 use crate::{
     actions::*,
-    commands, format,
+    commands::{self, Navigate},
+    format,
     icons::IconName,
     settings::{AppSettings, settings, update_settings},
-    state::RepoState,
+    state::{RepoEvent, RepoState},
 };
 
 pub enum WorkspaceEvent {
@@ -57,6 +59,14 @@ enum FilePage {
     History(Entity<HistoryView>),
 }
 
+/// The quick preview over the current page.
+struct Overlay {
+    view: Entity<PreviewView>,
+    /// Gets the keyboard back, so the list goes on where it was.
+    previous: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
 pub struct Workspace {
     pub state: Entity<RepoState>,
     pub page: Page,
@@ -66,6 +76,9 @@ pub struct Workspace {
     journal: Entity<JournalView>,
     file_page: Option<(String, FilePage)>,
     _file_subscriptions: Vec<Subscription>,
+    preview: Option<Overlay>,
+    /// The mode on screen; the preview belongs to a list of that mode.
+    simple_shown: bool,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -74,7 +87,19 @@ impl Workspace {
     pub fn new(repo: Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| RepoState::new(repo, cx));
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&state, window, |_, _, event: &RepoEvent, window, cx| {
+            if let RepoEvent::Navigate(target) = event {
+                let target = target.clone();
+                // The menu that asked for it still has to close and return the focus
+                cx.defer_in(window, move |this, window, cx| this.navigate(target, window, cx));
+            }
+        })
+        .detach();
         cx.observe_global_in::<AppSettings>(window, |this, window, cx| {
+            if this.simple_shown != settings(cx).simple {
+                this.simple_shown = settings(cx).simple;
+                this.preview = None;
+            }
             this.ensure_mode(window, cx);
             cx.notify();
         })
@@ -88,6 +113,8 @@ impl Workspace {
             journal,
             file_page: None,
             _file_subscriptions: Vec::new(),
+            preview: None,
+            simple_shown: settings(cx).simple,
         };
         this.ensure_mode(window, cx);
         this
@@ -156,6 +183,7 @@ impl Workspace {
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.close_file_page();
+        self.preview = None;
         if let Some(professional) = &self.professional {
             professional
                 .sidebar
@@ -167,7 +195,14 @@ impl Workspace {
 
     /// Gives the current page the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if self.page == Page::Journal {
+        if let Some(preview) = &self.preview {
+            preview.view.update(cx, |preview, cx| preview.focus(window, cx));
+        } else if let (Some((_, page)), false) = (&self.file_page, settings(cx).simple) {
+            match page {
+                FilePage::Blame(view) => view.update(cx, |view, cx| view.focus(window, cx)),
+                FilePage::History(view) => view.update(cx, |view, cx| view.focus(window, cx)),
+            }
+        } else if self.page == Page::Journal {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
         } else if settings(cx).simple {
             if let Some(simple) = &self.simple {
@@ -220,6 +255,77 @@ impl Workspace {
         self.file_page.take().is_some()
     }
 
+    fn navigate(&mut self, target: Navigate, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Navigate::Preview(list) => self.open_preview(list, window, cx),
+        }
+    }
+
+    /// Opens the preview of what is selected, or closes it.
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            self.close_preview(window, cx);
+            return;
+        }
+        match self.selected_for_preview(cx) {
+            Some(list) => self.open_preview(list, window, cx),
+            None => window.push_notification(t!("app.preview.nothing"), cx),
+        }
+    }
+
+    fn selected_for_preview(&self, cx: &App) -> Option<PreviewList> {
+        if self.page == Page::Journal && self.file_page.is_none() {
+            return None;
+        }
+        if settings(cx).simple {
+            let simple = self.simple.as_ref()?;
+            return match self.page {
+                Page::Changes => simple.changes.read(cx).preview(),
+                _ => simple.timeline.read(cx).preview(cx),
+            };
+        }
+        match (&self.file_page, self.page) {
+            (Some((_, FilePage::History(history))), _) => history.read(cx).preview(cx),
+            (Some((_, FilePage::Blame(_))), _) => None,
+            (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).preview(),
+            (None, _) => self.professional.as_ref()?.history.read(cx).preview(cx),
+        }
+    }
+
+    fn open_preview(&mut self, list: PreviewList, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = match self.preview.take() {
+            Some(open) => open.previous,
+            None => window.focused(cx),
+        };
+        let view = cx.new(|cx| PreviewView::new(self.state.clone(), list, cx));
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &PreviewEvent, window, cx| match event {
+                    PreviewEvent::Close => this.close_preview(window, cx),
+                },
+            );
+        view.update(cx, |view, cx| view.focus(window, cx));
+        self.preview = Some(Overlay {
+            view,
+            previous,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(overlay) = self.preview.take() else {
+            return;
+        };
+        match overlay.previous {
+            Some(previous) => previous.focus(window, cx),
+            None => self.focus(window, cx),
+        }
+        cx.notify();
+    }
+
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_file_page() {
             self.focus(window, cx);
@@ -232,7 +338,7 @@ impl Workspace {
         if settings(cx).simple {
             return;
         }
-        if self.page != Page::History {
+        if self.page != Page::History || self.preview.is_some() {
             self.show(Page::History, window, cx);
         }
         if let Some(professional) = &self.professional {
@@ -244,6 +350,8 @@ impl Workspace {
     }
 
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody should commit while looking at something else
+        self.close_preview(window, cx);
         if self.page != Page::Changes || self.file_page.is_some() {
             self.show(Page::Changes, window, cx);
         }
@@ -349,6 +457,8 @@ impl Workspace {
             window,
             cx
         ));
+        let element = view!(element, QuickPreview, |this, window, cx| this
+            .toggle_preview(window, cx));
         let element = view!(element, Search, |this, window, cx| this.search(window, cx));
         let element = view!(element, Commit, |this, window, cx| this.commit(window, cx));
         view!(element, Dismiss, |this, window, cx| this.dismiss(window, cx))
@@ -451,9 +561,11 @@ impl Render for Workspace {
             .id("workspace")
             .test_support()
             .size_full()
+            .relative()
             .child(toolbar::toolbar(&self.state, nav, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(toolbar::status_bar(&self.state, cx))
+            .children(self.preview.as_ref().map(|preview| preview.view.clone()))
     }
 }

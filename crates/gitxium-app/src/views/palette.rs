@@ -103,6 +103,12 @@ fn repository() -> Vec<Entry> {
             "journal operations",
             ShowJournal,
         ),
+        entry(
+            t!("app.command.preview"),
+            IconName::Eye,
+            "quick preview look",
+            QuickPreview,
+        ),
         entry(t!("app.command.fetch"), IconName::CloudDownload, "fetch", Fetch),
         entry(t!("app.command.pull"), IconName::ArrowDownToLine, "pull", Pull),
         entry(t!("app.command.push"), IconName::ArrowUpToLine, "push", Push),

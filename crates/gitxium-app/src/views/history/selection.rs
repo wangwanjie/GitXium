@@ -2,22 +2,31 @@
 
 use std::collections::BTreeMap;
 
-use gitxium_core::sequence::{MAX_SEQUENCE, ReplayAction};
+use gitxium_core::sequence::MAX_SEQUENCE;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        menu::{PopupMenu, PopupMenuItem},
+        menu::PopupMenu,
     },
     div,
+    prelude::FluentBuilder as _,
 };
 
 use super::HistoryView;
-use crate::{commands, state::CommitList};
+use crate::{
+    actions::{
+        item, perform,
+        registry::{self, Command},
+        scene::Scene,
+        target::{Object, Target},
+    },
+    state::CommitList,
+};
 
 /// Selected commits by their position in the commit list. Empty while only the focused commit is selected.
 #[derive(Default)]
@@ -180,33 +189,24 @@ impl HistoryView {
         }
     }
 
-    fn marked_ids(&self) -> Vec<String> {
-        self.marks.commits.values().cloned().collect()
+    /// All selected commits, or the focused one.
+    pub fn selection(&self) -> Option<Object> {
+        if self.marks.commits.is_empty() {
+            return self.selected.clone().map(Object::Commit);
+        }
+        Some(Object::Commits(self.marks.commits.values().cloned().collect()))
     }
 
     /// Commands for all selected commits; `None` when the clicked one is not part of a larger selection.
-    pub(super) fn selection_menu(&self, ix: usize) -> Option<impl Fn(PopupMenu) -> PopupMenu + use<>> {
-        if !self.marks.contains(ix) {
-            return None;
-        }
-        let (repo, ids) = (self.repo.clone(), self.marked_ids());
-        Some(move |menu: PopupMenu| {
-            let replay = |label: String, action: ReplayAction| {
-                let (repo, ids) = (repo.clone(), ids.clone());
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    commands::replay(&repo, action, ids.clone(), window, cx);
-                })
-            };
-            let copied = ids.join("\n");
-            menu.label(t!("app.history.selected", count = ids.len()))
-                .item(replay(t!("app.history.cherry_pick"), ReplayAction::CherryPick))
-                .item(replay(t!("app.history.revert"), ReplayAction::Revert))
+    pub(super) fn selection_menu(&self, ix: usize) -> Option<impl Fn(PopupMenu, &App) -> PopupMenu + use<>> {
+        let object = self.selection().filter(|_| self.marks.contains(ix))?;
+        let target = Target::new(&self.repo, object);
+        Some(move |menu: PopupMenu, cx: &App| {
+            menu.label(target.object.name())
+                .item(item(&registry::CHERRY_PICK, &target, cx))
+                .item(item(&registry::REVERT, &target, cx))
                 .separator()
-                .item(
-                    PopupMenuItem::new(t!("app.history.copy_ids")).on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                    }),
-                )
+                .item(item(&registry::COPY_COMMIT, &target, cx))
         })
     }
 
@@ -215,14 +215,22 @@ impl HistoryView {
         if self.marks.commits.is_empty() {
             return None;
         }
-        let button = |id: &'static str, label: String, action: ReplayAction| {
+        let target = Target::new(&self.repo, self.selection()?);
+        let scene = Scene::of(Some(self.repo.read(cx)), cx);
+        let button = |id: &'static str, command: &'static Command| {
+            let reason = command.check(&scene, Some(&target.object)).err();
+            let target = target.clone();
             Button::new(id)
                 .small()
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    commands::replay(&this.repo, action, this.marked_ids(), window, cx);
-                }))
+                .label(command.label())
+                .disabled(reason.is_some())
+                .when_some(reason, |this, reason| this.tooltip(reason))
+                .on_click(move |_, window, cx| perform(command, Some(target.clone()), window, cx))
         };
+        let (copy, revert) = (
+            button("selection-cherry-pick", &registry::CHERRY_PICK),
+            button("selection-revert", &registry::REVERT),
+        );
         Some(
             h_flex()
                 .id("history-selection")
@@ -235,23 +243,9 @@ impl HistoryView {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .text_sm()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(t!("app.history.selected", count = self.marks.len())),
-                )
-                .child(button(
-                    "selection-cherry-pick",
-                    t!("app.history.cherry_pick"),
-                    ReplayAction::CherryPick,
-                ))
-                .child(button(
-                    "selection-revert",
-                    t!("app.history.revert"),
-                    ReplayAction::Revert,
-                ))
+                .child(div().flex_1().min_w_0().truncate().child(target.object.name()))
+                .child(copy)
+                .child(revert)
                 .child(
                     Button::new("selection-clear")
                         .small()

@@ -21,6 +21,7 @@ use gpui_kit::{
 use super::rebase_plan::{target_name, warning};
 use crate::{
     commands, format,
+    settings::settings,
     state::{Op, RepoState},
 };
 
@@ -150,6 +151,12 @@ impl Render for IntegrationView {
             }
         }
         warnings.extend(blocker.map(Self::explain));
+        // Everyday mode does not talk about rebasing and the like
+        let offered: &[Strategy] = if settings(cx).simple {
+            &[Strategy::Merge]
+        } else {
+            &Strategy::ALL
+        };
         let more = plan.incoming_count.saturating_sub(MAX_LISTED);
         v_flex()
             .id("integration-view")
@@ -182,12 +189,8 @@ impl Render for IntegrationView {
             })
             .child(
                 RadioGroup::vertical("strategy")
-                    .selected_index(
-                        Strategy::ALL
-                            .iter()
-                            .position(|strategy| *strategy == self.strategy),
-                    )
-                    .children(Strategy::ALL.iter().enumerate().map(|(ix, strategy)| {
+                    .selected_index(offered.iter().position(|strategy| *strategy == self.strategy))
+                    .children(offered.iter().enumerate().map(|(ix, strategy)| {
                         let available = self.plan.blocker(*strategy).is_none();
                         Radio::new(("strategy", ix)).label(Self::label(*strategy)).child(
                             div().text_xs().text_color(muted).child(if available {
@@ -200,8 +203,8 @@ impl Render for IntegrationView {
                             }),
                         )
                     }))
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        if let Some(strategy) = Strategy::ALL.get(*ix) {
+                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                        if let Some(strategy) = offered.get(*ix) {
                             this.strategy = *strategy;
                             cx.notify();
                         }

@@ -37,8 +37,14 @@ macro_rules! primary {
     };
 }
 
-// After the macro, so that it can be used there
+// Below the macro, which they use
+mod actions;
+mod commits;
+mod menus;
+mod recovery;
+mod rescue;
 mod rewrite;
+mod sync;
 
 struct Ui {
     handle: AnyWindowHandle,
@@ -394,12 +400,11 @@ async fn suspicious_content_asks_before_committing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_failed_check_asks_before_committing(cx: &mut TestAppContext) {
+async fn a_failed_check_stops_the_commit(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("one.txt", "1\n", "First");
     repo.write("one.txt", "2\n");
     repo.repo.stage(&[]).unwrap();
-    // Simple mode would already fail while staging
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait(cx, |_, cx| {
         let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
@@ -413,10 +418,13 @@ async fn a_failed_check_asks_before_committing(cx: &mut TestAppContext) {
     // Makes every diff fail, and with it the check
     repo.git(&["config", "diff.orderFile", "missing-order-file"]);
     ui.press(cx, primary!("enter"));
-    ui.wait_for(cx, "ok").await;
+    ui.wait_for(cx, "close-error").await;
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "First");
     repo.git(&["config", "--unset", "diff.orderFile"]);
-    ui.click(cx, "ok");
+    ui.click(cx, "close-error");
+    ui.wait_gone(cx, "close-error").await;
+    // The message is still there
+    ui.press(cx, primary!("enter"));
     ui.wait_subject(cx, &repo, "Unchecked").await;
 }
 
@@ -528,6 +536,9 @@ async fn a_first_push_asks_which_of_several_remotes(cx: &mut TestAppContext) {
         .await;
     // Remotes are listed by name
     ui.act(cx, |window, cx| window.click(("choice", 0usize), cx));
+    ui.wait_for(cx, "ok").await;
+    assert!(repo.git(&["ls-remote", "backup", "refs/heads/topic"]).is_empty());
+    ui.click(cx, "ok");
     ui.wait(cx, |_, _| {
         !repo.git(&["ls-remote", "backup", "refs/heads/topic"]).is_empty()
     })
@@ -581,27 +592,6 @@ async fn a_conflict_is_resolved_and_the_merge_continues(cx: &mut TestAppContext)
     ui.click(cx, "ongoing-continue");
     ui.wait_gone(cx, "ongoing").await;
     assert_eq!(repo.git(&["log", "-1", "--format=%P"]).split(' ').count(), 2);
-}
-
-#[gpui_kit::test]
-async fn sync_sends_local_versions_to_the_remote(cx: &mut TestAppContext) {
-    let repo = TestRepo::new();
-    repo.commit("one.txt", "1\n", "First");
-    repo.add_origin();
-    let latest = repo.commit("one.txt", "2\n", "Second");
-    let ui = Ui::repo(cx, &repo, true).await;
-    ui.wait_for(cx, "sync").await;
-    ui.wait(cx, |_, cx| {
-        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
-        state.read(cx).status().is_some()
-    })
-    .await;
-    ui.click(cx, "sync");
-    ui.wait(cx, |_, _| {
-        repo.git(&["ls-remote", "origin", "refs/heads/main"])
-            .starts_with(&latest)
-    })
-    .await;
 }
 
 #[gpui_kit::test]

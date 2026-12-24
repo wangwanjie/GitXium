@@ -138,10 +138,6 @@ impl HistoryView {
         this
     }
 
-    pub fn diff(&self) -> &Entity<DiffPane> {
-        &self.diff
-    }
-
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
@@ -529,7 +525,7 @@ impl HistoryView {
                         .context_menu(move |menu, window, cx| {
                             let selection = menu_owner.read_with(cx, |this, _| this.selection_menu(ix));
                             match selection.ok().flatten() {
-                                Some(fill) => fill(menu),
+                                Some(fill) => fill(menu, cx),
                                 None => commit_menu(menu, &repo, &id, window, cx),
                             }
                         })

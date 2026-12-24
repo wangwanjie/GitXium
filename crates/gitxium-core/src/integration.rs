@@ -1,11 +1,9 @@
-//! Bringing two branches together, and deleting one afterwards: which branch moves where, before anything moves.
-
-use std::path::PathBuf;
+//! Bringing two branches together: which branch moves where, before anything moves.
 
 use crate::{
     error::{GitError, Result},
     integrate::MergeMode,
-    model::{Oid, RefKind},
+    model::Oid,
     repo::Repository,
     rewrite::CommitTitle,
 };
@@ -107,25 +105,6 @@ impl IntegrationPlan {
     }
 }
 
-/// What deleting a local branch means.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BranchRemoval {
-    pub name: String,
-    pub head: Oid,
-    /// Commits no other branch or tag contains, newest first; at most `MAX_LISTED`.
-    pub own: Vec<CommitTitle>,
-    pub own_count: usize,
-    /// The current branch contains all of it.
-    pub merged: bool,
-    pub upstream: Option<String>,
-    /// The remote branch it tracked is gone. That alone does not mean the work was merged.
-    pub upstream_gone: bool,
-    /// Another worktree has it checked out, so Git refuses.
-    pub worktree: Option<PathBuf>,
-    /// Remotes that call a branch of this name their default.
-    pub default_of: Vec<String>,
-}
-
 /// Removes the part of a full reference name that only tells its kind.
 pub(crate) fn short_ref(name: &str) -> &str {
     ["refs/heads/", "refs/remotes/", "refs/tags/"]
@@ -211,71 +190,6 @@ impl Repository {
             Strategy::Rebase => return self.rebase_checked(source, &recheck),
         };
         self.merge_checked(source, mode, &recheck)
-    }
-
-    /// Finds out what would be lost with a branch. Changes nothing.
-    pub fn branch_removal(&self, name: &str) -> Result<BranchRemoval> {
-        self.check_ref_name("refs/heads/", name)?;
-        let info = self
-            .refs()?
-            .into_iter()
-            .find(|info| info.kind == RefKind::LocalBranch && info.name == name)
-            .ok_or_else(|| {
-                GitError::new(
-                    crate::ErrorCode::NotFound,
-                    format!("no local branch named {name}"),
-                )
-                .with_hint("It may have been deleted already. Refresh the list.")
-            })?;
-        let output = self
-            .git()
-            .args(["rev-list", &info.target, "--not"])
-            // Names cannot contain pattern characters. Remote branches count too: what is published is not lost
-            .args([&format!("--exclude={name}"), "--branches"])
-            .args(["--remotes", "--tags"])
-            .run()?
-            .text();
-        let own: Vec<String> = output.lines().map(str::to_owned).collect();
-        let defaults = self
-            .git()
-            .args(["for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes"])
-            .run()?
-            .text();
-        let default_of = defaults
-            .lines()
-            .filter_map(|line| line.split_once('\0'))
-            .filter_map(|(from, to)| {
-                let prefix = from.strip_suffix("/HEAD")?;
-                let branch = to.strip_prefix(prefix)?.strip_prefix('/')?;
-                (branch == name).then(|| prefix.trim_start_matches("refs/remotes/").to_owned())
-            })
-            .collect();
-        Ok(BranchRemoval {
-            name: name.to_owned(),
-            own: self.titles(&own[..own.len().min(MAX_LISTED)])?,
-            own_count: own.len(),
-            merged: match self.resolve("HEAD") {
-                Ok(head) => self.is_ancestor(&info.target, &head)?,
-                Err(_) => false,
-            },
-            head: info.target,
-            upstream: info.upstream,
-            upstream_gone: info.upstream_gone,
-            worktree: info.worktree,
-            default_of,
-        })
-    }
-
-    /// Deletes the branch if it is still what the preview showed.
-    pub fn delete_branch_planned(&self, plan: &BranchRemoval) -> Result<()> {
-        let recheck = || {
-            if self.branch_removal(&plan.name)? == *plan {
-                return Ok(());
-            }
-            Err(GitError::stale(format!("the branch {}", plan.name)))
-        };
-        recheck()?;
-        self.delete_branch_checked(&plan.name, true, &recheck)
     }
 }
 
@@ -409,51 +323,6 @@ mod tests {
         assert!(
             repo.git(&["ls-remote", "origin", "refs/heads/main"])
                 .starts_with(&merged)
-        );
-    }
-
-    #[test]
-    fn deleting_a_branch_tells_what_is_lost() {
-        let repo = diverged();
-        let plan = repo.repo.branch_removal("topic").unwrap();
-        assert_eq!((plan.own_count, plan.merged), (1, false));
-        assert_eq!(plan.own[0].subject, "topic");
-        repo.git(&["branch", "copy", "topic"]);
-        assert_eq!(repo.repo.branch_removal("topic").unwrap().own_count, 0);
-        // What the preview said no longer holds
-        assert_eq!(
-            repo.repo.delete_branch_planned(&plan).unwrap_err().code,
-            ErrorCode::StalePlan
-        );
-        repo.git(&["branch", "-D", "copy"]);
-        repo.repo.delete_branch_planned(&plan).unwrap();
-        assert_eq!(repo.git(&["branch", "--list", "topic"]), "");
-        repo.repo.undo().unwrap();
-        assert_eq!(repo.git(&["rev-parse", "topic"]), plan.head);
-    }
-
-    #[test]
-    fn deleting_a_branch_reports_remotes_and_worktrees() {
-        let repo = diverged();
-        repo.add_origin();
-        repo.git(&["remote", "set-head", "origin", "main"]);
-        repo.git(&["push", "-q", "-u", "origin", "topic"]);
-        repo.git(&["branch", "x/main", "--no-track", "topic"]);
-        assert_eq!(repo.repo.branch_removal("main").unwrap().default_of, ["origin"]);
-        let plan = repo.repo.branch_removal("x/main").unwrap();
-        assert_eq!((plan.own_count, plan.default_of.len()), (0, 0));
-        repo.git(&["branch", "-D", "x/main"]);
-        assert_eq!(repo.repo.branch_removal("topic").unwrap().own_count, 0);
-        repo.git(&["push", "-q", "origin", ":topic"]);
-        let plan = repo.repo.branch_removal("topic").unwrap();
-        assert!(plan.upstream_gone && !plan.merged);
-        assert_eq!(plan.own_count, 1);
-        let worktree = repo.sibling("wt");
-        repo.repo.add_worktree(&worktree, "topic", false).unwrap();
-        assert!(repo.repo.branch_removal("topic").unwrap().worktree.is_some());
-        assert_eq!(
-            repo.repo.branch_removal("missing").unwrap_err().code,
-            ErrorCode::NotFound
         );
     }
 }

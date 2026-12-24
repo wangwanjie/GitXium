@@ -71,7 +71,7 @@ impl Repository {
     }
 
     /// Reads the state files git keeps in this worktree's git directory.
-    fn ongoing(&self) -> Result<Option<Ongoing>> {
+    pub(crate) fn ongoing(&self) -> Result<Option<Ongoing>> {
         let dir = self.git_dir();
         // Rebase goes first: it also leaves CHERRY_PICK_HEAD behind while stopped.
         // `rebase-apply/applying` belongs to `git am`, which rebase commands cannot continue

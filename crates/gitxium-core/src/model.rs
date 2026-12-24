@@ -155,6 +155,8 @@ pub enum DiffSource {
         to: String,
         three_dot: bool,
     },
+    /// Worktree to a revision: what going back to that version would change. Untracked files are left out.
+    Restoring { id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,4 +301,7 @@ pub struct JournalEntry {
     pub undone_by: Option<String>,
     /// Whether undo can restore the complete previous state.
     pub undoable: bool,
+    /// Whether anything is different afterwards; a failed operation may still have changed something.
+    #[serde(default)]
+    pub changed: bool,
 }

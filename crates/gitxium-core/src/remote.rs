@@ -278,7 +278,9 @@ impl Repository {
         let git = self
             .keep_snapshots(git)?
             .args(["fetch", "--prune", "--progress", "--", remote]);
-        run_network(git, cancel, on_progress)
+        run_network(git, cancel, on_progress)?;
+        self.note_check(remote);
+        Ok(())
     }
 
     /// The remotes `git fetch --all` would contact.
@@ -339,10 +341,7 @@ impl Repository {
         self.mutate("pull", &branch, |git| {
             // `.` means the branch tracks another local branch
             if remote != "." {
-                let git = self
-                    .keep_snapshots(git)?
-                    .args(["fetch", "--prune", "--progress", "--", &remote]);
-                run_network(git, cancel, on_progress)?;
+                self.fetch_one(git, &remote, cancel, on_progress)?;
             }
             let output = self
                 .git()
@@ -390,12 +389,26 @@ impl Repository {
 
     /// Deletes a remote branch.
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
+        self.delete_remote_branch_at(remote, branch, None)
+    }
+
+    /// Deletes a remote branch, provided it still points to `expected`.
+    pub(crate) fn delete_remote_branch_at(
+        &self,
+        remote: &str,
+        branch: &str,
+        expected: Option<&str>,
+    ) -> Result<()> {
         self.check_remote(remote)?;
         self.check_ref_name("refs/heads/", branch)?;
         self.mutate("remote.branch.delete", &format!("{remote}/{branch}"), |git| {
-            git.args(["-c", &format!("remote.{remote}.mirror=false")])
-                .args(["push", "--delete", "--", remote, &format!("refs/heads/{branch}")])
-                .run()?;
+            let mut git = git
+                .args(["-c", &format!("remote.{remote}.mirror=false")])
+                .args(["push", "--delete"]);
+            if let Some(expected) = expected {
+                git = git.arg(format!("--force-with-lease=refs/heads/{branch}:{expected}"));
+            }
+            git.args(["--", remote, &format!("refs/heads/{branch}")]).run()?;
             Ok(())
         })
     }

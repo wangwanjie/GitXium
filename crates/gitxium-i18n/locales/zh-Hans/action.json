@@ -45,5 +45,11 @@
   "action.checkpoint": "存档点",
   "action.restore": "恢复快照",
   "action.undo": "撤销",
-  "action.redo": "重做"
+  "action.redo": "重做",
+  "action.rescue.branch": "新建救援分支",
+  "action.bisect.start": "开始定位问题",
+  "action.bisect.mark": "标记测试结果",
+  "action.bisect.end": "结束定位问题",
+  "action.snapshots.clean": "清理旧快照",
+  "action.restore_file": "恢复单个文件"
 }

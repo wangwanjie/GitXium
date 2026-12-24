@@ -2,22 +2,18 @@
 //! branch would change and how, and then carries out exactly that.
 
 use gitxium_core::{
-    integration::BranchRemoval,
     model::Ongoing,
     rewrite::Rewritten,
     sequence::{ReplayAction, SequenceProgress, Stop},
 };
-use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::component::WindowExt as _;
 
 use super::*;
 use crate::{
-    format,
+    actions::registry::is_selectable,
     settings::settings,
     views::{integration, rebase_plan, replay},
 };
-
-/// Commits a confirmation lists before it only counts the rest.
-const MAX_LISTED: usize = 8;
 
 /// Reads in the background and hands the result to a dialog. Changes nothing, so it is not offered for undo.
 fn inspect<T: Send + 'static>(
@@ -91,81 +87,31 @@ pub fn integrate(repo: &Entity<RepoState>, source: String, window: &mut Window, 
     );
 }
 
-/// Deletes a local branch at once when nothing depends on it, and asks when commits exist only there.
-pub(super) fn delete_local_branch(repo: &Entity<RepoState>, name: String, window: &mut Window, cx: &mut App) {
+/// Like `integrate`, for a commit of the history. The tip of a branch is named after it, in the preview as well as in
+/// the merge message.
+pub fn integrate_commit(repo: &Entity<RepoState>, id: String, window: &mut Window, cx: &mut App) {
+    let name = repo.read(cx).refs.value.as_ref().and_then(|refs| {
+        refs.at(&id)
+            .filter(|info| info.kind != RefKind::Tag && !info.is_head && is_selectable(info))
+            // The branch here comes before its copy of the remote one
+            .min_by_key(|info| info.kind != RefKind::LocalBranch)
+            .map(|info| info.full_name.clone())
+    });
     inspect(
         repo,
         window,
         cx,
-        move |repo| repo.branch_removal(&name),
-        |repo, plan, window, cx| {
-            if let Some(path) = &plan.worktree {
-                let text = t!(
-                    "app.branch.delete_worktree",
-                    name = plan.name,
-                    path = path.display()
-                );
-                window.push_notification(Notification::warning(text).autohide(false), cx);
-                return;
+        move |repo| {
+            if let Some(name) = name
+                && repo.resolve(&name).is_ok_and(|now| now == id)
+            {
+                return repo.integration_plan(&name);
             }
-            if plan.own_count == 0 && plan.default_of.is_empty() {
-                delete_planned(repo, plan, cx);
-                return;
-            }
-            let repo = repo.clone();
-            confirm(
-                Confirmation {
-                    title: t!("app.branch.delete_title", name = plan.name),
-                    effect: describe_removal(&plan),
-                    scope: list_own(&plan),
-                    undo: t!("app.branch.delete_undo"),
-                    confirm: t!("app.common.delete"),
-                },
-                window,
-                cx,
-                move |_, cx| delete_planned(&repo, plan.clone(), cx),
-            );
+            // The branch may have moved on since the history was read; the commit is what was picked
+            repo.integration_plan(&id)
         },
+        integration::open,
     );
-}
-
-fn delete_planned(repo: &Entity<RepoState>, plan: BranchRemoval, cx: &mut App) {
-    run(repo, Op::new("branch.delete"), cx, move |repo| {
-        repo.delete_branch_planned(&plan)
-    });
-}
-
-fn describe_removal(plan: &BranchRemoval) -> String {
-    let mut lines = vec![if plan.own_count > 0 {
-        t!("app.branch.delete_own", count = plan.own_count)
-    } else if plan.merged {
-        t!("app.branch.delete_merged")
-    } else {
-        t!("app.branch.delete_elsewhere")
-    }];
-    if plan.upstream_gone && plan.own_count > 0 {
-        lines.push(t!("app.branch.delete_gone"));
-    }
-    for remote in &plan.default_of {
-        lines.push(t!("app.branch.delete_default", remote = remote));
-    }
-    lines.join("\n")
-}
-
-fn list_own(plan: &BranchRemoval) -> String {
-    if plan.own_count == 0 {
-        return t!("app.branch.delete_scope");
-    }
-    let mut lines: Vec<String> = plan
-        .own
-        .iter()
-        .take(MAX_LISTED)
-        .map(|title| format!("{} {}", format::short_id(&title.id), title.subject))
-        .collect();
-    if plan.own_count > lines.len() {
-        lines.push(t!("app.publish.more", count = plan.own_count - lines.len()));
-    }
-    lines.join("\n")
 }
 
 // ---- Stopped operations ----

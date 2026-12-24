@@ -5,11 +5,11 @@ use std::sync::Arc;
 use gitxium_core::model::CommitDetail;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle,
+    Window,
     component::{
-        ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
@@ -23,6 +23,10 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
+    actions::{
+        perform, registry,
+        target::{Object, Target},
+    },
     format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
@@ -139,8 +143,7 @@ impl CommitDetailView {
             .flat_map(|refs| refs.at(&detail.id))
             .map(|info| common::ref_badge(info, cx).into_any_element())
             .collect();
-        let id: SharedString = detail.id.clone().into();
-        let copied = id.clone();
+        let target = Target::new(&self.repo, Object::Commit(detail.id.clone()));
         v_flex()
             .p_4()
             .gap_3()
@@ -190,8 +193,7 @@ impl CommitDetailView {
                             .label(format::short_id(&detail.id).to_owned())
                             .tooltip(t!("app.history.copy_id"))
                             .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
-                                window.push_notification(t!("app.history.copied"), cx);
+                                perform(&registry::COPY_COMMIT, Some(target.clone()), window, cx);
                             }),
                     )
                     .children(detail.parents.iter().enumerate().map(|(ix, parent)| {

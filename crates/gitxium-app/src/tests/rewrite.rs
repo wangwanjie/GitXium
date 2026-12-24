@@ -4,7 +4,15 @@ use gitxium_core::{conflict::Resolution, sequence::ReplayAction};
 use gpui_kit::Modifiers;
 
 use super::*;
-use crate::{commands, state::RepoState};
+use crate::{
+    actions::{
+        registry,
+        scene::Scene,
+        target::{Kind, Object},
+    },
+    commands,
+    state::RepoState,
+};
 
 fn state(ui: &Ui, cx: &App) -> Entity<RepoState> {
     ui.shell.read(cx).workspace().unwrap().read(cx).state.clone()
@@ -366,6 +374,20 @@ async fn deleting_a_branch_asks_only_when_commits_would_be_lost(cx: &mut TestApp
     delete(cx, "merged");
     ui.wait(cx, |_, _| repo.git(&["branch", "--list", "merged"]).is_empty())
         .await;
+    // Nothing would be lost, but a remote calls it the default
+    repo.git(&["update-ref", "refs/remotes/origin/old", "main"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/old",
+    ]);
+    repo.git(&["branch", "old"]);
+    ui.press(cx, primary!("r"));
+    ui.wait_for(cx, "refs/heads/old").await;
+    delete(cx, "old");
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "ok").await;
     delete(cx, "dev");
     ui.wait_for(cx, "ok").await;
     ui.click(cx, "cancel");
@@ -376,4 +398,146 @@ async fn deleting_a_branch_asks_only_when_commits_would_be_lost(cx: &mut TestApp
     ui.click(cx, "ok");
     ui.wait(cx, |_, _| repo.git(&["branch", "--list", "dev"]).is_empty())
         .await;
+}
+
+#[gpui_kit::test]
+async fn organizing_starts_from_the_palette_with_the_selected_commit(cx: &mut TestAppContext) {
+    let repo = attempts();
+    let (head, base) = (
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "HEAD~2"]),
+    );
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &head).await;
+    ui.click(cx, &head);
+    ui.perform(cx, &registry::ORGANIZE);
+    assert!(ui.refusal(cx).starts_with("No commits come after this one"));
+    ui.click(cx, &base);
+    ui.palette(cx, "squash fixup");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "draft:1").await;
+    assert!(ui.act(cx, |window, _| window.try_find("draft:2").is_none()));
+}
+
+#[gpui_kit::test]
+async fn commands_from_anywhere_mean_all_selected_commits(cx: &mut TestAppContext) {
+    let repo = attempts();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &head).await;
+    ui.click(cx, &head);
+    ui.press(cx, "shift-down");
+    ui.wait_for(cx, "history-selection").await;
+    // A command for one commit must not quietly take the focused one
+    ui.perform(cx, &registry::RESET_HARD);
+    assert_eq!(ui.refusal(cx), "Works on one commit at a time");
+    ui.perform(cx, &registry::COPY_COMMIT);
+    let copied = ui.act(cx, |_, cx| cx.read_from_clipboard()?.text()).unwrap();
+    assert_eq!(copied, repo.git(&["log", "-2", "--format=%H"]));
+    ui.open_menu(cx, &head);
+    ui.menu_entry(cx, "Copy commit IDs");
+    ui.choose(cx, "Revert");
+    ui.wait_for(cx, "replay:1").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "replay-view").await;
+    ui.perform(cx, &registry::REVERT);
+    ui.wait_for(cx, "replay:1").await;
+}
+
+#[gpui_kit::test]
+async fn unfinished_operations_rule_out_new_ones_with_a_reason(cx: &mut TestAppContext) {
+    let (repo, _) = stopped_rebase();
+    repo.repo.resolve_conflict("login", &Resolution::Theirs).unwrap();
+    let base = repo.git(&["rev-parse", "HEAD~"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "ongoing").await;
+    ui.act(cx, |_, cx| {
+        let state = state(&ui, cx);
+        let scene = Scene::of(Some(state.read(cx)), cx);
+        let several = Object::Commits(vec![base.clone(), "0".repeat(40)]);
+        let one = Object::Commit(base.clone());
+        assert_eq!(registry::ORGANIZE.wants, Some(Kind::Commit));
+        for (command, object) in [
+            (&registry::ORGANIZE, &one),
+            (&registry::INTEGRATE_COMMIT, &one),
+            (&registry::CHERRY_PICK, &several),
+            (&registry::REVERT, &several),
+        ] {
+            let reason = command.check(&scene, Some(object)).unwrap_err();
+            assert_eq!(
+                reason, "Finish or cancel the current operation first",
+                "{command:?}"
+            );
+        }
+        for command in [&registry::CONTINUE, &registry::SKIP, &registry::ABORT] {
+            assert_eq!(command.check(&scene, None), Ok(()), "{command:?}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+async fn the_tip_of_a_branch_is_integrated_by_its_name(cx: &mut TestAppContext) {
+    let (repo, [one, _, three]) = fixes();
+    repo.git(&["switch", "-qc", "topic", "main~"]);
+    let topic = repo.commit("topic", "x", "topic work");
+    repo.git(&["switch", "-q", "main"]);
+    // A tag of the same name on another commit must not be taken for the branch
+    repo.git(&["tag", "topic", &three]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &topic).await;
+    ui.wait_for(cx, "refs/heads/topic").await;
+    ui.open_menu(cx, &topic);
+    ui.choose(cx, "Bring into the current branch");
+    ui.wait_for(cx, "integration-view").await;
+    let label = ui.act(cx, |window, _| {
+        window
+            .find("integrate-apply")
+            .label()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    assert!(label.contains("topic"), "{label}");
+    ui.click(cx, "integrate-apply");
+    ui.wait(cx, |_, _| {
+        repo.git(&["log", "-1", "--format=%P"]).ends_with(&topic)
+    })
+    .await;
+    let message = repo.git(&["log", "-1", "--format=%s"]);
+    assert!(
+        message.starts_with("Merge branch '") && message.contains("topic"),
+        "{message}"
+    );
+
+    // A commit inside a branch has no name of its own
+    ui.wait_gone(cx, "integration-view").await;
+    ui.open_menu(cx, &one);
+    ui.choose(cx, "Bring into the current branch");
+    ui.wait_for(cx, "integration-view").await;
+    let label = ui.act(cx, |window, _| {
+        window
+            .find("integrate-apply")
+            .label()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    assert!(label.contains(&one[..8]), "{label}");
+}
+
+#[gpui_kit::test]
+async fn simple_mode_offers_the_plain_merge_only(cx: &mut TestAppContext) {
+    let (repo, _) = fixes();
+    let ui = Ui::repo(cx, &repo, true).await;
+    ui.wait_for(cx, "sync").await;
+    ui.act(cx, |window, cx| {
+        let state = state(&ui, cx);
+        commands::integrate(&state, "refs/heads/dev".into(), window, cx);
+    });
+    ui.wait_for(cx, "integration-view").await;
+    ui.act(cx, |window, _| {
+        assert!(window.try_find(("strategy", 0usize)).is_some());
+        assert!(window.try_find(("strategy", 1usize)).is_none());
+    });
 }

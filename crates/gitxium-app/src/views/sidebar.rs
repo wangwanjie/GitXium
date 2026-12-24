@@ -5,12 +5,12 @@ use std::{collections::HashSet, rc::Rc};
 use gitxium_core::model::{RefInfo, RefKind, Remote, Stash, Worktree};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, UniformListScrollHandle, Window,
+    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
-        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu},
         scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
@@ -22,7 +22,11 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
-    commands,
+    actions::{
+        item, perform,
+        registry::{self, Command},
+        target::{Object, Target},
+    },
     icons::IconName,
     state::{RepoEvent, RepoState},
 };
@@ -35,6 +39,8 @@ pub enum Page {
     Changes,
     History,
     Journal,
+    /// Reached from the operations page, so it has no row of its own.
+    Rescue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,13 +63,13 @@ impl Section {
         }
     }
 
-    fn add_label(self) -> String {
+    fn add_command(self) -> &'static Command {
         match self {
-            Self::Branches => t!("app.command.branch"),
-            Self::Remotes => t!("app.command.add_remote"),
-            Self::Tags => t!("app.command.tag"),
-            Self::Stashes => t!("app.command.stash"),
-            Self::Worktrees => t!("app.command.add_worktree"),
+            Self::Branches => &registry::CREATE_BRANCH,
+            Self::Remotes => &registry::ADD_REMOTE,
+            Self::Tags => &registry::CREATE_TAG,
+            Self::Stashes => &registry::STASH,
+            Self::Worktrees => &registry::ADD_WORKTREE,
         }
     }
 }
@@ -81,8 +87,6 @@ pub enum SidebarEvent {
     Open(Page),
     /// Show a commit in the history.
     Reveal(String),
-    /// Open another worktree in its own tab.
-    OpenPath(std::path::PathBuf),
 }
 
 pub struct Sidebar {
@@ -176,11 +180,12 @@ impl Sidebar {
 
     fn render_page(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.page == page;
+        let selected = self.page == page || (page == Page::Journal && self.page == Page::Rescue);
         let (icon, label) = match page {
             Page::Changes => (IconName::FileDiff, t!("app.nav.changes")),
             Page::History => (IconName::GitCommitHorizontal, t!("app.nav.history")),
             Page::Journal => (IconName::Clock, t!("app.nav.journal")),
+            Page::Rescue => (IconName::ArchiveRestore, t!("app.rescue.title")),
         };
         let count = match page {
             Page::Changes => self.repo.read(cx).change_count(),
@@ -212,7 +217,6 @@ impl Sidebar {
 
     fn render_section(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let open = !self.collapsed.contains(&section);
-        let repo = self.repo.clone();
         h_flex()
             .id(SharedString::from(format!("section:{section:?}")))
             .test_support()
@@ -237,17 +241,11 @@ impl Sidebar {
             .child(div().font_semibold().truncate().child(section.title()))
             .child(div().flex_1().child(count.to_string()))
             .child(
-                common::icon_button("add", IconName::Plus, section.add_label())
+                common::icon_button("add", IconName::Plus, section.add_command().label())
                     .xsmall()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        match section {
-                            Section::Branches => commands::create_branch(&repo, None, window, cx),
-                            Section::Remotes => commands::add_remote(&repo, false, window, cx),
-                            Section::Tags => commands::create_tag(&repo, None, window, cx),
-                            Section::Stashes => commands::stash(&repo, window, cx),
-                            Section::Worktrees => commands::add_worktree(&repo, window, cx),
-                        }
+                        perform(section.add_command(), None, window, cx);
                     }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(section, cx)))
@@ -257,9 +255,9 @@ impl Sidebar {
     fn render_ref(&self, info: &RefInfo, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let (repo, menu_info, target) = (self.repo.clone(), info.clone(), info.target.clone());
-        let click_repo = self.repo.clone();
-        let click_info = info.clone();
+        let (repo, menu_info, commit) = (self.repo.clone(), info.clone(), info.target.clone());
+        let switchable = (info.kind != RefKind::Tag && !info.is_head)
+            .then(|| Target::new(&self.repo, Object::of_ref(info)));
         let icon = if info.is_head {
             Icon::new(IconName::Check).text_color(theme.primary)
         } else {
@@ -300,14 +298,14 @@ impl Sidebar {
             .when(tooltip.chars().count() > LONG_NAME, |this| {
                 this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             })
-            .on_click(cx.listener(move |_, event: &gpui_kit::ClickEvent, _, cx| {
+            .on_click(cx.listener(move |_, event: &gpui_kit::ClickEvent, window, cx| {
                 // One click looks, two clicks switch: switching rewrites the working tree
                 if event.click_count() == 2 {
-                    if click_info.kind != RefKind::Tag && !click_info.is_head {
-                        commands::switch_to(&click_repo, click_info.name.clone(), cx);
+                    if let Some(target) = &switchable {
+                        perform(&registry::SWITCH, Some(target.clone()), window, cx);
                     }
                 } else {
-                    cx.emit(SidebarEvent::Reveal(target.clone()));
+                    cx.emit(SidebarEvent::Reveal(commit.clone()));
                 }
             }))
             .context_menu(move |menu, _, cx| ref_menu(menu, &repo, &menu_info, cx))
@@ -315,7 +313,7 @@ impl Sidebar {
     }
 
     fn render_remote(&self, remote: &Remote, cx: &mut Context<Self>) -> AnyElement {
-        let (repo, menu_remote) = (self.repo.clone(), remote.clone());
+        let target = Target::new(&self.repo, Object::Remote(remote.clone()));
         let tooltip: SharedString = remote.fetch_url.clone().into();
         row_base(
             format!("remote:{}", remote.name).into(),
@@ -331,36 +329,24 @@ impl Sidebar {
         )
         .child(div().flex_1().min_w_0().truncate().child(remote.name.clone()))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .context_menu(move |menu, _, _| {
-            let (edit, remove, fetch) = (repo.clone(), repo.clone(), repo.clone());
-            let (edited, removed) = (menu_remote.clone(), menu_remote.name.clone());
-            let url = menu_remote.fetch_url.clone();
-            let fetched = menu_remote.name.clone();
-            menu.item(
-                PopupMenuItem::new(t!("app.remote.fetch", name = fetched)).on_click(move |_, window, cx| {
-                    commands::fetch(&fetch, Some(fetched.clone()), window, cx);
-                }),
-            )
-            .item(
-                PopupMenuItem::new(t!("app.remote.edit")).on_click(move |_, window, cx| {
-                    commands::edit_remote(&edit, edited.name.clone(), edited.fetch_url.clone(), window, cx);
-                }),
-            )
-            .item(copy_item(t!("app.remote.copy_url"), url))
-            .separator()
-            .item(
-                PopupMenuItem::new(t!("app.common.remove"))
-                    .danger()
-                    .on_click(move |_, window, cx| {
-                        commands::remove_remote(&remove, removed.clone(), window, cx);
-                    }),
-            )
+        .context_menu(move |menu, _, cx| {
+            let menu = add(
+                menu,
+                &target,
+                &[
+                    &registry::FETCH_REMOTE,
+                    &registry::EDIT_REMOTE,
+                    &registry::COPY_REMOTE,
+                ],
+                cx,
+            );
+            add(menu.separator(), &target, &[&registry::REMOVE_REMOTE], cx)
         })
         .into_any_element()
     }
 
     fn render_stash(&self, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
-        let (repo, stash) = (self.repo.clone(), stash.clone());
+        let target = Target::new(&self.repo, Object::Stash(stash.clone()));
         let tooltip: SharedString =
             format!("{} · {}", stash.message, crate::format::date_time(stash.time)).into();
         row_base(
@@ -383,19 +369,9 @@ impl Sidebar {
                 .child(stash_title(&stash.message)),
         )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .context_menu(move |menu, _, _| {
-            let item = |label: String, run: fn(&Entity<RepoState>, &Stash, &mut App)| {
-                let (repo, stash) = (repo.clone(), stash.clone());
-                PopupMenuItem::new(label).on_click(move |_, _, cx| run(&repo, &stash, cx))
-            };
-            menu.item(item(t!("app.stash.pop"), |repo, stash, cx| {
-                commands::apply_stash(repo, stash, true, cx);
-            }))
-            .item(item(t!("app.stash.apply"), |repo, stash, cx| {
-                commands::apply_stash(repo, stash, false, cx);
-            }))
-            .separator()
-            .item(item(t!("app.stash.drop"), commands::drop_stash).danger())
+        .context_menu(move |menu, _, cx| {
+            let menu = add(menu, &target, &[&registry::POP_STASH, &registry::APPLY_STASH], cx);
+            add(menu.separator(), &target, &[&registry::DROP_STASH], cx)
         })
         .into_any_element()
     }
@@ -408,7 +384,8 @@ impl Sidebar {
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
         });
-        let (repo, menu_worktree, path) = (self.repo.clone(), worktree.clone(), worktree.path.clone());
+        let target = Target::new(&self.repo, Object::Worktree(worktree.clone()));
+        let open = target.clone();
         let tooltip: SharedString = worktree.path.display().to_string().into();
         row_base(format!("worktree:{tooltip}").into(), name.clone(), false, cx)
             .pl_5()
@@ -424,39 +401,20 @@ impl Sidebar {
             .child(div().flex_1().min_w_0().truncate().child(name))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(!here, |this| {
-                this.on_click(cx.listener(move |_, event: &gpui_kit::ClickEvent, _, cx| {
+                this.on_click(move |event, window, cx| {
                     if event.click_count() == 2 {
-                        cx.emit(SidebarEvent::OpenPath(path.clone()));
+                        perform(&registry::OPEN_WORKTREE, Some(open.clone()), window, cx);
                     }
-                }))
+                })
             })
-            .context_menu({
-                let owner = cx.entity().downgrade();
-                move |menu, _, _| {
-                    let (repo, worktree, owner) = (repo.clone(), menu_worktree.clone(), owner.clone());
-                    let (open, reveal) = (worktree.path.clone(), worktree.path.clone());
-                    menu.item(
-                        PopupMenuItem::new(t!("app.worktree.open"))
-                            .disabled(here)
-                            .on_click(move |_, _, cx| {
-                                let _ =
-                                    owner.update(cx, |_, cx| cx.emit(SidebarEvent::OpenPath(open.clone())));
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(t!("app.file.reveal"))
-                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(t!("app.common.remove"))
-                            .danger()
-                            .disabled(here || worktree.is_main)
-                            .on_click(move |_, window, cx| {
-                                commands::remove_worktree(&repo, &worktree, window, cx);
-                            }),
-                    )
-                }
+            .context_menu(move |menu, _, cx| {
+                let menu = add(
+                    menu,
+                    &target,
+                    &[&registry::OPEN_WORKTREE, &registry::REVEAL_WORKTREE],
+                    cx,
+                );
+                add(menu.separator(), &target, &[&registry::REMOVE_WORKTREE], cx)
             })
             .into_any_element()
     }
@@ -491,86 +449,48 @@ fn row_base(
         })
 }
 
-fn copy_item(label: String, text: String) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
+fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App) -> PopupMenu {
+    commands
+        .iter()
+        .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
 fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
-    let item = |label: String, run: fn(&Entity<RepoState>, &RefInfo, &mut Window, &mut App)| {
-        let (repo, info) = (repo.clone(), info.clone());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&repo, &info, window, cx))
-    };
-    let current = repo
-        .read(cx)
-        .status()
-        .and_then(|status| status.branch.clone())
-        .unwrap_or_default();
-    let branch = info.kind != RefKind::Tag;
-    let menu = if branch {
-        menu.item(
-            item(t!("app.branch.switch"), |repo, info, _, cx| {
-                commands::switch_to(repo, info.name.clone(), cx);
-            })
-            .disabled(info.is_head),
-        )
+    let target = Target::new(repo, Object::of_ref(info));
+    let checkout = if info.kind == RefKind::Tag {
+        &registry::CHECKOUT_TAG
     } else {
-        menu.item(item(t!("app.history.checkout"), |repo, info, _, cx| {
-            commands::checkout_commit(repo, info.target.clone(), cx);
-        }))
+        &registry::SWITCH
     };
-    let menu = menu
-        .item(item(t!("app.history.branch_here"), |repo, info, window, cx| {
-            commands::create_branch(repo, Some(info.name.clone()), window, cx);
-        }))
-        .separator()
-        .item(
-            item(
-                t!("app.branch.integrate", name = current),
-                |repo, info, window, cx| {
-                    // A short name would mean the tag when a branch and a tag share it
-                    commands::integrate(repo, info.full_name.clone(), window, cx);
-                },
-            )
-            .disabled(info.is_head),
-        )
-        .separator();
+    let menu = add(menu, &target, &[checkout, &registry::REF_BRANCH], cx).separator();
+    let menu = add(menu, &target, &[&registry::INTEGRATE], cx).separator();
     let menu = match info.kind {
-        RefKind::LocalBranch => menu
-            .item(item(t!("app.branch.rename"), |repo, info, window, cx| {
-                commands::rename_branch(repo, info.name.clone(), window, cx);
-            }))
-            .item(item(t!("app.branch.set_upstream"), commands::set_upstream)),
+        RefKind::LocalBranch => add(
+            menu,
+            &target,
+            &[&registry::RENAME_BRANCH, &registry::SET_UPSTREAM],
+            cx,
+        ),
         RefKind::Tag => push_tag_items(menu, repo, info, cx),
         RefKind::RemoteBranch => menu,
     };
-    menu.item(copy_item(t!("app.branch.copy_name"), info.name.clone()))
-        .separator()
-        .item(
-            item(t!("app.common.delete"), commands::delete_ref)
-                .danger()
-                .disabled(info.is_head),
-        )
+    let menu = add(menu, &target, &[&registry::COPY_REF], cx).separator();
+    add(menu, &target, &[&registry::DELETE_REF], cx)
 }
 
 /// One entry per remote, so that the destination is always visible before the click.
 fn push_tag_items(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
     let remotes = repo.read(cx).remotes.value.clone().unwrap_or_default();
     if remotes.is_empty() {
-        let repo = repo.clone();
-        return menu.item(
-            PopupMenuItem::new(t!("app.tag.push_one"))
-                .on_click(move |_, window, cx| commands::add_remote(&repo, false, window, cx)),
-        );
+        let target = Target::new(repo, Object::of_ref(info));
+        return menu.item(item(&registry::PUSH_TAG, &target, cx));
     }
     remotes.iter().fold(menu, |menu, remote| {
-        let (repo, tag, remote) = (repo.clone(), info.name.clone(), remote.name.clone());
-        menu.item(
-            PopupMenuItem::new(t!("app.tag.push_to", name = remote)).on_click(move |_, window, cx| {
-                commands::push_tag(&repo, tag.clone(), remote.clone(), window, cx);
-            }),
-        )
+        let object = Object::Ref {
+            info: info.clone(),
+            remote: Some(remote.name.clone()),
+        };
+        menu.item(item(&registry::PUSH_TAG, &Target::new(repo, object), cx))
     })
 }
 

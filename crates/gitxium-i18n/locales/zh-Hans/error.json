@@ -1,0 +1,84 @@
+{
+  "error": {
+    "git_not_found": {
+      "title": "未找到 Git",
+      "hint": "请安装 Git 2.30 或更高版本后重新启动 GitXium。"
+    },
+    "not_a_repository": {
+      "title": "这里不是 Git 仓库",
+      "hint": "请打开包含仓库的文件夹，或新建一个仓库。"
+    },
+    "invalid_argument": {
+      "title": "输入无效",
+      "hint": "请检查输入的名称、路径或选项后重试。"
+    },
+    "not_found": {
+      "title": "找不到目标",
+      "hint": "请确认名称或路径是否存在。"
+    },
+    "already_exists": {
+      "title": "已经存在",
+      "hint": "请换一个名称。"
+    },
+    "dirty_worktree": {
+      "title": "有未提交的改动",
+      "hint": "请先提交或贮藏这些改动。"
+    },
+    "conflict": {
+      "title": "发生冲突",
+      "hint": "解决冲突后继续，或中止本次操作。"
+    },
+    "nothing_to_commit": {
+      "title": "没有可提交的内容",
+      "hint": "请先暂存至少一处改动。"
+    },
+    "identity_missing": {
+      "title": "尚未设置提交身份",
+      "hint": "请先设置 user.name 和 user.email。"
+    },
+    "auth_failed": {
+      "title": "身份验证失败",
+      "hint": "请检查此远端的账号凭据或 SSH 密钥。"
+    },
+    "network": {
+      "title": "网络连接失败",
+      "hint": "请检查网络或代理设置后重试。"
+    },
+    "non_fast_forward": {
+      "title": "远端有新的提交",
+      "hint": "请先拉取，再推送。"
+    },
+    "no_upstream": {
+      "title": "没有关联的远端分支",
+      "hint": "请选择要跟踪的远端分支。"
+    },
+    "hook_failed": {
+      "title": "仓库钩子拒绝了操作",
+      "hint": "请查看钩子输出的内容并按提示处理。"
+    },
+    "locked": {
+      "title": "仓库正被占用",
+      "hint": "另一个 Git 进程正在运行，请等它结束后重试。"
+    },
+    "cancelled": {
+      "title": "操作已取消",
+      "hint": "需要时可以重新执行。"
+    },
+    "confirmation_required": {
+      "title": "需要确认",
+      "hint": "请先查看影响预览，确认后再执行。"
+    },
+    "secret_detected": {
+      "title": "发现疑似密钥",
+      "hint": "请从改动中移除密钥并更换已泄露的密钥。"
+    },
+    "io": {
+      "title": "读写文件失败",
+      "hint": "请检查磁盘空间和文件权限。"
+    },
+    "command_failed": {
+      "title": "Git 命令执行失败",
+      "hint": "请查看 Git 的输出了解原因。"
+    }
+  }
+}

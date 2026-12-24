@@ -340,8 +340,13 @@ mod tests {
                 _watcher: watcher,
             };
             // The system may still deliver events from before the watcher started
-            probe.collect(Duration::from_millis(900));
+            probe.settle();
             probe
+        }
+
+        /// Waits until earlier changes are no longer being reported.
+        fn settle(&self) {
+            while self.collect(Duration::from_millis(900)) != RepoChange::default() {}
         }
 
         /// Merges everything reported within the given time.
@@ -386,11 +391,11 @@ mod tests {
         repo.write("dir/新文件", "x");
         let change = probe.expect(|change| change.files);
         assert!(!change.refs && !change.journal);
-        probe.collect(Duration::from_millis(500));
+        probe.settle();
         repo.git(&["update-ref", "refs/heads/topic", "HEAD"]);
         let change = probe.expect(|change| change.refs);
         assert!(!change.files && !change.journal);
-        probe.collect(Duration::from_millis(500));
+        probe.settle();
         repo.write(".git/gitxium/journal.jsonl", "{}\n");
         let change = probe.expect(|change| change.journal);
         assert!(!change.files && !change.refs);

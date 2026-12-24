@@ -104,7 +104,8 @@ fn notices_what_the_terminal_did_in_between() {
     let repo = busy();
     repo.repo.checkpoint("start").unwrap();
     let git = |args: &[&str]| drop(repo.git(args));
-    let steps: Vec<(&str, Box<dyn Fn() + '_>)> = vec![
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let steps: Vec<Step> = vec![
         ("nothing", Box::new(|| {})),
         ("branch", Box::new(|| git(&["branch", "topic"]))),
         (

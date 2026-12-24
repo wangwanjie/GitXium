@@ -95,6 +95,9 @@ impl PushPlan {
     }
 }
 
+/// The remote and the full ref there that a branch tracks.
+type Upstream = Option<(String, String)>;
+
 impl Repository {
     /// Works out what `push` would send, from what is known locally.
     pub fn push_plan(&self, options: &PushOptions) -> Result<PushPlan> {
@@ -106,7 +109,7 @@ impl Repository {
         &self,
         options: &PushOptions,
         remotes: &[String],
-        upstream: Option<(String, String)>,
+        upstream: Upstream,
     ) -> Result<PushPlan> {
         self.refs_to_send_with(options, Some((remotes, upstream)))
             .map(|(plan, _)| plan)
@@ -313,7 +316,7 @@ impl Repository {
     fn refs_to_send_with(
         &self,
         options: &PushOptions,
-        known: Option<(&[String], Option<(String, String)>)>,
+        known: Option<(&[String], Upstream)>,
     ) -> Result<(PushPlan, String)> {
         let given = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
         let tag = given(&options.tag);

@@ -501,4 +501,15 @@ mod tests {
             assert_eq!(classify(path), (false, false, false), "{path}");
         }
     }
+
+    #[test]
+    fn a_dropped_watcher_is_given_back_to_the_system() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        // More than Linux allows one user at a time
+        for round in 0..150 {
+            let watcher = watch(&repo.repo, |_| {});
+            assert!(watcher.is_ok(), "round {round}: {:?}", watcher.err());
+        }
+    }
 }

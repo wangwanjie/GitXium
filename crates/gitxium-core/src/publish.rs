@@ -80,20 +80,17 @@ impl PushPlan {
                 .all(|update| update.effect == PushEffect::UpToDate)
     }
 
-    /// The part that has to be the same for an earlier confirmation to stay valid.
-    fn promises(&self) -> (&str, &[String], bool, bool, Vec<(&str, &str, &str)>) {
-        let updates = self
-            .updates
-            .iter()
-            .map(|update| {
-                (
-                    update.source.as_str(),
-                    update.destination.as_str(),
-                    update.object.as_str(),
-                )
-            })
-            .collect();
-        (&self.remote, &self.urls, self.sets_upstream, self.force, updates)
+    /// Whether an earlier confirmation of `self` also covers `other`.
+    fn promises_the_same(&self, other: &Self) -> bool {
+        let same_ref = |(a, b): (&PushUpdate, &PushUpdate)| {
+            a.source == b.source && a.destination == b.destination && a.object == b.object
+        };
+        self.remote == other.remote
+            && self.urls == other.urls
+            && self.sets_upstream == other.sets_upstream
+            && self.force == other.force
+            && self.updates.len() == other.updates.len()
+            && self.updates.iter().zip(&other.updates).all(same_ref)
     }
 }
 
@@ -185,7 +182,7 @@ impl Repository {
         // Refused before anything is recorded; checked again below, where no other writer can interfere
         let (plan, label) = self.refs_to_send(options)?;
         let check = |plan: &PushPlan| match expected {
-            Some(expected) if expected.promises() != plan.promises() => {
+            Some(expected) if !expected.promises_the_same(plan) => {
                 Err(GitError::stale(format!("what goes to {}", expected.remote)))
             }
             _ => Ok(()),

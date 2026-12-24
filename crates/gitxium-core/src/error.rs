@@ -32,6 +32,7 @@ pub enum ErrorCode {
     StalePlan,
     /// The connection broke while sending; the remote may or may not have it.
     OutcomeUnknown,
+    GitTooOld,
 }
 
 #[derive(Debug, Clone, Serialize, thiserror::Error)]

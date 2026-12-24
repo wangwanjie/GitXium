@@ -10,6 +10,8 @@ pub mod diff;
 pub mod error;
 pub mod graph;
 pub mod history;
+pub mod identity;
+pub mod ignore;
 pub mod impact;
 pub mod index;
 pub mod integrate;

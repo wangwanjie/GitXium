@@ -251,7 +251,7 @@ impl Repository {
         Ok((output.code == 0).then(|| output.line()))
     }
 
-    fn head_or_empty_tree(&self) -> Result<String> {
+    pub(crate) fn head_or_empty_tree(&self) -> Result<String> {
         match self.head_commit()? {
             Some(head) => Ok(head),
             None => self.empty_tree(),

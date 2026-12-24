@@ -198,8 +198,8 @@ impl Repository {
         if !keeps_index {
             let staged = self
                 .git()
-                .args(["diff", "--cached", "--name-only", "-z", "--no-renames"])
-                .args(["--no-ext-diff", "--ignore-submodules=none"])
+                .args(["diff-index", "--cached", "--name-only", "-z", "--no-renames"])
+                .args(["--ignore-submodules=none", &self.head_or_empty_tree()?, "--"])
                 .run()?;
             left_out.extend(nul_split(&staged.stdout).filter(|path| !coverage.has(path)));
             if !left_out.is_empty() {
@@ -596,8 +596,10 @@ mod tests {
         assert!(preview(&repo, &paths(&["b.txt"])).check().unwrap().is_empty());
         let found = preview(&repo, &paths(&[".env"])).check().unwrap();
         assert!(found.iter().any(|finding| finding.kind == FindingKind::Unwanted));
+        // Not being able to look is an error, never "nothing found"
         repo.git(&["config", "diff.orderFile", "missing-order-file"]);
-        assert!(repo.repo.candidate(&paths(&["b.txt"]), &Cancel::new()).is_err());
+        let error = repo.repo.candidate(&paths(&["b.txt"]), &Cancel::new());
+        assert!(error.is_err());
     }
 
     #[cfg(unix)]

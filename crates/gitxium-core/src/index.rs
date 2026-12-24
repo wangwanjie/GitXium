@@ -346,7 +346,10 @@ impl Repository {
                 .with_hint("Move or delete this file yourself, then retry."));
             }
             // With a slash at the end it is an untracked repository, which nothing here touches
-            if !path.0.ends_with(b"/") {
+            // Only a folder is worth asking Git about: there may be thousands of files
+            let is_folder =
+                || fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| entry.is_dir());
+            if !path.0.ends_with(b"/") && is_folder() && !self.is_submodule(path)? {
                 self.refuse_folder(path)?;
             }
             self.refuse_file_above(path)?;
@@ -391,8 +394,7 @@ impl Repository {
     /// ignored files nor the history of a repository in there.
     pub(crate) fn refuse_folder(&self, path: &Raw) -> Result<()> {
         let full = path.under(self.root());
-        // Only a folder is worth asking Git about: there may be thousands of files
-        if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) || self.is_submodule(path)? {
+        if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
             return Ok(());
         }
         let output = self

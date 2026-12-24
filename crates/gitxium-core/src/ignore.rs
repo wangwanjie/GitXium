@@ -134,7 +134,9 @@ impl Repository {
         let text = output.text();
         let fields: Vec<&str> = text.split('\0').collect();
         Ok(fields
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|rule| rule[0].ends_with("/.gitignore") && rule[2].starts_with('!'))
             .map(|rule| rule[3].to_owned())
             .collect())

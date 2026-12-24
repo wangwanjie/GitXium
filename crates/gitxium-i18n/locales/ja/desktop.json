@@ -1,0 +1,21 @@
+{
+  "app.alias.terminal_new": "ターミナルをもう一つ開く",
+  "app.alias.view_terminal": "ターミナルを開く / コマンドライン",
+  "desktop.terminal.clear": "画面を消去",
+  "desktop.terminal.close": "ターミナルを閉じる",
+  "desktop.terminal.close_confirm": "終了して閉じる",
+  "desktop.terminal.close_effect": "ターミナルを閉じると {name} が終了します。",
+  "desktop.terminal.close_scope": "このターミナルだけです。ほかは実行を続けます。",
+  "desktop.terminal.close_title": "実行中のプログラムを終了しますか？",
+  "desktop.terminal.close_undo": "元に戻せません。書き込み済みのファイルは残ります。",
+  "desktop.terminal.ended": "シェルが終了しました。",
+  "desktop.terminal.ended_code": "シェルがコード {code} で終了しました。",
+  "desktop.terminal.failed": "シェルを起動できませんでした：{reason}",
+  "desktop.terminal.hide": "ターミナルを隠す（実行は続く）",
+  "desktop.terminal.name": "ターミナル {number}",
+  "desktop.terminal.new": "新しいターミナル",
+  "desktop.terminal.restart": "再起動",
+  "desktop.terminal.running": "ターミナルで {name} を実行中",
+  "desktop.terminal.title": "ターミナル画面",
+  "desktop.terminal.toggle": "ターミナル"
+}

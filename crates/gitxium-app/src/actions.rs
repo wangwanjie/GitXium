@@ -77,6 +77,8 @@ gpui_kit::actions!(
         NavigateBack,
         NavigateForward,
         Quit,
+        ToggleTerminal,
+        NewTerminal,
     ]
 );
 

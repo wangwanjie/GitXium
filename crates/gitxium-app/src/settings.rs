@@ -15,6 +15,7 @@ use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    desktop::Desktop,
     session::{TabSession, WindowSession},
     state::filter::RepoFilters,
     views::luggage::TabView,
@@ -108,6 +109,8 @@ pub struct Settings {
     pub active_tab: usize,
     /// Saved and recent history filters of each repository.
     pub filters: Vec<RepoFilters>,
+    /// Fonts, tools, the arrangement of the home page and custom actions.
+    pub desktop: Desktop,
 }
 
 impl Default for Settings {
@@ -132,6 +135,7 @@ impl Default for Settings {
             open_tabs: Vec::new(),
             active_tab: 0,
             filters: Vec::new(),
+            desktop: Desktop::default(),
         }
     }
 }

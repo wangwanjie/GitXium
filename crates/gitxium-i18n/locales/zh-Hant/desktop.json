@@ -1,0 +1,21 @@
+{
+  "app.alias.terminal_new": "再開一個終端機",
+  "app.alias.view_terminal": "打開終端機 / 命令列",
+  "desktop.terminal.clear": "清除畫面",
+  "desktop.terminal.close": "關閉終端機",
+  "desktop.terminal.close_confirm": "結束並關閉",
+  "desktop.terminal.close_effect": "關閉終端機會結束 {name}。",
+  "desktop.terminal.close_scope": "只影響這一個終端機，其他終端機繼續執行。",
+  "desktop.terminal.close_title": "結束正在執行的程式？",
+  "desktop.terminal.close_undo": "無法復原。程式已寫入的檔案會保留。",
+  "desktop.terminal.ended": "終端機已結束。",
+  "desktop.terminal.ended_code": "終端機已結束，結束代碼 {code}。",
+  "desktop.terminal.failed": "無法啟動終端機：{reason}",
+  "desktop.terminal.hide": "隱藏終端機（繼續執行）",
+  "desktop.terminal.name": "終端機 {number}",
+  "desktop.terminal.new": "新增終端機",
+  "desktop.terminal.restart": "重新啟動",
+  "desktop.terminal.running": "終端機中正在執行 {name}",
+  "desktop.terminal.title": "終端機內容",
+  "desktop.terminal.toggle": "終端機"
+}

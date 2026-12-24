@@ -2515,6 +2515,7 @@ dependencies = [
  "futures",
  "gitxium-core",
  "gitxium-i18n",
+ "gitxium-terminal",
  "gpui-kit",
  "image",
  "jiff 1.1.1",

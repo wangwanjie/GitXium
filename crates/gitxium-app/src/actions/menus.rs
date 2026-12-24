@@ -159,6 +159,9 @@ const VIEW: &[Node] = &[
     C(&all::TOGGLE_MODE),
     C(&all::TOGGLE_APPEARANCE),
     Separator,
+    C(&all::TOGGLE_TERMINAL),
+    C(&all::NEW_TERMINAL),
+    Separator,
     C(&all::PALETTE),
     C(&all::REFRESH),
 ];

@@ -28,7 +28,10 @@ use super::{
     CommitList, ConflictDraft, Load,
     history::{HistoryRow, layout},
 };
-use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
+use crate::{
+    settings::{RecentRepo, Settings, remember_repo, update_settings},
+    terminal::Terminals,
+};
 
 /// Loads shorter than this show no placeholder, so fast repositories never flicker.
 pub const SLOW_AFTER: Duration = Duration::from_millis(150);
@@ -178,6 +181,7 @@ pub struct RepoState {
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     pub running: Vec<Running>,
     pub widths: Widths,
+    pub terminals: Entity<Terminals>,
     /// Whether an open dialog holds a rearrangement of commits that is not carried out.
     pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -201,8 +205,10 @@ impl EventEmitter<RepoEvent> for RepoState {}
 
 impl RepoState {
     pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
+        let terminals = cx.new(|_| Terminals::new(repo.root().to_path_buf()));
         let mut this = Self {
             repo,
+            terminals,
             status: Load::default(),
             refs: Load::default(),
             remotes: Load::default(),

@@ -17,6 +17,7 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 gitxium-core.workspace = true
 gitxium-i18n.workspace = true
+gitxium-terminal.workspace = true
 gpui-kit = { workspace = true, features = ["syntect"] }
 futures = "0.3"
 # The same formats GPUI brings along; decoding them ourselves puts a limit on memory

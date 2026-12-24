@@ -1,0 +1,21 @@
+{
+  "app.alias.terminal_new": "another shell / terminal tab",
+  "app.alias.view_terminal": "open the command line / shell",
+  "desktop.terminal.clear": "Clear",
+  "desktop.terminal.close": "Close terminal",
+  "desktop.terminal.close_confirm": "End and close",
+  "desktop.terminal.close_effect": "Closing the terminal ends {name}.",
+  "desktop.terminal.close_scope": "Only this terminal. The others keep running.",
+  "desktop.terminal.close_title": "End the running program?",
+  "desktop.terminal.close_undo": "It cannot be brought back. Files it has written stay.",
+  "desktop.terminal.ended": "The shell has ended.",
+  "desktop.terminal.ended_code": "The shell ended with code {code}.",
+  "desktop.terminal.failed": "The shell could not be started: {reason}",
+  "desktop.terminal.hide": "Hide the terminal (it keeps running)",
+  "desktop.terminal.name": "Terminal {number}",
+  "desktop.terminal.new": "New terminal",
+  "desktop.terminal.restart": "Start again",
+  "desktop.terminal.running": "{name} is running in a terminal",
+  "desktop.terminal.title": "Terminal screen",
+  "desktop.terminal.toggle": "Terminal"
+}

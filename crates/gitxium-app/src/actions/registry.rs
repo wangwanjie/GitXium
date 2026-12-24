@@ -501,6 +501,14 @@ commands! {
     FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
         Run::Workspace(Workspace::filter))
         .reads().advanced();
+    TOGGLE_TERMINAL = command("view.terminal", "desktop.terminal.toggle", IconName::SquareTerminal,
+        "terminal shell console",
+        Run::Workspace(Workspace::toggle_terminal))
+        .on(|| Box::new(ToggleTerminal)).keys(&["ctrl-`"]).reads();
+    NEW_TERMINAL = command("terminal.new", "desktop.terminal.new", IconName::SquareTerminal,
+        "terminal new shell tab",
+        Run::Workspace(Workspace::new_terminal))
+        .on(|| Box::new(NewTerminal)).keys(&["ctrl-shift-`"]).reads();
     REFRESH = command("repository.refresh", "app.command.refresh", IconName::RefreshCw, "refresh reload",
         Run::Repo(|repo, _, cx| repo.update(cx, |repo, cx| repo.refresh_everything(cx))))
         .on(|| Box::new(Refresh)).keys(&["secondary-r"]).reads();

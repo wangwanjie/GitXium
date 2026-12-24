@@ -4,6 +4,7 @@ mod actions;
 mod ai;
 mod closing;
 mod commands;
+mod desktop;
 mod dialogs;
 mod format;
 mod icons;
@@ -12,6 +13,7 @@ mod session;
 mod settings;
 mod shell;
 mod state;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -39,6 +41,7 @@ fn init(config: PathBuf, cx: &mut App) {
     themes::init(cx);
     windows::init(cx);
     actions::init(cx);
+    terminal::init(cx);
     let mut applied = settings::settings(cx).clone();
     cx.observe_global::<AppSettings>(move |cx| {
         let now = settings::settings(cx).clone();

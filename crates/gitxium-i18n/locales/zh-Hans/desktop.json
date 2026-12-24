@@ -1,0 +1,21 @@
+{
+  "app.alias.terminal_new": "再开一个终端",
+  "app.alias.view_terminal": "打开终端 / 命令行",
+  "desktop.terminal.clear": "清屏",
+  "desktop.terminal.close": "关闭终端",
+  "desktop.terminal.close_confirm": "结束并关闭",
+  "desktop.terminal.close_effect": "关闭终端会结束 {name}。",
+  "desktop.terminal.close_scope": "只影响这一个终端，其他终端继续运行。",
+  "desktop.terminal.close_title": "结束正在运行的程序？",
+  "desktop.terminal.close_undo": "无法恢复。程序已经写入的文件会保留。",
+  "desktop.terminal.ended": "终端已结束。",
+  "desktop.terminal.ended_code": "终端已结束，退出码 {code}。",
+  "desktop.terminal.failed": "无法启动终端：{reason}",
+  "desktop.terminal.hide": "隐藏终端（继续运行）",
+  "desktop.terminal.name": "终端 {number}",
+  "desktop.terminal.new": "新建终端",
+  "desktop.terminal.restart": "重新启动",
+  "desktop.terminal.running": "终端中正在运行 {name}",
+  "desktop.terminal.title": "终端内容",
+  "desktop.terminal.toggle": "终端"
+}

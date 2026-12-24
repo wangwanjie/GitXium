@@ -32,5 +32,6 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod simple;
 pub mod sync_status;
+pub mod terminal;
 pub mod toolbar;
 pub mod workspace;

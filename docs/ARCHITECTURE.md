@@ -22,6 +22,7 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。
 MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
+预览带 `plan_id`：core 的 `fingerprint` 记录它依赖的状态，执行时经 `Repository::with_execution` 在日志锁内、写入前复核，变化就返回 `stale_plan`。权限、批准、请求去重和断线核对只在 CLI crate 的 `execute` 这一条路径上处理。
 
 ## core 模块归属
 

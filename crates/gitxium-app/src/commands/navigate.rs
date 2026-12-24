@@ -1,11 +1,11 @@
 //! Opening places inside the workspace from menus, which only know the repository. They change nothing.
 
-use gitxium_core::compare::CompareSide;
+use gitxium_core::{compare::CompareSide, line_history::LineHistoryQuery};
 
 use super::*;
 use crate::{
     actions::target::Object,
-    state::RepoEvent,
+    state::{RepoEvent, filter::SavedFilter},
     views::preview::{Items, PreviewList},
 };
 
@@ -14,6 +14,11 @@ use crate::{
 pub enum Navigate {
     Preview(PreviewList),
     Compare(CompareEnd, CompareEnd),
+    /// The history, searched as saved.
+    Search(SavedFilter),
+    /// Full name of a ref, or `HEAD`.
+    Reflog(String),
+    Lines(LineHistoryQuery),
 }
 
 /// One side of a comparison and what to call it.
@@ -71,7 +76,7 @@ impl CompareEnd {
     }
 }
 
-fn navigate(repo: &Entity<RepoState>, target: Navigate, cx: &mut App) {
+pub(super) fn navigate(repo: &Entity<RepoState>, target: Navigate, cx: &mut App) {
     repo.update(cx, |_, cx| cx.emit(RepoEvent::Navigate(target)));
 }
 

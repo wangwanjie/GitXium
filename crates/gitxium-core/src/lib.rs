@@ -1,6 +1,7 @@
 //! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod ai;
+pub mod archive;
 pub mod autofetch;
 pub mod bisect;
 pub mod blame;
@@ -11,6 +12,7 @@ pub mod cloning;
 pub mod commit;
 pub mod compare;
 pub mod conflict;
+pub mod containing;
 pub mod content;
 pub mod convention;
 pub mod diff;
@@ -31,6 +33,7 @@ pub mod integrate;
 pub mod integration;
 pub mod journal;
 pub mod lfs;
+pub mod line_history;
 pub mod mailbox;
 pub mod maintenance;
 pub mod message;
@@ -41,7 +44,9 @@ pub mod prediction;
 #[cfg(test)]
 mod processes;
 pub mod publish;
+pub mod query;
 pub mod rebuild;
+pub mod reflog;
 pub mod refs;
 pub mod remote;
 pub mod repo;

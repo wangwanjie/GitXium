@@ -27,8 +27,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CommitList, ConflictDraft, FileDraft, Load,
-    history::{HistoryRow, layout},
+    CommitList, ConflictDraft, FileDraft, HistoryScope, Load,
+    history::{Ancestry, HistoryRow, layout},
 };
 use crate::settings::{RecentRepo, Settings, remember_repo, update_settings};
 
@@ -200,6 +200,9 @@ pub struct RepoState {
     pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
     pub history_needed: usize,
+    /// The next rows belong to another part of the history, so nothing on screen has to be kept.
+    history_replaced: bool,
+    scope: HistoryScope,
     /// Changes with every completed status load, so open diffs know when to reload.
     pub status_revision: u64,
     /// The first side of a comparison, chosen from a menu.
@@ -240,6 +243,8 @@ impl RepoState {
             widths: Widths::default(),
             unsaved_plan: None,
             history_needed: 0,
+            history_replaced: false,
+            scope: HistoryScope::default(),
             status_revision: 0,
             compare_base: None,
             history_cancel: Cancel::new(),
@@ -565,6 +570,25 @@ impl RepoState {
         }
     }
 
+    pub fn scope(&self) -> &HistoryScope {
+        &self.scope
+    }
+
+    /// Lists another part of the history, or sorts it differently.
+    pub fn set_scope(&mut self, scope: HistoryScope, cx: &mut Context<Self>) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.reload_scope(cx);
+        }
+    }
+
+    /// Also needed when the mode changes, because simple mode always lists everything.
+    pub fn reload_scope(&mut self, cx: &mut Context<Self>) {
+        self.history_replaced = true;
+        self.load_history(cx);
+        cx.notify();
+    }
+
     /// Streams history. The first load shows rows as they arrive; a refresh replaces the shown list
     /// only once it covers what is on screen, so scrolling and selection stay put.
     fn load_history(&mut self, cx: &mut Context<Self>) {
@@ -574,10 +598,32 @@ impl RepoState {
         let generation = self.history.begin();
         let (sender, mut receiver) = mpsc::unbounded::<Arc<[HistoryRow]>>();
         let (repo, cancel) = (self.repo.clone(), self.history_cancel.clone());
+        let scope = if crate::settings::settings(cx).simple {
+            HistoryScope::default()
+        } else {
+            self.scope.clone()
+        };
         let read = cx.background_spawn(async move {
+            let query = HistoryQuery {
+                revisions: scope.revisions(&repo)?,
+                order: scope.order,
+                ..HistoryQuery::default()
+            };
             let mut builder = GraphBuilder::new();
-            repo.history(&HistoryQuery::default(), &cancel, &mut |commits| {
-                sender.unbounded_send(layout(&mut builder, commits)).is_ok()
+            // At the same time as the history, so that the first screen does not wait for another process.
+            // Fails before the first commit, when there is nothing to mark either
+            let mut head = Some(std::thread::spawn({
+                let repo = repo.clone();
+                move || repo.resolve("HEAD").ok()
+            }));
+            let mut ancestry = Ancestry::default();
+            repo.history(&query, &cancel, &mut |commits| {
+                if let Some(head) = head.take() {
+                    ancestry = Ancestry::of(head.join().ok().flatten());
+                }
+                sender
+                    .unbounded_send(layout(&mut builder, Some(&mut ancestry), commits))
+                    .is_ok()
             })
         });
         cx.spawn(async move |this, cx| {
@@ -588,7 +634,8 @@ impl RepoState {
                     if !this.history.is_current(generation) {
                         return false;
                     }
-                    if this.history.value.is_none() || fresh.len() > this.history_needed {
+                    let replaced = std::mem::take(&mut this.history_replaced);
+                    if replaced || this.history.value.is_none() || fresh.len() > this.history_needed {
                         this.history.value = Some(fresh.clone());
                         cx.emit(RepoEvent::History);
                         cx.notify();
@@ -602,6 +649,7 @@ impl RepoState {
             let result = read.await.map(|()| fresh);
             let _ = this.update(cx, |this, cx| {
                 if this.history.finish(generation, result) {
+                    this.history_replaced = false;
                     cx.emit(RepoEvent::History);
                     cx.notify();
                 }

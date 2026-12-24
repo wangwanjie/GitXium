@@ -86,7 +86,7 @@ async fn conditions_are_combined_kept_and_explained(cx: &mut TestAppContext) {
 
     // Impossible conditions are explained, with everything typed still there
     ui.open_filter(cx).await;
-    ui.fill(cx, &[(1, "yesterday")]);
+    ui.fill(cx, &[(1, "someday")]);
     ui.click(cx, "prompt-submit");
     ui.wait_for(cx, "prompt-submit").await;
     ui.fill(cx, &[(1, "")]);

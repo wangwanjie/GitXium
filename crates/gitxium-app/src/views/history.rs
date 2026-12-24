@@ -1,6 +1,8 @@
 //! Commit history: graph, search, details and diffs, for the whole repository or one file.
 
+pub mod columns;
 mod filter;
+pub mod scope;
 mod search;
 mod selection;
 
@@ -17,7 +19,7 @@ use gpui_kit::{
         ActiveTheme as _, h_flex,
         input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, ShowContextMenu},
-        resizable::{h_resizable, resizable_panel},
+        resizable::{h_resizable, resizable_panel, v_resizable},
         scroll::Scrollbar,
         v_flex,
     },
@@ -33,7 +35,7 @@ use super::{
     common,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     graph,
-    history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
+    history_row::{commit_menu, render_columns, render_row},
     list::{self, RowAnchor},
     luggage::TabView,
     preview::{Items, PreviewList},
@@ -45,10 +47,10 @@ use crate::{
         target::{Kind, Object},
     },
     icons::IconName,
-    settings::settings,
+    settings::{AppSettings, settings, update_settings},
     state::{
-        CommitList, HistoryRow, Load, RepoEvent, RepoState, filter::FilterForm, history::layout,
-        repo::SLOW_AFTER,
+        CommitList, HistoryRow, Load, RepoEvent, RepoState, ScopeRefs, filter::FilterForm, history::layout,
+        history_layout::DetailPlace, repo::SLOW_AFTER,
     },
 };
 
@@ -61,6 +63,7 @@ pub struct HistoryPlace {
     text: SharedString,
     form: FilterForm,
     in_content: bool,
+    regex: bool,
     found: Option<Found>,
     selected: Option<String>,
     /// Commit and path of the open diff.
@@ -74,6 +77,7 @@ impl HistoryPlace {
         self.text == other.text
             && self.form == other.form
             && self.in_content == other.in_content
+            && self.regex == other.regex
             && self.selected == other.selected
             && self.open_file == other.open_file
     }
@@ -81,7 +85,9 @@ impl HistoryPlace {
 
 pub enum HistoryEvent {
     /// Another commit or a file was opened; contains what was shown before.
-    Moved(HistoryPlace),
+    Moved(Box<HistoryPlace>),
+    /// The row for uncommitted changes was opened.
+    OpenChanges,
 }
 
 pub struct HistoryView {
@@ -101,6 +107,9 @@ pub struct HistoryView {
     restore_offset: Option<Point<Pixels>>,
     selected: Option<String>,
     selected_ix: Option<usize>,
+    /// The keyboard is on the row for uncommitted changes, above all commits.
+    on_changes: bool,
+    resizing: Option<columns::Resizing>,
     /// The selection comes from another window or session, and the commit may be gone.
     returning: bool,
     marks: selection::Marks,
@@ -125,7 +134,7 @@ impl HistoryView {
     ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(t!("app.history.search"))
+                .placeholder(t!("app.search.placeholder"))
                 .clean_on_escape()
         });
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
@@ -141,6 +150,7 @@ impl HistoryView {
                     }
                 }
             }),
+            cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::History if this.path.is_none() => this.on_rows_changed(cx),
                 RepoEvent::Refs if this.path.is_some() => {
@@ -166,12 +176,12 @@ impl HistoryView {
                     CommitDetailEvent::OpenFile { commit, path } => {
                         // Going through the files of a commit is one step, not many
                         if this.diff.read(cx).target().is_none() {
-                            cx.emit(HistoryEvent::Moved(this.place(cx)));
+                            cx.emit(HistoryEvent::Moved(Box::new(this.place(cx))));
                         }
                         this.open_file(commit.clone(), path.clone(), cx);
                     }
                     CommitDetailEvent::SelectCommit(id) => {
-                        cx.emit(HistoryEvent::Moved(this.place(cx)));
+                        cx.emit(HistoryEvent::Moved(Box::new(this.place(cx))));
                         this.reveal(id, window, cx);
                     }
                 },
@@ -189,6 +199,8 @@ impl HistoryView {
             restore_offset: None,
             selected: None,
             selected_ix: None,
+            on_changes: false,
+            resizing: None,
             returning: false,
             marks: selection::Marks::default(),
             anchor: None,
@@ -236,6 +248,7 @@ impl HistoryView {
         view.commit = self.selected.clone();
         view.search = self.input.read(cx).value().to_string();
         view.search_content = self.search.in_content;
+        view.search_regex = self.search.regex;
         view.conditions = self.search.form.clone();
     }
 
@@ -243,7 +256,9 @@ impl HistoryView {
         self.input
             .update(cx, |input, cx| input.set_value(view.search.clone(), window, cx));
         self.search.in_content = view.search_content;
+        self.search.regex = view.search_regex;
         self.search.form = view.conditions.clone();
+        self.confirm_typed(cx);
         if !view.search.trim().is_empty() || !view.conditions.is_empty() {
             // Nothing is shown until the search has an answer, instead of commits that do not belong to it
             self.matches = Some(search::Matches::default());
@@ -270,7 +285,7 @@ impl HistoryView {
     /// Texts copied into inputs must follow a language change.
     pub fn relabel(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| {
-            input.set_placeholder(t!("app.history.search"), window, cx);
+            input.set_placeholder(t!("app.search.placeholder"), window, cx);
         });
     }
 
@@ -351,7 +366,7 @@ impl HistoryView {
                     let mut list = CommitList::default();
                     let mut builder = GraphBuilder::new();
                     repo.history(&query, &Cancel::new(), &mut |commits| {
-                        list.push(layout(&mut builder, commits));
+                        list.push(layout(&mut builder, None, commits));
                         true
                     })?;
                     Ok(list)
@@ -432,6 +447,7 @@ impl HistoryView {
             return;
         };
         self.selected_ix = Some(ix);
+        self.on_changes = false;
         self.selected = Some(id.clone());
         self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         self.detail.update(cx, |detail, cx| detail.show(Some(id), cx));
@@ -448,7 +464,14 @@ impl HistoryView {
             return;
         }
         let row = match self.selected_ix.and_then(|ix| self.row_of_commit(ix)) {
+            Some(row) if self.on_changes => row,
             Some(row) if forward => (row + 1).min(count - 1),
+            Some(0) if self.has_changes_row(cx) => {
+                self.marks.clear();
+                self.on_changes = true;
+                cx.notify();
+                return;
+            }
             Some(row) => row.saturating_sub(1),
             None => 0,
         };
@@ -472,8 +495,73 @@ impl HistoryView {
             if let Some(row) = self.row_of_commit(ix) {
                 self.scroll.scroll_to_item(row, ScrollStrategy::Center);
             }
+        } else if self.path.is_none() && self.repo.read(cx).scope().refs != ScopeRefs::All {
+            // It may only be missing because other branches were chosen
+            self.clear_search(window, cx);
+            self.returning = true;
+            self.repo.update(cx, |repo, cx| {
+                let scope = repo.scope().with_refs(ScopeRefs::All);
+                repo.set_scope(scope, cx);
+            });
         }
         cx.notify();
+    }
+
+    /// Whether there is a row for uncommitted changes. A search is about commits only.
+    fn has_changes_row(&self, cx: &App) -> bool {
+        self.path.is_none() && self.matches.is_none() && self.repo.read(cx).change_count() > 0
+    }
+
+    fn render_changes_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.has_changes_row(cx) {
+            return None;
+        }
+        let theme = cx.theme();
+        let label: SharedString = t!(
+            "app.columns.uncommitted",
+            count = self.repo.read(cx).change_count()
+        )
+        .into();
+        Some(
+            h_flex()
+                .id("uncommitted")
+                .test_support()
+                .role(gpui_kit::Role::ListItem)
+                .aria_label(label.clone())
+                .aria_selected(self.on_changes)
+                .flex_none()
+                .h(rems(settings(cx).history.row_height()))
+                .w_full()
+                .px_2()
+                .gap_2()
+                .text_sm()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.6))
+                .when(self.on_changes, |this| this.bg(common::selection(cx)))
+                .when(!self.on_changes, |this| {
+                    this.hover(|this| this.bg(theme.list_hover))
+                })
+                .child(
+                    div()
+                        .ml(rems(graph::LANE_WIDTH * 0.2))
+                        .flex_none()
+                        .size(rems(0.6))
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme.warning),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("app.columns.open_changes")),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::OpenChanges)))
+                .into_any_element(),
+        )
     }
 
     fn open_file(&mut self, commit: String, path: String, cx: &mut Context<Self>) {
@@ -513,6 +601,7 @@ impl HistoryView {
             text: self.input.read(cx).value().clone(),
             form: self.search.form.clone(),
             in_content: self.search.in_content,
+            regex: self.search.regex,
             found: self.found(),
             selected: self.selected.clone(),
             open_file: self
@@ -534,6 +623,8 @@ impl HistoryView {
         self.marks.clear();
         self.search.form = place.form;
         self.search.in_content = place.in_content;
+        self.search.regex = place.regex;
+        self.confirm_typed(cx);
         self.selected = place.selected;
         self.selected_ix = match (&self.selected, self.rows(cx)) {
             (Some(id), Some(list)) => list.position(id),
@@ -571,7 +662,7 @@ impl HistoryView {
             return;
         }
         let offset = -self.scroll.0.borrow().base_handle.offset().y;
-        let row_height = rems(ROW_HEIGHT).to_pixels(window.rem_size());
+        let row_height = rems(settings(cx).history.row_height()).to_pixels(window.rem_size());
         let top = (offset / row_height).max(0.) as usize;
         let id = self
             .rows(cx)
@@ -632,6 +723,11 @@ impl HistoryView {
         let show_graph = matches.is_none() && self.path.is_none();
         let refs = self.repo.read(cx).refs.value.clone().unwrap_or_default();
         let head = self.repo.read(cx).status().and_then(|status| status.head.clone());
+        let look = &settings(cx).history;
+        let (columns, height) = (look.shown(), look.row_height());
+        // With only the current branch on screen nothing could stand out
+        let dim = look.dim && self.path.is_none() && self.repo.read(cx).scope().refs != ScopeRefs::Current;
+        let on_changes = self.on_changes;
         let owner = cx.entity().downgrade();
         let (repo, anchor, current) = (self.repo.clone(), self.row_anchor.clone(), self.selected_ix);
         uniform_list("history", count, move |range, _, cx| {
@@ -649,7 +745,8 @@ impl HistoryView {
                 .unwrap_or(1);
             let selected: Vec<bool> = owner
                 .read_with(cx, |this, _| {
-                    visible.iter().map(|(_, ix, _)| this.is_selected(*ix)).collect()
+                    let selected = |ix: usize| !on_changes && this.is_selected(ix);
+                    visible.iter().map(|(_, ix, _)| selected(*ix)).collect()
                 })
                 .unwrap_or_default();
             visible
@@ -660,12 +757,18 @@ impl HistoryView {
                     let owner = owner.clone();
                     let (press_owner, menu_owner) = (owner.clone(), owner.clone());
                     let (repo, id) = (repo.clone(), item.commit.id.clone());
-                    render_row(item, &refs, selected, cx)
-                        .when(show_graph, |this| {
-                            // The graph belongs before the text, and `child` appends
-                            this.child(graph::cell(item.graph.clone(), lanes, is_head))
-                        })
-                        .child(render_columns(item, &refs, cx))
+                    let dimmed = dim && !item.in_head;
+                    let graph = show_graph
+                        .then(|| graph::cell(item.graph.clone(), lanes, is_head).into_any_element());
+                    render_row(item, &refs, selected, dimmed, height, cx)
+                        .child(render_columns(
+                            item,
+                            &refs,
+                            &columns,
+                            graph,
+                            dimmed && !selected,
+                            cx,
+                        ))
                         .when(current == Some(ix), |this| this.child(anchor.mark()))
                         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                             let modifiers = event.modifiers;
@@ -735,6 +838,8 @@ impl Render for HistoryView {
                 .size_full()
                 .child(self.render_search(cx))
                 .children(self.render_selection(cx))
+                .child(self.render_header(cx))
+                .children(self.render_changes_row(cx))
                 .child(
                     div()
                         .id("history-list")
@@ -749,8 +854,6 @@ impl Render for HistoryView {
                 )
                 .into_any_element()
         };
-        let repo = self.repo.clone();
-        let detail_width = repo.read(cx).widths.detail.unwrap_or(settings(cx).detail_width);
         div()
             .id("history-view")
             .test_support()
@@ -786,7 +889,12 @@ impl Render for HistoryView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Activate, window, cx| {
-                if list::owns_key(&this.focus, window, cx) && this.diff.read(cx).target().is_none() {
+                if !list::owns_key(&this.focus, window, cx) || this.diff.read(cx).target().is_some() {
+                    return;
+                }
+                if this.on_changes && this.has_changes_row(cx) {
+                    cx.emit(HistoryEvent::OpenChanges);
+                } else {
                     this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
                 }
             }))
@@ -799,7 +907,39 @@ impl Render for HistoryView {
                     cx.propagate();
                 }
             }))
-            .child(
+            .child(self.render_split(main, cx))
+    }
+}
+
+impl HistoryView {
+    /// The list and the details, side by side, one above the other or alone.
+    fn render_split(&self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let place = settings(cx).history.detail;
+        self.detail
+            .update(cx, |detail, _| detail.wide = place == DetailPlace::Below);
+        match place {
+            DetailPlace::Hidden => main,
+            DetailPlace::Below => {
+                let height = settings(cx).history.detail_height.clamp(160., 2000.);
+                v_resizable("history-split-below")
+                    .on_resize(|state, _, cx| {
+                        if let Some(height) = state.read(cx).sizes().get(1).copied() {
+                            let height = f32::from(height);
+                            update_settings(cx, |settings| settings.history.detail_height = height);
+                        }
+                    })
+                    .child(resizable_panel().size_range(px(160.)..px(10_000.)).child(main))
+                    .child(
+                        resizable_panel()
+                            .size(px(height))
+                            .size_range(px(160.)..px(2000.))
+                            .child(self.detail.clone()),
+                    )
+                    .into_any_element()
+            }
+            DetailPlace::Right => {
+                let repo = self.repo.clone();
+                let width = repo.read(cx).widths.detail.unwrap_or(settings(cx).detail_width);
                 h_resizable("history-split")
                     .on_resize(move |state, _, cx| {
                         if let Some(width) = state.read(cx).sizes().get(1).copied() {
@@ -816,10 +956,12 @@ impl Render for HistoryView {
                     .child(resizable_panel().size_range(px(320.)..px(10_000.)).child(main))
                     .child(
                         resizable_panel()
-                            .size(px(detail_width))
+                            .size(px(width))
                             .size_range(px(260.)..px(720.))
                             .child(self.detail.clone()),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            }
+        }
     }
 }

@@ -120,6 +120,7 @@ const EDIT: &[Node] = &[
     Separator,
     C(&all::SEARCH),
     C(&all::FILTER),
+    C(&all::COPY_SEARCH),
 ];
 
 const VIEW: &[Node] = &[
@@ -133,6 +134,11 @@ const VIEW: &[Node] = &[
     C(&all::SHOW_COMMIT),
     C(&all::GO_BACK),
     C(&all::GO_FORWARD),
+    Separator,
+    C(&all::CURRENT_BRANCH),
+    C(&all::DETAIL_PLACE),
+    C(&all::REFLOG),
+    C(&all::REFLOG_OF),
     Separator,
     C(&all::PREVIEW),
     Node::Group(
@@ -247,6 +253,7 @@ const BRANCH: &[Node] = &[
         &[
             C(&all::COPY_COMMIT),
             C(&all::EXPORT_COMMIT),
+            C(&all::ARCHIVE_COMMIT),
             Separator,
             C(&all::COMMIT_BRANCH),
             C(&all::COMMIT_TAG),
@@ -276,6 +283,7 @@ const BRANCH: &[Node] = &[
     C(&all::CREATE_TAG),
     C(&all::PUSH_TAG),
     C(&all::DELETE_REMOTE_TAG),
+    C(&all::ARCHIVE_REF),
     C(&all::BISECT),
     Separator,
     C(&all::STASH),

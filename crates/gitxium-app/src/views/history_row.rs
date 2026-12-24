@@ -2,7 +2,7 @@
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, h_flex, menu::PopupMenu},
     div,
@@ -18,15 +18,22 @@ use crate::{
         target::{Object, Target},
     },
     format,
-    state::{HistoryRow, RepoState, repo::RefIndex},
+    state::{
+        HistoryRow, RepoState,
+        history_layout::{Column, ColumnLayout},
+        repo::RefIndex,
+    },
 };
 
-pub const ROW_HEIGHT: f32 = 1.87;
+/// How much is left of a commit that the current branch does not contain.
+const DIMMED: f32 = 0.5;
 
 pub fn render_row(
     item: &HistoryRow,
     refs: &RefIndex,
     selected: bool,
+    dimmed: bool,
+    height: f32,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     let theme = cx.theme();
@@ -36,13 +43,19 @@ pub fn render_row(
         .test_support()
         .role(gpui_kit::Role::ListItem)
         .aria_label(format!(
-            "{} {} {}",
+            "{} {} {}{}",
             item.commit.subject,
             item.commit.author,
-            names.join(" ")
+            names.join(" "),
+            // Colors alone would keep it from those who cannot see them
+            if dimmed {
+                t!("app.columns.not_in_branch")
+            } else {
+                String::new()
+            }
         ))
         .aria_selected(selected)
-        .h(rems(ROW_HEIGHT))
+        .h(rems(height))
         .w_full()
         .px_2()
         .gap_2()
@@ -51,7 +64,87 @@ pub fn render_row(
         .when(!selected, |this| this.hover(|this| this.bg(theme.list_hover)))
 }
 
-pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl IntoElement {
+/// `graph` goes in front of the message, wherever that column is.
+pub fn render_columns(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    columns: &[ColumnLayout],
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let mut graph = graph;
+    let cells: Vec<AnyElement> = columns
+        .iter()
+        .map(|known| {
+            render_cell(
+                item,
+                refs,
+                known,
+                graph.take_if(|_| known.column == Column::Subject),
+                dimmed,
+                cx,
+            )
+        })
+        .collect();
+    h_flex().flex_1().min_w_0().h_full().gap_2().children(cells)
+}
+
+/// The width of a column, the same for the header and every row, whatever names a row carries. In a narrow list the
+/// author gives way before the message does.
+pub fn fitted<E: gpui_kit::Styled>(cell: E, known: &ColumnLayout) -> E {
+    match known.column {
+        Column::Subject => cell
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(rems(14.))
+            .min_w_0()
+            .overflow_hidden(),
+        Column::Author => cell.w(rems(known.width)).flex_shrink(3.).min_w_0(),
+        Column::Date | Column::Id => cell.w(rems(known.width)).flex_none(),
+    }
+}
+
+fn render_cell(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    known: &ColumnLayout,
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let commit = &item.commit;
+    let cell = fitted(div(), known)
+        .when(dimmed, |this| this.opacity(DIMMED))
+        .truncate()
+        .text_color(theme.muted_foreground);
+    match known.column {
+        Column::Subject => render_subject(item, refs, known, graph, dimmed, cx),
+        Column::Author => cell.child(commit.author.to_string()).into_any_element(),
+        Column::Date => cell
+            .id("commit-time")
+            .test_support()
+            .text_right()
+            .text_xs()
+            .child(format::relative(commit.time))
+            .into_any_element(),
+        Column::Id => cell
+            .text_xs()
+            .font_family(theme.mono_font_family.clone())
+            .child(format::short_id(&commit.id).to_owned())
+            .into_any_element(),
+    }
+}
+
+fn render_subject(
+    item: &HistoryRow,
+    refs: &RefIndex,
+    known: &ColumnLayout,
+    graph: Option<AnyElement>,
+    dimmed: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let commit = &item.commit;
     let badges: Vec<_> = refs
@@ -61,19 +154,12 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
         .collect();
     let has_names = !badges.is_empty();
     let hidden = refs.at(&commit.id).count().saturating_sub(3);
-    // In a narrow list the author gives way before the subject does
-    let author = div()
-        .w(rems(7.))
-        .flex_shrink(3.)
-        .min_w_0()
-        .truncate()
-        .text_color(theme.muted_foreground)
-        .child(commit.author.to_string());
     let names = h_flex()
         .min_w_0()
         .max_w(relative(0.6))
         .overflow_hidden()
         .gap_2()
+        .when(dimmed, |this| this.opacity(DIMMED))
         .children(badges)
         .when(hidden > 0, |this| {
             this.child(
@@ -84,11 +170,8 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                     .child(format!("+{hidden}")),
             )
         });
-    // The same width in every row, whatever names it carries, so that the columns stay aligned
     let summary = h_flex()
-        .flex_grow(1.)
-        .flex_shrink(1.)
-        .flex_basis(rems(14.))
+        .flex_1()
         .min_w_0()
         .overflow_hidden()
         .gap_2()
@@ -100,6 +183,7 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .when(dimmed, |this| this.opacity(DIMMED))
                 .when(commit.subject.is_empty(), |this| {
                     this.text_color(theme.muted_foreground)
                 })
@@ -109,24 +193,13 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                     commit.subject.clone()
                 }),
         );
-    h_flex()
-        .flex_1()
-        .min_w_0()
+    fitted(h_flex(), known)
         .h_full()
         .gap_2()
+        // The lanes stay as they are: lines of the current branch pass through these rows
+        .children(graph)
         .child(summary)
-        .child(author)
-        .child(
-            div()
-                .id("commit-time")
-                .test_support()
-                .w(rems(5.8))
-                .flex_none()
-                .text_right()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format::relative(commit.time)),
-        )
+        .into_any_element()
 }
 
 /// Comparing needs several entries, which would push the everyday ones off the screen.
@@ -200,7 +273,7 @@ pub fn commit_menu(
             .item(item(&registry::ORGANIZE, &rewrite, cx))
         })
         .separator();
-    let reset = target.clone();
+    let (reset, export) = (target.clone(), target.clone());
     menu.submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
         menu.item(item(&registry::RESET_SOFT, &reset, cx))
             .item(item(&registry::RESET_MIXED, &reset, cx))
@@ -210,5 +283,11 @@ pub fn commit_menu(
     .separator()
     .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
     .item(item(&registry::COPY_COMMIT, &target, cx))
-    .item(item(&registry::EXPORT_COMMIT, &target, cx))
+    .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
+        menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(
+            &registry::ARCHIVE_COMMIT,
+            &export,
+            cx,
+        ))
+    })
 }

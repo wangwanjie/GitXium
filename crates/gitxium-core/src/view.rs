@@ -78,7 +78,7 @@ impl FileView {
         self.whole.as_deref().unwrap_or(&self.diff.hunks)
     }
 
-    pub(crate) fn plain(diff: FileDiff) -> Self {
+    pub fn plain(diff: FileDiff) -> Self {
         Self {
             diff,
             whole: None,

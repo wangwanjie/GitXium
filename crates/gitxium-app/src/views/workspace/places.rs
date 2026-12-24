@@ -235,6 +235,11 @@ impl Workspace {
                         subject: Subject::Compare(from, to),
                     })
                 }
+                // Another branch may have been chosen
+                FilePage::Reflog(view) => Rc::new(FileSpec {
+                    path: file.spec.path.clone(),
+                    subject: Subject::Reflog(view.read(cx).name().to_owned()),
+                }),
                 _ => file.spec.clone(),
             };
             turned.push((file.spec.clone(), spec.clone()));

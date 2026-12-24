@@ -4,7 +4,7 @@ mod places;
 
 use std::rc::Rc;
 
-use gitxium_core::model::DiffSource;
+use gitxium_core::{line_history::LineHistoryQuery, model::DiffSource};
 use gitxium_i18n::t;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
@@ -36,8 +36,10 @@ use super::{
     flow_banner,
     history::{HistoryEvent, HistoryView},
     journal::{JournalEvent, JournalView},
+    line_history::{LineHistoryEvent, LineHistoryView},
     luggage::{Luggage, TabView},
     preview::{PreviewEvent, PreviewList, QuickPreview as PreviewView},
+    reflog::{ReflogEvent, ReflogView},
     rescue::{RescueEvent, RescueView, Section},
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
@@ -54,7 +56,7 @@ use crate::{
     format,
     icons::IconName,
     settings::{AppSettings, settings},
-    state::{RepoEvent, RepoState},
+    state::{HistoryScope, RepoEvent, RepoState, filter::SavedFilter},
     windows,
 };
 
@@ -100,6 +102,8 @@ enum Subject {
         commit: String,
         name: String,
     },
+    Lines(LineHistoryQuery),
+    Reflog(String),
 }
 
 #[derive(Clone)]
@@ -108,6 +112,8 @@ enum FilePage {
     History(Entity<HistoryView>),
     Compare(Entity<CompareView>),
     Browser(Entity<BrowserView>),
+    Lines(Entity<LineHistoryView>),
+    Reflog(Entity<ReflogView>),
 }
 
 /// The quick preview over the current page.
@@ -152,7 +158,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        state.update(cx, |state, _| state.widths = luggage.view.widths);
+        state.update(cx, |state, cx| {
+            state.widths = luggage.view.widths;
+            state.set_scope(luggage.view.scope.clone(), cx);
+        });
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |_, _, event: &RepoEvent, window, cx| {
             if let RepoEvent::Navigate(target) = event {
@@ -168,6 +177,11 @@ impl Workspace {
                 this.preview = None;
                 this.full = None;
                 this.forget_places();
+                this.state.update(cx, |state, cx| {
+                    if *state.scope() != HistoryScope::default() {
+                        state.reload_scope(cx);
+                    }
+                });
             }
             this.ensure_mode(window, cx);
             cx.notify();
@@ -220,6 +234,7 @@ impl Workspace {
         let mut view = self.luggage.view.clone();
         view.page = self.page;
         view.widths = self.state.read(cx).widths;
+        view.scope = self.state.read(cx).scope().clone();
         if let Some(views) = &self.professional {
             views.history.read(cx).describe(&mut view, cx);
         }
@@ -357,7 +372,7 @@ impl Workspace {
                 ),
                 cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
                 cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
-                self.follow_steps(&history, cx),
+                self.follow_steps(&history, window, cx),
             ];
             self.professional = Some(Professional {
                 sidebar,
@@ -368,10 +383,20 @@ impl Workspace {
         }
     }
 
-    fn follow_steps(&self, history: &Entity<HistoryView>, cx: &mut Context<Self>) -> Subscription {
-        cx.subscribe(history, |this, view, event: &HistoryEvent, cx| match event {
-            HistoryEvent::Moved(place) => this.left(view, place.clone(), cx),
-        })
+    fn follow_steps(
+        &self,
+        history: &Entity<HistoryView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            history,
+            window,
+            |this, view, event: &HistoryEvent, window, cx| match event {
+                HistoryEvent::Moved(place) => this.left(view.clone(), (**place).clone(), cx),
+                HistoryEvent::OpenChanges => this.show(Page::Changes, window, cx),
+            },
+        )
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,6 +442,8 @@ impl Workspace {
                 FilePage::History(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Compare(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Browser(view) => view.update(cx, |view, cx| view.focus(window, cx)),
+                FilePage::Lines(view) => view.update(cx, |view, cx| view.focus(window, cx)),
+                FilePage::Reflog(view) => view.update(cx, |view, cx| view.focus(window, cx)),
             }
         } else if self.page == Page::Journal {
             self.journal.update(cx, |journal, cx| journal.focus(window, cx));
@@ -501,47 +528,73 @@ impl Workspace {
 
     fn build_file(&self, spec: Rc<FileSpec>, window: &mut Window, cx: &mut Context<Self>) -> OpenFile {
         let (repo, path) = (self.state.clone(), spec.path.clone());
-        let (view, subscriptions) = match &spec.subject {
-            Subject::Blame { commit, line } => {
-                let blame = cx.new(|cx| BlameView::new(repo, path, commit.clone(), *line, cx));
-                let subscription = cx.subscribe_in(
-                    &blame,
-                    window,
-                    |this, _, event: &BlameEvent, window, cx| match event {
-                        BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
-                        BlameEvent::Before { commit, path, line } => {
-                            let (commit, line) = (Some(commit.clone()), Some(*line));
-                            this.open_file(path.clone(), Subject::Blame { commit, line }, window, cx);
-                        }
-                    },
-                );
-                (FilePage::Blame(blame), vec![subscription])
-            }
-            Subject::History => {
-                let history = cx.new(|cx| HistoryView::new(repo, Some(path), window, cx));
-                let subscriptions = vec![
-                    self.follow_steps(&history, cx),
-                    cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
-                ];
-                (FilePage::History(history), subscriptions)
-            }
-            Subject::Compare(from, to) => {
-                let view = cx.new(|cx| CompareView::new(repo, from.clone(), to.clone(), window, cx));
-                let subscription = cx.subscribe_in(
-                    &view,
-                    window,
-                    |this, _, event: &CompareEvent, window, cx| match event {
-                        CompareEvent::Close => this.dismiss(window, cx),
-                    },
-                );
-                (FilePage::Compare(view), vec![subscription])
-            }
-            Subject::Browser { commit, name } => {
-                let view = cx.new(|cx| BrowserView::new(repo, commit.clone(), name.clone(), window, cx));
-                let subscription = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
-                (FilePage::Browser(view), vec![subscription])
-            }
-        };
+        let (view, subscriptions) =
+            match &spec.subject {
+                Subject::Blame { commit, line } => {
+                    let blame = cx.new(|cx| BlameView::new(repo, path, commit.clone(), *line, cx));
+                    let subscription = cx.subscribe_in(
+                        &blame,
+                        window,
+                        |this, _, event: &BlameEvent, window, cx| match event {
+                            BlameEvent::SelectCommit(id) => this.reveal(id, window, cx),
+                            BlameEvent::Before { commit, path, line } => {
+                                let (commit, line) = (Some(commit.clone()), Some(*line));
+                                this.open_file(path.clone(), Subject::Blame { commit, line }, window, cx);
+                            }
+                        },
+                    );
+                    (FilePage::Blame(blame), vec![subscription])
+                }
+                Subject::History => {
+                    let history = cx.new(|cx| HistoryView::new(repo, Some(path), window, cx));
+                    let subscriptions = vec![
+                        self.follow_steps(&history, window, cx),
+                        cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
+                    ];
+                    (FilePage::History(history), subscriptions)
+                }
+                Subject::Compare(from, to) => {
+                    let view = cx.new(|cx| CompareView::new(repo, from.clone(), to.clone(), window, cx));
+                    let subscription = cx.subscribe_in(
+                        &view,
+                        window,
+                        |this, _, event: &CompareEvent, window, cx| match event {
+                            CompareEvent::Close => this.dismiss(window, cx),
+                        },
+                    );
+                    (FilePage::Compare(view), vec![subscription])
+                }
+                Subject::Browser { commit, name } => {
+                    let view = cx.new(|cx| BrowserView::new(repo, commit.clone(), name.clone(), window, cx));
+                    let subscription = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
+                    (FilePage::Browser(view), vec![subscription])
+                }
+                Subject::Lines(query) => {
+                    let view = cx.new(|cx| LineHistoryView::new(repo, query.clone(), cx));
+                    let subscriptions = vec![
+                        cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged)),
+                        cx.subscribe_in(&view, window, |this, _, event: &LineHistoryEvent, window, cx| {
+                            match event {
+                                LineHistoryEvent::Reveal(id) => this.reveal(id, window, cx),
+                            }
+                        }),
+                    ];
+                    (FilePage::Lines(view), subscriptions)
+                }
+                Subject::Reflog(name) => {
+                    let view = cx.new(|cx| ReflogView::new(repo, name.clone(), cx));
+                    let subscriptions =
+                        vec![
+                            cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged)),
+                            cx.subscribe_in(&view, window, |this, _, event: &ReflogEvent, window, cx| {
+                                match event {
+                                    ReflogEvent::Reveal(id) => this.reveal(id, window, cx),
+                                }
+                            }),
+                        ];
+                    (FilePage::Reflog(view), subscriptions)
+                }
+            };
         OpenFile {
             spec,
             view,
@@ -579,7 +632,33 @@ impl Workspace {
             Navigate::Compare(from, to) => {
                 self.open_file(String::new(), Subject::Compare(from, to), window, cx);
             }
+            Navigate::Search(saved) => self.open_search(&saved, window, cx),
+            Navigate::Reflog(name) => self.show_reflog(name, window, cx),
+            Navigate::Lines(query) => {
+                self.open_file(query.path.clone(), Subject::Lines(query), window, cx);
+            }
         }
+    }
+
+    fn open_search(&mut self, saved: &SavedFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Page::History, window, cx);
+        if let Some(professional) = &self.professional {
+            professional
+                .history
+                .update(cx, |history, cx| history.open_saved(saved, window, cx));
+        }
+    }
+
+    /// Copies the search of the commit list on screen as a command for the terminal.
+    pub fn copy_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let main = self.professional.as_ref().map(|views| views.history.clone());
+        if let Some(history) = self.shown_history().or(main) {
+            history.update(cx, |history, cx| history.copy_command(window, cx));
+        }
+    }
+
+    pub fn show_reflog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(String::new(), Subject::Reflog(name), window, cx);
     }
 
     /// Opens a repository inside this one, such as a submodule, in a tab of its own.
@@ -656,7 +735,10 @@ impl Workspace {
         match (self.file.as_ref().map(|file| &file.view), self.page) {
             (Some(FilePage::History(history)), _) => history.read(cx).preview(cx),
             // The browser already shows the whole content
-            (Some(FilePage::Blame(_) | FilePage::Browser(_)), _) => None,
+            (
+                Some(FilePage::Blame(_) | FilePage::Browser(_) | FilePage::Lines(_) | FilePage::Reflog(_)),
+                _,
+            ) => None,
             (Some(FilePage::Compare(view)), _) => view.read(cx).preview(),
             (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).preview(),
             (None, _) => self.professional.as_ref()?.history.read(cx).preview(cx),
@@ -751,7 +833,10 @@ impl Workspace {
                     nothing_to_find(window, cx);
                 }
             }
-            (Some(FilePage::Blame(_)), _) | (None, Page::Rescue) => nothing_to_find(window, cx),
+            (Some(FilePage::Blame(_) | FilePage::Lines(_) | FilePage::Reflog(_)), _)
+            | (None, Page::Rescue) => {
+                nothing_to_find(window, cx);
+            }
         }
     }
 
@@ -922,6 +1007,8 @@ impl Workspace {
         } else {
             match self.file.as_ref().map(|file| &file.view) {
                 Some(FilePage::Browser(view)) => view.read(cx).selection(),
+                Some(FilePage::Lines(view)) => view.read(cx).selection(),
+                Some(FilePage::Reflog(view)) => view.read(cx).selection(),
                 None if self.page == Page::Changes => {
                     self.professional.as_ref()?.changes.read(cx).selection()
                 }
@@ -954,6 +1041,8 @@ impl Workspace {
             ),
             FilePage::Compare(view) => (t!("app.compare.page_title"), view.clone().into_any_element()),
             FilePage::Browser(view) => (view.read(cx).title(), view.clone().into_any_element()),
+            FilePage::Lines(view) => (view.read(cx).title(), view.clone().into_any_element()),
+            FilePage::Reflog(view) => (view.read(cx).title(), view.clone().into_any_element()),
             FilePage::History(view) => (
                 t!("app.file.history_of", name = format::split_path(path).1),
                 view.clone().into_any_element(),

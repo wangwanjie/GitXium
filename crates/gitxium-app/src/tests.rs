@@ -53,6 +53,7 @@ mod menus;
 mod merging;
 mod navigation;
 mod objects;
+mod past;
 mod preview;
 mod recovery;
 mod repo_tools;

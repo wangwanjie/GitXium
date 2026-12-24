@@ -199,6 +199,8 @@ pub struct ContentPane {
     find: Finder,
     /// The line of the match on show.
     found: Option<usize>,
+    /// Lines selected with the mouse, from where it started to where it was extended.
+    picked: Option<(usize, usize)>,
     _release: Subscription,
 }
 
@@ -213,6 +215,7 @@ impl ContentPane {
             scroll: UniformListScrollHandle::new(),
             find: None,
             found: None,
+            picked: None,
             _release: cx.on_release(|this, cx| {
                 this.cancel.cancel();
                 this.drop_image(cx);
@@ -231,6 +234,7 @@ impl ContentPane {
         self.request = request;
         self.limit = TEXT_LIMIT;
         self.found = None;
+        self.picked = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load(cx);
         cx.notify();
@@ -243,6 +247,23 @@ impl ContentPane {
 
     fn shown(&self) -> Option<&Arc<Shown>> {
         self.content.value.as_ref()?.as_ref()
+    }
+
+    /// First and last selected line, counted from 1.
+    pub fn selected_lines(&self) -> Option<(u32, u32)> {
+        let (from, to) = self.picked?;
+        let number = |ix: usize| u32::try_from(ix + 1).ok();
+        Some((number(from.min(to))?, number(from.max(to))?))
+    }
+
+    /// A click selects a line, or lets go of it; with Shift it extends the selection.
+    fn pick(&mut self, ix: usize, extend: bool, cx: &mut Context<Self>) {
+        self.picked = match self.picked {
+            Some((from, _)) if extend => Some((from, ix)),
+            Some(picked) if picked == (ix, ix) => None,
+            _ => Some((ix, ix)),
+        };
+        cx.notify();
     }
 
     /// Where the content on screen really comes from.
@@ -509,6 +530,8 @@ impl ContentPane {
             return common::empty(IconName::File, t!("app.preview.empty"), "", cx);
         }
         let (count, widest, found) = (lines.len(), lines.widest, self.found);
+        let picked = self.picked.map(|(from, to)| from.min(to)..=from.max(to));
+        let owner = cx.entity().downgrade();
         let gutter = rems(0.6 * count.to_string().len() as f32 + 1.2);
         div()
             .relative()
@@ -522,13 +545,21 @@ impl ContentPane {
                     range
                         .map(|ix| {
                             let line = lines.line(ix);
+                            let owner = owner.clone();
+                            let marked = found == Some(ix)
+                                || picked.as_ref().is_some_and(|picked| picked.contains(&ix));
                             h_flex()
                                 .id(("content-line", ix))
                                 .test_support()
                                 .aria_label(line.clone())
                                 .h(rems(1.35))
                                 .min_w_full()
-                                .when(found == Some(ix), |this| this.bg(common::selection(cx)))
+                                .aria_selected(marked)
+                                .when(marked, |this| this.bg(common::selection(cx)))
+                                .on_click(move |event, _, cx| {
+                                    let extend = event.modifiers().shift;
+                                    let _ = owner.update(cx, |this, cx| this.pick(ix, extend, cx));
+                                })
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .child(

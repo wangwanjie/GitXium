@@ -4,11 +4,13 @@ pub mod auto_fetch;
 pub mod file_draft;
 pub mod filter;
 pub mod history;
+pub mod history_layout;
 pub mod load;
 pub mod patch;
 pub mod rebase_draft;
 pub mod repo;
 pub mod resolution;
+pub mod scope;
 pub mod split_draft;
 
 pub use file_draft::FileDraft;
@@ -18,3 +20,4 @@ pub use load::Load;
 pub use repo::TEST_WATCHERS;
 pub use repo::{Completion, FlowState, Op, RepoEvent, RepoState, WATCHING};
 pub use resolution::ConflictDraft;
+pub use scope::{HistoryScope, ScopeRefs};

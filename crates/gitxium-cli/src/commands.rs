@@ -28,7 +28,7 @@ use crate::{
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
     blocks, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
-    handover,
+    handover, history,
     mcp::edits::steps_of,
     ops::{self, Operation},
     output,
@@ -151,7 +151,7 @@ fn paths(chosen: &Paths) -> Vec<String> {
     }
 }
 
-fn line_range(text: &str) -> Result<(u32, u32)> {
+pub fn line_range(text: &str) -> Result<(u32, u32)> {
     text.split_once(',')
         .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
         .filter(|(start, end)| *start >= 1 && end >= start)
@@ -270,6 +270,32 @@ pub fn run(cli: &Cli) -> Outcome {
             }
             reply(&page, text)
         }
+        Command::Search {
+            query,
+            limit,
+            print_command,
+        } => history::search(&repo, query, *limit, *print_command),
+        Command::Lines {
+            path,
+            lines,
+            function,
+            revision,
+            limit,
+        } => history::lines(
+            &repo,
+            path,
+            lines.as_deref(),
+            function.as_deref(),
+            revision.as_deref(),
+            *limit,
+        ),
+        Command::Contains { revision } => history::contains(&repo, revision),
+        Command::Reflog { name, limit } => history::reflog(&repo, name, *limit),
+        Command::Archive {
+            revision,
+            output,
+            folder,
+        } => history::archive(&repo, revision, output, folder.as_deref(), cli.dry_run),
         Command::Show { revision, paging, .. } if paging.wanted() => {
             gitxium_core::repo::check_revision(revision)?;
             let id = repo.resolve(revision)?;

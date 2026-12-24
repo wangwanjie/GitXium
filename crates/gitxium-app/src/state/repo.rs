@@ -16,6 +16,7 @@ use gitxium_core::{
     model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
+    sequence::SequenceProgress,
     watch::{RepoChange, Watcher},
 };
 use gpui_kit::{App, AppContext as _, Context, EventEmitter, Task};
@@ -135,6 +136,8 @@ pub struct RepoState {
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
+    /// How far a stopped rebase, cherry-pick or revert got.
+    pub sequence: Load<Option<Arc<SequenceProgress>>>,
     pub history: Load<CommitList>,
     pub running: Vec<Running>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
@@ -161,6 +164,7 @@ impl RepoState {
             stashes: Load::default(),
             worktrees: Load::default(),
             journal: Load::default(),
+            sequence: Load::default(),
             history: Load::default(),
             running: Vec::new(),
             history_needed: 0,
@@ -321,8 +325,22 @@ impl RepoState {
                 this.status_revision += 1;
                 cx.emit(RepoEvent::Status);
                 this.reload_history_if_moved(cx);
+                this.load_sequence(cx);
                 this.remember(cx);
             },
+            cx,
+        );
+    }
+
+    fn load_sequence(&mut self, cx: &mut Context<Self>) {
+        if self.status().is_none_or(|status| status.ongoing.is_none()) {
+            self.sequence.clear();
+            return;
+        }
+        self.load(
+            |this| &mut this.sequence,
+            |repo| Ok(repo.sequence_progress()?.map(Arc::new)),
+            |_, _| {},
             cx,
         );
     }

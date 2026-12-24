@@ -37,6 +37,9 @@ macro_rules! primary {
     };
 }
 
+// After the macro, so that it can be used there
+mod rewrite;
+
 struct Ui {
     handle: AnyWindowHandle,
     shell: Entity<Shell>,

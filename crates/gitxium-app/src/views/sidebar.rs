@@ -2,10 +2,7 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use gitxium_core::{
-    integrate::MergeMode,
-    model::{RefInfo, RefKind, Remote, Stash, Worktree},
-};
+use gitxium_core::model::{RefInfo, RefKind, Remote, Stash, Worktree};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -530,27 +527,9 @@ fn ref_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App)
         .separator()
         .item(
             item(
-                t!("app.branch.merge_into", name = current),
-                |repo, info, _, cx| {
-                    commands::merge(repo, info.name.clone(), MergeMode::Auto, cx);
-                },
-            )
-            .disabled(info.is_head),
-        )
-        .item(
-            item(
-                t!("app.branch.squash_into", name = current),
-                |repo, info, _, cx| {
-                    commands::merge(repo, info.name.clone(), MergeMode::Squash, cx);
-                },
-            )
-            .disabled(info.is_head),
-        )
-        .item(
-            item(
-                t!("app.branch.rebase_onto", name = info.name),
-                |repo, info, _, cx| {
-                    commands::rebase(repo, info.name.clone(), cx);
+                t!("app.branch.integrate", name = current),
+                |repo, info, window, cx| {
+                    commands::integrate(repo, info.name.clone(), window, cx);
                 },
             )
             .disabled(info.is_head),

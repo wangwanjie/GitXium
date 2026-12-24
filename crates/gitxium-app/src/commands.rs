@@ -3,13 +3,13 @@
 
 mod publish;
 mod refs;
+mod rewrite;
 
 use std::path::PathBuf;
 
 use gitxium_core::{
     ErrorCode, Repository, Result,
     commit::ResetMode,
-    integrate::MergeMode,
     model::{RefInfo, RefKind, Stash, Worktree},
     remote::{Progress, PullMode, PushOptions},
     runner::Cancel,
@@ -24,6 +24,7 @@ use crate::{
 
 pub use publish::*;
 pub use refs::*;
+pub use rewrite::*;
 
 /// Runs work whose result only matters as success or failure.
 pub fn run(
@@ -203,27 +204,7 @@ pub fn remove_remote(repo: &Entity<RepoState>, name: String, window: &mut Window
     );
 }
 
-// ---- Integrating commits ----
-
-pub fn merge(repo: &Entity<RepoState>, revision: String, mode: MergeMode, cx: &mut App) {
-    run(repo, Op::new("merge"), cx, move |repo| {
-        repo.merge(&revision, mode)
-    });
-}
-
-pub fn rebase(repo: &Entity<RepoState>, onto: String, cx: &mut App) {
-    run(repo, Op::new("rebase"), cx, move |repo| repo.rebase(&onto));
-}
-
-pub fn cherry_pick(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("cherry_pick"), cx, move |repo| {
-        repo.cherry_pick(&commits)
-    });
-}
-
-pub fn revert(repo: &Entity<RepoState>, commits: Vec<String>, cx: &mut App) {
-    run(repo, Op::new("revert"), cx, move |repo| repo.revert(&commits));
-}
+// ---- Moving to other commits ----
 
 pub fn reset(repo: &Entity<RepoState>, id: String, mode: ResetMode, cx: &mut App) {
     run(repo, Op::new("reset"), cx, move |repo| repo.reset(&id, mode));
@@ -233,18 +214,6 @@ pub fn restore_version(repo: &Entity<RepoState>, id: String, cx: &mut App) {
     run(repo, Op::new("restore_version"), cx, move |repo| {
         repo.restore_version(&id)
     });
-}
-
-pub fn continue_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("continue"), cx, Repository::continue_ongoing);
-}
-
-pub fn skip_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("skip"), cx, Repository::skip_ongoing);
-}
-
-pub fn abort_ongoing(repo: &Entity<RepoState>, cx: &mut App) {
-    run(repo, Op::new("abort"), cx, Repository::abort_ongoing);
 }
 
 // ---- Files ----

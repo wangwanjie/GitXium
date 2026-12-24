@@ -1,6 +1,6 @@
 //! Rows of the commit list and the commands for one commit.
 
-use gitxium_core::{commit::ResetMode, integrate::MergeMode};
+use gitxium_core::{commit::ResetMode, sequence::ReplayAction};
 use gitxium_i18n::t;
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -135,17 +135,17 @@ pub fn commit_menu(
             commands::create_tag(repo, Some(id), window, cx);
         }))
         .separator()
-        .item(on(t!("app.history.cherry_pick"), |repo, id, _, cx| {
-            commands::cherry_pick(repo, vec![id], cx);
+        .item(on(t!("app.history.cherry_pick"), |repo, id, window, cx| {
+            commands::replay(repo, ReplayAction::CherryPick, vec![id], window, cx);
         }))
-        .item(on(t!("app.history.revert"), |repo, id, _, cx| {
-            commands::revert(repo, vec![id], cx);
+        .item(on(t!("app.history.revert"), |repo, id, window, cx| {
+            commands::replay(repo, ReplayAction::Revert, vec![id], window, cx);
         }))
-        .item(on(t!("app.history.merge"), |repo, id, _, cx| {
-            commands::merge(repo, id, MergeMode::Auto, cx);
+        .item(on(t!("app.history.integrate"), |repo, id, window, cx| {
+            commands::integrate(repo, id, window, cx);
         }))
-        .item(on(t!("app.history.rebase"), |repo, id, _, cx| {
-            commands::rebase(repo, id, cx)
+        .item(on(t!("app.history.organize"), |repo, id, window, cx| {
+            commands::organize_history(repo, id, window, cx);
         }))
         .separator()
         .submenu(t!("app.history.reset"), window, cx, move |menu, _, _| {

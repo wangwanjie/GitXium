@@ -1,6 +1,6 @@
 //! Branch and tag commands.
 
-use super::*;
+use super::{rewrite::delete_local_branch, *};
 
 pub fn switch_to(repo: &Entity<RepoState>, name: String, cx: &mut App) {
     run(repo, Op::new("switch"), cx, move |repo| repo.switch(&name));
@@ -81,14 +81,11 @@ pub fn set_upstream(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Windo
     );
 }
 
-/// Deletes a branch or tag. Local ones are recoverable, so only remote branches ask first.
+/// Deletes a branch or tag. Local ones are recoverable, so they only ask when commits exist nowhere else.
 pub fn delete_ref(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Window, cx: &mut App) {
     let name = info.name.clone();
     match info.kind {
-        // The snapshot keeps the commits, so deleting an unmerged branch is safe to undo
-        RefKind::LocalBranch => run(repo, Op::new("branch.delete"), cx, move |repo| {
-            repo.delete_branch(&name, true)
-        }),
+        RefKind::LocalBranch => delete_local_branch(repo, name, window, cx),
         RefKind::Tag => run(repo, Op::new("tag.delete"), cx, move |repo| {
             repo.delete_tag(&name)
         }),

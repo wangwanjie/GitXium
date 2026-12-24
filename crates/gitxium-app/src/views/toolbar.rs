@@ -273,7 +273,7 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
                                 .primary()
                                 .label(t!("app.ongoing.continue"))
                                 .disabled(conflicts > 0)
-                                .on_click(move |_, _, cx| commands::continue_ongoing(&go, cx)),
+                                .on_click(move |_, window, cx| commands::continue_ongoing(&go, window, cx)),
                         )
                     })
                     .when(can_skip && !simple, |this| {
@@ -281,7 +281,7 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
                             Button::new("ongoing-skip")
                                 .small()
                                 .label(t!("app.ongoing.skip"))
-                                .on_click(move |_, _, cx| commands::skip_ongoing(&skip, cx)),
+                                .on_click(move |_, window, cx| commands::skip_ongoing(&skip, window, cx)),
                         )
                     })
                     .child(

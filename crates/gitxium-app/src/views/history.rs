@@ -1,6 +1,7 @@
 //! Commit history: graph, search, details and diffs, for the whole repository or one file.
 
 mod search;
+mod selection;
 
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ use super::{
     history_row::{ROW_HEIGHT, commit_menu, render_columns, render_row},
 };
 use crate::{
-    actions::{Activate, Dismiss, LIST_CONTEXT, SelectNext, SelectPrevious},
+    actions::{Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, SelectNext, SelectPrevious},
     icons::IconName,
     settings::{settings, update_settings},
     state::{CommitList, HistoryRow, Load, RepoEvent, RepoState, history::layout, repo::SLOW_AFTER},
@@ -59,6 +60,7 @@ pub struct HistoryView {
     matches: Option<Matches>,
     selected: Option<String>,
     selected_ix: Option<usize>,
+    marks: selection::Marks,
     /// First visible commit, used to keep the viewport in place when commits appear above it.
     anchor: Option<(String, usize)>,
     detail: Entity<CommitDetailView>,
@@ -120,6 +122,7 @@ impl HistoryView {
             matches: None,
             selected: None,
             selected_ix: None,
+            marks: selection::Marks::default(),
             anchor: None,
             detail,
             diff,
@@ -231,6 +234,7 @@ impl HistoryView {
         let Some(list) = self.rows(cx).cloned() else {
             return;
         };
+        let before = self.selected_ix;
         // Lists mostly grow at the end, so the old position usually still holds
         self.selected_ix = self.selected.as_ref().and_then(|id| {
             let known = self
@@ -238,6 +242,7 @@ impl HistoryView {
                 .filter(|ix| list.get(*ix).is_some_and(|row| row.commit.id == *id));
             known.or_else(|| list.position(id))
         });
+        self.marks.shift(before, self.selected_ix, &list);
         if self.selected.is_none()
             && let Some(first) = list.get(0)
         {
@@ -290,12 +295,14 @@ impl HistoryView {
             Some(row) => row.saturating_sub(1),
             None => 0,
         };
+        self.marks.clear();
         self.select_row(row, cx);
     }
 
     /// Selects and scrolls to a commit, leaving search and diff if they hide it.
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         self.close_diff(cx);
+        self.marks.clear();
         let ix = self.rows(cx).and_then(|list| list.position(id));
         self.selected = Some(id.to_owned());
         self.selected_ix = ix;
@@ -361,7 +368,8 @@ impl HistoryView {
             self.anchor = id.map(|id| (id, top));
         }
         if self.path.is_none() {
-            let needed = top.max(self.selected_ix.unwrap_or(0)) + READ_AHEAD;
+            let kept = self.selected_ix.max(self.marks.last()).unwrap_or(0);
+            let needed = top.max(kept) + READ_AHEAD;
             self.repo.update(cx, |repo, _| repo.history_needed = needed);
         }
     }
@@ -468,7 +476,6 @@ impl HistoryView {
         let show_graph = matches.is_none() && self.path.is_none();
         let refs = self.repo.read(cx).refs.value.clone().unwrap_or_default();
         let head = self.repo.read(cx).status().and_then(|status| status.head.clone());
-        let selected = self.selected_ix;
         let owner = cx.entity().downgrade();
         let repo = self.repo.clone();
         uniform_list("history", count, move |range, _, cx| {
@@ -484,29 +491,48 @@ impl HistoryView {
                 .map(|(_, _, row)| row.graph.width)
                 .max()
                 .unwrap_or(1);
+            let selected: Vec<bool> = owner
+                .read_with(cx, |this, _| {
+                    visible.iter().map(|(_, ix, _)| this.is_selected(*ix)).collect()
+                })
+                .unwrap_or_default();
             visible
                 .into_iter()
-                .map(|(row, ix, item)| {
+                .zip(selected)
+                .map(|((row, ix, item), selected)| {
                     let is_head = head.as_ref() == Some(&item.commit.id);
                     let owner = owner.clone();
-                    let menu_owner = owner.clone();
+                    let (press_owner, menu_owner) = (owner.clone(), owner.clone());
                     let (repo, id) = (repo.clone(), item.commit.id.clone());
-                    render_row(item, &refs, selected == Some(ix), cx)
+                    render_row(item, &refs, selected, cx)
                         .when(show_graph, |this| {
                             // The graph belongs before the text, and `child` appends
                             this.child(graph::cell(item.graph.clone(), lanes, is_head))
                         })
                         .child(render_columns(item, &refs, cx))
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                            let modifiers = event.modifiers;
                             let _ = owner.update(cx, |this, cx| {
                                 this.focus.focus(window, cx);
-                                this.select_row(row, cx);
+                                this.click_row(row, modifiers, cx);
                             });
                         })
                         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                            let _ = menu_owner.update(cx, |this, cx| this.select_row(row, cx));
+                            let _ = press_owner.update(cx, |this, cx| {
+                                // A click inside the selection is meant for all of it
+                                if !this.marks.contains(ix) {
+                                    this.marks.clear();
+                                    this.select_row(row, cx);
+                                }
+                            });
                         })
-                        .context_menu(move |menu, window, cx| commit_menu(menu, &repo, &id, window, cx))
+                        .context_menu(move |menu, window, cx| {
+                            let selection = menu_owner.read_with(cx, |this, _| this.selection_menu(ix));
+                            match selection.ok().flatten() {
+                                Some(fill) => fill(menu),
+                                None => commit_menu(menu, &repo, &id, window, cx),
+                            }
+                        })
                         .into_any_element()
                 })
                 .collect()
@@ -546,6 +572,7 @@ impl Render for HistoryView {
             v_flex()
                 .size_full()
                 .child(self.render_search(cx))
+                .children(self.render_selection(cx))
                 .child(
                     div()
                         .id("history-list")
@@ -569,6 +596,8 @@ impl Render for HistoryView {
             .key_context(LIST_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, cx)))
             .on_action(cx.listener(|this, _: &Activate, _, cx| {
                 if this.diff.read(cx).target().is_none() {
                     this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
@@ -577,6 +606,8 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if this.close_diff(cx) {
                     this.focus.focus(window, cx);
+                } else if this.marks.clear() {
+                    cx.notify();
                 } else {
                     cx.propagate();
                 }

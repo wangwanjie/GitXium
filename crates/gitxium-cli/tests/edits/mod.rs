@@ -419,6 +419,9 @@ fn a_tag_is_new_and_stays_local() {
         with(call, json!({ "plan_id": plan })),
         "stale_plan",
     );
+    // The name of a branch would mean the tag from then on
+    let shadow = json!({ "name": "main", "target": "HEAD~" });
+    refused(&t, &mut client, "create_tag", shadow, "already_exists");
     for name in ["", "-d", "a..b", "a b"] {
         let call = json!({ "name": name, "dry_run": true });
         refused(&t, &mut client, "create_tag", call, "invalid_argument");

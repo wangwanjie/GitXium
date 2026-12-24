@@ -858,18 +858,6 @@ impl Operation {
                 }
             }
             Self::TagCreate { name, target, .. } => {
-                repo.check_ref_name("refs/tags/", name)?;
-                if repo
-                    .refs()?
-                    .iter()
-                    .any(|info| info.kind == RefKind::Tag && info.name == *name)
-                {
-                    return Err(GitError::new(
-                        ErrorCode::AlreadyExists,
-                        format!("there is a tag {name} already"),
-                    )
-                    .with_hint("Choose another name; existing tags are not moved."));
-                }
                 preview.commits = recent_commits(repo, target, 1)?;
                 preview.summary = format!("create tag {name}");
                 preview

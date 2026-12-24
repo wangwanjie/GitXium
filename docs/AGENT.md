@@ -144,7 +144,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `stage_blocks` | 只暂存或取消暂存一个文件里的几块或几行 | `path`、`version`、`blocks` 或 `lines`、`unstage` | |
 | `restore_file` | 把一个文件恢复成某个版本的内容 | `path`、`revision`、`staged` | |
 | `replay_commits` | 拣选或还原一个或多个提交 | `action`（cherry_pick / revert）、`commits`、`mainline` | |
-| `create_tag` | 在本机新建标签，不移动已有标签，不推送 | `name`、`target`、`message` | |
+| `create_tag` | 在本机新建标签，不能与已有标签或本地分支同名，不推送 | `name`、`target`、`message` | |
 | `rewrite_commits` | 整理某个提交之后的提交：排序、改说明、合并、去掉 | `base`、`steps` | 含已推送的提交时 |
 | `take_from_branch` | 把另一个分支已提交的文件、块或行拿到自己的工作树 | `branch`、`paths`、`version`、`blocks` 或 `lines` | |
 

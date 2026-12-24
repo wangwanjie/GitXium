@@ -4,7 +4,7 @@ use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     integrate::{Combined, RebaseAction, RebaseStep},
     integration::{IntegrationPlan, Strategy, StrategyBlocker},
-    model::{DiffSource, FileChange},
+    model::{DiffSource, FileChange, RefKind},
     rewrite::{CommitTitle, MAX_COMMITS, RebaseBlocker, RebasePlan},
     sequence::{ReplayAction, ReplayNote, ReplayPlan},
 };
@@ -343,6 +343,18 @@ pub fn tag(
     target: Option<&str>,
     message: Option<String>,
 ) -> Result<Operation> {
+    repo.check_ref_name("refs/tags/", &name)?;
+    let refs = repo.refs()?;
+    // Git prefers a tag to a branch, so the plain name of the branch would mean something else from then on
+    for (kind, what) in [(RefKind::Tag, "tag"), (RefKind::LocalBranch, "branch")] {
+        if refs.iter().any(|info| info.kind == kind && info.name == name) {
+            return Err(GitError::new(
+                ErrorCode::AlreadyExists,
+                format!("there is a {what} named {name} already"),
+            )
+            .with_hint("Choose another name; existing tags are not moved."));
+        }
+    }
     let target = target.unwrap_or("HEAD");
     gitxium_core::repo::check_revision(target)?;
     Ok(Operation::TagCreate {

@@ -44,7 +44,6 @@
   "app.alias.branch_delete": "remove branch / clean up",
   "app.alias.branch_from": "branch off",
   "app.alias.branch_integrate": "join / combine branches / merge / squash / rebase",
-  "app.alias.branch_locate": "find a branch or tag in the history",
   "app.alias.branch_preview": "look at a branch",
   "app.alias.branch_rename": "change the name",
   "app.alias.branch_set_upstream": "track a remote branch",

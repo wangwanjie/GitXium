@@ -44,7 +44,6 @@
   "app.alias.branch_delete": "删分支 / 清理分支",
   "app.alias.branch_from": "从别的分支开始",
   "app.alias.branch_integrate": "合并分支 / 合到一起 / 变基 / 压缩合并",
-  "app.alias.branch_locate": "定位分支 / 定位标签",
   "app.alias.branch_preview": "看一眼这个分支",
   "app.alias.branch_rename": "改名 / 改分支名",
   "app.alias.branch_set_upstream": "关联远端分支 / 跟踪",

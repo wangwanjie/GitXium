@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{ActiveTheme as _, h_flex, menu::PopupMenu},
     div,
     prelude::FluentBuilder as _,
-    rems,
+    relative, rems,
 };
 
 use super::common;
@@ -59,11 +59,20 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
         .take(3)
         .map(|info| common::ref_badge(info, cx))
         .collect();
+    let has_names = !badges.is_empty();
     let hidden = refs.at(&commit.id).count().saturating_sub(3);
-    h_flex()
-        .flex_1()
+    // In a narrow list the author gives way before the subject does
+    let author = div()
+        .w(rems(7.))
+        .flex_shrink(3.)
         .min_w_0()
-        .h_full()
+        .truncate()
+        .text_color(theme.muted_foreground)
+        .child(commit.author.to_string());
+    let names = h_flex()
+        .min_w_0()
+        .max_w(relative(0.6))
+        .overflow_hidden()
         .gap_2()
         .children(badges)
         .when(hidden > 0, |this| {
@@ -74,9 +83,20 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                     .text_color(theme.muted_foreground)
                     .child(format!("+{hidden}")),
             )
-        })
+        });
+    // The same width in every row, whatever names it carries, so that the columns stay aligned
+    let summary = h_flex()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(rems(14.))
+        .min_w_0()
+        .overflow_hidden()
+        .gap_2()
+        .when(has_names, |this| this.child(names))
         .child(
             div()
+                .id("commit-subject")
+                .test_support()
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -88,17 +108,18 @@ pub fn render_columns(item: &HistoryRow, refs: &RefIndex, cx: &App) -> impl Into
                 } else {
                     commit.subject.clone()
                 }),
-        )
+        );
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap_2()
+        .child(summary)
+        .child(author)
         .child(
             div()
-                .w(rems(7.))
-                .flex_none()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(commit.author.to_string()),
-        )
-        .child(
-            div()
+                .id("commit-time")
+                .test_support()
                 .w(rems(5.8))
                 .flex_none()
                 .text_right()
@@ -133,6 +154,8 @@ pub fn commit_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let target = Target::new(repo, Object::Commit(id.to_owned()));
+    // The longest menu there is; by default half of the window cuts a row in two
+    let menu = menu.max_h(window.viewport_size().height * 0.9);
     let menu = [&registry::PREVIEW_COMMIT, &registry::BROWSE_COMMIT]
         .into_iter()
         .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {

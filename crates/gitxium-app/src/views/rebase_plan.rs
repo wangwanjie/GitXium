@@ -665,7 +665,13 @@ impl RebasePlanView {
                     )
                     .child(Scrollbar::vertical(&self.scroll)),
             )
-            .child(caption(t!("app.rewrite.keys"), cx))
+            .child(caption(
+                t!(
+                    "app.rewrite.keys",
+                    alt = if cfg!(target_os = "macos") { "⌥" } else { "Alt+" }
+                ),
+                cx,
+            ))
             .into_any_element()
     }
 

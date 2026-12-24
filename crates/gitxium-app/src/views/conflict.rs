@@ -370,6 +370,7 @@ impl ConflictView {
     /// Scrolls with the conflicts, so that a small window keeps room for them and the result.
     fn render_intro(&self, details: &ConflictDetails, cx: &Context<Self>) -> AnyElement {
         v_flex()
+            .w_full()
             .px_3()
             .py_2()
             .gap_2()

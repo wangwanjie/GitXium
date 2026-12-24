@@ -258,6 +258,8 @@ impl Command {
             return translate(key, &[]);
         }
         match (self.named, object) {
+            // Without a base its name would leave a gap in the text
+            (Some("app.compare.with_base"), Some(_)) if scene.compare_base().is_none() => self.label(),
             (Some(key), Some(object)) => {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
                 let base = scene

@@ -556,7 +556,7 @@ impl SimpleChanges {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_none().whitespace_nowrap().child(
                     Checkbox::new("include-all")
                         .label(t!("app.simple.selected", count = count, total = self.files.len()))
                         .checked(all)
@@ -564,8 +564,12 @@ impl SimpleChanges {
                 ),
             )
             .child(
+                // Gives way first: the number of lines is only an extra
                 div()
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("app.simple.lines", added = added, removed = removed)),

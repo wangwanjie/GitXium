@@ -106,6 +106,7 @@ pub fn sources(details: &ConflictDetails, simple: bool, cx: &App) -> impl IntoEl
         ));
     }
     v_flex()
+        .w_full()
         .gap_1()
         .text_xs()
         .children(lines.into_iter().map(|(id, color, name, source)| {

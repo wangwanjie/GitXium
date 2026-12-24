@@ -158,7 +158,10 @@ async fn undo_in_text_never_undoes_git(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_held_key_ticks_once_and_a_check_box_keeps_its_space(cx: &mut TestAppContext) {
     let repo = changed_repo();
-    let ui = Ui::repo(cx, &repo, true).await;
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.space = SpaceKey::Classic;
+    })
+    .await;
     ui.wait_for(cx, "change:one.txt").await;
     let ticked = |cx: &mut TestAppContext| {
         ui.act(cx, |window, _| {

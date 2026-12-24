@@ -478,7 +478,7 @@ impl Repository {
             (steps, base)
         } else {
             let output = self.git().args(["merge-base", "HEAD", &place.head]).output()?;
-            (steps, Some(output.line()).filter(|_| output.code == 0))
+            (steps, (output.code == 0).then(|| output.line()))
         };
         let (listed, commit_count) = match (&base, place.here) {
             (Some(base), true) => self.log_range(&[&format!("{base}..{}", place.head)], COMMITS)?,
@@ -837,9 +837,7 @@ fn changed_since(place: &Place, content: Option<&Oid>) -> Option<bool> {
     if note.head.as_ref() != Some(&place.head) {
         return Some(true);
     }
-    if place.repo.is_none() {
-        // Uncommitted files went away together with the folder
-        return None;
-    }
+    // Uncommitted files went away together with the folder
+    place.repo.as_ref()?;
     Some(note.content.as_ref()? != content?)
 }

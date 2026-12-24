@@ -70,7 +70,9 @@ fn one_commit_of_one_task_is_taken_and_everything_else_stays() {
             std::slice::from_ref(&wanted),
         )
         .unwrap();
-    repo.repo.replay_planned(&plan, &[wanted.clone()], None).unwrap();
+    repo.repo
+        .replay_planned(&plan, std::slice::from_ref(&wanted), None)
+        .unwrap();
 
     assert_eq!(repo.read("shared"), lines("one", "z"));
     assert_eq!(repo.git(&["status", "--porcelain"]), " M mine\n?? untracked");

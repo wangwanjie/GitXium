@@ -50,13 +50,16 @@ pub struct DiffTarget {
     pub path: String,
 }
 
+/// Takes over the block with this index.
+pub type TakeBlock = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 /// For a file that does not belong to the folder of the repository, or whose blocks go somewhere else.
 #[derive(Clone)]
 pub struct Elsewhere {
     /// The worktree to read from; `None` reads from the repository itself.
     pub folder: Option<PathBuf>,
-    /// Called with the index of a block; `None` only shows them.
-    pub take: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    /// `None` only shows the blocks.
+    pub take: Option<TakeBlock>,
 }
 
 pub struct DiffPane {

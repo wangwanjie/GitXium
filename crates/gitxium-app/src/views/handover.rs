@@ -29,7 +29,7 @@ use gpui_kit::{
 
 use super::{
     common,
-    diff_pane::{DiffPane, DiffTarget, Elsewhere},
+    diff_pane::{DiffPane, DiffTarget, Elsewhere, TakeBlock},
     journal::{actor_icon, actor_name},
 };
 use crate::{
@@ -239,7 +239,7 @@ impl HandoverView {
         let owner = cx.entity().downgrade();
         let elsewhere = Elsewhere {
             folder,
-            take: takes.then(|| -> Rc<dyn Fn(usize, &mut Window, &mut App)> {
+            take: takes.then(|| -> TakeBlock {
                 Rc::new(move |hunk, window, cx| {
                     let _ = owner.update(cx, |this, cx| this.take_block(hunk, window, cx));
                 })

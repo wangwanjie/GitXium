@@ -20,7 +20,7 @@ use self::{
     scene::Scene,
     target::{Object, Target},
 };
-use crate::{settings::AppSettings, shell::Shell, state::RepoState, windows};
+use crate::{closing, settings::AppSettings, shell::Shell, state::RepoState, windows};
 
 gpui_kit::actions!(
     gitxium,
@@ -262,7 +262,7 @@ pub fn init(cx: &mut App) {
         keymap::apply(cx);
     })
     .detach();
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| closing::request(closing::What::App, cx));
     listen_without_window(cx);
     menus::install_empty(cx);
 }

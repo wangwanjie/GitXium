@@ -1,7 +1,7 @@
 //! Rearranging the latest commits: order, combine, reword and remove, with the result next to it. Nothing is written
 //! until the user confirms.
 
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 use gitxium_core::{
     integrate::RebaseAction,
@@ -101,6 +101,13 @@ pub fn open(repo: &Entity<RepoState>, plan: RebasePlan, window: &mut Window, cx:
             .child(shown.clone())
     });
     view.update(cx, |view, _| view.dialog = Some(id));
+    let unsaved = view.downgrade();
+    repo.update(cx, |state, _| {
+        state.unsaved_plan = Some(Rc::new(move |cx| {
+            let view = unsaved.upgrade();
+            view.is_some_and(|view| view.read(cx).draft.is_changed())
+        }));
+    });
 }
 
 /// The checked-out branch as named in sentences.

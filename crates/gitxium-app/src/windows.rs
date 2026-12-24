@@ -348,6 +348,21 @@ pub fn open_new(
     });
 }
 
+// ---- Closing, once `closing` has found nothing to ask about ----
+
+pub fn drop_tabs(id: WindowId, keys: Vec<PathBuf>, cx: &mut App) {
+    later(id, cx, move |shell, window, cx| {
+        shell.drop_tabs(&keys, window, cx)
+    });
+}
+
+pub fn close(id: WindowId, cx: &mut App) {
+    later(id, cx, |shell, window, cx| {
+        shell.stop_looking(None, cx);
+        window.remove_window();
+    });
+}
+
 // ---- Moving a tab ----
 
 /// Moves a tab into another window, or into a new one. Its draft, its selection and its running work go along.

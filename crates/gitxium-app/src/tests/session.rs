@@ -136,6 +136,8 @@ async fn drafts_never_reach_the_disk(cx: &mut TestAppContext) {
     ui.act(cx, |window, cx| {
         ui.shell.update(cx, |shell, cx| shell.close_active(window, cx));
     });
+    ui.wait_for(cx, "discard-and-close").await;
+    ui.click(cx, "discard-and-close");
     ui.wait_saved(cx, |saved| !saved.closed.is_empty()).await;
     ui.wait(cx, |_, cx| settings(cx).recent.len() == 1).await;
     for entry in std::fs::read_dir(ui.config.path()).unwrap() {

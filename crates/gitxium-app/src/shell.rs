@@ -32,9 +32,10 @@ use crate::{
         scene::Scene,
         target::{Kind, Object, Target},
     },
+    closing::{self, What},
     commands, dialogs,
     icons::IconName,
-    session::{self, TabSession, WindowSession},
+    session::{self, Place, TabSession, WindowSession},
     settings::{AppSettings, Appearance, SpaceKey, settings},
     state::{RepoEvent, RepoState},
     themes,
@@ -104,6 +105,7 @@ impl Tab {
 
 pub struct Shell {
     window: WindowId,
+    place: Place,
     tabs: Vec<Tab>,
     tab_scroll: ScrollHandle,
     /// `None` shows the home page.
@@ -141,6 +143,9 @@ impl Shell {
 
     fn with_tabs(tabs: Vec<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         windows::register(cx.weak_entity(), window, cx);
+        window.on_window_should_close(cx, |window, cx| {
+            closing::may_close(window.window_handle().window_id(), cx)
+        });
         let home = cx.new(|_| Home::default());
         cx.subscribe_in(
             &home,
@@ -164,8 +169,11 @@ impl Shell {
             this.refresh_menus(window, cx);
         })
         .detach();
-        cx.observe_window_bounds(window, |this, window, cx| this.record(window, cx))
-            .detach();
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.place = session::place_of(window, cx);
+            this.record(window, cx);
+        })
+        .detach();
         // Removing the focused element would otherwise leave every shortcut without a receiver
         cx.on_focus_lost(window, |this, window, cx| this.focus_content(window, cx))
             .detach();
@@ -177,6 +185,7 @@ impl Shell {
         .detach();
         let mut this = Self {
             window: window.window_handle().window_id(),
+            place: session::place_of(window, cx),
             tabs,
             tab_scroll: ScrollHandle::new(),
             active: None,
@@ -502,8 +511,12 @@ impl Shell {
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active {
             Some(ix) => self.close_tab(ix, window, cx),
-            None => window.remove_window(),
+            None => closing::request(What::Window(self.window), cx),
         }
+    }
+
+    pub fn close_window(&mut self, cx: &mut Context<Self>) {
+        closing::request(What::Window(self.window), cx);
     }
 
     pub fn close_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,13 +525,11 @@ impl Shell {
         }
     }
 
-    pub fn close_others(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_others(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.iter().any(|tab| tab.path == path) {
-            for tab in self.tabs.iter().filter(|tab| tab.path != path) {
-                session::remember_closed(tab.session(cx), cx);
-            }
-            self.tabs.retain(|tab| tab.path == path);
-            self.activate(0, window, cx);
+            let others = self.tabs.iter().filter(|tab| tab.path != path);
+            let keys = others.map(|tab| tab.key.clone()).collect();
+            closing::request(What::Tabs(self.window, keys), cx);
         }
     }
 
@@ -530,10 +541,9 @@ impl Shell {
         self.active_workspace()?.read(cx).selection(kind, window, cx)
     }
 
-    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix < self.tabs.len() {
-            let tab = self.remove(ix, window, cx);
-            session::remember_closed(tab.session(cx), cx);
+    fn close_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(ix) {
+            closing::request(What::Tabs(self.window, vec![tab.key.clone()]), cx);
         }
     }
 
@@ -796,7 +806,10 @@ impl Shell {
             .map(|(ix, tab)| self.render_tab(ix, tab, cx))
             .collect();
         let simple = settings(cx).simple;
+        let id = self.window;
         TitleBar::new()
+            // Only drawn, and only called, where the system does not have a close button of its own
+            .on_close_window(move |_, _, cx| closing::request(What::Window(id), cx))
             .h_10()
             .child(
                 h_flex()

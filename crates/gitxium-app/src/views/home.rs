@@ -1,6 +1,6 @@
 //! Shown without an open repository: open, clone, create, and the recent list.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gitxium_core::{ErrorCode, GitError, remote::Progress as CloneProgress, runner::Cancel};
 use gitxium_i18n::t;
@@ -23,6 +23,7 @@ use crate::{
         item, perform, registry,
         target::{Object, Target},
     },
+    closing::Work,
     commands::pick_folder,
     dialogs::{self, Field, Prompt, prompt},
     icons::IconName,
@@ -48,6 +49,15 @@ pub struct Home {
 impl EventEmitter<HomeEvent> for Home {}
 
 impl Home {
+    pub fn at_stake(&self) -> Option<Work> {
+        let cloning = self.cloning.as_ref()?;
+        let cancel = cloning.cancel.clone();
+        Some(Work::running(
+            t!("app.clone.running", name = cloning.name),
+            Some(Rc::new(move |_| cancel.cancel())),
+        ))
+    }
+
     pub fn is_cloning(&self) -> bool {
         self.cloning.is_some()
     }

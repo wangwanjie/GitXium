@@ -395,6 +395,17 @@ async fn worktrees_of_one_repository_stand_side_by_side(cx: &mut TestAppContext)
     }
     assert!(ui.act(cx, |_, cx| topic.read(cx).status().unwrap().is_clean()));
     assert_eq!(ui.act(cx, |_, cx| main.read(cx).change_count()), 3);
+    // The other window still needs the folder
+    ui.look_at(cx, 0);
+    let entry = ui.act(cx, |_, cx| {
+        let worktrees = main.read(cx).worktrees.value.clone().unwrap();
+        worktrees.iter().find(|entry| !entry.is_main).cloned().unwrap()
+    });
+    ui.act(cx, |window, cx| {
+        commands::remove_worktree(&main, &entry, window, cx)
+    });
+    ui.settle(cx).await;
+    assert!(!ui.has_dialog(cx) && beside.exists());
     // Nothing got lost: each worktree has its own list of steps
     assert_eq!(repo.repo.journal(10).unwrap().len(), 1);
     assert_eq!(linked.journal(10).unwrap().len(), 2);

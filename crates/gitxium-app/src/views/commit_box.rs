@@ -40,7 +40,9 @@ use gpui_kit::{
 
 use crate::{
     actions::{OpenSettings, perform, registry},
-    ai, commands, dialogs, format,
+    ai,
+    closing::{Stop, Work},
+    commands, dialogs, format,
     icons::IconName,
     settings::{KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
@@ -85,6 +87,12 @@ pub struct CommitDraft {
     proposal: Option<Proposal>,
     draft_input: Option<DraftInput>,
     saved: Option<usize>,
+}
+
+impl CommitDraft {
+    pub fn is_written(&self) -> bool {
+        !self.message.trim().is_empty() || self.proposal.is_some()
+    }
 }
 
 pub struct CommitBox {
@@ -181,6 +189,29 @@ impl CommitBox {
 
     pub fn has_message(&self, cx: &App) -> bool {
         !self.message.read(cx).value().trim().is_empty()
+    }
+
+    /// What would be interrupted or lost if this went away now.
+    pub fn at_stake(this: &Entity<Self>, cx: &App) -> Vec<Work> {
+        let view = this.read(cx);
+        let mut all = Vec::new();
+        if view.busy {
+            all.push(Work::running(format::action("commit", cx), None));
+        }
+        if view.drafting.is_some() {
+            let owner = this.downgrade();
+            let stop: Stop = Rc::new(move |cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.stop_draft();
+                    cx.notify();
+                });
+            });
+            all.push(Work::running(t!("app.closing.drafting"), Some(stop)));
+        }
+        if view.has_message(cx) || view.proposal.is_some() {
+            all.push(Work::unsaved(t!("app.closing.message")));
+        }
+        all
     }
 
     /// A version is being saved or a message written. Both answer to the window they began in.

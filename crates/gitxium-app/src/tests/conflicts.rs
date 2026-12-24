@@ -33,7 +33,7 @@ impl Ui {
         })
     }
 
-    fn result(&self, cx: &mut TestAppContext, path: &str) -> String {
+    pub(super) fn result(&self, cx: &mut TestAppContext, path: &str) -> String {
         self.draft(cx, path, |draft, cx| draft.result(cx).to_string())
     }
 

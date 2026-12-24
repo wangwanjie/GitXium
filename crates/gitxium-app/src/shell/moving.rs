@@ -7,12 +7,13 @@ use std::{
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AppContext as _, Context, Entity, WeakEntity, Window, WindowId,
+    App, AppContext as _, Context, Entity, WeakEntity, Window, WindowId,
     component::{Sizable as _, WindowExt as _, button::Button, notification::Notification},
 };
 
 use super::{Content, Shell, Tab};
 use crate::{
+    closing::Work,
     dialogs,
     session::{self, Closed, WindowSession},
     state::RepoState,
@@ -63,7 +64,7 @@ impl Shell {
     /// Keeps the session of this window up to date.
     pub(super) fn record(&self, window: &mut Window, cx: &mut Context<Self>) {
         let session = WindowSession {
-            place: Some(session::place_of(window, cx)),
+            place: Some(self.place.clone()),
             tabs: self.tabs.iter().map(|tab| tab.session(cx)).collect(),
             active: self.active,
         };
@@ -103,7 +104,7 @@ impl Shell {
     }
 
     /// The name on a tab. The folder above tells repositories of the same name apart.
-    pub(super) fn tab_name(&self, tab: &Tab, cx: &Context<Self>) -> String {
+    pub(super) fn tab_name(&self, tab: &Tab, cx: &App) -> String {
         let parent = tab.path.parent().and_then(Path::file_name);
         match parent.filter(|_| windows::is_ambiguous(&tab.path, cx)) {
             Some(parent) => format!("{} — {}", tab.name(), parent.to_string_lossy()),
@@ -197,6 +198,51 @@ impl Shell {
         if let Some(show) = self.tabs[ix].waiting.take() {
             window.remove_notification1::<Waiting>(notice_key(&self.tabs[ix].key), cx);
             window.defer(cx, show);
+        }
+    }
+
+    // ---- Closing ----
+
+    /// What closing these tabs, or the whole window, would interrupt or lose.
+    pub fn at_stake(&self, keys: Option<&[PathBuf]>, cx: &App) -> Vec<Work> {
+        let concerned = |tab: &&Tab| keys.is_none_or(|keys| keys.contains(&tab.key));
+        let mut all = Vec::new();
+        for tab in self.tabs.iter().filter(concerned) {
+            if let Content::Ready(workspace) = &tab.content {
+                let name = self.tab_name(tab, cx);
+                all.extend(workspace.read(cx).at_stake(cx).into_iter().map(|work| Work {
+                    text: format!("{name}: {}", work.text),
+                    ..work
+                }));
+            }
+        }
+        if keys.is_none() {
+            all.extend(self.home.read(cx).at_stake());
+        }
+        all
+    }
+
+    /// Previews that are still computed for tabs about to go have nobody left to look at them.
+    pub fn stop_looking(&self, keys: Option<&[PathBuf]>, cx: &App) {
+        for tab in &self.tabs {
+            if keys.is_none_or(|keys| keys.contains(&tab.key))
+                && let Content::Ready(workspace) = &tab.content
+            {
+                workspace.read(cx).state.read(cx).cancel_running();
+            }
+        }
+    }
+
+    pub fn drop_tabs(&mut self, keys: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_looking(Some(keys), cx);
+        for key in keys {
+            let Some(ix) = self.tabs.iter().position(|tab| tab.key == *key) else {
+                continue;
+            };
+            window.remove_notification1::<Waiting>(notice_key(key), cx);
+            let tab = self.tabs[ix].session(cx);
+            session::remember_closed(tab, cx);
+            self.remove(ix, window, cx);
         }
     }
 

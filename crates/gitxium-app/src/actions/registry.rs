@@ -19,7 +19,7 @@ use super::{
     *,
 };
 use crate::{
-    commands,
+    closing, commands,
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
@@ -938,7 +938,7 @@ commands! {
         Run::App(Shell::reopen_tab))
         .on(|| Box::new(ReopenTab)).keys(&["secondary-shift-t"]).needs(&[Need::ClosedTab]).reads();
     CLOSE_WINDOW = command("window.close", "app.command.close_window", IconName::Close, "close window",
-        Run::App(|_, window, _| window.remove_window()))
+        Run::App(|shell, _, cx| shell.close_window(cx)))
         .on(|| Box::new(CloseWindow)).keys(&["secondary-shift-w"]).reads();
     NEXT_TAB = command("tab.next", "app.command.next_tab", IconName::ArrowRight, "next tab",
         Run::App(|shell, window, cx| shell.step_tab(true, window, cx)))
@@ -992,7 +992,7 @@ commands! {
         Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
         .reads();
     QUIT = command("app.quit", "app.command.quit", IconName::Close, "quit exit",
-        Run::App(|_, _, cx| cx.quit()))
+        Run::App(|_, _, cx| closing::request(closing::What::App, cx)))
         .on(|| Box::new(Quit)).keys(&["secondary-q"]).reads();
 
     // ---- Lists ----

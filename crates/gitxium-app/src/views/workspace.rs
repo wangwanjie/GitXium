@@ -1,5 +1,7 @@
 //! One open repository: chooses the views for the current mode and carries out repository commands.
 
+use std::rc::Rc;
+
 use gitxium_i18n::t;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
@@ -34,6 +36,7 @@ use crate::{
         Dismiss, perform, registry,
         target::{Files, Kind, Object, Target},
     },
+    closing::{Stop, Work},
     format,
     icons::IconName,
     settings::{AppSettings, settings},
@@ -165,6 +168,46 @@ impl Workspace {
         let professional = self.professional.as_ref();
         simple.is_some_and(|views| views.changes.read(cx).is_working(cx))
             || professional.is_some_and(|views| views.changes.read(cx).is_working(cx))
+    }
+
+    /// What would be interrupted or lost if this tab went away now.
+    pub fn at_stake(&self, cx: &App) -> Vec<Work> {
+        let state = self.state.read(cx);
+        let mut all: Vec<Work> = state
+            .running
+            .iter()
+            .filter(|running| !running.op.only_looks())
+            .map(|running| {
+                let cancel = running.cancel.clone();
+                // Only long operations listen to it; the others are over before anyone could stop them
+                let stop = running
+                    .op
+                    .long
+                    .then(|| -> Stop { Rc::new(move |_| cancel.cancel()) });
+                Work::running(toolbar::op_name(running.op.name, cx), stop)
+            })
+            .collect();
+        for commit_box in self.commit_boxes(cx) {
+            all.extend(CommitBox::at_stake(commit_box, cx));
+        }
+        // What a mode that is not in use has not unpacked is written work all the same
+        let packed = [
+            self.luggage.simple.as_ref().map(|work| &work.message),
+            self.luggage.professional.as_ref().map(|work| &work.message),
+        ];
+        if packed.into_iter().flatten().any(|draft| draft.is_written()) {
+            all.push(Work::unsaved(t!("app.closing.message")));
+        }
+        let open = state.status().map(|status| status.conflicts.as_slice());
+        all.extend(open.unwrap_or_default().iter().filter_map(|file| {
+            let draft = state.conflict_drafts.get(&file.path)?;
+            let touched = draft.read(cx).touched;
+            touched.then(|| Work::unsaved(t!("app.closing.conflict", name = file.path)))
+        }));
+        if state.unsaved_plan.as_ref().is_some_and(|unsaved| unsaved(cx)) {
+            all.push(Work::unsaved(t!("app.closing.plan")));
+        }
+        all
     }
 
     fn commit_boxes<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<CommitBox>> {

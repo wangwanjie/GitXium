@@ -2,6 +2,7 @@
 
 mod actions;
 mod ai;
+mod closing;
 mod commands;
 mod dialogs;
 mod format;

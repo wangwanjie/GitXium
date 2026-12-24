@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -104,6 +105,11 @@ impl Op {
         }
     }
 
+    /// Reads or asks a remote for a preview, so nothing is lost when nobody waits for it any more.
+    pub fn only_looks(&self) -> bool {
+        self.quiet && self.name.starts_with("app.") && self.name != "app.bisect.undo_mark"
+    }
+
     /// Network work; local undo cannot take it back from the remote.
     pub fn network(name: &'static str) -> Self {
         Self {
@@ -141,6 +147,9 @@ pub struct Running {
     id: u64,
 }
 
+/// Answers from the current state of a view.
+type Ask = Rc<dyn Fn(&App) -> bool>;
+
 pub struct RepoState {
     pub repo: Repository,
     pub status: Load<Arc<Status>>,
@@ -158,6 +167,8 @@ pub struct RepoState {
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
     pub running: Vec<Running>,
     pub widths: Widths,
+    /// Whether an open dialog holds a rearrangement of commits that is not carried out.
+    pub unsaved_plan: Option<Ask>,
     /// Rows the history view needs before a refreshed list may replace the shown one.
     pub history_needed: usize,
     /// Changes with every completed status load, so open diffs know when to reload.
@@ -188,6 +199,7 @@ impl RepoState {
             conflict_drafts: HashMap::new(),
             running: Vec::new(),
             widths: Widths::default(),
+            unsaved_plan: None,
             history_needed: 0,
             status_revision: 0,
             history_cancel: Cancel::new(),

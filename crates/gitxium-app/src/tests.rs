@@ -39,6 +39,7 @@ macro_rules! primary {
 
 // Below the macro, which they use
 mod actions;
+mod closing;
 mod commits;
 mod conflicts;
 mod first_use;
@@ -92,6 +93,8 @@ impl Ui {
             let shell = crate::windows::shell_of(front.id(), cx).unwrap();
             (front.handle, shell)
         });
+        // Tall enough for whole pages, as clicks only reach what is in view
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1536.), px(1000.)));
         Self {
             handle,
             shell,

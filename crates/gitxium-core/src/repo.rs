@@ -1,4 +1,4 @@
-//! 仓库句柄与变更入口。
+//! Repository handle and the entry point for mutations.
 
 use std::{
     path::{Path, PathBuf},
@@ -13,16 +13,16 @@ use crate::{
 
 #[derive(Debug)]
 struct Inner {
-    /// 工作区根目录；裸仓库为 git 目录。
+    /// Worktree root, or the git directory for bare repositories.
     root: PathBuf,
     git_dir: PathBuf,
     common_dir: PathBuf,
     bare: bool,
-    /// 同一进程内的写操作串行执行，避免互相抢锁与快照错乱。
+    /// Serializes writes within this process, avoiding lock contention and interleaved snapshots.
     write_lock: Mutex<()>,
 }
 
-/// 克隆成本低，可跨线程共享。
+/// Cheap to clone and safe to share across threads.
 #[derive(Debug, Clone)]
 pub struct Repository {
     inner: Arc<Inner>,
@@ -30,7 +30,7 @@ pub struct Repository {
 }
 
 impl Repository {
-    /// 从任意子目录向上查找并打开仓库。
+    /// Finds and opens the repository containing the given path.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let dir = if path.is_file() {
@@ -85,7 +85,7 @@ impl Repository {
         Self::open(path)
     }
 
-    /// 标记操作来源，写入操作日志。
+    /// Sets who performs operations; recorded in the journal.
     pub fn with_actor(mut self, actor: Actor) -> Self {
         self.actor = actor;
         self
@@ -103,7 +103,7 @@ impl Repository {
         &self.inner.git_dir
     }
 
-    /// 多个工作树共享的 git 目录。
+    /// Git directory shared by all worktrees.
     pub fn common_dir(&self) -> &Path {
         &self.inner.common_dir
     }
@@ -118,12 +118,12 @@ impl Repository {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }
 
-    /// 只读命令。
+    /// A read-only command.
     pub fn git(&self) -> Git {
         Git::at(self.root())
     }
 
-    /// 解析为提交 ID。拒绝以 `-` 开头的输入，防止被当成选项。
+    /// Resolves to a commit ID. Rejects input starting with `-` so it cannot be taken as an option.
     pub fn resolve(&self, revision: &str) -> Result<Oid> {
         check_revision(revision)?;
         let spec = format!("{revision}^{{commit}}");
@@ -134,8 +134,8 @@ impl Repository {
             .line())
     }
 
-    /// 所有修改仓库的操作都从这里进入：串行化、记录快照、写操作日志。
-    /// `action` 使用稳定标识，`target` 是操作对象。
+    /// Every repository mutation goes through here: serialized, snapshotted and journaled.
+    /// `action` is a stable identifier; `target` is the object acted on.
     pub fn mutate<T>(&self, action: &str, target: &str, run: impl FnOnce(Git) -> Result<T>) -> Result<T> {
         let _guard = self
             .inner
@@ -149,7 +149,7 @@ impl Repository {
     }
 }
 
-/// 校验用户输入的版本表达式。
+/// Validates a revision expression supplied by the user.
 pub fn check_revision(revision: &str) -> Result<()> {
     if revision.is_empty() || revision.starts_with('-') || revision.contains(['\0', '\n']) {
         return Err(GitError::invalid(format!("invalid revision: {revision:?}")));

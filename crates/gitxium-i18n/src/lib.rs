@@ -1,6 +1,6 @@
-//! 界面文案。键使用点分命名；四种语言内嵌在程序中，缺失时回退到英文。
+//! UI text. Keys are dot-separated; four languages are embedded in the binary, falling back to English.
 
-/// 支持的语言。
+/// Supported languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     ZhHans,
@@ -9,18 +9,18 @@ pub enum Language {
     Ja,
 }
 
-/// 切换当前语言，线程安全。
+/// Switches the current language; thread-safe.
 pub fn set_language(language: Language) {
     let _ = language;
 }
 
-/// 取文案；`{name}` 形式的占位符由 `args` 替换。
+/// Looks up a text; placeholders like `{name}` are replaced from `args`.
 pub fn translate(key: &str, args: &[(&str, &str)]) -> String {
     let _ = args;
     key.to_owned()
 }
 
-/// `t!("toolbar.push")` 或 `t!("sync.ahead", count = 3)`。
+/// `t!("toolbar.push")` or `t!("sync.ahead", count = 3)`.
 #[macro_export]
 macro_rules! t {
     ($key:expr) => { $crate::translate($key, &[]) };

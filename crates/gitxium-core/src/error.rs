@@ -1,10 +1,10 @@
-//! 统一错误：稳定的错误码供 Agent 判断，`hint` 告诉用户下一步能做什么。
+//! Unified errors: a stable code for agents, and a `hint` telling users what to do next.
 
 use serde::Serialize;
 
 pub type Result<T> = std::result::Result<T, GitError>;
 
-/// 错误码属于对外接口（CLI / MCP），只增不改。
+/// Codes are part of the public CLI and MCP interface: add only, never change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -35,9 +35,9 @@ pub enum ErrorCode {
 pub struct GitError {
     pub code: ErrorCode,
     pub message: String,
-    /// 可执行的建议，英文；界面按 `code` 显示本地化文案。
+    /// Actionable advice in English; the UI shows localized text based on `code`.
     pub hint: Option<String>,
-    /// 触发错误的 git 参数，凭据已脱敏。
+    /// The git arguments that failed, with credentials redacted.
     pub command: Option<String>,
 }
 
@@ -60,7 +60,7 @@ impl GitError {
         Self::new(ErrorCode::InvalidArgument, message)
     }
 
-    /// 根据 git 的 stderr 归类。git 以 `LC_ALL=C` 运行，文案稳定。
+    /// Classifies git stderr. Git runs with `LC_ALL=C`, so its wording is stable.
     pub fn from_output(args: &str, output: &str) -> Self {
         let text = output.to_ascii_lowercase();
         let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
@@ -166,7 +166,7 @@ impl From<std::io::Error> for GitError {
     }
 }
 
-/// 去掉 URL 中的用户名与密码，避免日志与界面泄露凭据。
+/// Removes user names and passwords from URLs so logs and the UI never leak credentials.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

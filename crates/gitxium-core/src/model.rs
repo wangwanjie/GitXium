@@ -1,17 +1,17 @@
-//! 对外数据模型。CLI 与 MCP 直接序列化这些类型，字段只增不改。
+//! Public data model. The CLI and MCP server serialize these types directly: add fields only, never change them.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// 完整十六进制对象 ID（SHA-1 或 SHA-256）。
+/// Full hexadecimal object ID (SHA-1 or SHA-256).
 pub type Oid = String;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Signature {
     pub name: String,
     pub email: String,
-    /// Unix 秒。
+    /// Unix seconds.
     pub time: i64,
 }
 
@@ -44,13 +44,13 @@ pub struct FileChange {
     pub path: String,
     pub old_path: Option<String>,
     pub kind: ChangeKind,
-    /// 二进制或未统计时为 `None`。
+    /// `None` for binary files or when not counted.
     pub additions: Option<u32>,
     pub deletions: Option<u32>,
     pub is_submodule: bool,
 }
 
-/// 尚未完成的多步操作。
+/// A multi-step operation that has not finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ongoing {
@@ -63,15 +63,15 @@ pub enum Ongoing {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// 分离头指针时为 `None`。
+    /// `None` when HEAD is detached.
     pub branch: Option<String>,
-    /// 尚无提交时为 `None`。
+    /// `None` before the first commit.
     pub head: Option<Oid>,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     pub staged: Vec<FileChange>,
-    /// 含未跟踪文件。
+    /// Includes untracked files.
     pub unstaged: Vec<FileChange>,
     pub conflicts: Vec<FileChange>,
     pub ongoing: Option<Ongoing>,
@@ -93,28 +93,28 @@ pub enum RefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefInfo {
-    /// 短名，如 `main`、`origin/main`、`v1.0`。
+    /// Short name, such as `main`, `origin/main` or `v1.0`.
     pub name: String,
     pub full_name: String,
     pub kind: RefKind,
-    /// 指向的提交；附注标签已解引用。
+    /// Target commit; annotated tags are peeled.
     pub target: Oid,
     pub is_head: bool,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
-    /// 上游已被删除。
+    /// The upstream has been deleted.
     pub upstream_gone: bool,
-    /// 被其他工作树检出时的路径。
+    /// Path of another worktree that has it checked out.
     pub worktree: Option<PathBuf>,
-    /// 目标提交时间，Unix 秒。
+    /// Time of the target commit, in Unix seconds.
     pub time: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Remote {
     pub name: String,
-    /// 凭据已脱敏。
+    /// Credentials are redacted.
     pub fetch_url: String,
     pub push_url: String,
 }
@@ -137,19 +137,19 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
-/// diff 的两端。
+/// The two sides of a diff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum DiffSource {
-    /// 暂存区 → 工作区（未跟踪文件按新增处理）。
+    /// Index to worktree; untracked files count as added.
     Unstaged,
-    /// HEAD → 暂存区。
+    /// HEAD to index.
     Staged,
-    /// HEAD → 工作区。
+    /// HEAD to worktree.
     Worktree,
-    /// 第一父提交 → 该提交；根提交与空树比较。
+    /// First parent to this commit; root commits compare with the empty tree.
     Commit { id: String },
-    /// 任意两个版本；`three_dot` 表示从共同祖先开始比较。
+    /// Any two revisions; `three_dot` compares from their merge base.
     Range {
         from: String,
         to: String,
@@ -162,7 +162,7 @@ pub enum DiffSource {
 pub struct DiffOptions {
     pub context: u32,
     pub ignore_whitespace: bool,
-    /// 单文件最大行数，超过时截断并设置 `truncated`；0 表示不限。
+    /// Maximum lines per file; beyond it the diff is cut and `truncated` is set. 0 means unlimited.
     pub max_lines: usize,
 }
 
@@ -189,9 +189,9 @@ pub struct DiffLine {
     pub kind: LineKind,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
-    /// 不含行首标记与换行符；保留 `\r`，便于生成精确补丁。
+    /// Excludes the line marker and newline; keeps `\r` so exact patches can be generated.
     pub text: String,
-    /// 该行是文件最后一行且没有换行符。
+    /// This is the last line of the file and has no newline.
     pub no_newline: bool,
 }
 
@@ -201,7 +201,7 @@ pub struct Hunk {
     pub old_count: u32,
     pub new_start: u32,
     pub new_count: u32,
-    /// `@@ ... @@` 之后的函数上下文。
+    /// Function context after `@@ ... @@`.
     pub section: String,
     pub lines: Vec<DiffLine>,
 }
@@ -213,12 +213,12 @@ pub struct FileDiff {
     pub new_mode: Option<String>,
     pub binary: bool,
     pub truncated: bool,
-    /// 内容不是合法 UTF-8；此时禁止按行暂存，避免写坏文件。
+    /// Content is not valid UTF-8; line staging must be refused to avoid corrupting the file.
     pub lossy: bool,
     pub hunks: Vec<Hunk>,
 }
 
-/// 选中的行：`(块下标, 行下标)`，用于按块 / 按行暂存、取消暂存与丢弃。
+/// Selected lines as `(hunk index, line index)`, for staging, unstaging and discarding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineSelection {
@@ -236,7 +236,7 @@ pub struct BlameLine {
     pub text: String,
 }
 
-/// 冲突文件的内容段。
+/// A section of a conflicted file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum ConflictPart {
@@ -256,7 +256,7 @@ pub struct ConflictFile {
     pub binary: bool,
     pub ours_label: String,
     pub theirs_label: String,
-    /// 某一侧删除了文件。
+    /// One side deleted the file.
     pub ours_deleted: bool,
     pub theirs_deleted: bool,
     pub parts: Vec<ConflictPart>,
@@ -265,38 +265,38 @@ pub struct ConflictFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Risk {
-    /// 只读或只新增内容。
+    /// Read-only, or only adds content.
     Safe,
-    /// 改写本地，可用快照撤销。
+    /// Rewrites local state; can be undone from a snapshot.
     Caution,
-    /// 影响远端或无法完全撤销。
+    /// Affects a remote or cannot be fully undone.
     Danger,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
-    /// 用户在界面操作。
+    /// The user, from the UI.
     User,
     Cli,
-    /// 通过 MCP 接入的 Agent。
+    /// An agent connected through MCP.
     Agent,
 }
 
-/// 操作日志中的一条。
+/// One journal entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalEntry {
-    /// 单调递增、可排序的 ID。
+    /// Monotonically increasing, sortable ID.
     pub id: String,
     pub time: i64,
     pub actor: Actor,
-    /// 稳定的操作标识，如 `commit`、`branch.delete`、`checkpoint`；界面据此显示本地化名称。
+    /// Stable operation identifier, such as `commit`, `branch.delete` or `checkpoint`; the UI localizes it.
     pub action: String,
-    /// 操作对象，如分支名或提交标题。
+    /// Object acted on, such as a branch name or commit subject.
     pub target: String,
     pub success: bool,
-    /// 被哪条记录撤销。
+    /// The entry that undid this one.
     pub undone_by: Option<String>,
-    /// 撤销时能否恢复到操作前的完整状态。
+    /// Whether undo can restore the complete previous state.
     pub undoable: bool,
 }

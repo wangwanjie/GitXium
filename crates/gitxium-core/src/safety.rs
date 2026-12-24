@@ -1,4 +1,4 @@
-//! 提交前检查：敏感信息、大文件与误提交的产物目录。
+//! Pre-commit checks: secrets, large files and build output committed by mistake.
 
 use serde::Serialize;
 
@@ -9,7 +9,7 @@ use crate::{error::Result, repo::Repository};
 pub enum FindingKind {
     Secret,
     LargeFile,
-    /// `node_modules`、`target`、`.env` 等通常不应提交的内容。
+    /// Content that usually should not be committed, such as `node_modules`, `target` or `.env`.
     Unwanted,
     ConflictMarker,
 }
@@ -19,14 +19,14 @@ pub struct Finding {
     pub kind: FindingKind,
     pub path: String,
     pub line: Option<u32>,
-    /// 规则标识，如 `aws_access_key`。
+    /// Rule identifier, such as `aws_access_key`.
     pub rule: String,
-    /// 已遮蔽的片段，绝不包含完整密钥。
+    /// Masked excerpt; never contains a complete secret.
     pub excerpt: String,
 }
 
 impl Repository {
-    /// 只检查暂存区新增的内容。
+    /// Checks only content added in the index.
     pub fn check_staged(&self) -> Result<Vec<Finding>> {
         Err(crate::pending("check_staged"))
     }

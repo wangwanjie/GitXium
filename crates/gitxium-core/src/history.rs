@@ -1,4 +1,4 @@
-//! 提交历史：流式加载、紧凑存储与内存搜索。
+//! Commit history: streaming load, compact storage and in-memory search.
 
 use crate::{
     error::Result,
@@ -7,18 +7,18 @@ use crate::{
     runner::Cancel,
 };
 
-/// 历史查询条件。
+/// History query.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryQuery {
-    /// 起点；为空时使用全部分支、标签与 HEAD（不含内部快照引用）。
+    /// Starting points; when empty, all branches, tags and HEAD, excluding internal snapshot refs.
     pub revisions: Vec<String>,
-    /// 只看某个路径的历史，单文件时跟随重命名。
+    /// Only history touching this path; follows renames for a single file.
     pub path: Option<String>,
     pub first_parent: bool,
     pub limit: Option<usize>,
 }
 
-/// 历史中的一行。为百万提交设计，正文按需通过 `commit_detail` 读取。
+/// One history row. Designed for millions of commits; bodies are read on demand through `commit_detail`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Commit {
     pub id: crate::model::Oid,
@@ -30,7 +30,7 @@ pub struct Commit {
 }
 
 impl Repository {
-    /// 按拓扑顺序分批回调；首批尽快返回（约 200 条），之后每批约 5000 条。回调返回 `false` 时停止。
+    /// Calls back in topological order: a fast first batch of about 200 commits, then about 5000 each. Stops when it returns `false`.
     pub fn history(
         &self,
         query: &HistoryQuery,
@@ -41,13 +41,13 @@ impl Repository {
         Err(crate::pending("history"))
     }
 
-    /// 提交完整信息与文件列表（相对第一父提交）。
+    /// Full commit information and its files, relative to the first parent.
     pub fn commit_detail(&self, revision: &str) -> Result<CommitDetail> {
         let _ = (revision,);
         Err(crate::pending("commit_detail"))
     }
 
-    /// 在提交的改动内容中搜索（`git log -S`），按时间倒序回调提交 ID。
+    /// Searches changed content (`git log -S`), reporting commit IDs newest first.
     pub fn search_content(
         &self,
         text: &str,
@@ -58,7 +58,7 @@ impl Repository {
         Err(crate::pending("search_content"))
     }
 
-    /// 读取某个版本的文件；`Staged` 读暂存区，`Worktree` 与 `Unstaged` 读磁盘，`Commit` 读该提交，`Range` 读 `to`。
+    /// Reads a file: `Staged` from the index, `Worktree` and `Unstaged` from disk, `Commit` from that commit, `Range` from `to`.
     pub fn read_file(&self, source: &DiffSource, path: &str) -> Result<Vec<u8>> {
         let _ = (source, path);
         Err(crate::pending("read_file"))

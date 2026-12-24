@@ -1,6 +1,6 @@
 [package]
 name = "gitxium-cli"
-description = "GitXium 命令行与 MCP 服务"
+description = "GitXium command line and MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

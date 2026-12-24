@@ -1,13 +1,13 @@
-//! 提交图布局：把历史顺序转换为每行的泳道与连线。可随历史分批追加。
+//! Commit graph layout: turns history order into lanes and edges per row. Can be appended in batches.
 
-/// 一段连线：从本行顶部或圆点出发，到本行底部。
+/// A line segment from the top of this row, or its node, to the bottom of this row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edge {
     pub from: u16,
     pub to: u16,
-    /// 颜色序号，界面按主题色板取模。
+    /// Color index; the UI takes it modulo the theme palette.
     pub color: u16,
-    /// 起点是本行的提交圆点；否则为穿过本行的线。
+    /// Starts at this row's commit node; otherwise the line passes through the row.
     pub from_node: bool,
 }
 
@@ -15,14 +15,14 @@ pub struct Edge {
 pub struct GraphRow {
     pub lane: u16,
     pub color: u16,
-    /// 是否有线从上一行接入圆点。
+    /// Whether a line enters the node from the row above.
     pub has_child: bool,
     pub edges: Vec<Edge>,
-    /// 本行占用的泳道数。
+    /// Number of lanes used by this row.
     pub width: u16,
 }
 
-/// 增量布局器。
+/// Incremental layout builder.
 #[derive(Debug, Clone, Default)]
 pub struct GraphBuilder {}
 
@@ -31,7 +31,7 @@ impl GraphBuilder {
         Self::default()
     }
 
-    /// 追加一个提交并返回该行布局。
+    /// Appends a commit and returns the layout of its row.
     pub fn push(&mut self, id: &str, parents: &[String]) -> GraphRow {
         let _ = (id, parents);
         GraphRow {

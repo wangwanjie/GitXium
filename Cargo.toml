@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# 不涉及界面的 crate 为默认成员，日常编译与测试更快
+# Crates without UI are the default members, keeping everyday builds and tests fast
 default-members = ["crates/gitxium-core", "crates/gitxium-i18n", "crates/gitxium-cli"]
 
 [workspace.package]
@@ -15,7 +15,7 @@ gitxium-core = { path = "crates/gitxium-core" }
 gitxium-i18n = { path = "crates/gitxium-i18n" }
 gpui-kit = "1"
 
-# 依赖优化编译一次即可复用，自有代码保持快速增量编译
+# Optimized dependencies compile once and are reused; our own code keeps fast incremental builds
 [profile.dev.package."*"]
 opt-level = 2
 debug = false

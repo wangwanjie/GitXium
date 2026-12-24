@@ -1,6 +1,6 @@
 [package]
 name = "gitxium-app"
-description = "GitXium 桌面客户端"
+description = "GitXium desktop client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ name = "gitxium-app"
 path = "src/main.rs"
 
 [features]
-# 用脚本驱动真实窗口并截图，仅供开发与验收，发布构建不得开启
+# Drive real windows from scripts and take screenshots; for development only, never enable it in published builds
 driver = ["gpui-kit/driver"]
 
 [dependencies]

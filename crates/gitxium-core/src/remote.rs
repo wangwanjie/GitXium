@@ -1,10 +1,10 @@
-//! 远端与同步。
+//! Remotes and synchronization.
 
 use std::path::Path;
 
 use crate::{error::Result, model::Remote, repo::Repository, runner::Cancel};
 
-/// 进度；`percent` 未知时为 `None`。
+/// Progress; `percent` is `None` when unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
     pub stage: String,
@@ -13,7 +13,7 @@ pub struct Progress {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PullMode {
-    /// 仅快进；有分叉时报 `NonFastForward`。
+    /// Fast-forward only; reports `NonFastForward` when branches diverged.
     #[default]
     FastForward,
     Merge,
@@ -22,15 +22,15 @@ pub enum PullMode {
 
 #[derive(Debug, Clone, Default)]
 pub struct PushOptions {
-    /// 为空时推送当前分支到其上游；没有上游时推到首个远端的同名分支并建立跟踪。
+    /// When empty, pushes the current branch to its upstream; without one, pushes to the same name on the first remote and tracks it.
     pub remote: Option<String>,
     pub branch: Option<String>,
-    /// 使用 `--force-with-lease`；不提供无保护的强推。
+    /// Uses `--force-with-lease`; unprotected force pushes are not offered.
     pub force: bool,
     pub tags: bool,
 }
 
-/// 克隆并打开仓库。失败或取消时只清理本次新建的目录。
+/// Clones and opens a repository. On failure or cancellation, removes only directories created by this call.
 pub fn clone(
     url: &str,
     path: &Path,
@@ -42,30 +42,30 @@ pub fn clone(
 }
 
 impl Repository {
-    /// 远端列表。
+    /// Lists remotes.
     pub fn remotes(&self) -> Result<Vec<Remote>> {
         Err(crate::pending("remotes"))
     }
 
-    /// 添加远端。
+    /// Adds a remote.
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
         let _ = (name, url);
         Err(crate::pending("add_remote"))
     }
 
-    /// 修改远端地址。
+    /// Changes a remote URL.
     pub fn set_remote_url(&self, name: &str, url: &str) -> Result<()> {
         let _ = (name, url);
         Err(crate::pending("set_remote_url"))
     }
 
-    /// 删除远端。
+    /// Removes a remote.
     pub fn remove_remote(&self, name: &str) -> Result<()> {
         let _ = (name,);
         Err(crate::pending("remove_remote"))
     }
 
-    /// 获取；`remote` 为空时获取全部，并清理已删除的远端分支。
+    /// Fetches; an empty `remote` fetches all. Prunes deleted remote branches.
     pub fn fetch(
         &self,
         remote: Option<&str>,
@@ -76,7 +76,7 @@ impl Repository {
         Err(crate::pending("fetch"))
     }
 
-    /// 拉取当前分支。
+    /// Pulls the current branch.
     pub fn pull(
         &self,
         mode: PullMode,
@@ -87,7 +87,7 @@ impl Repository {
         Err(crate::pending("pull"))
     }
 
-    /// 推送。
+    /// Pushes.
     pub fn push(
         &self,
         options: &PushOptions,
@@ -98,7 +98,7 @@ impl Repository {
         Err(crate::pending("push"))
     }
 
-    /// 删除远端分支。
+    /// Deletes a remote branch.
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
         let _ = (remote, branch);
         Err(crate::pending("delete_remote_branch"))

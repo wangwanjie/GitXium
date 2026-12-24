@@ -1,25 +1,25 @@
-//! 冲突读取与解决。
+//! Reading and resolving conflicts.
 
 use crate::{error::Result, model::ConflictFile, repo::Repository};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
-    /// 采用当前一侧；该侧删除了文件时即删除。
+    /// Take our side; deletes the file when our side deleted it.
     Ours,
     Theirs,
-    /// 写入编辑后的完整内容。
+    /// Write the fully edited content.
     Content(String),
     Delete,
 }
 
 impl Repository {
-    /// 三方内容，由暂存区的三个阶段重新合并得到，不受用户已编辑的标记影响。
+    /// Three-way content rebuilt from the three index stages, unaffected by markers the user already edited.
     pub fn conflict(&self, path: &str) -> Result<ConflictFile> {
         let _ = (path,);
         Err(crate::pending("conflict"))
     }
 
-    /// 写入结果并标记为已解决。
+    /// Writes the result and marks the file as resolved.
     pub fn resolve_conflict(&self, path: &str, resolution: &Resolution) -> Result<()> {
         let _ = (path, resolution);
         Err(crate::pending("resolve_conflict"))

@@ -1,13 +1,13 @@
 [package]
 name = "gitxium-core"
-description = "GitXium 的 Git 内核：读取、修改、快照撤销与风险检查"
+description = "Git engine for GitXium: reads, mutations, undo snapshots and safety checks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [features]
-# 提供临时仓库工具，供其他 crate 的测试使用
+# Temporary repository helpers for tests in other crates
 testing = ["dep:tempfile"]
 
 [dependencies]

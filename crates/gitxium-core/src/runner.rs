@@ -1,4 +1,4 @@
-//! git 子进程的唯一入口。统一环境变量、超长参数、取消、流式读取与错误归类。
+//! The only entry point for git subprocesses: environment, input, cancellation, streaming and error classification.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -15,7 +15,7 @@ use std::{
 
 use crate::error::{ErrorCode, GitError, Result};
 
-/// 可跨线程共享的取消标志。
+/// Cancellation flag shared across threads.
 #[derive(Debug, Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);
 
@@ -45,13 +45,13 @@ impl Output {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    /// 去掉末尾换行的单行输出。
+    /// Single-line output without the trailing newline.
     pub fn line(&self) -> String {
         self.text().trim_end_matches(['\r', '\n']).to_owned()
     }
 }
 
-/// 一次 git 调用的构造器。
+/// Builder for one git invocation.
 #[derive(Debug, Clone)]
 pub struct Git {
     dir: Option<PathBuf>,
@@ -63,7 +63,7 @@ pub struct Git {
 }
 
 impl Git {
-    /// 在指定目录执行。
+    /// Runs in the given directory.
     pub fn at(dir: impl AsRef<Path>) -> Self {
         Self {
             dir: Some(dir.as_ref().to_owned()),
@@ -71,7 +71,7 @@ impl Git {
         }
     }
 
-    /// 不绑定目录，用于 `clone`、`version`。
+    /// Not bound to a directory; for `clone` and `version`.
     pub fn bare() -> Self {
         Self {
             dir: None,
@@ -109,7 +109,7 @@ impl Git {
         self
     }
 
-    /// 标记为写操作。读操作带 `GIT_OPTIONAL_LOCKS=0`，不与用户的终端抢 index.lock。
+    /// Marks a write. Reads set `GIT_OPTIONAL_LOCKS=0` so they never compete with the user's terminal for index.lock.
     pub fn writes(mut self) -> Self {
         self.writes = true;
         self
@@ -125,16 +125,16 @@ impl Git {
         format!("git {}", args.join(" "))
     }
 
-    /// 需要自行管理长连接（如 `cat-file --batch`）时取出底层命令。
+    /// Exposes the underlying command for callers that manage a long-lived process, such as `cat-file --batch`.
     pub fn command(&self) -> Command {
         let mut command = Command::new(git_program());
-        // 路径原样输出，不做八进制转义；分页与颜色关闭，输出便于解析
+        // Print paths verbatim without octal escapes; disable paging and color so output is easy to parse
         command.args(["-c", "core.quotePath=false", "-c", "color.ui=false", "--no-pager"]);
         command.args(&self.args);
         if let Some(dir) = &self.dir {
             command.current_dir(dir);
         }
-        // 继承到这些变量会指向错误的仓库（例如从 git 钩子里启动）
+        // Inheriting these would target the wrong repository, for example when launched from a git hook
         for key in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -152,7 +152,7 @@ impl Git {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW：避免每次调用闪出控制台窗口
+            // CREATE_NO_WINDOW: avoid flashing a console window on every call
             command.creation_flags(0x0800_0000);
         }
         command
@@ -169,7 +169,7 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command.spawn().map_err(|error| {
-            // 目录不存在同样报 NotFound，要与「未安装 git」区分开
+            // A missing directory also reports NotFound; distinguish it from git not being installed
             if let Some(dir) = self.dir.as_ref().filter(|dir| !dir.is_dir()) {
                 return GitError::new(
                     ErrorCode::NotFound,
@@ -184,7 +184,7 @@ impl Git {
         })
     }
 
-    /// 执行并返回结果，非零退出码也算正常返回。
+    /// Runs and returns the result; a non-zero exit code is not an error.
     pub fn output(self) -> Result<Output> {
         let mut stdout = Vec::new();
         let (code, stderr) = self.drive(|reader| {
@@ -194,12 +194,12 @@ impl Git {
         Ok(Output { code, stdout, stderr })
     }
 
-    /// 执行并要求成功。
+    /// Runs and requires success.
     pub fn run(self) -> Result<Output> {
         let describe = self.describe();
         let output = self.output()?;
         if output.code != 0 {
-            // 部分错误（合并冲突、空提交）写在 stdout
+            // Some errors (merge conflicts, empty commits) are written to stdout
             let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
             text.push('\n');
             text.push_str(&String::from_utf8_lossy(&output.stdout));
@@ -208,7 +208,7 @@ impl Git {
         Ok(output)
     }
 
-    /// 流式读取以 `delimiter` 分隔的记录；回调返回 `false` 时提前结束并视为成功。
+    /// Streams records separated by `delimiter`; returning `false` from the callback stops early and counts as success.
     pub fn stream(self, delimiter: u8, mut on_record: impl FnMut(&[u8]) -> bool) -> Result<()> {
         let describe = self.describe();
         let mut stopped = false;
@@ -237,7 +237,7 @@ impl Git {
         Ok(())
     }
 
-    /// 按进度行回调 stderr（`\r` 或 `\n` 分隔），用于 clone / fetch / push。
+    /// Reports stderr progress lines (split on `\r` or `\n`), for clone, fetch and push.
     pub fn run_with_progress(self, mut on_line: impl FnMut(&str) + Send) -> Result<Output> {
         let describe = self.describe();
         let cancel = self.cancel.clone();
@@ -282,7 +282,7 @@ impl Git {
     }
 
     fn feed(&self, child: &mut Child) -> Option<thread::JoinHandle<()>> {
-        // 单独线程写入，避免输入与输出管道互相等待造成死锁
+        // Write from a separate thread so the input and output pipes cannot deadlock
         let data = self.stdin.clone()?;
         let mut pipe = child.stdin.take()?;
         Some(thread::spawn(move || {
@@ -310,7 +310,7 @@ impl Git {
             Some(pipe) => read(&mut BufReader::with_capacity(256 * 1024, pipe)),
             None => Ok(()),
         };
-        // 读取端此时已关闭；提前结束时 git 写管道会失败并自行退出
+        // The read end is closed by now; after an early stop, git fails to write and exits by itself
         let code = guard.finish()?;
         let stderr = stderr_thread.join().unwrap_or_default();
         join_input(input);
@@ -333,7 +333,7 @@ fn check_cancelled(cancel: &Option<Cancel>) -> Result<()> {
     Ok(())
 }
 
-/// 等待子进程；提供取消标志时由独立线程监视并结束进程。
+/// Waits for the child; when a cancel flag is given, a separate thread watches it and kills the process.
 struct Watchdog {
     child: Arc<std::sync::Mutex<Child>>,
     done: Arc<AtomicBool>,
@@ -363,11 +363,11 @@ impl Watchdog {
 
     fn finish(self) -> Result<i32> {
         let status = if self.watcher.is_none() {
-            // 没有取消需求时直接阻塞等待，无轮询开销
+            // Block without polling when cancellation is not needed
             lock(&self.child).wait()?
         } else {
             loop {
-                // 每次只短暂持锁，让监视线程有机会结束进程
+                // Hold the lock only briefly so the watcher can kill the process
                 if let Some(status) = lock(&self.child).try_wait()? {
                     break status;
                 }
@@ -383,7 +383,7 @@ fn lock(child: &std::sync::Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
     child.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// 从访达或桌面启动时 PATH 很短，补查常见安装位置。
+/// Apps launched from Finder or a desktop get a short PATH, so also check common install locations.
 fn git_program() -> &'static OsStr {
     static PROGRAM: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
     PROGRAM.get_or_init(|| {

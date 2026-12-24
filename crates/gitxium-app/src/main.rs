@@ -1,4 +1,4 @@
-//! GitXium 桌面客户端入口。
+//! Entry point of the GitXium desktop client.
 
 use gpui_kit::{component::label::Label, *};
 

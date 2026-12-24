@@ -1,4 +1,4 @@
-//! 测试用临时仓库，隔离用户的全局 git 配置。
+//! Temporary repositories for tests, isolated from the user's global git configuration.
 
 use std::path::{Path, PathBuf};
 
@@ -11,10 +11,10 @@ pub struct TestRepo {
 
 impl TestRepo {
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().expect("创建临时目录");
+        let dir = tempfile::tempdir().expect("create temp dir");
         let path = dir.path().join("仓库 repo");
-        let repo = Repository::init(&path).expect("初始化仓库");
-        // 写入仓库级配置，覆盖用户全局的签名、换行与钩子设置
+        let repo = Repository::init(&path).expect("init repository");
+        // Repository-level settings override the user's global signing, line ending and hook settings
         for (key, value) in [
             ("user.name", "测试者"),
             ("user.email", "test@example.com"),
@@ -28,7 +28,7 @@ impl TestRepo {
                 .writes()
                 .args(["config", key, value])
                 .run()
-                .expect("写入配置");
+                .expect("write config");
         }
         Self { dir, repo }
     }
@@ -37,7 +37,7 @@ impl TestRepo {
         self.repo.root()
     }
 
-    /// 同一临时目录下的兄弟路径，用于远端、克隆与额外工作树。
+    /// A sibling path in the same temporary directory, for remotes, clones and extra worktrees.
     pub fn sibling(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -45,16 +45,16 @@ impl TestRepo {
     pub fn write(&self, path: &str, text: impl AsRef<[u8]>) {
         let full = self.path().join(path);
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).expect("创建目录");
+            std::fs::create_dir_all(parent).expect("create dir");
         }
-        std::fs::write(full, text).expect("写文件");
+        std::fs::write(full, text).expect("write file");
     }
 
     pub fn read(&self, path: &str) -> String {
-        std::fs::read_to_string(self.path().join(path)).expect("读文件")
+        std::fs::read_to_string(self.path().join(path)).expect("read file")
     }
 
-    /// 直接调用 git 布置场景，返回去掉末尾换行的输出。
+    /// Calls git directly to set up a scenario; returns output without the trailing newline.
     pub fn git(&self, args: &[&str]) -> String {
         Git::at(self.path())
             .writes()
@@ -64,7 +64,7 @@ impl TestRepo {
             .line()
     }
 
-    /// 写入一个文件并提交，返回提交 ID。
+    /// Writes and commits one file, returning the commit ID.
     pub fn commit(&self, path: &str, text: &str, message: &str) -> String {
         self.write(path, text);
         self.git(&["add", "--", path]);
@@ -72,7 +72,7 @@ impl TestRepo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// 创建裸仓库并设为 `origin`，推送当前分支。
+    /// Creates a bare repository as `origin` and pushes the current branch.
     pub fn add_origin(&self) -> PathBuf {
         let path = self.sibling("origin.git");
         Git::bare()
@@ -80,7 +80,7 @@ impl TestRepo {
             .args(["init", "-q", "--bare", "-b", "main"])
             .arg(&path)
             .run()
-            .expect("初始化远端");
+            .expect("init remote");
         self.git(&["remote", "add", "origin", &path.to_string_lossy()]);
         self.git(&["push", "-q", "-u", "origin", "main"]);
         path

@@ -1,14 +1,14 @@
-//! 提交与改写。
+//! Committing and rewriting.
 
 use crate::{error::Result, model::Oid, repo::Repository};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {
-    /// 只移动分支，保留暂存区与工作区。
+    /// Only move the branch; keep the index and worktree.
     Soft,
-    /// 移动分支并重置暂存区。
+    /// Move the branch and reset the index.
     Mixed,
-    /// 全部还原。
+    /// Reset everything.
     Hard,
 }
 
@@ -21,30 +21,30 @@ pub struct CommitOptions {
 }
 
 impl Repository {
-    /// 提交暂存区，返回新提交 ID。`amend` 且说明为空时沿用原说明。
+    /// Commits the index and returns the new commit ID. With `amend` and an empty message, keeps the old message.
     pub fn commit(&self, message: &str, options: &CommitOptions) -> Result<Oid> {
         let _ = (message, options);
         Err(crate::pending("commit"))
     }
 
-    /// 把当前分支移动到指定提交。
+    /// Moves the current branch to the given commit.
     pub fn reset(&self, revision: &str, mode: ResetMode) -> Result<()> {
         let _ = (revision, mode);
         Err(crate::pending("reset"))
     }
 
-    /// 「回到这个版本」：让工作区与暂存区内容等于该版本，历史不变，由用户确认后提交。
+    /// "Back to this version": makes the worktree and index match that version without changing history; the user then commits.
     pub fn restore_version(&self, revision: &str) -> Result<()> {
         let _ = (revision,);
         Err(crate::pending("restore_version"))
     }
 
-    /// 读取 `(user.name, user.email)`。
+    /// Reads `(user.name, user.email)`.
     pub fn identity(&self) -> Result<(Option<String>, Option<String>)> {
         Err(crate::pending("identity"))
     }
 
-    /// 设置提交身份。
+    /// Sets the commit identity.
     pub fn set_identity(&self, name: &str, email: &str, global: bool) -> Result<()> {
         let _ = (name, email, global);
         Err(crate::pending("set_identity"))

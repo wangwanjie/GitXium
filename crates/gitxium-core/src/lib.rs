@@ -1,4 +1,4 @@
-//! GitXium 的 Git 内核。界面、命令行与 MCP 共用这里的全部能力。
+//! Git engine for GitXium. The UI, command line and MCP server share everything here.
 
 pub mod blame;
 pub mod commit;
@@ -26,7 +26,7 @@ pub mod worktree;
 pub use error::{ErrorCode, GitError, Result};
 pub use repo::Repository;
 
-/// 尚未实现的接口占位，P1 结束时应全部移除。
+/// Placeholder for functions not implemented yet; all uses must be gone by the end of P1.
 pub(crate) fn pending(name: &str) -> GitError {
     GitError::new(ErrorCode::CommandFailed, format!("{name} is not implemented yet"))
 }

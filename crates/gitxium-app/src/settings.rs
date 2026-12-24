@@ -221,7 +221,8 @@ impl AppSettings {
 
 pub fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{name}.tmp"));
+    // A second process, started because this one did not answer, must not write into the same file
+    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
     std::fs::write(&temporary, bytes)?;
     std::fs::rename(temporary, dir.join(name))
 }

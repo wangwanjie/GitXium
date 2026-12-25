@@ -27,13 +27,13 @@ mod themes;
 mod views;
 mod windows;
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, unbounded},
 };
-use gpui_kit::{App, AppContext as _};
+use gpui_kit::{App, AppContext as _, QuitMode};
 
 use crate::{
     instance::{Instance, Request, Start},
@@ -42,12 +42,24 @@ use crate::{
 
 /// Prepares everything a window needs. Tests pass their own configuration folder.
 fn init(config: PathBuf, cx: &mut App) {
-    gpui_kit::init(cx);
     let mut loaded = AppSettings::load(config.clone());
     let (session, stored) = session::load(&config, loaded.values.legacy_window());
     if stored {
         loaded.values.open_tabs.clear();
     }
+    prepare(loaded, session, cx);
+}
+
+/// The same for a process that only shows a comparison. The application may run next to it, so the files of its
+/// settings and its windows are left alone, and nothing remains once the window is closed.
+fn init_comparison(config: PathBuf, cx: &mut App) {
+    let session = session::apart(&config);
+    prepare(AppSettings::borrow(config), session, cx);
+    cx.set_quit_mode(QuitMode::LastWindowClosed);
+}
+
+fn prepare(loaded: AppSettings, session: session::SessionStore, cx: &mut App) {
+    gpui_kit::init(cx);
     cx.set_global(loaded);
     cx.set_global(session);
     session::init(cx);
@@ -89,9 +101,21 @@ fn init(config: PathBuf, cx: &mut App) {
 
 /// Folders and links given on the command line; everything that looks like an option is ignored,
 /// because desktop launchers add their own.
-fn requested() -> Request {
+///
+/// After `--link` comes what a web page wrote, on Windows by way of a command line that it can break out of. Then only
+/// that one argument counts, and only as a link.
+fn requested(arguments: impl Iterator<Item = OsString>) -> Request {
     let mut request = Request::default();
-    for argument in std::env::args_os().skip(1) {
+    let mut arguments: Vec<OsString> = arguments.collect();
+    if let Some(at) = arguments.iter().position(|argument| argument == "--link") {
+        let link = arguments.drain(..).nth(at + 1);
+        let link = link.and_then(|link| link.into_string().ok());
+        request
+            .links
+            .extend(link.filter(|link| gitxium_core::link::is_link(link)));
+        return request;
+    }
+    for argument in arguments {
         let text = argument.to_string_lossy();
         if text.contains("://") {
             request.add(&text);
@@ -154,7 +178,7 @@ fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
 
 fn main() {
     let comparison = requested_comparison();
-    let request = requested();
+    let request = requested(std::env::args_os().skip(1));
     let config = settings::config_dir();
     crash::install(&config);
     // A comparison is a window of its own, which the running application knows nothing about
@@ -171,11 +195,13 @@ fn main() {
     let application = gpui_kit::application().with_assets(icons::AppAssets);
     // macOS keeps the application after the last window; clicking its icon brings a window back.
     // Elsewhere closing the last window quits, which is the default
-    application.on_reopen(|cx| {
-        if windows::all(cx).is_empty() {
-            windows::restore(Vec::new(), cx).detach();
-        }
-    });
+    if comparison.is_none() {
+        application.on_reopen(|cx| {
+            if windows::all(cx).is_empty() {
+                windows::restore(Vec::new(), cx).detach();
+            }
+        });
+    }
     // macOS reports folders and links this way, also those the application was started with
     let opened = caller.clone();
     application.on_open_urls(move |urls| {
@@ -187,11 +213,13 @@ fn main() {
         instance.listen(move || caller.unbounded_send(Call::Requests).is_ok());
     }
     application.run(move |cx| {
-        init(config, cx);
-        cx.activate(true);
         if let Some((old, new)) = comparison {
+            init_comparison(config, cx);
+            cx.activate(true);
             views::pair_window::open_paths(old, new, cx);
         } else {
+            init(config, cx);
+            cx.activate(true);
             cx.spawn(async move |cx| serve(request, instance, calls, cx).await)
                 .detach();
         }

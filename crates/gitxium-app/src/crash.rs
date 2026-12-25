@@ -15,6 +15,7 @@ const KEPT: usize = 20;
 /// Something that goes wrong in a loop must not fill the disk.
 const MAX_PER_RUN: usize = 5;
 const MAX_MESSAGE: usize = 300;
+const QUOTES: &[char] = &['`', '"', '“', '”', '«', '»'];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -71,30 +72,28 @@ fn clean(message: &str) -> String {
     }
     let line = message.lines().next().unwrap_or_default();
     let mut out = String::new();
-    let mut closing = None;
-    for character in line.chars() {
-        match closing {
-            Some(end) if character == end => {
-                closing = None;
-                out.push('…');
-                out.push(character);
-            }
-            Some(_) => {}
-            None => {
-                out.push(character);
-                if matches!(character, '`' | '"' | '“' | '«') {
-                    closing = Some(match character {
-                        '“' => '”',
-                        '«' => '»',
-                        same => same,
-                    });
-                }
+    if let Some((at, open)) = line.char_indices().find(|(_, c)| QUOTES.contains(c)) {
+        let start = at + open.len_utf8();
+        out.push_str(&line[..start]);
+        let close = match open {
+            '“' => '”',
+            '«' => '»',
+            same => same,
+        };
+        // What is quoted may hold the same mark, so only the last one is sure to be the end of it
+        if let Some(end) = line[start..].rfind(close) {
+            out.push('…');
+            out.push(close);
+            let rest = &line[start + end + close.len_utf8()..];
+            // Another mark leaves open what belongs to whom
+            if !rest.contains(QUOTES) {
+                out.push_str(rest);
             }
         }
-        if out.len() > MAX_MESSAGE {
-            break;
-        }
+    } else {
+        out.push_str(line);
     }
+    let out: String = out.chars().take(MAX_MESSAGE).collect();
     // An error after a colon was formatted by whoever called `expect`
     let own = out.split_once(": ").map_or(out.as_str(), |(own, _)| own);
     redact(own)
@@ -114,8 +113,12 @@ fn write(folder: &Path, text: &str) -> std::io::Result<PathBuf> {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     // Local time would need the time zone database, which is too much to ask in the middle of a crash
-    let name = format!("{:013}-{}.txt", now.as_millis(), std::process::id());
-    let path = folder.join(name);
+    // Several can fall into one millisecond, and none of them may replace another
+    let names = (now.as_millis()..).map(|time| format!("{time:013}-{}.txt", std::process::id()));
+    let path = names
+        .map(|name| folder.join(name))
+        .find(|path| !path.exists())
+        .ok_or(std::io::ErrorKind::AlreadyExists)?;
     std::fs::write(&path, text)?;
     let all = list_in(folder);
     for old in all.iter().skip(KEPT) {
@@ -178,6 +181,11 @@ mod tests {
             ("cannot read: secret text", "cannot read"),
             ("first\nsecret", "first"),
             ("unclosed `secret", "unclosed `"),
+            ("inside `a`secret`b`secret` at 5", "inside `…` at 5"),
+            ("no \"a\" secret \"b\"", "no \"…\""),
+            ("in “a”secret” there", "in “…” there"),
+            ("`a` is not \"b`secret\"", "`…`"),
+            ("`a` is not \"secret", "`…`"),
         ] {
             assert_eq!(clean(message), kept);
         }
@@ -232,6 +240,16 @@ mod tests {
         for age in 0..KEPT + 3 {
             std::fs::write(folder.path().join(format!("{age:013}-1.txt")), "old").unwrap();
         }
+        for _ in 0..5 {
+            write(folder.path(), "new").unwrap();
+        }
+        assert_eq!(
+            list_in(folder.path())
+                .iter()
+                .filter(|report| report.time() > 0)
+                .count(),
+            5
+        );
         let newest = write(folder.path(), "new").unwrap();
         let left = list_in(folder.path());
         assert_eq!((left.len(), &left[0].path), (KEPT, &newest));

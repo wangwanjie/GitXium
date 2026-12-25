@@ -234,6 +234,8 @@ pub struct AppSettings {
     /// Newest revision handed to a writer, so a slow older write can never win.
     revision: Arc<AtomicU64>,
     write_lock: Arc<Mutex<()>>,
+    /// Changes last only as long as this process.
+    borrowed: bool,
 }
 
 impl Global for AppSettings {}
@@ -259,6 +261,21 @@ impl AppSettings {
             dir,
             revision: Arc::default(),
             write_lock: Arc::default(),
+            borrowed: false,
+        }
+    }
+
+    /// The settings of the application for a process next to it. The file belongs to the application, which may change
+    /// it any moment, so nothing is ever written.
+    pub fn borrow(dir: PathBuf) -> Self {
+        let bytes = std::fs::read(dir.join(FILE)).ok();
+        let values = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        Self {
+            values: values.unwrap_or_default(),
+            dir,
+            revision: Arc::default(),
+            write_lock: Arc::default(),
+            borrowed: true,
         }
     }
 
@@ -267,6 +284,9 @@ impl AppSettings {
     }
 
     fn save(&self, cx: &App) {
+        if self.borrowed {
+            return;
+        }
         let Ok(bytes) = serde_json::to_vec_pretty(&self.values) else {
             return;
         };

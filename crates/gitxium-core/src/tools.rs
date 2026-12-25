@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use crate::{
     content::ContentSource,
+    diff::check_path,
     error::{ErrorCode, GitError, Result},
     model::DiffSource,
     repo::Repository,
@@ -415,6 +416,9 @@ impl Repository {
         old_path: Option<&str>,
         cancel: &Cancel,
     ) -> Result<Pair> {
+        // A commit can hold any name, also one that leads elsewhere on this system
+        check_path(path)?;
+        old_path.map_or(Ok(()), check_path)?;
         let copies = tempfile::Builder::new().prefix("gitxium-diff-").tempdir()?;
         let (old, new) = self.content_sides(source)?;
         let left = match old {
@@ -458,7 +462,8 @@ impl Repository {
 /// An empty file with the name of the original, which tells programs its type.
 fn empty(folder: &Path, path: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
-    let name = path.rsplit('/').next().unwrap_or(path);
+    // Windows also separates folders with `\`, and names drives and hidden streams with `:`
+    let name = path.rsplit('/').next().unwrap_or(path).replace(['\\', ':'], "_");
     let target = folder.join(name);
     std::fs::write(&target, b"")?;
     Ok(target)
@@ -593,6 +598,48 @@ mod tests {
         let left = first.left.clone();
         drop(first);
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn copies_never_leave_their_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        for (path, name) in [
+            (r"doc\..\..\evil.bat", "doc_.._.._evil.bat"),
+            ("a/C:evil.bat", "C_evil.bat"),
+            (r"a/\\host\share", "__host_share"),
+        ] {
+            assert_eq!(empty(folder.path(), path).unwrap(), folder.path().join(name));
+        }
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a", "First");
+        let compare = |path: &str, old: Option<&str>| {
+            repo.repo
+                .diff_pair(&DiffSource::Unstaged, path, old, &Cancel::new())
+        };
+        for wrong in ["../evil", "/evil", "", ".git/config"] {
+            for result in [compare(wrong, None), compare("a.txt", Some(wrong))] {
+                assert_eq!(result.unwrap_err().code, ErrorCode::InvalidArgument, "{wrong}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_from_another_system_stays_readable() {
+        let repo = TestRepo::new();
+        repo.commit(r"doc\..\..\evil.bat", "text", "Odd");
+        let id = repo.git(&["rev-parse", "HEAD"]);
+        let pair = repo
+            .repo
+            .diff_pair(
+                &DiffSource::Commit { id },
+                r"doc\..\..\evil.bat",
+                None,
+                &Cancel::new(),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&pair.right).unwrap(), "text");
+        assert_eq!(pair.right.file_name().unwrap(), "doc_.._.._evil.bat");
     }
 
     #[test]

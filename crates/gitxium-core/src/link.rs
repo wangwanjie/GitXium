@@ -83,8 +83,9 @@ fn check_path(path: &Path) -> std::result::Result<(), &'static str> {
     if path.to_string_lossy().chars().any(char::is_control) {
         return Err("the path has control characters");
     }
-    // Opening a network path on Windows sends the user's credentials to whoever is named there
-    if path.to_string_lossy().starts_with(r"\\") || path.to_string_lossy().starts_with("//") {
+    // Opening a network path on Windows sends the user's credentials to whoever is named there. Both kinds of slash
+    // count, also mixed
+    if path.to_string_lossy().replace('\\', "/").starts_with("//") {
         return Err("network paths are not opened");
     }
     if path.components().any(|part| part == Component::ParentDir) {
@@ -165,6 +166,8 @@ mod tests {
             format!("gitxium://open?path={root}a&path={root}b"),
             "gitxium://open?path=//server/share".into(),
             r"gitxium://open?path=\\server\share".into(),
+            "gitxium://open?path=/%5Cserver/share".into(),
+            "gitxium://open?path=%5C/server/share".into(),
             format!("gitxium://open?path={root}a&commit=HEAD"),
             format!("gitxium://open?path={root}a&commit=--all"),
             format!("gitxium://open?path={root}a&commit=abc"),

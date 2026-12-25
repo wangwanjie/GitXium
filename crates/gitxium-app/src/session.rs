@@ -93,6 +93,8 @@ pub struct SessionStore {
     leaving: Option<(Instant, Vec<WindowSession>)>,
     revision: Arc<AtomicU64>,
     write_lock: Arc<Mutex<()>>,
+    /// Nothing is written: the file belongs to another process.
+    apart: bool,
 }
 
 impl Global for SessionStore {}
@@ -128,8 +130,23 @@ pub fn load(dir: &Path, legacy: Option<WindowSession>) -> (SessionStore, bool) {
         leaving: None,
         revision: Arc::default(),
         write_lock: Arc::default(),
+        apart: false,
     };
     (store, migrated)
+}
+
+/// For a process next to the application, which neither knows the last session nor adds to it.
+pub fn apart(dir: &Path) -> SessionStore {
+    SessionStore {
+        dir: dir.to_owned(),
+        open: Vec::new(),
+        front: None,
+        kept: Session::default(),
+        leaving: None,
+        revision: Arc::default(),
+        write_lock: Arc::default(),
+        apart: true,
+    }
 }
 
 pub fn init(cx: &mut App) {
@@ -169,7 +186,11 @@ impl SessionStore {
         let bytes = serde_json::to_vec_pretty(&self.snapshot());
         let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
         let (latest, lock, dir) = (self.revision.clone(), self.write_lock.clone(), self.dir.clone());
+        let apart = self.apart;
         move || {
+            if apart {
+                return;
+            }
             let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if latest.load(Ordering::SeqCst) == revision
                 && let Ok(bytes) = bytes

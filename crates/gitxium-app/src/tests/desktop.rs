@@ -195,6 +195,35 @@ async fn a_link_to_an_unknown_folder_asks_first(cx: &mut TestAppContext) {
     assert_eq!(ui.page(cx), Page::History);
 }
 
+#[test]
+fn a_link_from_a_browser_brings_nothing_else_along() {
+    let requested = |arguments: &[&str]| crate::requested(arguments.iter().map(Into::into));
+    let link = "gitxium://open?path=/a";
+    let only = Request {
+        links: vec![link.into()],
+        ..Request::default()
+    };
+    assert_eq!(requested(&["--link", link]), only);
+    for (arguments, wanted) in [
+        // What is left when a link contains a quote
+        (
+            &["--link", link, r"\\host\share", "--compare", "/b"][..],
+            only.clone(),
+        ),
+        (&["--link", link, "file:///b", link], only.clone()),
+        (&["/b", "--link", link], only.clone()),
+        (&["--link", r"\\host\share", link], Request::default()),
+        (&["--link", "file:///b"], Request::default()),
+        (&["--link", "--link", link], Request::default()),
+        (&["--link"], Request::default()),
+    ] {
+        assert_eq!(requested(arguments), wanted, "{arguments:?}");
+    }
+    // As before without it
+    let both = requested(&[link, "--option", "/b"]);
+    assert_eq!((both.links.len(), both.folders.len()), (1, 1));
+}
+
 #[gpui_kit::test]
 async fn links_only_show_and_never_create(cx: &mut TestAppContext) {
     let repo = changed_repo();

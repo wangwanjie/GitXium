@@ -133,7 +133,7 @@ impl TerminalPanel {
             let names: Vec<String> = paths
                 .paths()
                 .iter()
-                .map(|path| quote(&path.display().to_string()))
+                .map(|path| quote(&path.display().to_string(), cfg!(windows)))
                 .collect();
             let text = format!("{} ", names.join(" "));
             session.type_in(gitxium_terminal::paste(&text, session.mode()));
@@ -475,28 +475,56 @@ impl Render for TerminalPanel {
     }
 }
 
-/// A path as one word of a command line.
-fn quote(path: &str) -> String {
-    let safe = |c: char| c.is_alphanumeric() || "/._-+:@%,".contains(c);
+/// A path as one word of a command line, for a POSIX shell or for PowerShell, which is the shell on Windows.
+fn quote(path: &str, powershell: bool) -> String {
+    let others = if powershell { r"\/._-:" } else { "/._-+:@%," };
+    let safe = |c: char| c.is_alphanumeric() || others.contains(c);
     if path.chars().all(safe) {
         return path.to_owned();
     }
-    if cfg!(windows) {
-        // File names cannot contain quotes there
-        format!("\"{path}\"")
-    } else {
-        format!("'{}'", path.replace('\'', r"'\''"))
+    if !powershell {
+        return format!("'{}'", path.replace('\'', r"'\''"));
     }
+    // PowerShell runs `$(…)` within double quotes. It takes typographic quotes for plain ones, and each of them
+    // stands for itself when doubled
+    let mut quoted = String::from("'");
+    for c in path.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::quote;
 
     #[test]
     fn dropped_paths_stay_one_word() {
-        assert_eq!(quote("/a/b-c.txt"), "/a/b-c.txt");
-        assert_eq!(quote("/a/中文.txt"), "/a/中文.txt");
-        assert_eq!(quote("/a b/$(x)'s"), r"'/a b/$(x)'\''s'");
+        for (path, word) in [
+            ("/a/b-c.txt", "/a/b-c.txt"),
+            ("/a/中文.txt", "/a/中文.txt"),
+            ("/a b/$(x)'s", r"'/a b/$(x)'\''s'"),
+        ] {
+            assert_eq!(quote(path, false), word);
+        }
+    }
+
+    #[test]
+    fn powershell_does_not_evaluate_dropped_paths() {
+        for (path, word) in [
+            (r"C:\a\b-c.txt", r"C:\a\b-c.txt"),
+            (r"C:\a b\$(calc).txt", r"'C:\a b\$(calc).txt'"),
+            (r"C:\it's", r"'C:\it''s'"),
+            ("C:\\x\u{2019};calc", "'C:\\x\u{2019}\u{2019};calc'"),
+            // An array and a variable would become something else
+            (r"C:\a,b", r"'C:\a,b'"),
+            (r"C:\@x", r"'C:\@x'"),
+        ] {
+            assert_eq!(quote(path, true), word);
+        }
     }
 }

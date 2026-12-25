@@ -42,7 +42,8 @@ Name: "{autodesktop}\GitXium"; Filename: "{app}\GitXium.exe"; Tasks: desktopicon
 Root: HKA; Subkey: "Software\Classes\gitxium"; ValueType: string; ValueData: "URL:GitXium"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\gitxium"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\gitxium\DefaultIcon"; ValueType: string; ValueData: "{app}\GitXium.exe,0"
-Root: HKA; Subkey: "Software\Classes\gitxium\shell\open\command"; ValueType: string; ValueData: """{app}\GitXium.exe"" ""%1"""
+; A web page chooses what replaces %1 and can end the quotes; after --link everything but one link is ignored
+Root: HKA; Subkey: "Software\Classes\gitxium\shell\open\command"; ValueType: string; ValueData: """{app}\GitXium.exe"" --link ""%1"""
 
 [Run]
 Filename: "{app}\GitXium.exe"; Description: "{cm:LaunchProgram,GitXium}"; Flags: nowait postinstall skipifsilent

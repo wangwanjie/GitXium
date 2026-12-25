@@ -108,13 +108,14 @@ pub fn encode(key: Key, mode: TermMode) -> Option<Vec<u8>> {
 }
 
 /// Pasted text. A program that asked for it learns where the text begins and ends, so that a shell does not run
-/// lines on its own; the text must not be able to fake that end.
+/// lines on its own. Nothing in the text may act like a key: an escape could fake that end, and shells also obey
+/// others in the middle of a paste, such as Ctrl+C, after which the next line runs. Only line ends and tabs stay.
 pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+    text.retain(|c| !c.is_control() || matches!(c, '\r' | '\t'));
     if !mode.contains(TermMode::BRACKETED_PASTE) {
         return text.into_bytes();
     }
-    let text = text.replace(['\x1b', '\u{9b}'], "");
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
 }
 
@@ -214,6 +215,23 @@ mod tests {
         assert_eq!(
             paste("rm\x1b[201~\nx", TermMode::BRACKETED_PASTE),
             b"\x1b[200~rm[201~\rx\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn pasted_text_has_no_keys_in_it() {
+        let every: String = (0..=0xa0).filter_map(char::from_u32).collect();
+        let printable: String = (' '..='~').collect();
+        let kept = format!("\t\r\r{printable}\u{a0}");
+        assert_eq!(paste(&every, TermMode::NONE), kept.as_bytes());
+        assert_eq!(
+            paste(&every, TermMode::BRACKETED_PASTE),
+            format!("\x1b[200~{kept}\x1b[201~").as_bytes()
+        );
+        // Ctrl+C would leave the paste, and the line after it would run
+        assert_eq!(
+            paste("echo hi\x03\rtouch x\r", TermMode::BRACKETED_PASTE),
+            b"\x1b[200~echo hi\rtouch x\r\x1b[201~"
         );
     }
 

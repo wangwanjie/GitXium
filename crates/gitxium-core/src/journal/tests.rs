@@ -8,6 +8,7 @@ use crate::{
     commit::{CommitOptions, ResetMode},
     conflict::Resolution,
     error::ErrorCode,
+    impact::Change,
     integrate::{MergeMode, RebaseAction, RebaseStep},
     model::Actor,
     remote::{PullMode, PushOptions},
@@ -464,6 +465,78 @@ fn undo_skips_remote_operations_and_reverts_local_ones() {
     assert_eq!(repo.repo.undo().unwrap().target, "commit");
     assert_ne!(repo.git(&["rev-parse", "HEAD"]), pushed);
     assert_eq!(repo.git(&["rev-parse", "origin/main"]), pushed);
+}
+
+#[test]
+fn a_later_fetch_does_not_stop_undo() {
+    let repo = TestRepo::new();
+    let base = repo.commit("a", "a", "one");
+    let origin = repo.add_origin();
+    let elsewhere = |branch: &str, name: &str| {
+        let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+        let id = repo.git(&["commit-tree", "-p", &base, "-m", name, &tree]);
+        repo.git(&[
+            "push",
+            "-qf",
+            &origin.to_string_lossy(),
+            &format!("{id}:refs/heads/{branch}"),
+        ]);
+        id
+    };
+    let fetch = || repo.repo.fetch(None, &Cancel::new(), &mut quiet).unwrap();
+    let at = |name: &str| repo.git(&["rev-parse", name]);
+    // Pushing to a path leaves the remote-tracking branches alone
+    let second = elsewhere("main", "two");
+    repo.repo
+        .pull(PullMode::FastForward, &Cancel::new(), &mut quiet)
+        .unwrap();
+    assert_eq!(at("main"), second);
+    let third = elsewhere("main", "three");
+    fetch();
+    assert_eq!(at("origin/main"), third);
+
+    let entries = repo.repo.journal(10).unwrap();
+    let undo = Change::Undo {
+        id: super::next_undo(&entries).unwrap().id.clone(),
+    };
+    let impact = repo.repo.inspect(&undo).unwrap();
+    assert_eq!(impact.refs.len(), 1, "only the local branch goes back");
+    repo.repo.carry_out(&undo, &impact.state).unwrap();
+    assert_eq!((at("main"), at("origin/main")), (base.clone(), third));
+
+    let fourth = elsewhere("main", "four");
+    fetch();
+    repo.repo.redo().unwrap();
+    assert_eq!((at("main"), at("origin/main")), (second, fourth));
+
+    // Everything else is still protected
+    repo.git(&["update-ref", "refs/heads/main", &base]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "terminal"]);
+    assert_eq!(
+        repo.repo.undo().unwrap_err().code,
+        ErrorCode::ConfirmationRequired
+    );
+}
+
+#[test]
+fn a_remote_branch_that_cannot_come_back_does_not_break_undo() {
+    let repo = TestRepo::new();
+    repo.commit("a", "a", "one");
+    repo.repo.create_branch("local", None, false).unwrap();
+    repo.git(&["update-ref", "refs/remotes/o/x", "HEAD"]);
+    repo.repo
+        .mutate("test", "", |git| {
+            git.args(["update-ref", "-d", "refs/remotes/o/x"]).run()?;
+            repo.repo.git().writes().args(["branch", "-D", "local"]).run()
+        })
+        .unwrap();
+    repo.git(&["update-ref", "refs/remotes/o/x/y", "HEAD"]);
+    repo.repo.undo().unwrap();
+    repo.git(&["rev-parse", "refs/heads/local"]);
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(refname)", "refs/remotes"]),
+        "refs/remotes/o/x/y"
+    );
 }
 
 #[test]

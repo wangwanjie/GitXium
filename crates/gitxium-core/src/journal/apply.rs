@@ -257,8 +257,12 @@ pub(super) fn plan(
     }
 
     let mut refs = Changes::new();
-    match three_way(&target.refs, &after.refs, &current.refs) {
-        Ok(changes) => refs = changes,
+    match three_way(
+        &target.refs,
+        &settled(&after.refs, &target.refs, &current.refs),
+        &current.refs,
+    ) {
+        Ok(changes) => refs = without_clashes(changes, &current.refs),
         Err(names) => conflicts.extend(names),
     }
     let mut linked = Changes::new();
@@ -336,6 +340,52 @@ pub(super) fn plan(
         tags_from: before.commit.clone(),
         kept,
     })
+}
+
+const REMOTE: &str = "refs/remotes/";
+
+/// `after`, except that remote-tracking refs which moved on since then count as never touched. They only note what the
+/// remote had when it was last asked, so the newer note stays and is no reason to refuse.
+fn settled(
+    after: &BTreeMap<String, String>,
+    before: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut settled = after.clone();
+    let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for name in names {
+        if name.starts_with(REMOTE) && current.get(name) != after.get(name) {
+            match before.get(name) {
+                Some(value) => settled.insert(name.clone(), value.clone()),
+                None => settled.remove(name),
+            };
+        }
+    }
+    settled
+}
+
+/// Leaves out remote-tracking refs that cannot come back, because a newer one such as `a/b` is in the way of `a`.
+fn without_clashes(
+    mut changes: Changes<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Changes<String, String> {
+    let stays = |name: &str| current.contains_key(name) && !matches!(changes.get(name), Some(None));
+    let clashing: Vec<String> = changes
+        .iter()
+        .filter(|(name, value)| value.is_some() && name.starts_with(REMOTE) && !current.contains_key(*name))
+        .map(|(name, _)| name)
+        .filter(|name| {
+            let folder = format!("{name}/");
+            let mut below = current
+                .range(folder.clone()..)
+                .take_while(|(other, _)| other.starts_with(&folder));
+            name.match_indices('/').any(|(end, _)| stays(&name[..end]))
+                || below.any(|(other, _)| stays(other))
+        })
+        .cloned()
+        .collect();
+    changes.retain(|name, _| !clashing.contains(name));
+    changes
 }
 
 /// Branches checked out in other worktrees stay put: moving them would corrupt the view someone else is working in.

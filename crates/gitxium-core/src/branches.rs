@@ -431,7 +431,9 @@ impl Repository {
             .run()?;
         let news = String::from_utf8_lossy(&look.stderr)
             .lines()
-            .any(|line| line.contains(" -> "));
+            .filter_map(|line| line.rsplit_once(" -> "))
+            // Without a refspec Git only notes down what it saw, every time, and no ref changes
+            .any(|(_, place)| place.trim() != "FETCH_HEAD");
         if news {
             self.mutate("fetch", remote, |writer| {
                 self.fetch_one(git(writer), remote, &FetchOptions::default(), cancel, &mut |_| {})

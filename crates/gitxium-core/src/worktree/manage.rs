@@ -132,6 +132,12 @@ impl Repository {
                     percent: u8::try_from(ix * 100 / new.carry.len()).ok(),
                 });
                 let name = entry.trim_end_matches('/');
+                if full.join(name).symlink_metadata().is_ok() {
+                    // The branch over there has files of its own in this place, which are not ours to touch
+                    let reason = "it exists there already, as part of the version that was checked out";
+                    carried.failed.push((entry.clone(), reason.into()));
+                    continue;
+                }
                 match share(&self.root().join(name), &full.join(name), cancel) {
                     Ok(()) => carried.done.push(entry.clone()),
                     Err(error) => {
@@ -390,6 +396,59 @@ mod tests {
             name: name.into(),
             start: None,
         }
+    }
+
+    #[test]
+    fn what_the_branch_has_of_its_own_is_never_replaced() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.git(&["switch", "-qc", "tracks"]);
+        repo.commit("cache/x", "theirs", "tracked there");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit(".gitignore", "cache/\n", "ignored here");
+        repo.write("cache/x", "ours");
+        let carried = add(&repo, "wt", WorktreeStart::Branch("tracks".into()), &["cache/"]).unwrap();
+        assert_eq!(carried.done, Vec::<String>::new());
+        assert_eq!(carried.failed[0].0, "cache/");
+        let there = repo.sibling("wt");
+        assert_eq!(fs::read_to_string(there.join("cache/x")).unwrap(), "theirs");
+        assert_eq!(
+            repo.git(&["-C", &there.to_string_lossy(), "status", "--porcelain"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn tidying_records_keeps_removed_files_and_can_be_undone() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let real = repo.sibling("real");
+        repo.repo.add_worktree(&real, "real", true).unwrap();
+        fs::write(real.join("draft"), "draft").unwrap();
+        repo.repo.remove_worktree(&real, true).unwrap();
+        let paths: Vec<PathBuf> = (0..5).map(|ix| repo.sibling(&format!("gone{ix}"))).collect();
+        for (ix, path) in paths.iter().enumerate() {
+            repo.repo.add_worktree(path, &format!("b{ix}"), true).unwrap();
+            fs::remove_dir_all(path).unwrap();
+        }
+        let stale = repo.repo.stale_worktrees().unwrap();
+        assert_eq!(stale.len(), 5);
+        repo.repo.prune_worktrees(&stale).unwrap();
+        assert!(repo.repo.journal(1).unwrap()[0].undoable);
+        assert_eq!(
+            repo.repo
+                .snapshot_storage(&Cancel::new())
+                .unwrap()
+                .removed_worktrees,
+            1
+        );
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.repo.stale_worktrees().unwrap().len(), 5);
+        // Everything back to before the removal; adding the five is undone on the way
+        for _ in 0..6 {
+            repo.repo.undo().unwrap();
+        }
+        assert_eq!(fs::read_to_string(real.join("draft")).unwrap(), "draft");
     }
 
     #[test]

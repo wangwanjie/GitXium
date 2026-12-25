@@ -154,6 +154,19 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_without_a_refspec_never_has_news() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.add_origin();
+        repo.git(&["config", "--unset-all", "remote.origin.fetch"]);
+        for _ in 0..2 {
+            let round = repo.repo.fetch_silently(&Cancel::new()).unwrap();
+            assert!(round.updated.is_empty() && round.error.is_none());
+        }
+        assert_eq!(repo.repo.journal(10).unwrap(), vec![]);
+    }
+
+    #[test]
     fn keeps_the_users_own_ssh_command() {
         let repo = TestRepo::new();
         let command = || SshCommand::of(&repo.repo).unwrap().0;

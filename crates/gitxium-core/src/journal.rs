@@ -396,6 +396,11 @@ fn record(
 pub(crate) fn finish(repo: &Repository, pending: Pending, success: bool) -> Result<()> {
     let line = match state::snapshot(repo, &pending.id, Some(&pending.before.commit)) {
         Ok(after) => {
+            let linked = &pending.before.state.linked;
+            let retired = linked
+                .keys()
+                .filter(|name| !after.state.linked.contains_key(*name));
+            trash::sweep(repo, &retired.map(String::as_str).collect());
             let changed = pending.before.state != after.state;
             let reason = incomplete(repo, &pending.before.state, &after.state);
             // Undoing a redo is offered on the original entry
@@ -421,7 +426,6 @@ pub(crate) fn finish(repo: &Repository, pending: Pending, success: bool) -> Resu
             config: None,
         },
     };
-    trash::sweep(repo);
     append(repo, &line)
 }
 
@@ -523,9 +527,14 @@ fn forget(repo: &Repository, records: &[Record], gone: &HashSet<&str>) -> Result
         .args(["update-ref", "--stdin"])
         .stdin(input)
         .run()?;
-    let used: HashSet<&str> = records
-        .iter()
-        .filter(|record| !gone.contains(record.entry.id.as_str()))
+    let left = || {
+        records
+            .iter()
+            .filter(|record| !gone.contains(record.entry.id.as_str()))
+    };
+    let oldest = left().next().and_then(|record| record.entry.id.parse().ok());
+    trash::forget_records(repo, oldest.unwrap_or(u64::MAX));
+    let used: HashSet<&str> = left()
         .flat_map(|record| record.configs.iter().map(String::as_str))
         .collect();
     for entry in fs::read_dir(folder(repo).join("config"))?.flatten() {
@@ -543,7 +552,7 @@ pub(crate) fn retire_worktree(repo: &Repository, name: &str, path: &Path) -> Res
 
 /// Whether undo could still bring back a removed worktree.
 pub(crate) fn keeps_worktrees(repo: &Repository) -> bool {
-    trash::usage(repo, &crate::runner::Cancel::new()).0 > 0
+    !trash::is_empty(repo)
 }
 
 /// Linked worktrees as `(administrative name, path)`.

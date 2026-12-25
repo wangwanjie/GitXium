@@ -289,3 +289,20 @@ async fn a_path_from_the_command_line_opens_in_front(cx: &mut TestAppContext) {
     let state = ui.state(cx);
     assert_eq!(ui.act(cx, |_, cx| state.read(cx).path()), b.path());
 }
+
+#[gpui_kit::test]
+async fn starting_afresh_leaves_the_last_windows_to_be_reopened(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let mut ui = Ui::repo(cx, &repo, true).await;
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.desktop.restore_windows = false)
+    });
+    ui.wait_saved(cx, |session| {
+        session.windows.iter().any(|window| window.tabs.len() == 1)
+    })
+    .await;
+    ui.restart(cx, Vec::new()).await;
+    ui.wait_for(cx, "home-open").await;
+    assert_eq!(ui.tab_paths(cx), [Vec::<PathBuf>::new()]);
+    ui.wait_saved(cx, |session| !session.closed.is_empty()).await;
+}

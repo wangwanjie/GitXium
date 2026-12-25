@@ -45,7 +45,7 @@ use crate::{
     closing::{Stop, Work},
     commands, dialogs, format,
     icons::IconName,
-    settings::{KnownIdentity, settings},
+    settings::{AppSettings, KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
     views::common,
     windows,
@@ -116,6 +116,8 @@ pub struct CommitBox {
     proposal: Option<Proposal>,
     /// Adds a `Signed-off-by` line.
     sign_off: bool,
+    /// What the settings said when they were last looked at.
+    seen: Seen,
     once: OneTime,
     /// Keys that can sign, once somebody was about to look at them.
     keys: Option<Vec<SigningKey>>,
@@ -133,6 +135,24 @@ pub struct CommitBox {
     /// What the last commit from here achieved, shown until the next message is begun.
     saved: Option<usize>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The settings a form for commits starts from.
+#[derive(PartialEq)]
+struct Seen {
+    sign_off: bool,
+    /// The author chosen last, here or for all repositories.
+    identity: Option<KnownIdentity>,
+}
+
+impl Seen {
+    fn now(cx: &App) -> Self {
+        let settings = settings(cx);
+        Self {
+            sign_off: settings.sign_off,
+            identity: settings.identities.first().cloned(),
+        }
+    }
 }
 
 impl CommitBox {
@@ -157,6 +177,18 @@ impl CommitBox {
                 }
             }),
             cx.observe(&repo, |_, _, cx| cx.notify()),
+            cx.observe_global::<AppSettings>(|this, cx| {
+                let now = Seen::now(cx);
+                if now.sign_off != this.seen.sign_off {
+                    // Only a new choice in the settings goes over the one made for this message
+                    this.sign_off = now.sign_off;
+                    cx.notify();
+                }
+                if now.identity != this.seen.identity {
+                    this.read_author(cx);
+                }
+                this.seen = now;
+            }),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
                 RepoEvent::Status => this.compare_with_index(cx),
                 RepoEvent::Refs => this.read_help(cx),
@@ -182,7 +214,8 @@ impl CommitBox {
             drafting: None,
             draft_input: None,
             proposal: None,
-            sign_off: false,
+            sign_off: settings(cx).sign_off,
+            seen: Seen::now(cx),
             once: OneTime::default(),
             keys: None,
             reading_keys: false,

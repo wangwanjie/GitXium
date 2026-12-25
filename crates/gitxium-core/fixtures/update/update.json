@@ -1,41 +1,28 @@
 {
   "version": "9.0.0",
   "packages": [
-    {
-      "target": "macos-arm64",
-      "name": "GitXium_9.0.0_macos_arm64.dmg",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    },
-    {
-      "target": "macos-x64",
-      "name": "GitXium_9.0.0_macos_x86_64.dmg",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    },
-    {
-      "target": "windows-x64-setup",
-      "name": "GitXium_9.0.0_windows_x64_setup.exe",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    },
-    {
-      "target": "windows-x64-portable",
-      "name": "GitXium_9.0.0_windows_x64_portable.zip",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    },
-    {
-      "target": "linux-x64-appimage",
-      "name": "GitXium_9.0.0_linux_x64.AppImage",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    },
-    {
-      "target": "linux-x64-deb",
-      "name": "GitXium_9.0.0_linux_x64.deb",
-      "size": 16,
-      "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"
-    }
-  ]
+    {"target": "macos-arm64", "name": "GitXium_9.0.0_macos_arm64.dmg", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"},
+    {"target": "macos-x64", "name": "GitXium_9.0.0_macos_x86_64.dmg", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"},
+    {"target": "windows-x64-setup", "name": "GitXium_9.0.0_windows_x64_setup.exe", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"},
+    {"target": "windows-x64-portable", "name": "GitXium_9.0.0_windows_x64_portable.zip", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"},
+    {"target": "linux-x64-appimage", "name": "GitXium_9.0.0_linux_x64.AppImage", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"},
+    {"target": "linux-x64-deb", "name": "GitXium_9.0.0_linux_x64.deb", "size": 16, "sha256": "8d083a7afcb1d39c4acbff43ab16f5619864691d41f92fbe554b642a6f1810d4"}
+  ],
+  "notes": [
+  {
+    "version": "9.0.0",
+    "date": "2026-12-25",
+    "text": "A calmer way to update.\n\n### Added\n\n- Says **what is new** before updating.\n\n### Fixed\n\n- Opening `large` repositories; see [the page](https://example.com/large)."
+  },
+  {
+    "version": "8.5.0",
+    "date": "2026-11-30",
+    "text": "### Fixed\n\n- Something smaller."
+  },
+  {
+    "version": "0.0.1",
+    "date": "2020-01-01",
+    "text": "The beginning."
+  }
+]
 }

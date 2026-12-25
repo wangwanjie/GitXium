@@ -50,6 +50,7 @@ mod net;
 pub mod pairs;
 pub mod patch;
 pub mod prediction;
+pub mod preferences;
 #[cfg(test)]
 mod processes;
 pub mod projects;

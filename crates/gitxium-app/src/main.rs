@@ -72,6 +72,7 @@ fn prepare(loaded: AppSettings, session: session::SessionStore, cx: &mut App) {
     cx.set_global(session);
     session::init(cx);
     settings::apply_language(cx);
+    format::show_exact_times(settings::settings(cx).desktop.exact_time);
     themes::init(cx);
     windows::init(cx);
     actions::init(cx);
@@ -98,6 +99,10 @@ fn prepare(loaded: AppSettings, session: session::SessionStore, cx: &mut App) {
         };
         if look(&now) != look(&applied) {
             themes::apply(cx);
+        }
+        if now.desktop.exact_time != applied.desktop.exact_time {
+            format::show_exact_times(now.desktop.exact_time);
+            cx.refresh_windows();
         }
         if now.desktop.motion != applied.desktop.motion {
             motion::apply(cx);

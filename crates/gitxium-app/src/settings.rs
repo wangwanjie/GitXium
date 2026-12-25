@@ -10,7 +10,7 @@ use std::{
 };
 
 pub use gitxium_core::config::{dir as config_dir, write_atomically};
-use gitxium_core::{ai::AiSettings, safety::CheckOptions};
+use gitxium_core::{ai::AiSettings, model::Whitespace, safety::CheckOptions};
 use gitxium_i18n::Language;
 use gpui_kit::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,12 @@ pub struct Settings {
     pub diff_emphasis: Emphasis,
     /// An overview of all changes next to a diff.
     pub diff_overview: bool,
+    /// Unchanged lines shown around each change.
+    pub diff_context: usize,
+    /// What a diff ignores when it is opened; each one can be changed on its own.
+    pub diff_whitespace: Whitespace,
+    /// New messages get a `Signed-off-by` line.
+    pub sign_off: bool,
     /// Latest first.
     pub encodings: Vec<KnownEncoding>,
     #[serde(default = "SpaceKey::before")]
@@ -164,6 +170,9 @@ impl Default for Settings {
             checks: CheckOptions::default(),
             diff_emphasis: Emphasis::default(),
             diff_overview: true,
+            diff_context: 3,
+            diff_whitespace: Whitespace::Exact,
+            sign_off: false,
             encodings: Vec::new(),
             space: SpaceKey::default(),
             space_explained: false,

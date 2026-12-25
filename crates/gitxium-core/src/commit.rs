@@ -194,12 +194,7 @@ impl Repository {
 
     /// Sets the commit identity. The global setting lies outside the repository, so undo does not cover it.
     pub fn set_identity(&self, name: &str, email: &str, global: bool) -> Result<()> {
-        let (name, email) = (name.trim(), email.trim());
-        for value in [name, email] {
-            if value.is_empty() || value.contains(['\n', '\0', '<', '>']) {
-                return Err(GitError::invalid(format!("invalid name or email: {value:?}")));
-            }
-        }
+        let (name, email) = check_person(name, email)?;
         let write = |scope: &str| -> Result<()> {
             for (key, value) in [("user.name", name), ("user.email", email)] {
                 self.git()
@@ -215,6 +210,17 @@ impl Repository {
             self.mutate("identity.set", &format!("{name} <{email}>"), |_| write("--local"))
         }
     }
+}
+
+/// Name and email without blanks around them, if Git can store them in a commit.
+pub(crate) fn check_person<'a>(name: &'a str, email: &'a str) -> Result<(&'a str, &'a str)> {
+    let (name, email) = (name.trim(), email.trim());
+    for value in [name, email] {
+        if value.is_empty() || value.contains(['\n', '\0', '<', '>']) {
+            return Err(GitError::invalid(format!("invalid name or email: {value:?}")));
+        }
+    }
+    Ok((name, email))
 }
 
 #[cfg(test)]

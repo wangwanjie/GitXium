@@ -257,15 +257,21 @@ impl Repository {
 
     /// Validates a name supplied by the user, so it can be neither an option nor special syntax such as `@{-1}`.
     pub fn check_ref_name(&self, namespace: &str, name: &str) -> Result<()> {
-        let invalid = || {
-            GitError::invalid(format!("invalid name: {name:?}"))
-                .with_hint("Avoid spaces and the characters ~ ^ : ? * [ \\, and do not start with a dash.")
-        };
-        if name.starts_with('-') || name == "HEAD" || !is_ref_name(&format!("{namespace}{name}")) {
-            return Err(invalid());
-        }
-        Ok(())
+        check_name(namespace, name)
     }
+}
+
+/// The same for a branch when there is no repository yet.
+pub(crate) fn check_branch(name: &str) -> Result<()> {
+    check_name("refs/heads/", name)
+}
+
+fn check_name(namespace: &str, name: &str) -> Result<()> {
+    if name.starts_with('-') || name == "HEAD" || !is_ref_name(&format!("{namespace}{name}")) {
+        return Err(GitError::invalid(format!("invalid name: {name:?}"))
+            .with_hint("Avoid spaces and the characters ~ ^ : ? * [ \\, and do not start with a dash."));
+    }
+    Ok(())
 }
 
 /// The rules of `git check-ref-format` for a full name.

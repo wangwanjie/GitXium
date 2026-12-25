@@ -70,7 +70,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 **D9 自定义操作不经过 shell**：`core::custom` 逐个传递参数；会改动仓库的操作放进 `mutate`，因此可以撤销，运行期间会占用操作日志锁。
 仓库共享的操作在 `.gitxium/actions.json`，信任记录的是定义与其引用的仓库内文件的指纹，执行前重新计算；脚本再调用的其他脚本不在指纹内。
 
-**D10 更新只信签名，不信来源**：每个发布带有 `update.json`（版本、各安装包的大小和 SHA-256）和它的 minisign 签名，私钥只在维护者本机，公钥编译进应用。
+**D10 更新只信签名，不信来源**：每个发布带有 `update.json`（版本、各安装包的大小和 SHA-256、历次版本的更新说明；0.2.1 及更早的清单没有说明）和它的 minisign 签名，私钥只在维护者本机，公钥编译进应用。
 `core::update` 验签、比较版本（只升不降）、下载并核对；`core::update::install` 按安装方式替换：
 
 | 安装方式 | 做法 |
@@ -128,6 +128,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
 | annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
 | update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
+| preferences | 用户的 Git 全局配置（身份、默认分支、签名）；不属于任何仓库，没有快照和撤销 | 主会话 |
 | config | 配置目录，桌面与命令行共用 | hosting 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。
@@ -172,5 +173,8 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `views/merge_window`：合并窗口，状态在 `state/merging`。它经 `windows::register_apart` 登记，关闭窗口、退出和更新前由 `closing` 一并询问。
   冲突页和它共用 `state/result_text`（结果编辑器、选择与撤销）和 `views/side_texts`（空行对齐、联动滚动）；不要各写一份。
 - `overview`：首页各仓库的状态，最多同时询问 3 个；`library`：分组、收藏、别名、备注和顺序，存在设置里。
+- `views/settings_dialog`：设置页。`pages` 列出每一类有哪些设置，`parts` 是行、分组和控件，`preview` 用真实的差异控件做预览。
+  新增设置时加进 `pages` 对应的分组，并在 `pages::copy` 里带上，否则「恢复默认」会漏掉它；没有接上行为的设置不要放进来。
+  暂存按块的序号定位，所以上下文行数只改变显示，不能传给 git。
 - `crash`：崩溃报告只写到配置目录的 `crashes/`，消息里引用的内容、登录信息和用户目录都会去掉；原生崩溃（段错误等）不在记录范围内。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

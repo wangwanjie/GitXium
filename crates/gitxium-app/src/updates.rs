@@ -19,17 +19,20 @@ use gitxium_core::{
     },
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity};
+use jiff::Timestamp;
 
 use crate::{
     closing,
     desktop::Updates,
-    settings::{AppSettings, settings},
+    settings::{AppSettings, settings, update_settings},
     views,
 };
 
 /// The first look leaves the start alone.
 const FIRST: Duration = Duration::from_secs(10);
 const PERIOD: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long "Remind me later" is good for.
+const LATER: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often a running download is shown anew.
 const SHOW: Duration = Duration::from_millis(200);
 
@@ -77,6 +80,7 @@ pub struct Updater {
     pub dialog: Option<WeakEntity<views::updates::UpdateView>>,
     /// The version that was announced as available. Every look finds it again, and once is enough.
     told: Option<String>,
+    reminder: Option<Task<()>>,
 }
 
 struct Shared(Entity<Updater>);
@@ -95,6 +99,7 @@ pub fn init(cx: &mut App) {
         work: None,
         dialog: None,
         told: None,
+        reminder: None,
     });
     cx.set_global(Shared(updater));
 }
@@ -116,7 +121,7 @@ pub fn start(cx: &mut App) {
         loop {
             cx.update(|cx| {
                 if settings(cx).desktop.updates != Updates::Off {
-                    updater.update(cx, |updater, cx| updater.check(cx));
+                    updater.update(cx, |updater, cx| updater.check(false, cx));
                 }
             });
             cx.background_executor().timer(PERIOD).await;
@@ -161,6 +166,11 @@ fn look(
     })
 }
 
+/// Whether the user does not want to be told about it.
+pub fn is_skipped(release: &Release, cx: &App) -> bool {
+    settings(cx).desktop.skipped_update == Some(release.version.to_string())
+}
+
 impl Updater {
     /// Replaces what a test must not touch: the installed application and the project's releases.
     #[cfg(test)]
@@ -174,17 +184,25 @@ impl Updater {
         cx.notify();
     }
 
-    /// How much of the package has arrived, from 0 to 1.
-    pub fn progress(&self) -> f32 {
-        let release = self.stage.release();
-        let size = release.and_then(|release| Some(release.package.as_ref()?.size));
-        size.map_or(0., |size| {
-            (self.received.load(Ordering::Relaxed) as f64 / size.max(1) as f64) as f32
-        })
+    /// How many bytes of the package have arrived.
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    /// Whether updates can be installed from here at all. Looks at the disk; not for every frame.
+    pub fn is_able(&self) -> bool {
+        let installation = self.installation.as_ref();
+        installation
+            .is_some_and(|installation| installation.target.is_some() && installation.is_replaceable())
+    }
+
+    fn is_shown(&self) -> bool {
+        self.dialog.as_ref().and_then(WeakEntity::upgrade).is_some()
     }
 
     /// Looks for a newer version, and fetches it if the settings say so. Does nothing while an update is on its way.
-    pub fn check(&mut self, cx: &mut Context<Self>) {
+    /// Unless the user `asked`, a version they skipped is passed over in silence.
+    pub fn check(&mut self, asked: bool, cx: &mut Context<Self>) {
         if !matches!(
             self.stage,
             Stage::Idle | Stage::Current | Stage::Available(_) | Stage::Failed(..)
@@ -199,22 +217,35 @@ impl Updater {
         self.set(Stage::Checking, cx);
         self.work = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
-            let _ = this.update(cx, |this, cx| match found {
-                Ok(Found::Nothing) => this.set(Stage::Current, cx),
-                Ok(Found::Package(release, file)) => {
-                    this.set(Stage::Ready(release, file), cx);
-                    this.announce(cx);
+            let _ = this.update(cx, |this, cx| {
+                if found.is_ok() {
+                    let now = Timestamp::now().as_second();
+                    update_settings(cx, |settings| settings.desktop.updates_checked = Some(now));
                 }
-                Ok(Found::Release(release)) => {
-                    let fetches = release.package.is_some();
-                    this.set(Stage::Available(release), cx);
-                    if fetches && settings(cx).desktop.updates == Updates::Download {
-                        this.download(cx);
-                    } else {
+                match found {
+                    Ok(Found::Nothing) => this.set(Stage::Current, cx),
+                    // Not `Ready` even if the package is here, as that would end the search for newer versions
+                    Ok(Found::Package(release, _) | Found::Release(release)) if is_skipped(&release, cx) => {
+                        this.set(Stage::Available(release), cx);
+                        if asked {
+                            this.announce(cx);
+                        }
+                    }
+                    Ok(Found::Package(release, file)) => {
+                        this.set(Stage::Ready(release, file), cx);
                         this.announce(cx);
                     }
+                    Ok(Found::Release(release)) => {
+                        let fetches = release.package.is_some();
+                        this.set(Stage::Available(release), cx);
+                        if fetches && settings(cx).desktop.updates == Updates::Download {
+                            this.download(cx);
+                        } else {
+                            this.announce(cx);
+                        }
+                    }
+                    Err(error) => this.set(Stage::Failed(error, None), cx),
                 }
-                Err(error) => this.set(Stage::Failed(error, None), cx),
             });
         }));
     }
@@ -224,6 +255,9 @@ impl Updater {
             return;
         };
         let release = release.clone();
+        if is_skipped(&release, cx) {
+            update_settings(cx, |settings| settings.desktop.skipped_update = None);
+        }
         self.cancel = Cancel::new();
         self.received = Arc::default();
         let (source, folder) = (self.source.clone(), self.folder.clone());
@@ -260,6 +294,30 @@ impl Updater {
     /// Stops a download. What has arrived so far is dropped.
     pub fn stop(&mut self) {
         self.cancel.cancel();
+    }
+
+    /// Says nothing more about this version, only about newer ones. Whoever looks for updates still finds it.
+    pub fn skip(&mut self, cx: &mut Context<Self>) {
+        let (Stage::Available(release) | Stage::Ready(release, _)) = &self.stage else {
+            return;
+        };
+        let version = release.version.to_string();
+        update_settings(cx, |settings| settings.desktop.skipped_update = Some(version));
+        self.reminder = None;
+        self.set(Stage::Idle, cx);
+    }
+
+    /// Tells about the update once more tomorrow, if GitXium still runs then. The next start tells about it anyway.
+    pub fn remind_later(&mut self, cx: &mut Context<Self>) {
+        self.reminder = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LATER).await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.stage, Stage::Available(_) | Stage::Ready(..)) {
+                    this.told = None;
+                    this.announce(cx);
+                }
+            });
+        }));
     }
 
     fn install(&mut self, cx: &mut Context<Self>) {
@@ -320,8 +378,7 @@ impl Updater {
             }
             self.told = version;
         }
-        let open = self.dialog.as_ref().and_then(WeakEntity::upgrade);
-        if open.is_none() {
+        if !self.is_shown() {
             let stage = self.stage.clone();
             cx.defer(move |cx| views::updates::notify(&stage, cx));
         }

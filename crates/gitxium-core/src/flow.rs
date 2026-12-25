@@ -565,23 +565,31 @@ impl Repository {
     pub fn flow_abort(&self) -> Result<()> {
         let started = self.require_pending()?;
         self.mutate("flow.abort", &started.branch, |git| {
+            let merged = [Some(started.tip.clone()), self.tag_target(&started)];
             for (name, before) in [
                 (&started.main, &started.main_before),
                 (&started.develop, &started.develop_before),
             ] {
-                let own = format!("{before}..refs/heads/{name}");
-                let own = self
+                if self.tip_of(name)? == *before {
+                    continue;
+                }
+                let parents = self
                     .git()
-                    .args(["rev-list", "--count", "--first-parent", &own])
+                    .args(["rev-parse", &format!("refs/heads/{name}^@")])
                     .run()?
-                    .line();
-                // One merge is ours; anything more is newer work
-                if !matches!(own.as_str(), "0" | "1")
-                    || !self.contains(&format!("refs/heads/{name}"), before)?
-                {
+                    .text();
+                // Only the merge that finishing makes is ours; anything else is work of the user
+                let ours = match parents.lines().collect::<Vec<_>>()[..] {
+                    [first, second] => first == before && merged.contains(&Some(second.to_owned())),
+                    _ => false,
+                };
+                if !ours {
                     return Err(GitError::new(
                         ErrorCode::ConfirmationRequired,
-                        format!("{name} has newer commits"),
+                        format!(
+                            "{name} has commits that finishing {} did not make",
+                            started.branch
+                        ),
                     )
                     .with_hint("Nothing was changed. Continue instead, or go back to a snapshot."));
                 }
@@ -660,6 +668,23 @@ impl Repository {
         if started.options.keep_branch {
             return Ok(());
         }
+        // Deleting is only right when the work has really arrived, whatever was merged under these names
+        let mut targets = vec![&started.develop];
+        if started.kind.is_published() {
+            targets.push(&started.main);
+        }
+        for target in targets {
+            if !self.contains(&format!("refs/heads/{target}"), &started.tip)? {
+                return Err(GitError::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{target} does not contain {}, so the branch was kept",
+                        started.branch
+                    ),
+                )
+                .with_hint("Merge the branch there yourself and continue, or abort."));
+            }
+        }
         // Commits made meanwhile are not merged, so the branch must stay
         if self.tip_of(&started.branch).is_ok_and(|tip| tip != started.tip) {
             return Err(GitError::new(
@@ -694,9 +719,23 @@ impl Repository {
             self.enter(target)?;
         }
         self.guard_ignored_merge(commit)?;
+        // Git writes the name it is given into the merge message, so the short one is better unless it means a tag
+        let full = format!("refs/heads/{name}");
+        let source = [name, &full]
+            .into_iter()
+            .find(|name| self.resolve(name).is_ok_and(|id| id == commit))
+            .unwrap_or(commit);
         quiet(self.git().writes())
-            .args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore", name])
+            .args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore", source])
             .run()?;
+        // Settings such as `branch.<name>.mergeOptions` can stop it before the commit
+        if !self.contains(&format!("refs/heads/{target}"), commit)? {
+            return Err(GitError::new(
+                ErrorCode::Conflict,
+                format!("the merge into {target} has not been committed"),
+            )
+            .with_hint("Look at the result, then continue or abort."));
+        }
         Ok(())
     }
 }
@@ -918,6 +957,86 @@ mod tests {
             ErrorCode::ConfirmationRequired
         );
         assert_eq!(names(&repo), before);
+    }
+
+    #[test]
+    fn aborting_never_takes_a_commit_of_the_user_for_its_own_merge() {
+        let repo = repo();
+        repo.repo.flow_start(FlowKind::Feature, "x").unwrap();
+        repo.commit("a", "feature\n", "on the feature");
+        repo.repo.switch("develop").unwrap();
+        repo.commit("a", "develop\n", "on develop");
+        repo.repo
+            .flow_finish("feature/x", &FinishOptions::default())
+            .unwrap_err();
+        repo.git(&["merge", "--abort"]);
+        let refused = || {
+            let error = repo.repo.flow_abort().unwrap_err();
+            assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+        };
+        let start = repo.git(&["rev-parse", "HEAD"]);
+        let mine = repo.commit("mine", "mine", "mine");
+        refused();
+        assert_eq!(repo.git(&["rev-parse", "develop"]), mine);
+        // Nor a merge of something else
+        repo.git(&["reset", "-q", "--hard", &start]);
+        repo.git(&["switch", "-qc", "other", "HEAD~"]);
+        repo.commit("other", "other", "other");
+        repo.git(&["switch", "-q", "develop"]);
+        repo.git(&["merge", "-q", "--no-edit", "other"]);
+        let merge = repo.git(&["rev-parse", "develop"]);
+        refused();
+        assert_eq!(repo.git(&["rev-parse", "develop"]), merge);
+    }
+
+    #[test]
+    fn a_tag_of_the_same_name_is_not_taken_for_the_branch() {
+        for (kind, branch) in [(FlowKind::Feature, "feature/x"), (FlowKind::Release, "release/x")] {
+            let repo = repo();
+            repo.git(&["tag", branch, "main"]);
+            repo.commit("d", "d", "ahead of the tag");
+            repo.repo.flow_start(kind, "x").unwrap();
+            let tip = repo.commit("b", "b", "work");
+            repo.repo.flow_finish(branch, &FinishOptions::default()).unwrap();
+            repo.git(&["merge-base", "--is-ancestor", &tip, "develop"]);
+            assert_eq!(repo.read("b"), "b");
+            assert!(repo.repo.tip_of(branch).is_err(), "deleted once it has arrived");
+        }
+    }
+
+    #[test]
+    fn the_branch_stays_until_the_merge_is_committed() {
+        let repo = repo();
+        repo.repo.flow_start(FlowKind::Feature, "x").unwrap();
+        let tip = repo.commit("b", "b", "work");
+        repo.git(&["config", "branch.develop.mergeOptions", "--no-commit"]);
+        let error = repo
+            .repo
+            .flow_finish("feature/x", &FinishOptions::default())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(repo.repo.tip_of("feature/x").unwrap(), tip);
+        assert!(repo.repo.flow_pending().unwrap().unwrap().merging);
+        repo.repo.flow_continue().unwrap();
+        assert_eq!(names(&repo), "develop\nmain");
+        assert_eq!(repo.git(&["rev-parse", "develop^2"]), tip);
+    }
+
+    #[test]
+    fn a_foreign_version_tag_does_not_cost_the_branch() {
+        let repo = repo();
+        repo.repo.flow_start(FlowKind::Release, "1.0").unwrap();
+        let tip = repo.commit("a", "release\n", "on release");
+        repo.repo.switch("main").unwrap();
+        repo.commit("a", "main\n", "on main");
+        repo.repo
+            .flow_finish("release/1.0", &FinishOptions::default())
+            .unwrap_err();
+        repo.git(&["tag", "v1.0", "main"]);
+        repo.write("a", "both\n");
+        repo.git(&["add", "a"]);
+        assert_eq!(repo.repo.flow_continue().unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(repo.repo.tip_of("release/1.0").unwrap(), tip);
     }
 
     #[test]

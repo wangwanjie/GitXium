@@ -259,9 +259,61 @@
 
 ## 键盘
 
-Windows / Linux 用 Ctrl 代替 ⌘。默认按键：
+Windows / Linux 用 Ctrl 代替 ⌘。快捷键有三个方案，在设置的「键盘」里选择，立即生效：**SourceTree**（默认）、**JetBrains** 和 **GitXium**（0.2 及以前的按键）。
+用户自己改过的键始终优先。从旧版本升级时提示一次，可一键换回 GitXium 方案。
 
-- **任何位置**：⌘K 命令面板，⌘, 设置，⌘/ 快捷键一览，⌘O 或 ⌘T 打开仓库，⌘W 关闭标签（关掉最后一个回到首页），⌘⇧W 关闭窗口，
+### 方案
+
+`—` 表示没有默认键；两列写法不同时，前面是 macOS，后面是 Windows / Linux。没列出的命令三个方案相同，见下文「通用按键」。
+
+| 命令 | SourceTree | JetBrains | GitXium |
+| --- | --- | --- | --- |
+| 选择仓库（首页的仓库列表） | ⌘0 | ⌘1；Alt+1 | ⌘0 |
+| 打开仓库 | ⌘O、⌘T | ⌘O | ⌘O、⌘T |
+| 克隆 | ⌘N | — | — |
+| 提交 | ⌘⇧C、⌘⏎ | ⌘K、⌘⏎ | ⌘⏎ |
+| 提交并推送 | ⌘⇧⏎ | ⌘⌥K、⌘⇧⏎；Ctrl+Shift+Enter | ⌘⇧⏎ |
+| 推送 | ⌘⇧P | ⌘⇧K | — |
+| 拉取 | ⌘⇧L | ⌘T | — |
+| 获取 | ⌘⇧F | — | — |
+| 新建分支 | ⌘⇧B | ⌘⌥N；Ctrl+N | — |
+| 合并 | ⌘⇧M | — | — |
+| 新建标签 | ⌘⇧T | — | — |
+| 切换分支 | ⌘⌥U；— | — | — |
+| 贮藏 | ⌘⇧S | ⌘⇧H | — |
+| 暂存 / 取消暂存所选文件 | ⌘⇧= / ⌘⇧- | ⌘⌥A；— / — | — |
+| 丢弃所选文件 | ⌘⇧R | ⌘⌥Z；Ctrl+Shift+R | — |
+| 刷新 | ⌘R；F5、Ctrl+R | ⌘R；Ctrl+F5、Ctrl+R | ⌘R |
+| 改动 / 历史 / 操作记录 | ⌘1 / ⌘2 / ⌘4 | ⌘0；Alt+0 / ⌘9；Alt+9 / ⌘3 | ⌘1 / ⌘2 / ⌘3 |
+| 查找 | ⌘F、⌘3 | ⌘F、⌘⇧F | ⌘F |
+| 命令面板 | ⌘K | ⌘⇧A | ⌘K |
+| 后退 / 前进 | ⌘[ ⌘]；Alt+左右 | ⌘[ ⌘]；Alt+Shift+左右 | ⌘[ ⌘]；Alt+左右 |
+| 下一个 / 上一个标签页 | Ctrl+Tab / Ctrl+Shift+Tab | 另有 ⌘⇧] ⌘⇧[；Alt+右左 | Ctrl+Tab / Ctrl+Shift+Tab |
+| 关闭标签页 | ⌘W | ⌘W；Ctrl+F4、Ctrl+W | ⌘W |
+| 重新打开标签页 | ⌘⇧X | ⌘⇧T | ⌘⇧T |
+| 内置终端 | ⌃` | ⌥F12、⌃` | ⌃` |
+| 复制提交编号 | ⌘⇧Y | ⌘⇧C | ⌘⇧C |
+| 打开文件、外部对比 | ⌘⇧O、⌘D | — | — |
+| 逐行追溯、文件历史、外部终端 | ⌘⌥B、⌘⌥L、⌃⌘T；— | — | — |
+
+来源：SourceTree 取自 macOS 4.2.18 应用自带的菜单，以及 Windows 3.4.33 主窗口按键绑定的[第三方整理](https://github.com/thpoll83/PolyKybdHost/pull/609)（Atlassian 没有公布按键表，未在 Windows 上实机核对）；
+JetBrains 取自 IntelliJ 平台 2026.1 自带的 keymap 文件和[官方按键表](https://www.jetbrains.com/help/idea/reference-keymap-mac-default.html)。Linux 没有 SourceTree，与 Windows 相同。
+
+与原程序不同的地方：
+
+- **Windows / Linux 不用 Ctrl+Alt**：它等于 AltGr，在不少键盘上会打出字符。JetBrains 的新建分支、回滚因此换成表中的键，设置仍是 Ctrl+逗号，「加入 Git」和「提交并推送」没有另外的键。
+  后退 / 前进用 JetBrains 自己给 GNOME 的 Alt+Shift+左右。
+- **SourceTree 的 Alt+Shift+字母（Windows）与 Ctrl+Shift+U（检出）没有采用**：前者会切换输入语言，后者在 Linux 上是按编码输入字符。
+- **SourceTree 的 ⌘⇧C** 打开提交面板；这里与 ⌘⏎ 相同，在改动页且已写好说明时会直接提交，可以撤销。
+- **SourceTree 的 ⌘⇧W**（在浏览器中查看远端）没有采用，保留为关闭窗口。⌘3 在当前页查找，没有单独的搜索页。
+- JetBrains 的获取和合并没有默认键，不另外编造；⌘1 原为项目工具窗口，这里是仓库列表；⌘T 原为更新项目，这里是拉取；⌘⇧H 原为搁置，这里是贮藏。
+- 重新打开标签页、复制提交编号和操作记录在 SourceTree 里没有对应，原来的键让给了新建标签、提交和搜索。
+
+### 通用按键
+
+下面写的是 GitXium 方案，其他方案的不同之处见上表：
+
+- **任何位置**：⌘K 命令面板，⌘, 设置，⌘/ 快捷键一览，⌘0 选择仓库，⌘O 或 ⌘T 打开仓库，⌘W 关闭标签（关掉最后一个回到首页），⌘⇧W 关闭窗口，
   ⌘⇧T 重新打开刚关闭的标签或窗口，⌘⇧N 新建窗口，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，
   Ctrl+Shift+PageUp / PageDown 移动标签。
 - **仓库**：⌘1/2/3 切换改动 / 历史 / 操作记录，⌘R 刷新，⌘F 在当前差异、文件列表、时间线、历史或操作记录里查找，不跳页面；

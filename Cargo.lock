@@ -2510,7 +2510,7 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "gitxium-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures",
  "gitxium-core",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "gitxium-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "dunce",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "gitxium-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anthropic",
  "base64 0.22.1",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "gitxium-i18n"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gitxium-core",
  "serde_json",
@@ -2583,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "gitxium-terminal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "libc",

@@ -612,7 +612,7 @@ impl Sidebar {
             let several = this.chosen.len() > 1 && this.chosen.contains(&menu_info.full_name);
             if several {
                 let refs = this.chosen_refs(cx);
-                return refs_menu(menu, &repo, refs, cx);
+                return refs_menu(menu, &repo, refs.into(), cx);
             }
             ref_menu(menu, &repo, &menu_info, window, cx)
         })
@@ -887,7 +887,7 @@ fn indent(depth: usize) -> gpui_kit::Rems {
 }
 
 /// Commands for several branches or tags at once.
-fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Vec<RefInfo>, cx: &App) -> PopupMenu {
+fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Arc<[RefInfo]>, cx: &App) -> PopupMenu {
     let target = Target::new(repo, Object::Refs(refs));
     let menu = menu.label(target.object.name());
     let menu = add(

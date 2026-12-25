@@ -1,10 +1,7 @@
 //! What a command acts on. Targets carry full names, commit IDs and paths, never row numbers, and are looked up
 //! again when the command runs: the repository may have changed while a menu was open.
 
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use gitxium_core::{
     model::{FileChange, Oid, RefInfo, Remote, Stash, Status, Worktree},
@@ -13,7 +10,7 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{Entity, WeakEntity};
 
-use crate::{format, state::RepoState};
+use crate::{commands::folder_name, format, state::RepoState};
 
 /// Where a file was picked, because the same path means different content in each place.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +159,8 @@ pub enum Object {
         /// Where a tag is sent; `None` lets the command ask.
         remote: Option<String>,
     },
-    Refs(Vec<RefInfo>),
+    /// Shared, as a folder may hold thousands and each entry of a menu keeps its target.
+    Refs(Arc<[RefInfo]>),
     Remote(Remote),
     Files(Files),
     Stash(Stash),
@@ -307,13 +305,6 @@ impl Object {
             }
         }
     }
-}
-
-fn folder_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 /// An object together with the repository it was picked in. Holding on to the repository itself keeps a menu

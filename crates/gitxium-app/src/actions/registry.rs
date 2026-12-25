@@ -1508,7 +1508,7 @@ commands! {
         Run::App(Shell::open_palette))
         .on(|| Box::new(CommandPalette)).keys(&["secondary-k"]).reads();
     SETTINGS = command("app.settings", "app.command.settings", IconName::Settings, "settings preferences",
-        Run::App(|_, window, cx| settings_dialog::open(window, cx)))
+        Run::App(|_, window, cx| settings_dialog::open(settings_dialog::Section::General, window, cx)))
         .on(|| Box::new(OpenSettings)).keys(&["secondary-,"]).reads();
     ACCOUNTS = command("app.accounts", "hosting.command.connections", IconName::Globe,
         "accounts sign in login token ssh key proxy network",

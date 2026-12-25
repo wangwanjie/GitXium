@@ -1,12 +1,14 @@
-//! Settings: language, mode, appearance and themes. Every change applies at once.
+//! Settings, one section at a time: a list of sections on the left, the rows of the chosen one beside it. Every
+//! change applies at once.
 
 use gitxium_core::ai::Provider;
 use gitxium_i18n::{Language, t};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -27,7 +29,57 @@ use crate::{
     views::{connections, settings_desktop::DesktopSettings, shortcuts},
 };
 
+/// What the settings are sorted into. Each shows only its own rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Appearance,
+    Code,
+    Keyboard,
+    Sync,
+    Ai,
+    Tools,
+}
+
+impl Section {
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Appearance,
+        Self::Code,
+        Self::Keyboard,
+        Self::Sync,
+        Self::Ai,
+        Self::Tools,
+    ];
+
+    fn title(self) -> String {
+        match self {
+            Self::General => t!("app.settings.section.general"),
+            Self::Appearance => t!("app.settings.section.appearance"),
+            Self::Code => t!("app.settings.section.code"),
+            Self::Keyboard => t!("app.settings.section.keyboard"),
+            Self::Sync => t!("app.settings.section.sync"),
+            Self::Ai => t!("app.ai.title"),
+            Self::Tools => t!("app.settings.section.tools"),
+        }
+    }
+
+    /// Name of the entry in the list of sections.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::General => "settings-general",
+            Self::Appearance => "settings-appearance",
+            Self::Code => "settings-code",
+            Self::Keyboard => "settings-keyboard",
+            Self::Sync => "settings-sync",
+            Self::Ai => "settings-ai",
+            Self::Tools => "settings-tools",
+        }
+    }
+}
+
 struct SettingsForm {
+    section: Section,
     desktop: Entity<DesktopSettings>,
 }
 
@@ -38,25 +90,28 @@ pub(super) struct Choice {
     pub apply: Box<dyn Fn(&mut Settings)>,
 }
 
-pub fn open(window: &mut Window, cx: &mut App) {
+/// Rows of one section, the buttons that lead further, and a closing remark.
+#[derive(Default)]
+struct Page {
+    rows: Vec<AnyElement>,
+    buttons: Vec<AnyElement>,
+    note: Option<String>,
+}
+
+/// Opens the settings at one section.
+pub fn open(section: Section, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx: &mut Context<SettingsForm>| {
         cx.observe_global::<AppSettings>(|_, cx| cx.notify()).detach();
-        SettingsForm {
-            desktop: cx.new(DesktopSettings::new),
-        }
+        let desktop = cx.new(DesktopSettings::new);
+        // The installed programs arrive later
+        cx.observe(&desktop, |_, _, cx| cx.notify()).detach();
+        SettingsForm { section, desktop }
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
-            .w(rems(36.).to_pixels(window.rem_size()))
+            .w(rems(44.).to_pixels(window.rem_size()))
             .title(t!("app.command.settings"))
-            .child(
-                // More than fits on a small screen
-                div()
-                    .max_h(window.viewport_size().height * 0.7)
-                    .overflow_y_scrollbar()
-                    // Clear of the scroll bar, which lies over the content
-                    .child(div().pr_3().child(form.clone())),
-            )
+            .child(form.clone())
     });
 }
 
@@ -72,6 +127,17 @@ fn languages(current: Option<&str>) -> Vec<Choice> {
         apply: Box::new(move |settings| settings.language = Some(language.code().into())),
     });
     std::iter::once(system).chain(known).collect()
+}
+
+fn modes(simple: bool) -> Vec<Choice> {
+    [(true, t!("app.mode.simple")), (false, t!("app.mode.pro"))]
+        .into_iter()
+        .map(|(value, label)| Choice {
+            label: label.into(),
+            selected: simple == value,
+            apply: Box::new(move |settings| settings.simple = value),
+        })
+        .collect()
 }
 
 fn appearances(current: Appearance) -> Vec<Choice> {
@@ -276,115 +342,222 @@ pub(super) fn row(
         .into_any_element()
 }
 
-impl Render for SettingsForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = settings(cx).clone();
-        let modes = vec![
-            Choice {
-                label: t!("app.mode.simple").into(),
-                selected: current.simple,
-                apply: Box::new(|settings| settings.simple = true),
+fn small(id: &'static str, label: String) -> Button {
+    Button::new(id).small().label(label)
+}
+
+impl SettingsForm {
+    fn page(&self, current: &Settings, cx: &App) -> Page {
+        let desktop = self.desktop.read(cx);
+        match self.section {
+            Section::General => Page {
+                rows: vec![
+                    row(
+                        "setting-language",
+                        t!("app.settings.language"),
+                        t!("app.settings.language_hint"),
+                        languages(current.language.as_deref()),
+                        cx,
+                    ),
+                    row(
+                        "setting-mode",
+                        t!("app.settings.mode"),
+                        t!("app.settings.mode_hint"),
+                        modes(current.simple),
+                        cx,
+                    ),
+                ],
+                ..Page::default()
             },
-            Choice {
-                label: t!("app.mode.pro").into(),
-                selected: !current.simple,
-                apply: Box::new(|settings| settings.simple = false),
+            Section::Appearance => {
+                let mut rows = vec![
+                    row(
+                        "setting-appearance",
+                        t!("app.settings.appearance"),
+                        t!("app.settings.appearance_hint"),
+                        appearances(current.appearance),
+                        cx,
+                    ),
+                    row(
+                        "setting-light-theme",
+                        t!("app.settings.light_theme"),
+                        t!("app.settings.light_theme_hint"),
+                        theme_choices(false, &current.light_theme, cx),
+                        cx,
+                    ),
+                    row(
+                        "setting-dark-theme",
+                        t!("app.settings.dark_theme"),
+                        t!("app.settings.dark_theme_hint"),
+                        theme_choices(true, &current.dark_theme, cx),
+                        cx,
+                    ),
+                ];
+                rows.extend(desktop.appearance_rows(current, cx));
+                Page {
+                    rows,
+                    note: Some(t!("app.settings.user_themes")),
+                    ..Page::default()
+                }
+            }
+            Section::Code => Page {
+                rows: desktop.code_rows(current, cx),
+                buttons: desktop.code_buttons(),
+                note: None,
             },
-        ];
-        v_flex()
-            .child(row(
-                "setting-language",
-                t!("app.settings.language"),
-                t!("app.settings.language_hint"),
-                languages(current.language.as_deref()),
-                cx,
-            ))
-            .child(row(
-                "setting-mode",
-                t!("app.settings.mode"),
-                t!("app.settings.mode_hint"),
-                modes,
-                cx,
-            ))
-            .child(row(
-                "setting-appearance",
-                t!("app.settings.appearance"),
-                t!("app.settings.appearance_hint"),
-                appearances(current.appearance),
-                cx,
-            ))
-            .child(row(
-                "setting-light-theme",
-                t!("app.settings.light_theme"),
-                t!("app.settings.light_theme_hint"),
-                theme_choices(false, &current.light_theme, cx),
-                cx,
-            ))
-            .child(row(
-                "setting-dark-theme",
-                t!("app.settings.dark_theme"),
-                t!("app.settings.dark_theme_hint"),
-                theme_choices(true, &current.dark_theme, cx),
-                cx,
-            ))
-            .child(row(
-                "setting-auto-fetch",
-                t!("repo.auto_fetch.title"),
-                t!("repo.auto_fetch.hint"),
-                fetch_choices(current.auto_fetch_minutes),
-                cx,
-            ))
-            .child(row(
-                "setting-ai",
-                t!("app.ai.title"),
-                t!("app.ai.hint"),
-                ai_choices(&current),
-                cx,
-            ))
-            .child(self.desktop.clone())
-            .when(keymap::has_space_choice(), |this| {
-                this.child(row(
-                    "setting-space",
-                    t!("app.space.title"),
-                    t!("app.space.hint"),
-                    space_choices(current.space),
+            Section::Keyboard => {
+                let mut rows = desktop.keyboard_rows(current, cx);
+                if keymap::has_space_choice() {
+                    rows.push(row(
+                        "setting-space",
+                        t!("app.space.title"),
+                        t!("app.space.hint"),
+                        space_choices(current.space),
+                        cx,
+                    ));
+                }
+                Page {
+                    rows,
+                    buttons: vec![
+                        small("open-shortcuts", t!("app.command.shortcuts"))
+                            .on_click(|_, window, cx| shortcuts::open(window, cx))
+                            .into_any_element(),
+                    ],
+                    note: None,
+                }
+            }
+            Section::Sync => Page {
+                rows: vec![row(
+                    "setting-auto-fetch",
+                    t!("repo.auto_fetch.title"),
+                    t!("repo.auto_fetch.hint"),
+                    fetch_choices(current.auto_fetch_minutes),
                     cx,
-                ))
-            })
-            .child(
-                h_flex().pt_2().justify_end().child(
-                    Button::new("open-shortcuts")
-                        .small()
-                        .label(t!("app.command.shortcuts"))
-                        .on_click(|_, window, cx| shortcuts::open(window, cx)),
-                ),
-            )
-            .child(
-                h_flex().pt_2().justify_end().child(
-                    Button::new("open-connections")
-                        .small()
-                        .label(t!("hosting.connections"))
+                )],
+                buttons: vec![
+                    small("open-connections", t!("hosting.connections"))
                         .on_click(|_, window, cx| {
                             connections::open(connections::Section::Accounts, window, cx)
-                        }),
-                ),
-            )
-            .when(ai::is_ready(&current.ai), |this| {
-                this.child(
-                    h_flex().pt_2().justify_end().child(
-                        Button::new("configure-ai")
-                            .small()
-                            .label(t!("app.ai.configure"))
-                            .on_click(|_, window, cx| configure_ai(window, cx)),
-                    ),
-                )
+                        })
+                        .into_any_element(),
+                ],
+                note: None,
+            },
+            Section::Ai => {
+                let mut buttons = Vec::new();
+                if ai::is_ready(&current.ai) {
+                    buttons.push(
+                        small("configure-ai", t!("app.ai.configure"))
+                            .on_click(|_, window, cx| configure_ai(window, cx))
+                            .into_any_element(),
+                    );
+                }
+                Page {
+                    rows: vec![row(
+                        "setting-ai",
+                        t!("app.ai.title"),
+                        t!("app.ai.hint"),
+                        ai_choices(current),
+                        cx,
+                    )],
+                    buttons,
+                    note: None,
+                }
+            }
+            Section::Tools => Page {
+                rows: desktop.tool_rows(current, cx),
+                buttons: desktop.tool_buttons(),
+                note: None,
+            },
+        }
+    }
+
+    fn render_entry(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let selected = self.section == section;
+        let title = SharedString::from(section.title());
+        h_flex()
+            .id(section.id())
+            .test_support()
+            .role(gpui_kit::Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(selected)
+            .h(rems(1.87))
+            .w_full()
+            .px_3()
+            .rounded(theme.radius)
+            .text_sm()
+            .when(selected, |this| {
+                this.bg(theme.accent)
+                    .text_color(theme.accent_foreground)
+                    .font_medium()
             })
+            .when(!selected, |this| {
+                this.hover(|this| this.bg(theme.accent.opacity(0.6)))
+            })
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.section = section;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for SettingsForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = settings(cx).clone();
+        let page = self.page(&current, cx);
+        // The same for every section, so the dialog does not jump when another one is chosen
+        let height = (window.viewport_size().height * 0.7).min(rems(28.).to_pixels(window.rem_size()));
+        let entries: Vec<AnyElement> = Section::ALL
+            .into_iter()
+            .map(|section| self.render_entry(section, cx))
+            .collect();
+        h_flex()
+            .id("settings")
+            .test_support()
+            .items_start()
+            .gap_4()
             .child(
-                div()
-                    .pt_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("app.settings.user_themes")),
+                v_flex()
+                    .id("settings-sections")
+                    .role(gpui_kit::Role::TabList)
+                    .aria_label(t!("app.settings.sections"))
+                    .flex_none()
+                    .w(rems(11.))
+                    .gap_0p5()
+                    .children(entries),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    // More than fits on a small screen
+                    div().h(height).overflow_y_scrollbar().child(
+                        // Clear of the scroll bar, which lies over the content
+                        v_flex()
+                            .pr_3()
+                            .children(page.rows)
+                            .when(!page.buttons.is_empty(), |this| {
+                                this.child(
+                                    h_flex()
+                                        .pt_3()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .justify_end()
+                                        .children(page.buttons),
+                                )
+                            })
+                            .when_some(page.note, |this, note| {
+                                this.child(
+                                    div()
+                                        .pt_3()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(note),
+                                )
+                            }),
+                    ),
+                ),
             )
     }
 }

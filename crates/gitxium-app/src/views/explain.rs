@@ -105,7 +105,8 @@ fn is_ready(window: &mut Window, cx: &mut App) -> bool {
         return true;
     }
     window.push_notification(Notification::info(t!("hosting.explain.off")), cx);
-    settings_dialog::open(window, cx);
+    // Straight to where it is turned on
+    settings_dialog::open(settings_dialog::Section::Ai, window, cx);
     false
 }
 

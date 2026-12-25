@@ -24,7 +24,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
-  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.2.0", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}
+  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.2.1", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}
   </script>
   <link rel="stylesheet" href="styles.css?v=dev">
   <script src="start.js?v=dev"></script>
@@ -62,7 +62,7 @@
       <a class="button" id="download-main" href="#download">下载 GitXium</a>
       <a href="#download">其他系统和版本</a>
     </div>
-    <p class="note" id="download-note">版本 0.2.0，支持 macOS、Windows、Linux</p>
+    <p class="note" id="download-note">版本 0.2.1，支持 macOS、Windows、Linux</p>
     <div class="live" data-live="history">
       <p class="note say" aria-live="polite"></p>
       <div class="shot window">
@@ -182,17 +182,17 @@
   </section>
 
   <section class="wrap" id="download">
-    <h2>下载 0.2.0</h2>
+    <h2>下载 0.2.1</h2>
     <p>需要先安装 git 2.30 或更高版本。</p>
     <table>
       <tbody>
-        <tr data-os="mac"><th scope="row">macOS</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_macos_arm64.dmg">Apple 芯片</a> <span class="size">29 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_macos_x86_64.dmg">Intel 芯片</a> <span class="size">31 MB</span></td><td class="need">macOS 12 或更高，已签名公证</td></tr>
-        <tr data-os="windows"><th scope="row">Windows</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_windows_x64_setup.exe">安装程序</a> <span class="size">24 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_windows_x64_portable.zip">便携版</a> <span class="size">31 MB</span></td><td class="need">Windows 10 1809 或更高，x64</td></tr>
-        <tr data-os="linux"><th scope="row">Linux</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_linux_x64.deb">deb 软件包</a> <span class="size">30 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/GitXium_0.2.0_linux_x64.AppImage">AppImage</a> <span class="size">37 MB</span></td><td class="need">x64，需要 Vulkan 驱动</td></tr>
+        <tr data-os="mac"><th scope="row">macOS</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_macos_arm64.dmg">Apple 芯片</a> <span class="size">29 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_macos_x86_64.dmg">Intel 芯片</a> <span class="size">31 MB</span></td><td class="need">macOS 12 或更高，已签名公证</td></tr>
+        <tr data-os="windows"><th scope="row">Windows</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_windows_x64_setup.exe">安装程序</a> <span class="size">24 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_windows_x64_portable.zip">便携版</a> <span class="size">31 MB</span></td><td class="need">Windows 10 1809 或更高，x64</td></tr>
+        <tr data-os="linux"><th scope="row">Linux</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_linux_x64.deb">deb 软件包</a> <span class="size">30 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/GitXium_0.2.1_linux_x64.AppImage">AppImage</a> <span class="size">37 MB</span></td><td class="need">x64，需要 Vulkan 驱动</td></tr>
       </tbody>
     </table>
     <p class="note">Windows 安装包还没有代码签名，SmartScreen 会提示风险。Linux 和 macOS Intel 版还没有在真机上完整试用过，遇到问题请<a href="https://github.com/wangwanjie/GitXium/issues">告诉我们</a>。0.1.0 需要手动下载一次新版本，之后可以在应用内更新。</p>
-    <p class="note links"><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.0/SHA256SUMS.txt">SHA-256 校验文件</a><a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">更新日志</a><a href="https://github.com/wangwanjie/GitXium#从源码构建">从源码构建</a></p>
+    <p class="note links"><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.2.1/SHA256SUMS.txt">SHA-256 校验文件</a><a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">更新日志</a><a href="https://github.com/wangwanjie/GitXium#从源码构建">从源码构建</a></p>
   </section>
 
   <section class="wrap" id="sponsor">

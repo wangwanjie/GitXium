@@ -72,7 +72,7 @@ When an agent finishes a task, the handover page shows its summary, commits, cha
 
 ### Resolve conflicts while seeing the result
 
-The two sides are left and right, and the merged result is in the middle. For each conflict pick one side, keep both, or edit the result directly. Before a merge or rebase, GitXium lists the files expected to conflict (this needs git 2.38 for merges and 2.40 for rebases).
+The two sides are left and right, and the merged result is in the middle. For each conflict pick one side, keep both, or edit the result directly. You can also work in a merge window of its own, or make GitXium your `git mergetool`. Before a merge or rebase, GitXium lists the files expected to conflict (this needs git 2.38 for merges and 2.40 for rebases).
 
 <p align="center">
   <picture>

@@ -321,6 +321,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `blocks <路径> [--staged] [--cursor C]` | 改动块和行，带编号与 `version` |
 | `stage` / `unstage <路径> --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 只处理一个文件的几块或几行 |
 | `compare <版本> [版本 \| --staged] [--since-split [--base V]] [--path P…] [--patch] [--cursor C]` | 比较两处；不给第二个版本时与磁盘上的文件比较 |
+| `mergetool <祖先> <左> <右> <结果>`、`difftool <左> <右>` | 供 Git 调用：打开桌面应用的窗口并等它关闭；合并只有保存且没有未解决的冲突才返回 0 |
+| `tool-setup` | 列出让 Git 使用上面两条命令的设置；加 `--yes` 才写入用户的 Git 配置 |
 | `compare-files <旧> <新> [--stat] [--whitespace 方式] [--encoding 名称] [--app]` | 比较任意两个文件或文件夹，不要求在仓库里；`-` 读标准输入，`--app` 在桌面应用中打开 |
 | `restore-file <路径> --from V [--staged]` | 恢复单个文件 |
 | `cherry-pick` / `revert <提交…> [--mainline N]` | 拣选、还原 |

@@ -118,11 +118,15 @@ impl Repository {
             // Before the first commit
             return Ok(vec![]);
         }
-        let refs = self.refs()?;
-        let mut known: HashSet<&str> = refs
-            .iter()
-            .filter(|info| info.kind == RefKind::LocalBranch && !info.is_head)
-            .map(|info| info.name.as_str())
+        let branches = self
+            .git()
+            .args(["for-each-ref", "--format=%(HEAD)%(refname)", "refs/heads"])
+            .run()?
+            .text();
+        // The current one has a star in front instead of a space
+        let mut known: HashSet<&str> = branches
+            .lines()
+            .filter_map(|line| line.strip_prefix(" refs/heads/"))
             .collect();
         let mut recent = vec![];
         for line in output.text().lines() {

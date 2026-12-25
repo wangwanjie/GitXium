@@ -1001,14 +1001,15 @@ impl Repository {
         if self.head_commit()?.is_none() {
             orphaned.retain(|part| part != "HEAD");
         }
-        impact.orphaned = self.count(&orphaned, &[])?;
         if impact.to.is_some() {
+            impact.orphaned = self.count(&orphaned, &[])?;
             let args: Vec<&str> = leaving.iter().map(String::as_str).collect();
             (impact.commits, impact.leaving) = self.log_range(&args, MAX_COMMITS)?;
         } else {
             // Deleting a ref only loses what nothing else contains
             let args: Vec<&str> = orphaned.iter().map(String::as_str).collect();
             (impact.commits, impact.leaving) = self.log_range(&args, MAX_COMMITS)?;
+            impact.orphaned = impact.leaving;
         }
         Ok(impact)
     }
@@ -1018,15 +1019,10 @@ impl Repository {
         let Some(from) = moved.from.as_ref().filter(|from| self.is_commit(from)) else {
             return Ok(0);
         };
+        // What is gone by now or is no commit is ignored; asking about each one would take a process per remote branch
+        let ids = moved.to.iter().chain(then).filter(|id| !id.starts_with("ref: "));
         let mut all = vec![from.clone()];
-        all.extend(
-            moved
-                .to
-                .iter()
-                .chain(then)
-                .filter(|id| self.is_commit(id))
-                .map(|id| format!("^{id}")),
-        );
+        all.extend(ids.map(|id| format!("^{id}")));
         let known = ["--not".to_owned(), "--remotes".to_owned()];
         Ok(self.count(&[], &all)?.saturating_sub(self.count(&known, &all)?))
     }
@@ -1040,7 +1036,7 @@ impl Repository {
     fn count(&self, args: &[String], listed: &[String]) -> Result<usize> {
         Ok(self
             .git()
-            .args(["rev-list", "--count", "--stdin"])
+            .args(["rev-list", "--count", "--ignore-missing", "--stdin"])
             .args(args)
             .stdin(listed.join("\n") + "\n")
             .run()?

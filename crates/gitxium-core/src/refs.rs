@@ -8,8 +8,9 @@ use crate::{
     repo::{Repository, check_revision},
 };
 
-/// Separates fields; ref names cannot contain it.
-const FORMAT: &str = "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(taggerdate:unix)%00%(symref)";
+/// Separated by NUL, which no field can contain. Without `refname:short`: git looks for other refs of the same name to
+/// shorten each one, which takes longer than everything else.
+const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(taggerdate:unix)%00%(symref)";
 
 impl Repository {
     /// All branches and tags, excluding internal snapshot refs.
@@ -284,7 +285,6 @@ fn parse_ref(line: &str) -> Option<RefInfo> {
     let fields: Vec<&str> = line.split('\0').collect();
     let [
         full_name,
-        short,
         object,
         peeled,
         head,
@@ -310,8 +310,7 @@ fn parse_ref(line: &str) -> Option<RefInfo> {
     } else {
         (RefKind::Tag, "refs/tags/")
     };
-    // Git lengthens ambiguous short names, such as a tag and a branch with the same name
-    let name = full_name.strip_prefix(prefix).unwrap_or(short);
+    let name = full_name.strip_prefix(prefix)?;
     let count = |word: &str| {
         track
             .split(", ")

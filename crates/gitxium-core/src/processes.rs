@@ -3,7 +3,13 @@
 
 use std::fmt::Write as _;
 
-use crate::{Repository, commit::CommitOptions, runner::trace, testing::TestRepo};
+use crate::{
+    Repository,
+    commit::{CommitOptions, ResetMode},
+    impact::Change,
+    runner::trace,
+    testing::TestRepo,
+};
 
 fn refresh(repo: &Repository) {
     repo.status().unwrap();
@@ -60,6 +66,42 @@ fn table() {
     println!("{table}");
 }
 
+/// Times the steps behind deleting a branch and undoing it. Only for a disposable copy, because it changes it:
+/// `GITXIUM_BENCH_REPO=/copy GITXIUM_BENCH_BRANCH=name cargo test --release -p gitxium-core -- --ignored --nocapture deleting`
+#[test]
+#[ignore = "changes the repository in GITXIUM_BENCH_REPO"]
+fn deleting_and_undoing_in_a_large_repository() {
+    let path = std::env::var("GITXIUM_BENCH_REPO").unwrap();
+    let name = std::env::var("GITXIUM_BENCH_BRANCH").unwrap();
+    let repo = Repository::open(path).unwrap();
+    let run = |name: &str, work: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        let ((), commands) = trace::during(repo.root(), work);
+        println!("{name}: {:?}, {} processes", start.elapsed(), commands.len());
+    };
+    for _ in 0..2 {
+        run("refs", &mut || drop(repo.refs().unwrap()));
+        run("recent branches", &mut || drop(repo.recent_branches(5).unwrap()));
+        run("sync plan", &mut || drop(repo.sync_plan(None)));
+        run("status", &mut || drop(repo.status().unwrap()));
+        let change = Change::DeleteBranch { name: name.clone() };
+        let mut state = String::new();
+        run("preview of the deletion", &mut || {
+            state = repo.inspect(&change).unwrap().state;
+        });
+        run("deletion", &mut || repo.carry_out(&change, &state).unwrap());
+        let mut undo = None;
+        run("preview of the undo", &mut || {
+            let id = repo.journal(1).unwrap()[0].id.clone();
+            let change = Change::Undo { id };
+            let state = repo.inspect(&change).unwrap().state;
+            undo = Some((change, state));
+        });
+        let (change, state) = undo.unwrap();
+        run("undo", &mut || repo.carry_out(&change, &state).unwrap());
+    }
+}
+
 /// Limits, not exact numbers: fewer are welcome. Raise one only for something that is worth the time it takes.
 #[test]
 fn common_operations_start_few_processes() {
@@ -112,4 +154,36 @@ fn common_operations_start_few_processes() {
     test.add_origin();
     limit("refresh", 18, &|| refresh(repo));
     limit("open", 1, &|| drop(Repository::open(repo.root()).unwrap()));
+}
+
+/// Remote branches come in thousands, so no operation may ask about them one by one.
+#[test]
+fn many_remote_branches_start_no_more_processes() {
+    let test = TestRepo::new();
+    test.commit("a", "one\n", "one");
+    test.git(&["branch", "side"]);
+    test.commit("a", "two\n", "two");
+    let repo = &test.repo;
+    let count = || {
+        let preview = |change: Change| {
+            let (state, commands) = trace::during(repo.root(), || repo.inspect(&change).unwrap().state);
+            (change, state, commands.len())
+        };
+        let (delete, state, deletion) = preview(Change::DeleteBranch { name: "side".into() });
+        repo.carry_out(&delete, &state).unwrap();
+        repo.undo().unwrap();
+        // Taking this back moves a branch, which raises the question what the remotes have
+        repo.reset("HEAD~1", ResetMode::Soft).unwrap();
+        let id = repo.journal(1).unwrap()[0].id.clone();
+        let (undo, state, undoing) = preview(Change::Undo { id });
+        repo.carry_out(&undo, &state).unwrap();
+        let refs = || drop((repo.refs().unwrap(), repo.recent_branches(5).unwrap()));
+        (deletion, undoing, trace::during(repo.root(), refs).1.len())
+    };
+    let few = count();
+    for ix in 0..60 {
+        let id = test.git(&["commit-tree", "-m", &format!("remote {ix}"), "HEAD^{tree}"]);
+        test.git(&["update-ref", &format!("refs/remotes/origin/r{ix}"), &id]);
+    }
+    assert_eq!(count(), few);
 }

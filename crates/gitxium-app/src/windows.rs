@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::{
     session::{self, Place, WindowSession},
+    settings::settings,
     shell::Shell,
     state::RepoState,
     views::shortcuts,
@@ -346,9 +347,19 @@ fn open_session(session: WindowSession, cx: &mut App) -> Task<gpui_kit::Result<A
     cx.spawn(async move |_| opening.await.map(|(handle, _)| handle))
 }
 
-/// Opens the windows of the last session, and in the last of them what was given on the command line.
+/// Opens the windows of the last session, and in the last of them what was given on the command line. If the user wants
+/// to start afresh, there is one empty window where the last one was, and the others can still be opened again.
 pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
-    let mut sessions = session::take_kept(cx);
+    let mut sessions = if settings(cx).desktop.restore_windows {
+        session::take_kept(cx)
+    } else {
+        let place = session::kept_place(cx);
+        session::retire_kept(cx);
+        vec![WindowSession {
+            place,
+            ..WindowSession::default()
+        }]
+    };
     if sessions.is_empty() {
         sessions.push(WindowSession::default());
     }

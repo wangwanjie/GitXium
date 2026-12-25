@@ -1,5 +1,7 @@
 //! Display text for times, IDs and errors.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gitxium_core::{ErrorCode, GitError, model::ChangeKind};
 use gitxium_i18n::{action_name, t};
 use gpui_kit::App;
@@ -51,9 +53,35 @@ fn relative_from(now: i64, seconds: i64) -> String {
     }
 }
 
-/// `3 min ago` for recent times, a date otherwise.
+/// Whether times are shown as such instead of how long ago they were. Kept here, as texts are put together in many
+/// places that cannot ask the settings.
+static EXACT: AtomicBool = AtomicBool::new(false);
+
+pub fn show_exact_times(exact: bool) {
+    EXACT.store(exact, Ordering::Relaxed);
+}
+
+/// `12-24 14:20` this year, which fits where `3 min ago` does, and a date for anything older.
+fn exact_from(now: i64, seconds: i64) -> String {
+    let (Some(time), Some(now)) = (local(seconds), local(now)) else {
+        return String::new();
+    };
+    let format = if time.year() == now.year() {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d"
+    };
+    time.strftime(format).to_string()
+}
+
+/// `3 min ago` for recent times, a date otherwise; or the time itself, if the user prefers that.
 pub fn relative(seconds: i64) -> String {
-    relative_from(Timestamp::now().as_second(), seconds)
+    let now = Timestamp::now().as_second();
+    if EXACT.load(Ordering::Relaxed) {
+        exact_from(now, seconds)
+    } else {
+        relative_from(now, seconds)
+    }
 }
 
 /// Heading for a day in the timeline.

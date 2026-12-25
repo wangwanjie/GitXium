@@ -201,6 +201,55 @@ async fn hidden_whitespace_explains_why_nothing_can_be_staged(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn diffs_begin_with_what_the_settings_say(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let lines = |changed: &str| {
+        let line = |number: usize| match number {
+            5 | 30 => format!("{number} {changed}\n"),
+            // Only a blank at the end
+            18 if changed == "new" => format!("{number} \n"),
+            _ => format!("{number}\n"),
+        };
+        (0..40).map(line).collect::<String>()
+    };
+    repo.commit("file.txt", &lines("old"), "Base");
+    repo.write("file.txt", lines("new"));
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = false;
+        settings.diff_context = 10;
+        settings.diff_whitespace = gitxium_core::model::Whitespace::All;
+    })
+    .await;
+    ui.wait_for(cx, "workspace").await;
+    ui.open_change(cx, "unstaged:file.txt").await;
+    ui.wait_for(cx, "diff-whitespace").await;
+    let diff = ui.diff(cx);
+    assert_eq!(ui.act(cx, |_, cx| diff.read(cx).context_lines(cx)), Some(10));
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| {
+            settings.diff_context = 1;
+            settings.diff_whitespace = gitxium_core::model::Whitespace::Exact;
+        });
+    });
+    ui.wait_gone(cx, "diff-whitespace").await;
+    assert_eq!(ui.act(cx, |_, cx| diff.read(cx).context_lines(cx)), Some(1));
+    // Fewer lines on show do not change what a block is
+    ui.wait(cx, |window, _| {
+        window.try_find(("hunk-actions", 2usize)).is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| window.click(("hunk-actions", 2usize), cx));
+    ui.press(cx, "down");
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "staged:file.txt").await;
+    ui.wait(cx, |_, _| {
+        let staged = repo.git(&["diff", "--cached"]);
+        staged.contains("+30 new") && !staged.contains("+5 new")
+    })
+    .await;
+}
+
+#[gpui_kit::test]
 async fn another_encoding_is_shown_and_the_choice_is_remembered(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     // "第一行文字" and "第二行文字" in GBK

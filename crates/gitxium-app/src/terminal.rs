@@ -15,7 +15,11 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 use crate::{
     closing::{Stop, Work},
     dialogs::{Confirmation, confirm},
+    settings::settings,
 };
+
+/// More lines than this take too much memory, also when they come from an edited file.
+const MAX_HISTORY: usize = 100_000;
 
 /// A shell that ends sooner than this has not been used: whatever it said is worth reading.
 const TOO_SHORT: Duration = Duration::from_secs(2);
@@ -154,6 +158,7 @@ impl Terminals {
     fn start(&self, id: u64, cx: &mut Context<Self>) {
         let mut options = Options::new(&self.folder);
         options.palette = self.palette;
+        options.history = settings(cx).desktop.terminal_history.min(MAX_HISTORY);
         #[cfg(test)]
         {
             // Nobody's own startup files take part in a test

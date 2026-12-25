@@ -96,14 +96,17 @@ async fn motion_follows_the_choice(cx: &mut TestAppContext) {
 async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, Vec::new(), |_| {}).await;
     ui.perform(cx, &registry::SETTINGS);
-    let sections: [(Section, &[&str]); 7] = [
+    let sections: [(Section, &[&str]); 9] = [
         (
             Section::General,
             &[
                 "setting-language",
                 "setting-mode",
+                "setting-restore",
                 "setting-updates",
                 "check-updates",
+                "open-settings-folder",
+                "open-crash-reports",
             ],
         ),
         (
@@ -112,22 +115,59 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-appearance",
                 "setting-light-theme",
                 "setting-dark-theme",
+                "open-themes",
+                "setting-text-font",
                 "setting-text-size",
+                "setting-time",
                 "setting-motion",
             ],
         ),
         (
             Section::Code,
             &[
+                "settings-preview",
                 "setting-code-font",
                 "setting-code-size",
                 "setting-light-code",
                 "setting-dark-code",
-                "enter-font",
+                "setting-split",
+                "setting-context",
+                "setting-emphasis",
+                "setting-whitespace",
+                "setting-wrap",
+                "setting-overview",
+                "setting-conflicts",
             ],
         ),
+        (
+            Section::History,
+            &[
+                "setting-rows",
+                "setting-column-author",
+                "setting-column-date",
+                "setting-column-id",
+                "setting-dim",
+                "setting-detail",
+            ],
+        ),
+        (
+            Section::Commit,
+            &[
+                "setting-person",
+                "setting-default-branch",
+                "setting-sign",
+                "setting-check-markers",
+                "setting-check-large",
+                "setting-check-whitespace",
+                "setting-check-todos",
+                "setting-sign-off",
+            ],
+        ),
+        (
+            Section::Sync,
+            &["setting-auto-fetch", "open-accounts", "open-ssh", "open-proxy"],
+        ),
         (Section::Keyboard, &["setting-double-shift", "open-shortcuts"]),
-        (Section::Sync, &["setting-auto-fetch", "open-connections"]),
         (Section::Ai, &["setting-ai"]),
         (
             Section::Tools,
@@ -135,8 +175,9 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-terminal",
                 "setting-editor",
                 "setting-diff",
-                "enter-diff",
                 "open-actions",
+                "setting-terminal-size",
+                "setting-terminal-history",
             ],
         ),
     ];
@@ -164,10 +205,102 @@ async fn a_section_shows_only_its_own_settings(cx: &mut TestAppContext) {
     ui.click(cx, Section::Tools.id());
     ui.wait_for(cx, "setting-diff").await;
     assert!(!shown(&ui, cx, "setting-language"));
-    assert!(!shown(&ui, cx, "enter-font"));
+    assert!(!shown(&ui, cx, "setting-code-font"));
     ui.click(cx, Section::Keyboard.id());
     ui.wait_for(cx, "setting-double-shift").await;
     assert!(!shown(&ui, cx, "setting-diff"));
+}
+
+#[gpui_kit::test]
+async fn settings_are_found_in_all_sections_and_changed_there(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.perform(cx, &registry::SETTINGS);
+    ui.wait_for(cx, "setting-language").await;
+    ui.click(cx, "settings-search");
+    ui.act(cx, |window, cx| window.input("COMMIT  id", cx));
+    ui.wait_for(cx, "setting-column-id").await;
+    assert!(ui.act(cx, |window, _| window.try_find("setting-language").is_none()));
+    ui.click(cx, "setting-column-id");
+    let shown = |cx: &App| settings(cx).history.shown().len();
+    assert_eq!(cx.update(|cx| shown(cx)), 4);
+    // Choosing a section ends the search
+    ui.click(cx, Section::General.id());
+    ui.wait_for(cx, "setting-language").await;
+    assert!(ui.act(cx, |window, _| window.try_find("setting-column-id").is_none()));
+}
+
+#[gpui_kit::test]
+async fn defaults_are_restored_for_one_section_and_that_can_be_undone(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| settings.sign_off = true).await;
+    ui.perform(cx, &registry::SETTINGS);
+    ui.wait_for(cx, Section::Code.id()).await;
+    ui.click(cx, Section::Code.id());
+    ui.wait_for(cx, "setting-context").await;
+    // Nothing to restore yet
+    assert!(ui.act(cx, |window, _| window.try_find("reset-section").is_none()));
+    let context = |cx: &mut TestAppContext| cx.update(|cx| settings(cx).diff_context);
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.diff_context = 10)
+    });
+    ui.wait_for(cx, "reset-section").await;
+    ui.click(cx, "reset-section");
+    assert_eq!(context(cx), 3);
+    assert!(
+        cx.update(|cx| settings(cx).sign_off),
+        "another section is left alone"
+    );
+    // The notice slides in
+    ui.wait(cx, |window, _| {
+        window
+            .try_find("undo-reset")
+            .is_some_and(|button| button.visible())
+    })
+    .await;
+    ui.click(cx, "undo-reset");
+    assert_eq!(context(cx), 10);
+}
+
+#[gpui_kit::test]
+async fn git_settings_are_written_for_all_repositories(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let file = ui.config.path().join("gitconfig");
+    let written = || std::fs::read_to_string(&file).unwrap_or_default();
+    ui.perform(cx, &registry::SETTINGS);
+    ui.wait_for(cx, Section::Commit.id()).await;
+    ui.click(cx, Section::Commit.id());
+    ui.wait_for(cx, "setting-sign").await;
+    let ready = |window: &mut Window, _: &mut App| window.find("setting-sign").disabled() != Some(true);
+    ui.wait(cx, ready).await;
+    ui.click(cx, "setting-sign");
+    ui.wait(cx, |_, _| written().contains("gpgSign = true")).await;
+    ui.wait(cx, ready).await;
+    ui.click(cx, "setting-person");
+    ui.act(cx, |window, cx| window.click(("prompt-field", 0usize), cx));
+    ui.act(cx, |window, cx| window.input("Ada", cx));
+    ui.act(cx, |window, cx| window.click(("prompt-field", 1usize), cx));
+    ui.act(cx, |window, cx| window.input("ada@example.com", cx));
+    ui.press(cx, "enter");
+    ui.wait(cx, |_, _| written().contains("ada@example.com")).await;
+    ui.wait(cx, |_, cx| {
+        let known = settings(cx).identities.first();
+        known.is_some_and(|known| known.name == "Ada")
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn times_are_shown_as_the_user_wants_them(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let now = || jiff::Timestamp::now().as_second() - 120;
+    let shown = || crate::format::relative(now());
+    assert!(!shown().contains(':'), "{}", shown());
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.desktop.exact_time = true)
+    });
+    assert!(shown().contains(':'), "{}", shown());
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.desktop.exact_time = false)
+    });
 }
 
 #[gpui_kit::test]

@@ -4,9 +4,10 @@ use std::{rc::Rc, sync::Arc};
 
 use gitxium_i18n::translate;
 use gpui_kit::{
-    Anchor, App, Global, SharedString,
+    Anchor, App, Global, Hsla, SharedString,
     component::{
-        ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet, highlighter::HighlightTheme,
+        ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet,
+        highlighter::HighlightTheme, try_parse_color,
     },
     px,
 };
@@ -98,6 +99,7 @@ pub struct Code {
     font: Option<String>,
     size: Option<f32>,
     text_size: Option<f32>,
+    text_font: Option<String>,
 }
 
 impl Code {
@@ -109,12 +111,13 @@ impl Code {
             font: desktop.code_font.clone(),
             size: desktop.code_size,
             text_size: desktop.text_size,
+            text_font: desktop.text_font.clone(),
         }
     }
 }
 
-/// The font for code when neither the user nor the theme names one.
-struct UsualFont(SharedString);
+/// The fonts for text and for code when neither the user nor the theme names one.
+struct UsualFont(SharedString, SharedString);
 
 impl Global for UsualFont {}
 
@@ -126,10 +129,12 @@ const CODE_SIZE: f32 = 13.;
 /// Puts the user's fonts and code colors over those of the theme, which has just been applied.
 fn apply_code(code: &Code, mode: ThemeMode, cx: &mut App) {
     if !cx.has_global::<UsualFont>() {
-        let font = cx.theme().mono_font_family.clone();
-        cx.set_global(UsualFont(font));
+        let theme = cx.theme();
+        let fonts = UsualFont(theme.font_family.clone(), theme.mono_font_family.clone());
+        cx.set_global(fonts);
     }
-    let usual = cx.global::<UsualFont>().0.clone();
+    let UsualFont(usual_text, usual) = cx.global::<UsualFont>();
+    let (usual_text, usual) = (usual_text.clone(), usual.clone());
     let config = if mode.is_dark() {
         cx.theme().dark_theme.clone()
     } else {
@@ -142,6 +147,11 @@ fn apply_code(code: &Code, mode: ThemeMode, cx: &mut App) {
         // A theme only sets what it mentions, so what an earlier choice left has to be replaced as well
         theme.font_size = limited(code.text_size.or(config.font_size).unwrap_or(TEXT_SIZE));
         theme.mono_font_size = limited(code.size.or(config.mono_font_size).unwrap_or(CODE_SIZE));
+        theme.font_family = match (&code.text_font, &config.font_family) {
+            (Some(font), _) => font.clone().into(),
+            (None, Some(font)) => font.clone(),
+            (None, None) => usual_text,
+        };
         theme.mono_font_family = match (&code.font, &config.mono_font_family) {
             (Some(font), _) => font.clone().into(),
             (None, Some(font)) => font.clone(),
@@ -184,6 +194,46 @@ pub fn apply(cx: &mut App) {
     });
     Theme::change(mode, None, cx);
     apply_code(&code, mode, cx);
+}
+
+/// The colors that make a theme recognizable, for a small picture of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Swatch {
+    pub background: Hsla,
+    pub sidebar: Hsla,
+    pub border: Hsla,
+    pub selection: Hsla,
+    pub text: Hsla,
+    pub quiet: Hsla,
+    pub primary: Hsla,
+    pub lanes: [Hsla; 3],
+}
+
+/// `None` when there is no such theme. What a theme leaves out is taken from the current one.
+pub fn swatch(name: &str, dark: bool, cx: &App) -> Option<Swatch> {
+    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let config = find(name, mode, cx)?;
+    let (colors, theme) = (&config.colors, cx.theme());
+    let color = |text: &Option<SharedString>, other: Hsla| {
+        let parsed = text.as_ref().and_then(|text| try_parse_color(text).ok());
+        parsed.unwrap_or(other)
+    };
+    let background = color(&colors.background, theme.background);
+    let primary = color(&colors.primary, theme.primary);
+    Some(Swatch {
+        background,
+        sidebar: color(&colors.sidebar, background),
+        border: color(&colors.border, theme.border),
+        selection: color(&colors.sidebar_accent, theme.sidebar_accent),
+        text: color(&colors.foreground, theme.foreground),
+        quiet: color(&colors.muted_foreground, theme.muted_foreground),
+        primary,
+        lanes: [
+            color(&colors.chart_1, primary),
+            color(&colors.chart_2, theme.chart_2),
+            color(&colors.chart_3, theme.chart_3),
+        ],
+    })
 }
 
 /// Built-in themes first, then the user's.

@@ -46,7 +46,6 @@ pub mod replay;
 pub mod rescue;
 pub mod rework;
 pub mod sequence;
-pub mod settings_desktop;
 pub mod settings_dialog;
 pub mod sheet;
 pub mod shortcuts;

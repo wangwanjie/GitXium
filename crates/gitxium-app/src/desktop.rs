@@ -71,6 +71,7 @@ pub struct OwnAction {
 pub struct Desktop {
     /// Text size of the interface in pixels; everything else follows it. `None` is the theme's.
     pub text_size: Option<f32>,
+    pub text_font: Option<String>,
     pub code_font: Option<String>,
     pub code_size: Option<f32>,
     /// Themes whose colors are used for code; `None` is the theme of the interface.
@@ -80,6 +81,14 @@ pub struct Desktop {
     /// Pressing Shift twice opens the command palette.
     pub double_shift: bool,
     pub terminal_height: f32,
+    /// `None` is the size of code.
+    pub terminal_size: Option<f32>,
+    /// Lines a terminal can be scrolled back.
+    pub terminal_history: usize,
+    /// Starting brings back the windows and tabs of the last time.
+    pub restore_windows: bool,
+    /// Shows when something happened instead of how long ago.
+    pub exact_time: bool,
     pub tools: Tools,
     pub actions: Vec<OwnAction>,
     /// What the user agreed to run, by repository: the fingerprint of its shared actions.
@@ -98,6 +107,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             text_size: None,
+            text_font: None,
             code_font: None,
             code_size: None,
             light_code: None,
@@ -105,6 +115,10 @@ impl Default for Desktop {
             motion: Motion::System,
             double_shift: true,
             terminal_height: 260.,
+            terminal_size: None,
+            terminal_history: 10_000,
+            restore_windows: true,
+            exact_time: false,
             tools: Tools::default(),
             actions: Vec::new(),
             trusted: BTreeMap::new(),

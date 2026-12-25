@@ -7,7 +7,7 @@ mod sides;
 
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -66,8 +66,9 @@ use crate::{
 const MAX_LINES: usize = 200_000;
 /// More hunks than this lose their inline buttons; selecting lines still works.
 const MAX_MARKERS: usize = 1_000;
-/// Unchanged lines around each change while the rest is folded away. The hunks have as many.
-const CONTEXT: usize = 3;
+/// Unchanged lines around each change while the rest is folded away. The user chooses how many; the hunks, by which
+/// changes are staged, always have as many as Git gives them.
+const CONTEXT: RangeInclusive<usize> = 0..=100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiffTarget {
@@ -103,6 +104,8 @@ pub struct DiffPane {
     /// Both sides of a file without text.
     sides: Option<Entity<SidesView>>,
     whitespace: Whitespace,
+    /// The choice in the settings when it was last looked at.
+    usual_whitespace: Whitespace,
     /// Long files show the lines around their changes until more is asked for.
     reach: Reach,
     /// The encoding chosen for a pair; that of files in a repository is in the settings.
@@ -151,12 +154,12 @@ impl DiffPane {
     }
 
     fn build(repo: Option<Entity<RepoState>>, cx: &mut Context<Self>) -> Self {
-        let (mode, unit) = (diff_mode(cx), inline_unit(cx));
+        let look = Look::of(cx);
         let diff = cx.new(|cx| {
             DiffState::new([], cx)
-                .with_mode(mode)
-                .with_inline_unit(unit)
-                .with_context_lines(Some(CONTEXT))
+                .with_mode(look.mode)
+                .with_inline_unit(look.unit)
+                .with_context_lines(Some(look.context))
         });
         let subscriptions = vec![
             cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
@@ -168,11 +171,20 @@ impl DiffPane {
                 _ => {}
             }),
             cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
-                let (mode, unit) = (diff_mode(cx), inline_unit(cx));
+                let look = Look::of(cx);
                 this.diff.update(cx, |diff, cx| {
-                    diff.set_mode(mode, cx);
-                    diff.set_inline_unit(unit, cx);
+                    diff.set_mode(look.mode, cx);
+                    diff.set_inline_unit(look.unit, cx);
+                    if diff.context_lines().is_some() {
+                        diff.set_context_lines(Some(look.context), cx);
+                    }
                 });
+                // Only a new choice in the settings goes over the one made for this diff
+                let whitespace = settings(cx).diff_whitespace;
+                if whitespace != this.usual_whitespace {
+                    this.usual_whitespace = whitespace;
+                    this.set_whitespace(whitespace, cx);
+                }
                 cx.notify();
             }),
         ];
@@ -183,7 +195,8 @@ impl DiffPane {
             content: Load::default(),
             diff,
             sides: None,
-            whitespace: Whitespace::Exact,
+            whitespace: settings(cx).diff_whitespace,
+            usual_whitespace: settings(cx).diff_whitespace,
             reach: Reach::Short,
             pair_encoding: None,
             at_change: None,
@@ -238,6 +251,11 @@ impl DiffPane {
     }
 
     /// What is highlighted, without the unchanged lines around it.
+    #[cfg(test)]
+    pub fn context_lines(&self, cx: &App) -> Option<usize> {
+        self.diff.read(cx).context_lines()
+    }
+
     #[cfg(test)]
     pub fn changed_lines(&self) -> Vec<String> {
         let content = self.content.value.iter();
@@ -567,8 +585,9 @@ impl DiffPane {
     }
 
     fn set_unfolded(&mut self, unfolded: bool, cx: &mut Context<Self>) {
+        let lines = (!unfolded).then(|| Look::of(cx).context);
         self.diff.update(cx, |diff, cx| {
-            diff.set_context_lines((!unfolded).then_some(CONTEXT), cx);
+            diff.set_context_lines(lines, cx);
             if !unfolded {
                 diff.collapse_unchanged(cx);
             }
@@ -1164,19 +1183,30 @@ enum Reader {
     Nothing,
 }
 
-fn inline_unit(cx: &App) -> Option<DiffInlineUnit> {
-    match settings(cx).diff_emphasis {
-        Emphasis::Line => None,
-        Emphasis::Word => Some(DiffInlineUnit::Word),
-        Emphasis::Character => Some(DiffInlineUnit::Character),
-    }
+/// How the settings want changes to be shown.
+pub struct Look {
+    pub mode: DiffMode,
+    pub unit: Option<DiffInlineUnit>,
+    /// Unchanged lines around each change.
+    pub context: usize,
 }
 
-fn diff_mode(cx: &App) -> DiffMode {
-    if settings(cx).split_diff {
-        DiffMode::Split
-    } else {
-        DiffMode::Unified
+impl Look {
+    pub fn of(cx: &App) -> Self {
+        let settings = settings(cx);
+        Self {
+            mode: if settings.split_diff {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            },
+            unit: match settings.diff_emphasis {
+                Emphasis::Line => None,
+                Emphasis::Word => Some(DiffInlineUnit::Word),
+                Emphasis::Character => Some(DiffInlineUnit::Character),
+            },
+            context: settings.diff_context.clamp(*CONTEXT.start(), *CONTEXT.end()),
+        }
     }
 }
 

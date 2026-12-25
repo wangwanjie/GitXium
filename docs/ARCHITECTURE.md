@@ -93,6 +93,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
 | annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
 | update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
+| preferences | 用户的 Git 全局配置（身份、默认分支、签名）；不属于任何仓库，没有快照和撤销 | 主会话 |
 | config | 配置目录，桌面与命令行共用 | hosting 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。
@@ -123,5 +124,8 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   与命令行走同一条 `Shell::open_all`。从外部打开文件夹都经过 `windows::open_requested`。
 - `views/pair_window`：任意对比的独立窗口，不在窗口表里，不进会话文件，也没有要在关闭前询问的内容。
 - `overview`：首页各仓库的状态，最多同时询问 3 个；`library`：分组、收藏、别名、备注和顺序，存在设置里。
+- `views/settings_dialog`：设置页。`pages` 列出每一类有哪些设置，`parts` 是行、分组和控件，`preview` 用真实的差异控件做预览。
+  新增设置时加进 `pages` 对应的分组，并在 `pages::copy` 里带上，否则「恢复默认」会漏掉它；没有接上行为的设置不要放进来。
+  暂存按块的序号定位，所以上下文行数只改变显示，不能传给 git。
 - `crash`：崩溃报告只写到配置目录的 `crashes/`，消息里引用的内容、登录信息和用户目录都会去掉；原生崩溃（段错误等）不在记录范围内。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::TerminalPanel;
+use crate::{settings::settings, themes::TEXT_SIZES};
 
 /// Height of a line in relation to its text.
 const LINE_HEIGHT: f32 = 1.35;
@@ -172,6 +173,13 @@ impl Pen<'_> {
     }
 }
 
+fn font_size(cx: &App) -> Pixels {
+    match settings(cx).desktop.terminal_size {
+        Some(size) => px(size.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end())),
+        None => cx.theme().mono_font_size,
+    }
+}
+
 fn lay_out(
     panel: &Entity<TerminalPanel>,
     bounds: Bounds<Pixels>,
@@ -181,7 +189,7 @@ fn lay_out(
     let theme = cx.theme().clone();
     let pen = Pen {
         font: gpui_kit::font(theme.mono_font_family.clone()),
-        size: theme.mono_font_size,
+        size: font_size(cx),
         window,
     };
     let sample = pen.shape("0".repeat(10), theme.foreground, Look::default(), None);

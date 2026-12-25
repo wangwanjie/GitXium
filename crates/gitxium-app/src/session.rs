@@ -322,6 +322,13 @@ pub fn take_kept(cx: &mut App) -> Vec<WindowSession> {
     windows
 }
 
+/// Where the window was that was in front last.
+pub fn kept_place(cx: &App) -> Option<Place> {
+    let kept = &cx.global::<SessionStore>().kept;
+    let front = kept.windows.get(kept.front).or_else(|| kept.windows.last());
+    front?.place.clone()
+}
+
 /// A new window was asked for instead of the last one, which can still be opened again.
 pub fn retire_kept(cx: &mut App) {
     for window in take_kept(cx) {

@@ -1,6 +1,6 @@
 # GitXium 官网
 
-线上地址：<https://gitxium.vanjay.cn>。纯静态页面，没有构建步骤。
+线上地址：<https://gitxium.vanjay.cn>（中文）和 <https://gitxium.vanjay.cn/en/>（英文）。纯静态页面，没有构建步骤。
 
 ## 本地预览
 
@@ -10,18 +10,27 @@ python3 -m http.server 8765 --directory website
 
 ## 测试
 
-首屏提交图的逻辑在 `graph.js`，不依赖页面：
+检查系统识别、本地文件、锚点、下载版本号、可点截图的每一步，以及中英文页面结构一致：
 
 ```bash
-node --test website/tests/graph.test.mjs
+node --test website/tests/site.test.mjs
 ```
+
+## 外观和语言
+
+两者默认都跟随系统，访客的选择存在 `localStorage`。`start.js` 在页面绘制前执行：套用外观，语言不符时转到另一页。系统首选语言是中文就显示中文，其他语言一律显示英文。搜索引擎不跳转，两页都能被收录。
+
+## 设计
+
+以真实界面为主，版式朴素：系统字体，正文 16px，颜色取自应用的 Daylight 和 Midnight 主题，只有链接和按钮用蓝色。不加装饰图形和大色块。动画只用来说明功能：可点的截图、滑动的选中块、图片对比，以及截图出现时的一次淡入。系统设为减少动态效果时全部关闭。
+
+首屏和「解决冲突」的截图可以点。每一步都是应用执行后的真实画面，按钮位置和说明写在 `live.js`，坐标以截图的点为单位。重截后若界面有变，要同步改坐标。
 
 ## 改动时注意
 
-- 只写已发布版本里有的功能。发新版时同步改 `index.html` 和 `app.js` 里的版本号、下载链接与文件大小。
-- 改了 `h1`～`h3` 的文字，要重新生成标题字体，否则缺字会回退到系统字体：`website/tools/subset_font.py <ResourceHanRoundedCN-Heavy.ttf>`。
-- `appearance.js` 由 `website/tools/gen_appearance.py` 从应用的主题和语言文件生成，不要手改。
-- 截图来自 `docs/screenshots`，用 `cwebp -q 84` 转为 900 和 1800 像素宽两份。
+- 只写已发布版本里有的功能。发新版时同步改 `index.html`、`en/index.html` 和 `app.js` 里的版本号、下载链接与文件大小。
+- 中英文两页要一起改，测试会比对段落、下载和图片。
+- 截图放在 `assets/shots/zh` 和 `assets/shots/en`，用 `gitxium-app` 的 `driver` 特性在演示仓库上截取 2560 像素原图，按两倍屏裁出正在讲的部分，存为 WebP（质量 86）。整窗截图另存一份 1280 像素宽的 `-1x`。每张都要有浅色和深色两份。
 - 资源地址里的 `?v=dev` 在部署时换成内容哈希，避免浏览器用旧缓存。
 
 ## 部署

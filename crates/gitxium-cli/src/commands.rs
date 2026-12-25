@@ -10,6 +10,7 @@ use std::{
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
+    branches::BranchPullOptions,
     candidate::CommitScope,
     commit::{Author, CommitOptions},
     integrate::MergeMode,
@@ -26,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::{
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
-    blocks, capabilities, compare, conflicts,
+    blocks, branches, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
     explain, handover, history, hosting,
     mcp::edits::steps_of,
@@ -124,6 +125,7 @@ fn done_text(action: &str, data: &Value) -> String {
     } else if let Some(target) = data["target"].as_str() {
         let _ = write!(text, " {target}");
     }
+    text.push_str(&branches::pull_text(&data["branches"]));
     for finding in data["warnings"].as_array().into_iter().flatten() {
         let _ = write!(
             text,
@@ -888,6 +890,20 @@ fn branch(cli: &Cli, repo: &Repository, command: Option<&BranchCommand>) -> Outc
             name: name.clone(),
             force: *force,
         },
+        Some(BranchCommand::Pull {
+            names,
+            this_worktree_only,
+        }) => Operation::BranchPull {
+            options: BranchPullOptions {
+                names: names.clone(),
+                this_worktree_only: *this_worktree_only,
+            },
+        },
+        Some(BranchCommand::DeleteGone { names, force }) => {
+            return change(cli, repo, "branch.delete", || {
+                branches::delete_gone(repo, names, *force)
+            });
+        }
         Some(BranchCommand::DeleteRemote { remote, branch }) => Operation::BranchDeleteRemote {
             remote: remote.clone(),
             branch: branch.clone(),

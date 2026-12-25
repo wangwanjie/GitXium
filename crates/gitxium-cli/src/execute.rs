@@ -418,6 +418,9 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
             "Compare the new commit with what was asked for. It is not pushed; push only when the user wants it."
         }
         Operation::Fetch { .. } => "Look at the status for new commits; nothing was merged.",
+        Operation::BranchPull { .. } => {
+            "Tell the user which branches were skipped and why. Merge or rebase them only when the user wants it."
+        }
         Operation::Merge { .. }
         | Operation::Pull { .. }
         | Operation::Rebase { .. }

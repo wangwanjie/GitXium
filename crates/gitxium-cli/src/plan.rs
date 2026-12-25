@@ -158,6 +158,10 @@ fn scope(operation: &Operation, preview: &Preview) -> String {
             "only the listed refs on the remote; no local files".into()
         }
         Operation::Fetch { .. } => "remote-tracking branches and tags; no local branches or files".into(),
+        Operation::BranchDeleteGone { .. } => "the listed local branches; no files, and nothing on a remote".into(),
+        Operation::BranchPull { .. } => {
+            "the listed local branches, and the files of those that are checked out; nothing is merged or pushed".into()
+        }
         Operation::Checkpoint { .. } => "a snapshot; nothing else changes".into(),
         Operation::HandOver { .. } => "a note for the user; nothing else changes".into(),
         Operation::EditLines { .. } => "one file in the index; no file on disk changes".into(),
@@ -184,7 +188,7 @@ fn not_covered(operation: &Operation, preview: &Preview) -> Vec<&'static str> {
         Operation::Push { .. } => {
             gaps.push("The pre-push hook and the rules of the remote were not run.");
         }
-        Operation::Pull { .. } | Operation::Fetch { .. } => {
+        Operation::Pull { .. } | Operation::BranchPull { .. } | Operation::Fetch { .. } => {
             gaps.push("Nothing was fetched, so commits that arrive with it are not listed.");
         }
         Operation::Merge { .. }

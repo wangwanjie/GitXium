@@ -3,6 +3,7 @@
 mod approval;
 mod args;
 mod blocks;
+mod branches;
 mod capabilities;
 mod commands;
 mod compare;

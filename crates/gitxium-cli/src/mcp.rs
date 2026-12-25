@@ -14,6 +14,7 @@ use gitxium_core::{
     Repository,
     // The tool macros expect the standard `Result` to be the one in scope
     Result as GitResult,
+    branches::BranchPullOptions,
     commit::CommitOptions,
     handover::{Check, CheckResult, Statement},
     integrate::MergeMode,
@@ -40,7 +41,7 @@ use serde_json::{Value, json};
 use crate::{
     approval::{self, Channel, Pending},
     args::McpOptions,
-    capabilities,
+    branches, capabilities,
     conflicts::{self, Take},
     execute::{self, Answer, Call, Gate},
     ops::{self, Operation},
@@ -378,6 +379,9 @@ pub enum BranchAction {
     Detach,
     Rename,
     Delete,
+    /// Delete `names`, or without them all that lose no commits, among the local branches whose upstream was deleted.
+    /// Fetch first.
+    DeleteGone,
     /// Delete `name` on `remote`.
     DeleteRemote,
 }
@@ -386,7 +390,11 @@ pub enum BranchAction {
 pub struct BranchParams {
     repository: Option<String>,
     action: BranchAction,
-    name: String,
+    /// Required except for delete_gone.
+    name: Option<String>,
+    /// For delete_gone.
+    #[serde(default)]
+    names: Vec<String>,
     /// For rename.
     new_name: Option<String>,
     /// For create: starting commit, default HEAD.
@@ -396,7 +404,8 @@ pub struct BranchParams {
     switch: bool,
     /// For delete_remote.
     remote: Option<String>,
-    /// For delete: even when not merged.
+    /// For delete: even when not merged. For delete_gone: also branches with commits no other branch has, which needs
+    /// confirm.
     #[serde(default)]
     force: bool,
     #[serde(default)]
@@ -412,6 +421,8 @@ pub struct BranchParams {
 pub enum SyncAction {
     Fetch,
     Pull,
+    /// Fetch, then fast-forward `branches`, or without them all local branches, whether checked out or not.
+    PullBranches,
     Push,
 }
 
@@ -432,6 +443,9 @@ pub struct SyncParams {
     remote: Option<String>,
     /// For push; default the current branch.
     branch: Option<String>,
+    /// For pull_branches.
+    #[serde(default)]
+    branches: Vec<String>,
     /// For pull; fast-forward only by default.
     #[serde(default)]
     strategy: PullStrategy,
@@ -1105,7 +1119,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Create, switch, detach, rename or delete branches. delete_remote affects other people and needs confirm.",
+        description = "Create, switch, detach, rename or delete branches. delete_remote affects other people and needs confirm. delete_gone cleans up after branches were deleted on the remote; it goes by the last fetch and reports which ones it kept.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
     )]
     async fn manage_branches(
@@ -1114,28 +1128,38 @@ impl Server {
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
         let ask = ask("manage_branches", &p, gate(p.dry_run, p.confirm));
-        let name = p.name;
-        let operation = match p.action {
-            BranchAction::Create => Ok(Operation::BranchCreate {
-                name,
-                start: p.start,
-                switch: p.switch,
-            }),
-            BranchAction::Switch => Ok(Operation::Switch { name }),
-            BranchAction::Detach => Ok(Operation::Detach { revision: name }),
-            BranchAction::Rename => {
-                need(p.new_name, "new_name").map(|to| Operation::BranchRename { from: name, to })
-            }
-            BranchAction::Delete => Ok(Operation::BranchDelete { name, force: p.force }),
-            BranchAction::DeleteRemote => {
-                need(p.remote, "remote").map(|remote| Operation::BranchDeleteRemote { remote, branch: name })
-            }
+        let repository = p.repository.clone();
+        let build = move |_: &Scope, repo: &Repository, _: &Cancel| {
+            let name = || need(p.name.clone(), "name");
+            Ok(match p.action {
+                BranchAction::Create => Operation::BranchCreate {
+                    name: name()?,
+                    start: p.start,
+                    switch: p.switch,
+                },
+                BranchAction::Switch => Operation::Switch { name: name()? },
+                BranchAction::Detach => Operation::Detach { revision: name()? },
+                BranchAction::Rename => Operation::BranchRename {
+                    from: name()?,
+                    to: need(p.new_name, "new_name")?,
+                },
+                BranchAction::Delete => Operation::BranchDelete {
+                    name: name()?,
+                    force: p.force,
+                },
+                BranchAction::DeleteGone => branches::delete_gone(repo, &p.names, p.force)?,
+                BranchAction::DeleteRemote => Operation::BranchDeleteRemote {
+                    remote: need(p.remote, "remote")?,
+                    branch: name()?,
+                },
+            })
         };
-        self.change(context, p.repository, ask, operation).await
+        self.write(context, repository, ask, build, |_, _, _| Ok(()))
+            .await
     }
 
     #[tool(
-        description = "Fetch, pull or push. push sends code to the remote and cannot be undone there: it returns a preview listing every ref and commit it would send until called with confirm=true. To publish one tag without the branch, set tag.",
+        description = "Fetch, pull or push. pull_branches fast-forwards several local branches at once and reports per branch what happened; it never merges. push sends code to the remote and cannot be undone there: it returns a preview listing every ref and commit it would send until called with confirm=true. To publish one tag without the branch, set tag.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
     )]
     async fn sync_remote(
@@ -1159,6 +1183,13 @@ impl Server {
                         PullStrategy::Rebase => PullMode::Rebase,
                     },
                     ..PullOptions::default()
+                },
+            },
+            SyncAction::PullBranches => Operation::BranchPull {
+                options: BranchPullOptions {
+                    names: p.branches,
+                    // Other worktrees may lie outside of the folders this session was given
+                    this_worktree_only: true,
                 },
             },
             SyncAction::Push => Operation::Push {

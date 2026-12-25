@@ -637,6 +637,22 @@ pub enum BranchCommand {
         #[arg(short, long)]
         force: bool,
     },
+    /// Fetch, then fast-forward several local branches, checked out or not; all of them without names.
+    /// Branches that diverged, or whose files would be overwritten, are skipped with a reason.
+    Pull {
+        names: Vec<String>,
+        /// Leave branches alone that are checked out in another worktree.
+        #[arg(long)]
+        this_worktree_only: bool,
+    },
+    /// Delete local branches whose upstream was deleted, as of the last fetch; run `fetch` first.
+    /// Without names, all that lose no commits.
+    DeleteGone {
+        names: Vec<String>,
+        /// Even with commits that no other branch has; needs --yes then.
+        #[arg(short, long)]
+        force: bool,
+    },
     /// Delete a branch on a remote; needs --yes.
     DeleteRemote {
         remote: String,

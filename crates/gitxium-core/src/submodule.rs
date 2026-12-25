@@ -7,7 +7,8 @@ use serde::Serialize;
 
 use crate::{
     error::{ErrorCode, GitError, Result, redact},
-    index::{LITERAL, clean_paths, summary},
+    index::{LITERAL, clean_paths, covers, summary},
+    journal::Raw,
     model::{DiffSource, Oid},
     publish::PushCommit,
     remote::{Progress, run_network},
@@ -203,28 +204,54 @@ impl Repository {
     ) -> Result<()> {
         let chosen = clean_paths(paths)?;
         self.mutate("submodule.update", &summary(&chosen), |_| {
-            for module in self.submodules()? {
-                let wanted = paths.is_empty() || paths.contains(&module.path);
-                if wanted && module.state == SubmoduleState::Moved {
-                    self.refuse_leaving(&module)?;
-                }
-            }
+            self.refuse_leaving(&chosen, "", false)?;
             self.fetch_submodules(paths, None, cancel, on_progress)
         })
     }
 
-    fn refuse_leaving(&self, module: &Submodule) -> Result<()> {
-        let Some(inner) = self.submodule_at(&module.path) else {
-            return Ok(());
-        };
-        if module.dirty {
+    /// Looks at everything the update may check out anew, at any depth. `within` is the path of this repository in the
+    /// outermost one. Once a submodule moves, those inside it may have to as well: which commits they are pinned to
+    /// then may not even be downloaded yet.
+    fn refuse_leaving(&self, chosen: &[Raw], within: &str, moves: bool) -> Result<()> {
+        for module in self.submodules()? {
+            // Git skips those in conflict
+            let absent = matches!(
+                module.state,
+                SubmoduleState::NotInitialized | SubmoduleState::Conflict
+            );
+            if absent || !covers(chosen, &Raw::from(module.path.as_str())) {
+                continue;
+            }
+            let moves = moves || module.state == SubmoduleState::Moved;
+            let has_more = self.root().join(&module.path).join(".gitmodules").is_file();
+            if !moves && !has_more {
+                continue;
+            }
+            let Some(inner) = self.submodule_at(&module.path) else {
+                continue;
+            };
+            let path = format!("{within}{}", module.path);
+            // Work further inside makes this one look changed too, and is better reported where it is
+            if has_more {
+                inner.refuse_leaving(&[], &format!("{path}/"), moves)?;
+            }
+            if moves {
+                inner.refuse_leaving_head(&path, module.dirty)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for this submodule alone, which the outermost repository has at `path`.
+    fn refuse_leaving_head(&self, path: &str, dirty: bool) -> Result<()> {
+        if dirty {
             return Err(GitError::new(
                 ErrorCode::DirtyWorktree,
-                format!("the submodule {} has uncommitted changes", module.path),
+                format!("the submodule {path} has uncommitted changes"),
             )
             .with_hint("Open the submodule and commit or stash them there first."));
         }
-        let lonely = inner
+        let lonely = self
             .git()
             .args([
                 "rev-list",
@@ -240,10 +267,7 @@ impl Repository {
         if lonely != "0" {
             return Err(GitError::new(
                 ErrorCode::ConfirmationRequired,
-                format!(
-                    "the submodule {} has {lonely} commits without a branch",
-                    module.path
-                ),
+                format!("the submodule {path} has {lonely} commits without a branch"),
             )
             .with_hint("Open the submodule and create a branch there first, so that they are not lost."));
         }
@@ -468,6 +492,70 @@ mod tests {
         ]);
         assert_eq!(update(), ErrorCode::ConfirmationRequired);
         assert_eq!(repo.read("库/lib/lib.txt"), "edited");
+    }
+
+    /// Adds a submodule `sub` to a library and to the project that has it, and returns the innermost folder.
+    fn nested(repo: &TestRepo, library: &TestRepo) -> String {
+        let deepest = TestRepo::new();
+        deepest.commit("deep.txt", "1", "one");
+        deepest.commit("deep.txt", "2", "two");
+        let allow = ["-c", "protocol.file.allow=always"];
+        let url = deepest.path().to_string_lossy().into_owned();
+        library.git(&[&allow[..], &["submodule", "add", "-q", &url, "sub"]].concat());
+        library.git(&["commit", "-q", "-m", "nested"]);
+        repo.git(&["-C", "库/lib", "pull", "-q", "origin", "HEAD"]);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "newer library"]);
+        repo.repo
+            .update_submodules(&[], &Cancel::new(), &mut quiet)
+            .unwrap();
+        "库/lib/sub".into()
+    }
+
+    #[test]
+    fn never_leaves_work_behind_further_inside() {
+        let (repo, library, _) = project();
+        let deep = nested(&repo, &library);
+        assert_eq!(repo.read("库/lib/sub/deep.txt"), "2");
+        let update = |path: &str| {
+            repo.repo
+                .update_submodules(&[path.into()], &Cancel::new(), &mut quiet)
+        };
+        let commit = [
+            "-C",
+            &deep,
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@x",
+            "commit",
+            "-qam",
+            "mine",
+        ];
+        // Changes at the recorded commit stay where they are, so they are not in the way
+        repo.write("库/lib/sub/deep.txt", "edited");
+        update("库/lib").unwrap();
+        assert_eq!(repo.read("库/lib/sub/deep.txt"), "edited");
+
+        repo.git(&["-C", &deep, "checkout", "-q", "--detach"]);
+        repo.git(&commit);
+        let mine = repo.git(&["-C", &deep, "rev-parse", "HEAD"]);
+        assert_eq!(repo.repo.submodules().unwrap()[0].state, SubmoduleState::UpToDate);
+        // Git takes the name of a folder above as well
+        for path in ["库/lib", "库/lib/", "库"] {
+            let error = update(path).unwrap_err();
+            assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+            assert!(error.message.contains("库/lib/sub"), "{error}");
+        }
+        assert_eq!(repo.git(&["-C", &deep, "rev-parse", "HEAD"]), mine);
+
+        // Uncommitted changes on top of a commit that has a branch
+        repo.git(&["-C", &deep, "branch", "mine"]);
+        repo.write("库/lib/sub/deep.txt", "again");
+        assert_eq!(update("库/lib").unwrap_err().code, ErrorCode::DirtyWorktree);
+        repo.git(&["-C", &deep, "checkout", "-q", "."]);
+        update("库/lib").unwrap();
+        assert_eq!(repo.read("库/lib/sub/deep.txt"), "2");
     }
 
     #[test]

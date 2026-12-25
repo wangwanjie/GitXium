@@ -24,6 +24,7 @@ use crate::{
 pub use details::*;
 pub use origin::{ConflictCause, ConflictOrigin, ConflictSource};
 pub use sides::{ConflictSide, ConflictSides};
+pub(crate) use text::leftover;
 pub use text::{keep_line_endings, leftover_markers};
 pub use words::{changed_words, merge_words};
 

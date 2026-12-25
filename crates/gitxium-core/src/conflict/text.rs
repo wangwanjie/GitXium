@@ -31,6 +31,14 @@ fn is_marker(line: &str) -> bool {
 /// Line numbers, from 1, that still hold a conflict marker. Lines that one of the versions really contains, such as an
 /// underlined heading or an example in a manual, do not count.
 pub fn leftover_markers(text: &str, file: &ConflictFile) -> Vec<usize> {
+    leftover(text, || sources(file))
+}
+
+/// The same for any versions a text was merged from.
+pub(crate) fn leftover<'a, I: Iterator<Item = &'a str>>(
+    text: &str,
+    sources: impl FnOnce() -> I,
+) -> Vec<usize> {
     let found: Vec<(usize, &str)> = text
         .lines()
         .enumerate()
@@ -40,7 +48,7 @@ pub fn leftover_markers(text: &str, file: &ConflictFile) -> Vec<usize> {
     if found.is_empty() {
         return vec![];
     }
-    let known: HashSet<&str> = sources(file)
+    let known: HashSet<&str> = sources()
         .flat_map(str::lines)
         .filter(|line| is_marker(line))
         .collect();

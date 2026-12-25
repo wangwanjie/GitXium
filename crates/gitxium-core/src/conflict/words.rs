@@ -6,10 +6,10 @@ use std::ops::Range;
 const MAX_STEPS: usize = 1500;
 
 /// What was replaced: a range of the old pieces and the range of the new ones that took its place.
-pub(super) type Edit = (Range<usize>, Range<usize>);
+type Edit = (Range<usize>, Range<usize>);
 
 /// The fewest replacements that turn `old` into `new`, in order. `None` when the two differ too much.
-pub(super) fn edits<T: PartialEq>(old: &[T], new: &[T]) -> Option<Vec<Edit>> {
+fn edits<T: PartialEq>(old: &[T], new: &[T]) -> Option<Vec<Edit>> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let tail = old[head..]
         .iter()

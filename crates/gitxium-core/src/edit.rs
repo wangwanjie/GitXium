@@ -1,11 +1,12 @@
 //! Editing a file of the worktree as text, without ever writing over what somebody else saved meanwhile.
 
-use std::fs;
+use std::{borrow::Cow, fs};
 
 use sha2::{Digest as _, Sha256};
 
 use crate::{
     diff::check_path,
+    disk,
     encoding::{self, Decoded},
     error::{ErrorCode, GitError, Result},
     journal::{Raw, nul_joined},
@@ -38,7 +39,7 @@ pub struct EditableFile {
     pub version: String,
 }
 
-fn version(data: &[u8]) -> String {
+pub(crate) fn version(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -58,7 +59,7 @@ fn line_ending(text: &str) -> LineEnding {
 }
 
 impl EditableFile {
-    fn new(path: &str, data: &[u8], encoding: Option<&str>) -> Result<Self> {
+    pub(crate) fn new(path: &str, data: &[u8], encoding: Option<&str>) -> Result<Self> {
         let chosen = encoding.map(encoding::find).transpose()?;
         let Decoded { text, encoding, bom } = encoding::decode(data, chosen).ok_or_else(|| {
             GitError::invalid(format!("{path} is not a text file"))
@@ -88,20 +89,26 @@ impl EditableFile {
     }
 
     /// The bytes to write for an edited text.
-    fn bytes(&self, text: &str) -> Result<Vec<u8>> {
-        let encoding = encoding::find(self.encoding)?;
+    pub fn bytes(&self, text: &str) -> Result<Vec<u8>> {
+        encoding::encode(&self.line_endings(text), encoding::find(self.encoding)?, self.bom)
+    }
+
+    /// An edited text with the line endings of the file.
+    fn line_endings<'a>(&self, text: &'a str) -> Cow<'a, str> {
         match self.ending {
-            LineEnding::Unix | LineEnding::Mixed => encoding::encode(text, encoding, self.bom),
-            LineEnding::Windows => {
-                // Pasted text may have brought its own
-                let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-                encoding::encode(&text, encoding, self.bom)
-            }
+            LineEnding::Unix | LineEnding::Mixed => text.into(),
+            // Pasted text may have brought its own
+            LineEnding::Windows => text.replace("\r\n", "\n").replace('\n', "\r\n").into(),
         }
     }
 }
 
 impl EditableFile {
+    /// The text, and how it is written without the text itself.
+    pub(crate) fn into_parts(mut self) -> (String, Self) {
+        (std::mem::take(&mut self.text), self)
+    }
+
     /// Goes on with the text here although the file was deleted meanwhile: saving creates it again.
     pub fn without_original(self) -> Self {
         Self {
@@ -151,35 +158,16 @@ impl Repository {
         self.check_unchanged(file)?;
         self.mutate("file.edit", &file.path, |_| {
             self.check_may_edit(&file.path)?;
-            let before = self.check_unchanged(file)?;
-            let full = self.root().join(&file.path);
-            let Some(before) = before else {
-                if let Some(parent) = full.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&full, &data)?;
-                return Ok(());
-            };
-            // Written in place, which keeps permissions, owner and hard links
-            if let Err(error) = fs::write(&full, &data) {
-                // For example a full disk: a half-written file would be worse than none of the changes
-                let _ = fs::write(&full, &before);
-                return Err(error.into());
-            }
-            Ok(())
+            self.check_unchanged(file)?;
+            Ok(disk::replace(&self.root().join(&file.path), &data)?)
         })?;
         EditableFile::new(&file.path, &data, Some(file.encoding))
     }
 
-    /// The bytes that are about to be replaced; `None` when the file is known to be gone.
-    fn check_unchanged(&self, file: &EditableFile) -> Result<Option<Vec<u8>>> {
-        let data = match self.read_for_edit(&file.path) {
-            Err(error) if error.code == ErrorCode::NotFound => None,
-            data => Some(data?),
-        };
-        let now = data.as_deref().map(version).unwrap_or_default();
-        if now == file.version {
-            Ok(data)
+    /// Refuses when the file is no longer the one that was opened, or was expected to be gone.
+    fn check_unchanged(&self, file: &EditableFile) -> Result<()> {
+        if self.edit_version(&file.path)?.unwrap_or_default() == file.version {
+            Ok(())
         } else {
             Err(GitError::stale(&file.path))
         }

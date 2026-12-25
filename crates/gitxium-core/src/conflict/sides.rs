@@ -2,9 +2,13 @@
 
 use std::ops::Range;
 
-use super::words::{Edit, edits};
 use crate::{
-    error::Result,
+    error::{GitError, Result},
+    merge::{
+        LineEdit,
+        files::{Inputs, Source},
+        line_edits,
+    },
     model::{ConflictFile, ConflictPart},
     repo::Repository,
 };
@@ -32,13 +36,13 @@ impl ConflictSides {
     }
 }
 
-fn lines(text: &str) -> Vec<&str> {
-    text.lines().collect()
+fn count(text: &str) -> usize {
+    text.lines().count()
 }
 
 /// Where a range of the old lines went. What was inserted right before or after it does not belong to it.
-fn follow(range: &Range<usize>, edits: &[Edit]) -> Range<usize> {
-    let shift = |at: usize, is_before: &dyn Fn(&Edit) -> bool| match edits
+fn follow(range: &Range<usize>, edits: &[LineEdit]) -> Range<usize> {
+    let shift = |at: usize, is_before: &dyn Fn(&LineEdit) -> bool| match edits
         .iter()
         .rev()
         .find(|edit| is_before(edit))
@@ -63,25 +67,23 @@ fn locate<'a>(
     // The merged file with this side chosen everywhere differs from the version only by what the other side added
     let mut chosen = String::new();
     let mut places = vec![];
+    let mut end = 0;
     for part in &file.parts {
-        let start = lines(&chosen).len();
+        let start = end;
+        end += count(own(part));
         chosen.push_str(own(part));
         if matches!(part, ConflictPart::Conflict { .. }) {
-            places.push(start..lines(&chosen).len());
+            places.push(start..end);
         }
     }
-    let whole = |old: &[&str], new: &[&str]| vec![(0..old.len(), 0..new.len())];
-    let now = lines(&text);
-    let merged = lines(&chosen);
-    let others = edits(&merged, &now).unwrap_or_else(|| whole(&merged, &now));
+    let now = count(&text);
+    let others = line_edits(&chosen, &text);
     let conflicts: Vec<Range<usize>> = places
         .iter()
         .map(|range| follow(range, &others))
-        .map(|range| range.start.min(now.len())..range.end.min(now.len()))
+        .map(|range| range.start.min(now)..range.end.min(now))
         .collect();
-    let base = lines(base.unwrap_or_default());
-    let taken = edits(&base, &now)
-        .unwrap_or_default()
+    let taken = line_edits(base.unwrap_or_default(), &text)
         .into_iter()
         .map(|(_, new)| new)
         .filter(|new| {
@@ -99,6 +101,35 @@ fn locate<'a>(
 }
 
 impl Repository {
+    /// The three versions of a conflicted file for a merge of its own, and what `resolve_conflict_if` expects.
+    pub fn conflict_inputs(&self, path: &str) -> Result<(Inputs, String)> {
+        let version = self.conflict_version(path)?;
+        let stages = self.stages(path)?;
+        let (ours_label, theirs_label) = self.conflict_labels(path, stages[2].as_ref());
+        let mut sources = [Source::Nothing, Source::Nothing, Source::Nothing];
+        for (source, stage) in sources.iter_mut().zip(stages) {
+            let Some(stage) = stage else {
+                continue;
+            };
+            if !stage.mode.starts_with("100") {
+                return Err(
+                    GitError::invalid(format!("{path} is a link or a submodule, not text"))
+                        .with_hint("Choose one of the two sides instead."),
+                );
+            }
+            let data = self.git().args(["cat-file", "blob", &stage.oid]).run()?.stdout;
+            *source = Source::Data(data.into());
+        }
+        let [base, left, right] = sources;
+        let inputs = Inputs {
+            left,
+            right,
+            base: Some(base),
+            labels: [ours_label, theirs_label],
+        };
+        Ok((inputs, version))
+    }
+
     /// Reads both versions of a file that is merged as text; empty for all other kinds of conflicts.
     pub fn conflict_sides(&self, file: &ConflictFile) -> Result<ConflictSides> {
         if file.binary || file.ours_deleted || file.theirs_deleted {

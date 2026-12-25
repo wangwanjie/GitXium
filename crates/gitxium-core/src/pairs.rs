@@ -13,8 +13,10 @@ use serde::Serialize;
 use crate::{
     bytes::{RawContent, RawSides, read_file},
     diff::{FORMAT_ARGS, Reading, diff_base, join, parse_patch, whitespace_flag},
+    disk,
     encoding::{self, is_wide},
     error::{ErrorCode, GitError, Result},
+    merge::files::{version_on_disk, with_undo},
     model::{ChangeKind, DiffOptions, FileChange, FileDiff},
     runner::{Cancel, Git},
     view::{FileView, Reach, WHOLE_BYTES, whole_options},
@@ -460,6 +462,107 @@ pub fn in_folders(old: &Path, new: &Path, change: &FileChange) -> Pair {
     }
 }
 
+/// Making one side of a folder comparison like the other for one file. Worked out first, so that it can be confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    from: PathBuf,
+    to: PathBuf,
+    versions: [Option<String>; 2],
+}
+
+impl Transfer {
+    /// `to_new` makes the new folder like the old one, otherwise it is the other way around.
+    pub fn new(old: &Path, new: &Path, path: &str, to_new: bool) -> Result<Self> {
+        let (source, target) = if to_new { (old, new) } else { (new, old) };
+        let (from, to) = (resolved(source)?.join(path), resolved(target)?.join(path));
+        let transfer = Self {
+            versions: [state_of(&from)?, state_of(&to)?],
+            from,
+            to,
+        };
+        if transfer.versions == [None, None] {
+            return Err(GitError::new(ErrorCode::NotFound, format!("not found: {path}")));
+        }
+        transfer.check_inside(&resolved(target)?)?;
+        Ok(transfer)
+    }
+
+    pub fn target(&self) -> &Path {
+        &self.to
+    }
+
+    /// There is a file that would be replaced or deleted.
+    pub fn is_destructive(&self) -> bool {
+        self.versions[1].is_some()
+    }
+
+    /// The side it is made like has no such file.
+    pub fn deletes(&self) -> bool {
+        self.versions[0].is_none()
+    }
+
+    /// A link among the folders could lead anywhere.
+    fn check_inside(&self, root: &Path) -> Result<()> {
+        let mut folder = self.to.parent();
+        while let Some(known) = folder.filter(|folder| folder.symlink_metadata().is_err()) {
+            folder = known.parent();
+        }
+        let known = folder.map(dunce::canonicalize).transpose()?;
+        if known.is_some_and(|known| known.starts_with(root)) {
+            Ok(())
+        } else {
+            Err(GitError::invalid(format!(
+                "path leaves the folder: {}",
+                self.to.display()
+            )))
+        }
+    }
+
+    /// Fails and changes nothing when either file is no longer as it was. Returns whether a repository can undo it.
+    pub fn run(&self) -> Result<bool> {
+        let check = || {
+            if [state_of(&self.from)?, state_of(&self.to)?] == self.versions {
+                Ok(())
+            } else {
+                Err(GitError::stale(self.to.display()))
+            }
+        };
+        with_undo(&self.to, check, || {
+            if self.deletes() {
+                fs::remove_file(&self.to)?;
+            } else {
+                disk::copy(&self.from, &self.to)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Tells a file or link from any other. `None` where there is nothing.
+fn state_of(path: &Path) -> Result<Option<String>> {
+    match path.symlink_metadata() {
+        Ok(known) if known.is_symlink() => Ok(Some(format!("link {:?}", fs::read_link(path)?))),
+        Ok(known) if known.is_file() => Ok(Some(format!(
+            "file {:?} {}",
+            known.permissions(),
+            version_on_disk(path)?
+        ))),
+        Ok(_) => Err(GitError::invalid(format!(
+            "not a regular file: {}",
+            path.display()
+        ))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,5 +697,65 @@ mod tests {
         let error = compare_folders(old.path(), new.path(), &stop).unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
         assert!(compare_folders(&old.path().join("same"), new.path(), &Cancel::new()).is_err());
+    }
+
+    #[test]
+    fn a_file_is_taken_over_only_as_it_was_shown() {
+        let old = folder(&[("both", b"old"), ("sub/only", b"1")]);
+        let new = folder(&[("both", b"new")]);
+        let to_new = |path: &str| Transfer::new(old.path(), new.path(), path, true).unwrap();
+        let read = |name: &str| fs::read(new.path().join(name)).ok();
+        let transfer = to_new("both");
+        assert!(transfer.is_destructive() && !transfer.deletes());
+        fs::write(new.path().join("both"), "edited").unwrap();
+        assert_eq!(transfer.run().unwrap_err().code, ErrorCode::StalePlan);
+        assert_eq!(read("both").as_deref(), Some(&b"edited"[..]));
+        assert!(!to_new("both").run().unwrap());
+        assert_eq!(read("both").as_deref(), Some(&b"old"[..]));
+        let added = to_new("sub/only");
+        assert!(!added.is_destructive());
+        added.run().unwrap();
+        assert_eq!(read("sub/only").as_deref(), Some(&b"1"[..]));
+        // The other side does not have it, so becoming like it means deleting
+        fs::remove_file(old.path().join("sub/only")).unwrap();
+        let removed = to_new("sub/only");
+        assert!(removed.deletes() && removed.is_destructive());
+        removed.run().unwrap();
+        assert_eq!(read("sub/only"), None);
+        assert!(Transfer::new(old.path(), new.path(), "sub/only", true).is_err());
+        let comparison = compare_folders(old.path(), new.path(), &Cancel::new()).unwrap();
+        assert!(comparison.files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_taken_over_as_links_and_never_followed_out_of_the_folder() {
+        use std::os::unix::fs::symlink;
+        let old = folder(&[("sub/f", b"1")]);
+        let (new, outside) = (folder(&[]), folder(&[]));
+        symlink("sub/f", old.path().join("link")).unwrap();
+        Transfer::new(old.path(), new.path(), "link", true)
+            .unwrap()
+            .run()
+            .unwrap();
+        assert_eq!(
+            fs::read_link(new.path().join("link")).unwrap(),
+            Path::new("sub/f")
+        );
+        symlink(outside.path(), new.path().join("sub")).unwrap();
+        assert!(Transfer::new(old.path(), new.path(), "sub/f", true).is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_taken_over_into_a_repository_can_be_brought_back() {
+        let repo = crate::testing::TestRepo::new();
+        repo.commit("f", "one\n", "one");
+        let other = folder(&[("f", b"two\n")]);
+        let transfer = Transfer::new(other.path(), repo.path(), "f", true).unwrap();
+        assert!(transfer.run().unwrap());
+        assert_eq!(repo.read("f"), "two\n");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("f"), "one\n");
     }
 }

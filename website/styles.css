@@ -456,6 +456,17 @@ code, pre {
   font-size: 16px;
 }
 
+.facts-wide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 40px;
+  margin-top: 48px;
+}
+
+.facts-wide + .fine {
+  margin-top: 14px;
+}
+
 .shot {
   overflow: hidden;
   aspect-ratio: 2560 / 1602;
@@ -1001,6 +1012,10 @@ footer a {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .facts-wide {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .tour-list {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -1057,7 +1072,7 @@ footer a {
   }
 
   /* A whole window is unreadable at this width: keep its size and let it scroll sideways */
-  .shot-crop, #tour-view {
+  .shot-crop, .tour-view {
     aspect-ratio: auto;
     overflow-x: auto;
   }
@@ -1067,7 +1082,7 @@ footer a {
     overflow-y: hidden;
   }
 
-  .shot-crop img, #tour-view img {
+  .shot-crop img, .tour-view img {
     width: 820px;
     max-width: none;
     height: auto;
@@ -1091,7 +1106,7 @@ footer a {
     display: none;
   }
 
-  .mini-body, .platforms {
+  .mini-body, .platforms, .facts-wide {
     grid-template-columns: minmax(0, 1fr);
   }
 

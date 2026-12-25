@@ -363,7 +363,10 @@ function drawScene(name) {
 const TOUR = {
   history: ["professional-history", "专业模式的历史页面，左侧是分支列表，中间是彩色分支图，右侧是提交详情"],
   changes: ["professional-changes", "改动页面，文件分为已暂存和未暂存，右侧差异的每一行都能单独暂存"],
-  conflict: ["conflict", "冲突页面，两处冲突各有用当前的、用传入的、两边都要三个按钮"],
+  handover: ["handover", "任务交接页面，列出 Agent 的说明、三个提交和改动的文件，Agent 自报的测试结果标明没有核实"],
+  conflict: ["conflict", "三栏合并，左右是两个分支的内容，中间是合成结果，第一处冲突已经选好"],
+  terminal: ["terminal", "改动页面下方打开了终端，显示带颜色的提交图"],
+  image: ["image-diff", "同一张图片改动前后并排显示，白天变成了夜晚"],
   split: ["split-diff-dark-en", "英文界面的并排差异，左右两列分别是修改前和修改后"],
   blame: ["blame-light-en", "英文界面的逐行追溯，每段代码左侧标出提交说明和作者"],
   palette: ["palette-dark-en", "英文界面的命令面板，列出同步、提交、撤销等命令和快捷键"],
@@ -375,11 +378,13 @@ tabs(setupTabs, ({ setup }) => {
   $("#copy").textContent = "复制";
 });
 tabs(sceneTabs, ({ scene }) => drawScene(scene));
-tabs($(".tour-list"), ({ tour }) => {
-  const view = $("#tour-view");
-  [view.dataset.shot, view.dataset.alt] = TOUR[tour];
-  drawShot(view);
-});
+for (const tour of document.querySelectorAll(".tour")) {
+  const view = tour.querySelector(".tour-view");
+  tabs(tour.querySelector(".tour-list"), (chosen) => {
+    [view.dataset.shot, view.dataset.alt] = TOUR[chosen.tour];
+    drawShot(view);
+  });
+}
 drawScene("push");
 
 async function copyFrom(source, button) {

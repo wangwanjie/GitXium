@@ -48,6 +48,7 @@
     <a href="#undo">撤销</a>
     <a href="#modes">双模式</a>
     <a href="#agent">AI Agent</a>
+    <a href="#new">新功能</a>
     <a href="#features">功能</a>
     <a href="#themes">外观</a>
     <a href="#download">下载</a>
@@ -151,6 +152,49 @@
     </div>
   </section>
 
+  <section class="band" id="new" aria-labelledby="new-title">
+    <div class="head">
+      <h2 id="new-title">0.2.0 新功能</h2>
+      <p>Agent 干完活有交接，冲突改成三栏合并，终端就在窗口里。</p>
+    </div>
+    <div class="tour">
+      <div class="tour-list" role="tablist" aria-label="选择新功能" aria-orientation="vertical">
+        <button type="button" role="tab" id="tab-handover" aria-controls="new-view" data-tour="handover" aria-selected="true"><strong>任务交接</strong><span>看清 Agent 做了什么，再决定收下全部、几个提交，还是其中几行</span></button>
+        <button type="button" role="tab" id="tab-conflict" aria-controls="new-view" data-tour="conflict" aria-selected="false" tabindex="-1"><strong>三栏合并</strong><span>两边对照，中间就是结果，可以直接改</span></button>
+        <button type="button" role="tab" id="tab-terminal" aria-controls="new-view" data-tour="terminal" aria-selected="false" tabindex="-1"><strong>内置终端</strong><span>按 Ctrl+` 打开，可开多个标签页</span></button>
+        <button type="button" role="tab" id="tab-image" aria-controls="new-view" data-tour="image" aria-selected="false" tabindex="-1"><strong>图片对比</strong><span>并排、滑动或叠加，看出改了哪里</span></button>
+      </div>
+      <div class="shot tour-view" id="new-view" role="tabpanel" aria-labelledby="tab-handover" tabindex="0" data-shot="handover" data-alt="任务交接页面，列出 Agent 的说明、三个提交和改动的文件，Agent 自报的测试结果标明没有核实"></div>
+    </div>
+    <dl class="facts facts-wide">
+      <div>
+        <dt>合并请求与议题</dt>
+        <dd>在应用里评审、评论和合并，支持 GitHub、GitLab、Gitee、Gitea 和 Forgejo，用访问令牌登录</dd>
+      </div>
+      <div>
+        <dt>在线更新</dt>
+        <dd>新版本在后台下载，验证签名后点一次就装好，重启后回到原来的标签页</dd>
+      </div>
+      <div>
+        <dt>整理历史</dt>
+        <dd>拆分、合并、排序或改写还没上传的提交，执行前先预览，不满意就撤销</dd>
+      </div>
+      <div>
+        <dt>定位问题</dt>
+        <dd>逐个标记好或坏，找出从哪次提交开始出错，不影响手头的工作</dd>
+      </div>
+      <div>
+        <dt>找回丢失的内容</dt>
+        <dd>列出已经不在任何分支上的提交，在原处新建分支就能取回</dd>
+      </div>
+      <div>
+        <dt>多窗口</dt>
+        <dd>标签页可以拖到另一个窗口，下次启动恢复原来的布局</dd>
+      </div>
+    </dl>
+    <p class="fine">完整列表见<a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">更新日志</a>。</p>
+  </section>
+
   <section class="band" id="features" aria-labelledby="features-title">
     <div class="head">
       <h2 id="features-title"><span class="phrase">日常要用的，</span><span class="phrase">都在一个窗口里</span></h2>
@@ -159,12 +203,11 @@
       <div class="tour-list" role="tablist" aria-label="选择功能" aria-orientation="vertical">
         <button type="button" role="tab" id="tab-history" aria-controls="tour-view" data-tour="history" aria-selected="true"><strong>分支图与搜索</strong><span>按说明、作者或编号查找，选中就看详情</span></button>
         <button type="button" role="tab" id="tab-changes" aria-controls="tour-view" data-tour="changes" aria-selected="false" tabindex="-1"><strong>按文件、块、行暂存</strong><span>提交前检查敏感信息</span></button>
-        <button type="button" role="tab" id="tab-conflict" aria-controls="tour-view" data-tour="conflict" aria-selected="false" tabindex="-1"><strong>冲突逐处选择</strong><span>用当前的、用传入的，或两边都要</span></button>
         <button type="button" role="tab" id="tab-split" aria-controls="tour-view" data-tour="split" aria-selected="false" tabindex="-1"><strong>并排对比</strong><span>改了哪几个字，直接标出来</span></button>
         <button type="button" role="tab" id="tab-blame" aria-controls="tour-view" data-tour="blame" aria-selected="false" tabindex="-1"><strong>逐行追溯</strong><span>这一行是谁、在哪次提交里写的</span></button>
         <button type="button" role="tab" id="tab-palette" aria-controls="tour-view" data-tour="palette" aria-selected="false" tabindex="-1"><strong>命令面板</strong><span>不离开键盘，找到命令和分支</span></button>
       </div>
-      <div class="shot" id="tour-view" role="tabpanel" aria-labelledby="tab-history" tabindex="0" data-shot="professional-history" data-alt="专业模式的历史页面，左侧是分支列表，中间是彩色分支图，右侧是提交详情"></div>
+      <div class="shot tour-view" id="tour-view" role="tabpanel" aria-labelledby="tab-history" tabindex="0" data-shot="professional-history" data-alt="专业模式的历史页面，左侧是分支列表，中间是彩色分支图，右侧是提交详情"></div>
     </div>
   </section>
 

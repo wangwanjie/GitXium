@@ -1,6 +1,10 @@
 //! Display text for times, IDs and errors.
 
-use gitxium_core::{ErrorCode, GitError, model::ChangeKind};
+use gitxium_core::{
+    ErrorCode, GitError,
+    model::ChangeKind,
+    projects::{Advance, Skip},
+};
 use gitxium_i18n::{action_name, t};
 use gpui_kit::App;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
@@ -23,6 +27,29 @@ pub fn action_in(name: &str, simple: bool) -> String {
         "pull" => t!("app.simple.action.pull"),
         "push" => t!("app.simple.action.push"),
         _ => action_name(name),
+    }
+}
+
+/// What became of a branch or repository that was to be moved forward.
+pub fn advance(result: Result<&Advance, &GitError>) -> String {
+    match result {
+        Ok(Advance::UpToDate) => t!("desktop.update.up_to_date"),
+        Ok(Advance::Updated { commits, .. }) => t!("desktop.update.updated", count = commits),
+        Ok(Advance::Skipped { reason }) => match reason {
+            Skip::Bare => t!("desktop.update.bare"),
+            Skip::Detached => t!("desktop.update.detached"),
+            Skip::NoUpstream => t!("desktop.update.no_upstream"),
+            Skip::Ongoing => t!("desktop.update.ongoing"),
+            Skip::Diverged => t!("desktop.update.diverged"),
+            Skip::ChangesInTheWay => t!("desktop.update.in_the_way"),
+            Skip::UpstreamGone => t!("desktop.update.upstream_gone"),
+            Skip::InUse => t!("desktop.update.in_use"),
+            Skip::OtherWorktree => t!("desktop.update.other_worktree"),
+            Skip::WorktreeChanged => t!("desktop.update.worktree_changed"),
+            Skip::WorktreeMissing => t!("desktop.update.worktree_missing"),
+        },
+        Err(error) if error.code == ErrorCode::Cancelled => t!("desktop.update.stopped"),
+        Err(error) => t!("desktop.update.failed", reason = error_title(error)),
     }
 }
 

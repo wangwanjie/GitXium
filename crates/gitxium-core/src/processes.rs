@@ -3,7 +3,14 @@
 
 use std::fmt::Write as _;
 
-use crate::{Repository, commit::CommitOptions, runner::trace, testing::TestRepo};
+use crate::{
+    Repository,
+    branches::{BranchPullOptions, Picked},
+    commit::CommitOptions,
+    projects::Advance,
+    runner::{Cancel, trace},
+    testing::TestRepo,
+};
 
 fn refresh(repo: &Repository) {
     repo.status().unwrap();
@@ -112,4 +119,56 @@ fn common_operations_start_few_processes() {
     test.add_origin();
     limit("refresh", 18, &|| refresh(repo));
     limit("open", 1, &|| drop(Repository::open(repo.root()).unwrap()));
+}
+
+/// Work on many branches must not start processes for each of them.
+#[test]
+fn many_branches_take_as_few_processes_as_one() {
+    let test = TestRepo::new();
+    test.commit("a", "one\n", "one");
+    let origin = test.add_origin();
+    let origin = origin.to_string_lossy();
+    let base = test.git(&["rev-parse", "HEAD"]);
+    let names: Vec<String> = (0..12).map(|ix| format!("topic/{ix}")).collect();
+    for name in &names {
+        test.git(&["checkout", "-q", "-b", name, &base]);
+        test.commit("b", name, name);
+    }
+    test.git(&["checkout", "-q", "main"]);
+    test.git(&["push", "-q", "-u", "origin", "refs/heads/topic/*"]);
+    for name in &names {
+        test.git(&["update-ref", &format!("refs/heads/{name}"), &base]);
+    }
+    let repo = &test.repo;
+    let quiet = &mut |_| {};
+    let count = |most: usize, work: &mut dyn FnMut()| {
+        let ((), commands) = trace::during(repo.root(), work);
+        assert!(
+            commands.len() <= most,
+            "{}\n{}",
+            commands.len(),
+            commands.join("\n")
+        );
+    };
+    count(22, &mut || {
+        let pulled = repo
+            .pull_branches(&BranchPullOptions::default(), &Cancel::new(), quiet)
+            .unwrap();
+        let updated = pulled
+            .iter()
+            .filter(|branch| matches!(&branch.result, Ok(Advance::Updated { commits: 1, .. })));
+        assert_eq!(updated.count(), names.len());
+    });
+    for name in &names {
+        test.git(&["-C", &origin, "update-ref", "-d", &format!("refs/heads/{name}")]);
+    }
+    repo.fetch(None, &Cancel::new(), quiet).unwrap();
+    let mut picked = vec![];
+    count(10, &mut || {
+        let plan = repo.gone_plan().unwrap();
+        assert_eq!(plan.branches.len(), names.len());
+        assert!(plan.branches.iter().all(|branch| branch.lonely_commits == 1));
+        picked = plan.branches.iter().map(Picked::from).collect::<Vec<_>>();
+    });
+    count(14, &mut || repo.delete_refs(&picked).unwrap());
 }

@@ -25,6 +25,7 @@
   "action.branch.create": "Create branch",
   "action.branch.rename": "Rename branch",
   "action.branch.delete": "Delete branch",
+  "action.branch.pull": "Pull branches",
   "action.branch.set_upstream": "Set upstream",
   "action.tag.create": "Create tag",
   "action.tag.delete": "Delete tag",

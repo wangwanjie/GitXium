@@ -25,6 +25,7 @@
   "action.branch.create": "新建分支",
   "action.branch.rename": "重命名分支",
   "action.branch.delete": "删除分支",
+  "action.branch.pull": "拉取多个分支",
   "action.branch.set_upstream": "设置上游分支",
   "action.tag.create": "新建标签",
   "action.tag.delete": "删除标签",

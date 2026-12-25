@@ -25,6 +25,7 @@ pub fn explain_protection(protection: &Protection) -> String {
         Protection::Current => t!("repo.tidy.current"),
         Protection::Main => t!("repo.tidy.main"),
         Protection::Worktree { path } => t!("app.reason.other_worktree", path = path.display()),
+        Protection::InUse { path } => t!("repo.tidy.in_use", path = path.display()),
     }
 }
 

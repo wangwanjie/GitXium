@@ -62,6 +62,8 @@ pub enum Watch {
     Index(Vec<String>),
     /// Content of changed and untracked files below these paths; an empty list means all of them.
     Files(Vec<String>),
+    /// All local branches and what they track.
+    Branches,
     /// The commit a name stands for.
     Revision(String),
     Stash(usize),
@@ -175,6 +177,14 @@ impl Repository {
                 }
                 Watch::Files(paths) => {
                     parts.insert("files".into(), self.files_state(paths)?);
+                }
+                Watch::Branches => {
+                    let heads = self
+                        .git()
+                        .args(["for-each-ref", "--format=%(refname) %(objectname) %(upstream)"])
+                        .arg("refs/heads")
+                        .run()?;
+                    parts.insert("branches".into(), digest(heads.stdout));
                 }
                 Watch::Revision(name) => {
                     parts.insert(format!("ref {name}"), self.commit_of(name)?);

@@ -6,11 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use gitxium_core::{
-    ErrorCode, GitError, Repository,
-    projects::{Advance, Skip},
-    runner::Cancel,
-};
+use gitxium_core::{ErrorCode, GitError, Repository, projects::Advance, runner::Cancel};
 use gitxium_i18n::t;
 use gpui_kit::{
     AppContext as _, Context, Window,
@@ -39,26 +35,13 @@ pub(super) struct Updating {
     cancel: Cancel,
 }
 
-fn skipped(reason: Skip) -> String {
-    match reason {
-        Skip::Bare => t!("desktop.update.bare"),
-        Skip::Detached => t!("desktop.update.detached"),
-        Skip::NoUpstream => t!("desktop.update.no_upstream"),
-        Skip::Ongoing => t!("desktop.update.ongoing"),
-        Skip::Diverged => t!("desktop.update.diverged"),
-        Skip::ChangesInTheWay => t!("desktop.update.in_the_way"),
-    }
-}
-
 impl Outcome {
     pub fn text(&self) -> String {
         match self {
             Self::Waiting => t!("desktop.update.waiting"),
             Self::Working => t!("desktop.update.working"),
-            Self::Done(Advance::UpToDate) => t!("desktop.update.up_to_date"),
-            Self::Done(Advance::Updated { commits, .. }) => t!("desktop.update.updated", count = commits),
-            Self::Done(Advance::Skipped { reason }) => skipped(*reason),
-            Self::Failed(error) => t!("desktop.update.failed", reason = format::error_title(error)),
+            Self::Done(advance) => format::advance(Ok(advance)),
+            Self::Failed(error) => format::advance(Err(error)),
         }
     }
 

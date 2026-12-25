@@ -45,15 +45,25 @@ impl Workspace {
         if focused {
             terminals.update(cx, |terminals, cx| terminals.hide(cx));
         } else {
+            self.uncover(cx);
             terminals.update(cx, |terminals, cx| terminals.show(cx));
             self.focus_terminal(window, cx);
         }
     }
 
     pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.uncover(cx);
         let terminals = self.state.read(cx).terminals.clone();
         terminals.update(cx, |terminals, cx| terminals.open(cx));
         self.focus_terminal(window, cx);
+    }
+
+    /// Closes what fills the window, or a shell would get the keyboard without being seen.
+    fn uncover(&mut self, cx: &mut Context<Self>) {
+        self.leave_full(cx);
+        if self.preview.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -417,6 +417,26 @@ async fn changes_are_walked_through_across_files_and_in_full(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+async fn a_diff_knows_when_another_page_took_its_place(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    for command in [&registry::SHOW_HEAD, &registry::REFLOG] {
+        ui.press(cx, primary!("1"));
+        ui.open_change(cx, "unstaged:one.txt").await;
+        let diff = ui.act(cx, |_, cx| {
+            let workspace = ui.shell.read(cx).workspace().unwrap();
+            workspace.read(cx).shown_diff(cx).unwrap()
+        });
+        ui.press(cx, "shift-f11");
+        ui.wait_for(cx, "full-diff").await;
+        assert!(cx.update(|cx| diff.read(cx).is_full()));
+        ui.perform(cx, command);
+        ui.wait_gone(cx, "full-diff").await;
+        assert!(cx.update(|cx| !diff.read(cx).is_full()), "{}", command.id);
+    }
+}
+
+#[gpui_kit::test]
 async fn commands_for_a_diff_say_when_there_is_none(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("one.txt", "1\n", "First");
@@ -514,4 +534,67 @@ async fn a_file_is_compared_with_the_clipboard(cx: &mut TestAppContext) {
             .code,
         ErrorCode::NotFound
     );
+}
+
+/// Runs like the process that `--compare` starts, next to an application with settings and windows of its own.
+#[gpui_kit::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "each test drives its own executor, so waiting for another test cannot deadlock"
+)]
+async fn a_comparison_leaves_the_files_of_the_application_alone(cx: &mut TestAppContext) {
+    let _serial = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    std::fs::write(&old, "one\n").unwrap();
+    std::fs::write(&new, "two\n").unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let stored = [
+        // With tabs of an old version, which the application would move to its session
+        (
+            "settings.json",
+            r#"{"language": "en", "open_tabs": ["/somewhere"]}"#,
+        ),
+        (
+            "session.json",
+            r#"{"windows": [{"tabs": [{"path": "/elsewhere"}]}]}"#,
+        ),
+    ];
+    for (name, text) in stored {
+        std::fs::write(config.path().join(name), text).unwrap();
+    }
+    cx.update(|cx| {
+        crate::init_comparison(config.path().to_owned(), cx);
+        pair_window::open_paths(old, new, cx);
+    });
+    cx.run_until_parked();
+    let start = std::time::Instant::now();
+    while cx.windows().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    let window = cx.windows()[0];
+    cx.wait_for(window, TIMEOUT, |window, _| {
+        window.try_find("diff-body").is_some()
+    })
+    .await;
+    cx.update(|cx| {
+        update_settings(cx, |settings| settings.split_diff ^= true);
+        assert!(crate::session::take_kept(cx).is_empty());
+    });
+    // Even a window of the application that was opened from here stays unknown to the next start
+    cx.update(|cx| crate::windows::restore(Vec::new(), cx)).await;
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.quit();
+    for (name, text) in stored {
+        assert_eq!(
+            std::fs::read_to_string(config.path().join(name)).unwrap(),
+            text,
+            "{name}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 2);
 }

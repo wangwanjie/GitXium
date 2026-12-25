@@ -182,7 +182,7 @@ impl Workspace {
             if this.simple_shown != settings(cx).simple {
                 this.simple_shown = settings(cx).simple;
                 this.preview = None;
-                this.full = None;
+                this.leave_full(cx);
                 this.forget_places();
                 this.state.update(cx, |state, cx| {
                     if *state.scope() != HistoryScope::default() {
@@ -430,7 +430,7 @@ impl Workspace {
         self.page = page;
         self.file = None;
         self.preview = None;
-        self.full = None;
+        self.leave_full(cx);
         self.rescue
             .update(cx, |rescue, cx| rescue.set_active(page == Page::Rescue, cx));
         self.journal
@@ -552,7 +552,7 @@ impl Workspace {
         let file = self.build_file(Rc::new(FileSpec { path, subject }), window, cx);
         self.leave(cx);
         self.preview = None;
-        self.full = None;
+        self.leave_full(cx);
         self.file = Some(file);
         self.focus(window, cx);
         cx.notify();
@@ -933,10 +933,21 @@ impl Workspace {
         });
     }
 
+    /// Puts a diff that fills the window back into its page, and tells whether there was one. The diff has to know,
+    /// as its button says what a click does.
+    fn leave_full(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(full) = self.full.take() else {
+            return false;
+        };
+        full.update(cx, |diff, cx| diff.set_full(false, cx));
+        cx.notify();
+        true
+    }
+
     /// Lets the diff on screen fill the window, or puts it back into its page.
     pub fn toggle_full_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(full) = self.full.take() {
-            full.update(cx, |diff, cx| diff.set_full(false, cx));
+        if self.leave_full(cx) {
+            // Only the place of the diff changed
         } else if let Some(diff) = self.shown_diff(cx) {
             diff.update(cx, |diff, cx| diff.set_full(true, cx));
             self.full = Some(diff.clone());
@@ -1204,8 +1215,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A file that left the list takes its page along
-        if self.full.as_ref().is_some_and(|full| !full.read(cx).is_open()) {
-            self.full = None;
+        if let Some(full) = self.full.take_if(|full| !full.read(cx).is_open()) {
+            cx.defer(move |cx| full.update(cx, |diff, cx| diff.set_full(false, cx)));
         }
         let simple = settings(cx).simple;
         let nav = simple.then(|| self.render_simple_nav(cx));

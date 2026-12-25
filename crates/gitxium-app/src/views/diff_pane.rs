@@ -302,6 +302,11 @@ impl DiffPane {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
     /// Whether there is a file on show.
     pub fn is_open(&self) -> bool {
         self.target.is_some() || self.pair.is_some()

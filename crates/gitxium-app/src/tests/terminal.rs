@@ -125,6 +125,33 @@ async fn keys_belong_to_the_shell_while_it_has_the_keyboard(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+async fn a_terminal_never_opens_behind_something_else(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.wait_for(cx, "diff-body").await;
+    ui.press(cx, "shift-f11");
+    ui.wait_for(cx, "full-diff").await;
+    let diff = ui.act(cx, |_, cx| {
+        let workspace = ui.shell.read(cx).workspace().unwrap();
+        workspace.read(cx).shown_diff(cx).unwrap()
+    });
+    ui.open_terminal(cx).await;
+    ui.wait_gone(cx, "full-diff").await;
+    assert!(cx.update(|cx| !diff.read(cx).is_full()));
+    let panel = ui.panel(cx);
+    assert!(ui.act(cx, |window, cx| panel.read(cx).is_focused(window)));
+
+    ui.click(cx, "unstaged:one.txt");
+    ui.toggle_preview(cx);
+    ui.wait_for(cx, "quick-preview").await;
+    ui.press(cx, "ctrl-`");
+    ui.wait_gone(cx, "quick-preview").await;
+    assert!(ui.act(cx, |window, cx| panel.read(cx).is_focused(window)));
+}
+
+#[gpui_kit::test]
 async fn composed_text_reaches_the_shell_only_when_it_is_done(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;

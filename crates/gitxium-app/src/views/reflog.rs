@@ -53,14 +53,30 @@ pub struct ReflogView {
     content: Load<Arc<Content>>,
     /// Refs moved while the page was not on screen.
     outdated: bool,
-    /// By its position in the list.
-    selected: usize,
+    /// By its position in the list. `None` once the selected entry is gone.
+    selected: Option<usize>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscription: Subscription,
 }
 
 impl EventEmitter<ReflogEvent> for ReflogView {}
+
+/// Where an entry is after the log was read again. New ones appear at the top, but the numbers do not tell how many:
+/// the log may be cut off at the end, and entries may have expired.
+fn relocate(old: &[ReflogEntry], selected: usize, new: &[ReflogEntry]) -> Option<usize> {
+    let same = |a: &ReflogEntry, b: &ReflogEntry| {
+        a.time == b.time && a.id == b.id && a.before == b.before && a.message == b.message && a.who == b.who
+    };
+    let entry = old.get(selected)?;
+    let newer = &old[..=selected];
+    // Going back and forth within a second makes entries that look the same, so the ones above have to match, too
+    let pushed = (selected..new.len()).find(|ix| {
+        let above = &new[ix - selected..=*ix];
+        same(entry, &new[*ix]) && newer.iter().zip(above).all(|(a, b)| same(a, b))
+    });
+    pushed.or_else(|| new.iter().position(|other| same(entry, other)))
+}
 
 impl ReflogView {
     pub fn new(repo: Entity<RepoState>, name: String, cx: &mut Context<Self>) -> Self {
@@ -76,7 +92,7 @@ impl ReflogView {
             name,
             content: Load::default(),
             outdated: false,
-            selected: 0,
+            selected: Some(0),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
@@ -94,7 +110,7 @@ impl ReflogView {
     }
 
     fn entry(&self) -> Option<&ReflogEntry> {
-        self.content.value.as_ref()?.log.entries.get(self.selected)
+        self.content.value.as_ref()?.log.entries.get(self.selected?)
     }
 
     pub fn selection(&self) -> Option<Object> {
@@ -109,7 +125,7 @@ impl ReflogView {
     fn open(&mut self, name: String, cx: &mut Context<Self>) {
         self.name = name;
         self.content.clear();
-        self.selected = 0;
+        self.selected = Some(0);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load(cx);
         cx.notify();
@@ -128,20 +144,15 @@ impl ReflogView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let before = this
-                    .content
-                    .value
-                    .as_ref()
-                    .map_or(0, |content| content.log.entries.len());
+                let before = this.content.value.clone();
                 if this.content.finish(generation, result) {
-                    // New entries appear at the top; the selected one stays selected
-                    let after = this
-                        .content
-                        .value
-                        .as_ref()
-                        .map_or(0, |content| content.log.entries.len());
-                    if before > 0 && this.selected > 0 {
-                        this.selected += after.saturating_sub(before);
+                    // Menus and keys act on the selected entry, so it must never turn into another one
+                    if let (Some(before), Some(now)) = (&before, &this.content.value)
+                        && !before.log.entries.is_empty()
+                    {
+                        this.selected = this
+                            .selected
+                            .and_then(|ix| relocate(&before.log.entries, ix, &now.log.entries));
                     }
                     cx.notify();
                 }
@@ -166,7 +177,7 @@ impl ReflogView {
             .as_ref()
             .map_or(0, |content| content.log.entries.len());
         if ix < count {
-            self.selected = ix;
+            self.selected = Some(ix);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -255,7 +266,9 @@ impl ReflogView {
             move |range, _, cx| {
                 range
                     .filter_map(|ix| Some((ix, content.log.entries.get(ix)?)))
-                    .map(|(ix, entry)| render_entry(ix, entry, &name, ix == selected, &repo, &owner, cx))
+                    .map(|(ix, entry)| {
+                        render_entry(ix, entry, &name, Some(ix) == selected, &repo, &owner, cx)
+                    })
                     .collect::<Vec<_>>()
             },
         )
@@ -419,12 +432,12 @@ impl Render for ReflogView {
             .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(this.selected + 1, cx)))
-            .on_action(
-                cx.listener(|this, _: &SelectPrevious, _, cx| {
-                    this.select(this.selected.saturating_sub(1), cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                this.select(this.selected.map_or(0, |ix| ix + 1), cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
+                this.select(this.selected.map_or(0, |ix| ix.saturating_sub(1)), cx);
+            }))
             .on_action(cx.listener(|this, _: &Activate, _, cx| this.reveal(cx)))
             .child(self.render_bar(cx))
             .child(
@@ -435,5 +448,63 @@ impl Render for ReflogView {
                     .child(body)
                     .child(Scrollbar::vertical(&self.scroll)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gitxium_core::reflog::REFLOG_LIMIT;
+
+    use super::*;
+
+    /// Entries with these numbers, newest first, as the log shows them.
+    fn log(numbers: impl Iterator<Item = usize>) -> Vec<ReflogEntry> {
+        numbers
+            .take(REFLOG_LIMIT)
+            .enumerate()
+            .map(|(index, number)| ReflogEntry {
+                index,
+                before: Some(format!("{:040x}", number - 1)),
+                id: format!("{number:040x}"),
+                // Several within one second
+                time: (number / 10) as i64,
+                who: "Somebody".into(),
+                message: "commit: Work".into(),
+                subject: "Work".into(),
+                exists: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_selected_entry_stays_the_same_when_the_log_is_full() {
+        let old = log((1..=6000).rev());
+        let new = log((1..=6003).rev());
+        assert_eq!((old.len(), new.len()), (REFLOG_LIMIT, REFLOG_LIMIT));
+        for selected in [0, 1, 700, REFLOG_LIMIT - 4] {
+            let at = relocate(&old, selected, &new).unwrap();
+            assert_eq!((at, &new[at].id), (selected + 3, &old[selected].id));
+        }
+        // Pushed out by the new ones
+        assert_eq!(relocate(&old, REFLOG_LIMIT - 1, &new), None);
+        assert_eq!(relocate(&old, 5, &old), Some(5));
+        assert_eq!(relocate(&old, 5, &[]), None);
+    }
+
+    #[test]
+    fn entries_that_look_the_same_and_removed_ones_are_told_apart() {
+        let back_and_forth = |count: usize| {
+            let mut entries = log((1..=count).map(|ix| 1 + (ix + count) % 2));
+            entries.iter_mut().for_each(|entry| entry.time = 0);
+            entries
+        };
+        let (old, new) = (back_and_forth(6), back_and_forth(7));
+        assert_eq!(relocate(&old, 2, &new), Some(3));
+        // Somebody deleted an entry above it
+        let old = log((1..=9).rev());
+        let mut new = old.clone();
+        new.remove(1);
+        assert_eq!(relocate(&old, 4, &new), Some(3));
+        assert_eq!(relocate(&old, 1, &new), None);
     }
 }

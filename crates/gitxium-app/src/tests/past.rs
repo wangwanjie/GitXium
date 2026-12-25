@@ -441,6 +441,39 @@ async fn the_reflog_shows_lost_commits_and_starts_branches_there(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn new_entries_do_not_move_the_selection_of_the_reflog(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", "1\n", "One");
+    repo.commit("a", "2\n", "Two");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.perform(cx, &registry::REFLOG);
+    ui.wait_for(cx, "reflog:1").await;
+    let selected = |window: &mut Window, row: &'static str, text: &str| {
+        let row = window.try_find(row);
+        row.is_some_and(|row| {
+            row.selected() == Some(true) && row.label().is_some_and(|label| label.ends_with(text))
+        })
+    };
+    ui.wait(cx, |window, _| selected(window, "reflog:0", "Two")).await;
+    repo.commit("a", "3\n", "Three");
+    ui.perform(cx, &registry::REFRESH);
+    ui.wait(cx, |window, _| selected(window, "reflog:1", "Two")).await;
+    // Without the entry nothing is selected, and the keys begin at the top
+    repo.git(&["reflog", "delete", "HEAD@{1}"]);
+    repo.commit("a", "4\n", "Four");
+    ui.perform(cx, &registry::REFRESH);
+    ui.wait(cx, |window, _| {
+        (window.try_find("reflog:0")).is_some_and(|row| row.label().is_some_and(|l| l.ends_with("Four")))
+            && ["reflog:0", "reflog:1", "reflog:2"]
+                .iter()
+                .all(|row| window.find(*row).selected() != Some(true))
+    })
+    .await;
+    ui.click(cx, "reflog:2");
+    ui.wait(cx, |window, _| selected(window, "reflog:2", "One")).await;
+}
+
+#[gpui_kit::test]
 async fn a_version_is_saved_as_an_archive(cx: &mut TestAppContext) {
     let (repo, [base, ..]) = branched();
     let ui = Ui::repo(cx, &repo, false).await;

@@ -1,7 +1,10 @@
 //! Pulling many local branches, and deleting those whose upstream is gone.
 
 use super::*;
-use crate::actions::registry;
+use crate::{
+    actions::registry,
+    views::sheet::{self, Check, Part, Sheet},
+};
 
 fn branches(repo: &TestRepo) -> String {
     repo.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])
@@ -92,9 +95,11 @@ async fn all_local_branches_are_pulled_and_the_result_is_told(cx: &mut TestAppCo
     ui.choose(cx, "Pull all local branches");
     ui.wait_for(cx, "sheet-row:done").await;
     assert_eq!(side(), new);
-    for name in ["main", "own", "side"] {
+    for name in ["own", "side"] {
         ui.wait_for(cx, &format!("sheet-row:{name}")).await;
     }
+    // Branches with nothing new are part of the count only
+    assert!(ui.act(cx, |window, _| window.try_find("sheet-row:main").is_none()));
     // There is nothing to decide
     assert!(ui.act(cx, |window, _| window.try_find("sheet-cancel").is_none()));
     ui.click(cx, "sheet-submit");
@@ -102,4 +107,78 @@ async fn all_local_branches_are_pulled_and_the_result_is_told(cx: &mut TestAppCo
     ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "notice-undo");
     ui.wait(cx, |_, _| side() == old).await;
+}
+
+#[gpui_kit::test]
+async fn long_lists_lay_out_only_what_is_visible(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    const COUNT: usize = 3000;
+    let repo = TestRepo::new();
+    repo.commit("a", "a", "one");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let items = || -> Vec<Check> {
+        let item = |ix: usize| Check {
+            label: format!("b{ix}"),
+            detail: "What there is to know".into(),
+            warning: ix.is_multiple_of(7).then(|| "What to think about".into()),
+            blocked: (ix == COUNT - 2).then(|| "It has to stay".into()),
+            ..Check::default()
+        };
+        (0..COUNT).map(item).collect()
+    };
+    let laid_out = |cx: &mut TestAppContext, kind: &str| {
+        ui.act(cx, |window, _| {
+            let there = |ix: &usize| window.try_find(id(format!("{kind}:b{ix}"))).is_some();
+            (0..COUNT).filter(there).collect::<Vec<_>>()
+        })
+    };
+    let few = |rows: &[usize]| assert!((3..40).contains(&rows.len()), "{} rows", rows.len());
+
+    ui.act(cx, |window, cx| {
+        let label = String::new();
+        sheet::tell(
+            "Told".into(),
+            vec![Part::Rows {
+                label,
+                items: items(),
+            }],
+            window,
+            cx,
+        );
+    });
+    ui.wait_visible(cx, "sheet-row:b0").await;
+    few(&laid_out(cx, "sheet-row"));
+    ui.click(cx, "sheet-submit");
+    ui.wait_gone(cx, "sheet-submit").await;
+
+    let entered = Rc::new(RefCell::new(vec![]));
+    let result = entered.clone();
+    ui.act(cx, |window, cx| {
+        let sheet = Sheet {
+            title: "Asked".into(),
+            parts: vec![Part::Checks {
+                label: String::new(),
+                items: items(),
+                required: true,
+            }],
+            submit: "Go".into(),
+            danger: false,
+        };
+        sheet::open(sheet, window, cx, move |entered, _, _| {
+            *result.borrow_mut() = entered.checks(0).to_vec();
+        });
+    });
+    ui.wait_visible(cx, "sheet-check:b0").await;
+    few(&laid_out(cx, "sheet-check"));
+    // Rows that do not exist yet are reached with the keyboard, and one that has to stay is not ticked
+    ui.click(cx, "sheet-check:b1");
+    for key in ["down", "space", "end", "space", "up", "space"] {
+        ui.press(cx, key);
+    }
+    let rows = laid_out(cx, "sheet-check");
+    few(&rows);
+    assert_eq!(rows.last(), Some(&(COUNT - 1)));
+    ui.click(cx, "sheet-submit");
+    ui.wait_gone(cx, "sheet-submit").await;
+    assert_eq!(*entered.borrow(), [1, 2, COUNT - 1]);
 }

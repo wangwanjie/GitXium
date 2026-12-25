@@ -1,13 +1,14 @@
 //! A form for commands with several options: text, one of a few, switches, and lists to tick. The labels say what each
 //! option does, because none of them should need a look into Git's manual.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ListSizingBehavior, ParentElement as _, Rems, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -15,13 +16,16 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::Radio,
-        scroll::ScrollableElement as _,
+        scroll::{ScrollableElement as _, Scrollbar},
+        tooltip::Tooltip,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    rems, uniform_list,
 };
+
+use super::common;
 
 /// An entry of a list to tick.
 #[derive(Debug, Clone, Default)]
@@ -149,9 +153,18 @@ impl Entered {
 type Submit = Rc<dyn Fn(Entered, &mut Window, &mut App)>;
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Where the user is in a list. Only its visible rows exist, so the keyboard belongs to the list and not to them.
+struct Place {
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    row: usize,
+}
+
 struct Form {
     parts: Vec<Part>,
     inputs: Vec<Option<Entity<InputState>>>,
+    /// For the parts that are lists.
+    places: Vec<Option<Place>>,
     submit_label: SharedString,
     danger: bool,
     /// `None` for a form that only tells something.
@@ -241,24 +254,11 @@ impl Form {
                     )
                     .into_any_element()
             }
-            Part::Rows { label, items } => {
-                let rows = items.iter().map(|item| {
-                    let name = div()
-                        .id(SharedString::from(format!("sheet-row:{}", item.label)))
-                        .test_support()
-                        .role(gpui_kit::Role::ListItem)
-                        .aria_label(format!("{} {}", item.label, facts(item)))
-                        .text_sm()
-                        .child(item.label.clone());
-                    render_row(name.into_any_element(), item, false, cx)
-                });
-                let rows: Vec<_> = rows.collect();
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().child(label.clone()))
-                    .child(boxed(rows, cx))
-                    .into_any_element()
-            }
+            Part::Rows { label, items } => v_flex()
+                .gap_1()
+                .child(div().text_sm().child(label.clone()))
+                .child(self.render_list(ix, items, cx))
+                .into_any_element(),
             Part::Text { label, .. } => v_flex()
                 .gap_1()
                 .child(div().text_sm().child(label.clone()))
@@ -323,25 +323,6 @@ impl Form {
         let all = free.clone().all(|item| item.checked);
         let count = items.iter().filter(|item| item.checked).count();
         let several = free.count() > 1;
-        let rows: Vec<_> = items
-            .iter()
-            .enumerate()
-            .map(|(row, item)| {
-                let check = Checkbox::new(SharedString::from(format!("sheet-check:{}", item.label)))
-                    .label(item.label.clone())
-                    .checked(item.checked)
-                    .disabled(item.blocked.is_some())
-                    .on_click(cx.listener(move |this, now: &bool, _, cx| {
-                        this.tick(ix, |place, item| {
-                            if place == row {
-                                item.checked = *now;
-                            }
-                        });
-                        cx.notify();
-                    }));
-                render_row(check.into_any_element(), item, true, cx)
-            })
-            .collect();
         v_flex()
             .gap_1()
             .child(
@@ -371,8 +352,157 @@ impl Form {
                         )
                     }),
             )
-            .child(boxed(rows, cx))
+            .child(self.render_list(ix, items, cx))
             .into_any_element()
+    }
+
+    /// The entries in a box. Only the visible ones are laid out, which takes rows of the same height.
+    fn render_list(&self, ix: usize, items: &[Check], cx: &mut Context<Self>) -> AnyElement {
+        let Some(place) = &self.places[ix] else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let lines = usize::from(items.iter().any(|item| item.warning.is_some()))
+            + usize::from(items.iter().any(|item| !detail(item).is_empty()));
+        let height = rems(1.75 + lines as f32);
+        div()
+            .id(("sheet-list", ix))
+            .test_support()
+            .role(gpui_kit::Role::List)
+            .track_focus(&place.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.press(ix, event, window, cx);
+            }))
+            .relative()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                uniform_list(
+                    ("sheet-rows", ix),
+                    items.len(),
+                    cx.processor(move |this, range: Range<usize>, window, cx| {
+                        range
+                            .filter_map(|row| this.render_row(ix, row, height, window, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .with_sizing_behavior(ListSizingBehavior::Infer)
+                .track_scroll(&place.scroll)
+                .w_full()
+                .max_h(rems(18.)),
+            )
+            .child(Scrollbar::vertical(&place.scroll))
+            .into_any_element()
+    }
+
+    /// An entry of a list: its name or check box, and below it what there is to know.
+    fn render_row(
+        &self,
+        ix: usize,
+        row: usize,
+        height: Rems,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (items, ticks) = match self.parts.get(ix)? {
+            Part::Rows { items, .. } => (items, false),
+            Part::Checks { items, .. } => (items, true),
+            _ => return None,
+        };
+        let (item, place) = (items.get(row)?, self.places[ix].as_ref()?);
+        let current = place.row == row && place.focus.is_focused(window);
+        let name = if ticks {
+            Checkbox::new(SharedString::from(format!("sheet-check:{}", item.label)))
+                .label(item.label.clone())
+                .checked(item.checked)
+                .disabled(item.blocked.is_some())
+                .tab_stop(false)
+                .on_click(cx.listener(move |this, now: &bool, window, cx| {
+                    this.tick_one(ix, row, *now, window, cx);
+                }))
+                .into_any_element()
+        } else {
+            div().truncate().child(item.label.clone()).into_any_element()
+        };
+        let theme = cx.theme();
+        let below = |text: &str, color| {
+            div()
+                .when(ticks, |this| this.pl_6())
+                .truncate()
+                .text_xs()
+                .text_color(color)
+                .child(text.to_owned())
+        };
+        let detail = detail(item);
+        let all: SharedString = facts(item).into();
+        let element = v_flex()
+            .id(SharedString::from(format!("sheet-row:{}", item.label)))
+            .test_support()
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(format!("{} {all}", item.label))
+            .h(height)
+            .w_full()
+            .px_2()
+            .justify_center()
+            .text_sm()
+            .when(current, |this| this.bg(common::selection(cx)))
+            .child(name)
+            .children(item.warning.as_ref().map(|text| below(text, theme.warning)))
+            .when(!detail.is_empty(), |this| {
+                this.child(below(detail, theme.muted_foreground))
+            })
+            // A line may be cut off
+            .when(!all.is_empty(), |this| {
+                this.tooltip(move |window, cx| Tooltip::new(all.clone()).build(window, cx))
+            });
+        Some(element.into_any_element())
+    }
+
+    /// Moves through a list, and ticks with the space bar.
+    fn press(&mut self, ix: usize, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Part::Rows { items, .. } | Part::Checks { items, .. }), Some(Some(place))) =
+            (self.parts.get(ix), self.places.get_mut(ix))
+        else {
+            return;
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let last = items.len().saturating_sub(1);
+        let row = place.row.min(last);
+        let next = match event.keystroke.key.as_str() {
+            "down" => (row + 1).min(last),
+            "up" => row.saturating_sub(1),
+            "home" => 0,
+            "end" => last,
+            "space" => {
+                let now = items.get(row).is_some_and(|item| !item.checked);
+                cx.stop_propagation();
+                self.tick_one(ix, row, now, window, cx);
+                return;
+            }
+            _ => return,
+        };
+        place.row = next;
+        place.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        place.focus.focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn tick_one(&mut self, ix: usize, row: usize, now: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Some(place)) = self.places.get_mut(ix) {
+            place.row = row;
+            // From here the arrow keys go on
+            place.focus.focus(window, cx);
+        }
+        self.tick(ix, |place, item| {
+            if place == row {
+                item.checked = now;
+            }
+        });
+        cx.notify();
     }
 
     /// Changes entries of a list, except those that cannot be ticked.
@@ -387,46 +517,16 @@ impl Form {
     }
 }
 
-/// What is said below the name of an entry.
+/// Why an entry cannot be ticked, or else what there is to know about it.
+fn detail(item: &Check) -> &str {
+    item.blocked.as_ref().unwrap_or(&item.detail)
+}
+
+/// Everything that is said below the name of an entry.
 fn facts(item: &Check) -> String {
-    let detail = item.blocked.as_ref().unwrap_or(&item.detail);
-    let parts = item
-        .warning
-        .iter()
-        .chain([detail])
-        .filter(|part| !part.is_empty());
-    parts.cloned().collect::<Vec<_>>().join(" · ")
-}
-
-/// An entry of a list: its name or check box, and below it what there is to know.
-fn render_row(name: AnyElement, item: &Check, indented: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let detail = item.blocked.as_ref().unwrap_or(&item.detail);
-    let below = |text: &str, color| {
-        div()
-            .when(indented, |this| this.pl_6())
-            .text_xs()
-            .text_color(color)
-            .child(text.to_owned())
-    };
-    v_flex()
-        .child(name)
-        .children(item.warning.as_ref().map(|text| below(text, theme.warning)))
-        .when(!detail.is_empty(), |this| {
-            this.child(below(detail, theme.muted_foreground))
-        })
-        .into_any_element()
-}
-
-fn boxed(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    div()
-        .max_h(rems(18.))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .overflow_y_scrollbar()
-        .child(v_flex().p_2().gap_2().children(rows))
+    let parts = item.warning.as_deref().into_iter().chain([detail(item)]);
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" · ")
 }
 
 impl Render for Form {
@@ -530,9 +630,21 @@ fn show(sheet: Sheet, submit: Option<Submit>, window: &mut Window, cx: &mut App)
                 Some(input)
             })
             .collect();
+        let places = sheet
+            .parts
+            .iter()
+            .map(|part| {
+                matches!(part, Part::Rows { .. } | Part::Checks { .. }).then(|| Place {
+                    focus: cx.focus_handle().tab_stop(true),
+                    scroll: UniformListScrollHandle::new(),
+                    row: 0,
+                })
+            })
+            .collect();
         Form {
             parts: sheet.parts,
             inputs,
+            places,
             submit_label: without_dots(sheet.submit).into(),
             danger: sheet.danger,
             submit,

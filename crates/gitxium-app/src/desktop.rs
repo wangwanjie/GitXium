@@ -88,6 +88,10 @@ pub struct Desktop {
     pub seen_crash: Option<String>,
     pub library: Library,
     pub updates: Updates,
+    /// The version of GitXium the user does not want to be told about again.
+    pub skipped_update: Option<String>,
+    /// When releases were last looked at successfully, in seconds since 1970.
+    pub updates_checked: Option<i64>,
 }
 
 impl Default for Desktop {
@@ -107,6 +111,8 @@ impl Default for Desktop {
             seen_crash: None,
             library: Library::default(),
             updates: Updates::default(),
+            skipped_update: None,
+            updates_checked: None,
         }
     }
 }

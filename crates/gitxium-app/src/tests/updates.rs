@@ -40,7 +40,7 @@ impl Installed {
 }
 
 fn look(cx: &mut TestAppContext) {
-    cx.update(|cx| updates::updater(cx).update(cx, |updater, cx| updater.check(cx)));
+    cx.update(|cx| updates::updater(cx).update(cx, |updater, cx| updater.check(false, cx)));
 }
 
 fn state(ui: &Ui, cx: &mut TestAppContext) -> String {
@@ -165,4 +165,94 @@ async fn nothing_is_looked_for_once_updates_are_off(cx: &mut TestAppContext) {
     });
     cx.executor().advance_clock(Duration::from_secs(6 * 60 * 60));
     ui.wait_for(cx, "notice-update").await;
+}
+
+fn notices(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    ui.act(cx, |window, _| window.try_find("notice-update").is_some())
+}
+
+#[gpui_kit::test]
+async fn what_is_new_is_shown_before_deciding(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let app = Installed::new(cx, true, releases::answer);
+    look(cx);
+    ui.wait_for(cx, "notice-news").await;
+    // It slides in
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    ui.click(cx, "notice-news");
+    ui.wait_for(cx, "update-notes").await;
+    ui.wait_for(cx, "update-install").await;
+    ui.click(cx, "update-news");
+    assert_eq!(cx.opened_url(), Some(format!("{}/tag/v9.0.0", app.server.url)));
+    assert_eq!(app.content(), "old");
+}
+
+#[gpui_kit::test]
+async fn a_skipped_version_is_only_shown_to_whoever_asks(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        settings.desktop.updates = Updates::Notify
+    })
+    .await;
+    let _app = Installed::new(cx, true, releases::answer);
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-skip").await;
+    ui.click(cx, "update-skip");
+    ui.wait_gone(cx, "updates").await;
+    let skipped = |cx: &mut TestAppContext| cx.update(|cx| settings(cx).desktop.skipped_update.clone());
+    assert_eq!(skipped(cx).as_deref(), Some("9.0.0"));
+
+    look(cx);
+    ui.wait(cx, |_, cx| {
+        matches!(updates::updater(cx).read(cx).stage, updates::Stage::Available(_))
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(!notices(&ui, cx));
+
+    // Whoever looks finds it, and downloading it ends the skipping
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-download").await;
+    ui.act(cx, |window, _| assert!(window.try_find("update-skip").is_none()));
+    ui.click(cx, "update-download");
+    ui.wait_for(cx, "update-install").await;
+    assert_eq!(skipped(cx), None);
+}
+
+#[gpui_kit::test]
+async fn an_update_that_was_put_off_is_mentioned_a_day_later(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let _app = Installed::new(cx, true, releases::answer);
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-later").await;
+    ui.wait_for(cx, "update-install").await;
+    ui.click(cx, "update-later");
+    ui.wait_gone(cx, "updates").await;
+    cx.executor().advance_clock(Duration::from_secs(23 * 60 * 60));
+    cx.run_until_parked();
+    assert!(!notices(&ui, cx));
+    cx.executor().advance_clock(Duration::from_secs(60 * 60));
+    ui.wait_for(cx, "notice-update").await;
+}
+
+#[gpui_kit::test]
+async fn the_dialog_decides_about_later_downloads_and_remembers_the_look(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let _app = Installed::new(cx, true, releases::answer);
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-install").await;
+    ui.click(cx, "update-automatic");
+    cx.update(|cx| {
+        assert_eq!(settings(cx).desktop.updates, Updates::Notify);
+        assert!(settings(cx).desktop.updates_checked.is_some());
+    });
+    ui.click(cx, "update-automatic");
+    cx.update(|cx| assert_eq!(settings(cx).desktop.updates, Updates::Download));
+}
+
+#[test]
+fn the_version_in_use_has_notes_of_its_own() {
+    let changelog = include_str!("../../../../CHANGELOG.md");
+    let version = env!("CARGO_PKG_VERSION").parse().unwrap();
+    assert!(gitxium_core::update::note_in(changelog, &version).is_some());
 }

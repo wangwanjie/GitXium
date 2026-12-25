@@ -45,7 +45,7 @@ scripts/make_demo_repo.sh /tmp/demo
 
 1. 在 `CHANGELOG.md` 的「未发布」下写好内容，运行 `scripts/bump_version.sh X.Y.Z`，提交。
 2. 推送标签 `vX.Y.Z`。`release.yml` 生成三平台安装包和草稿发布。
-3. 在 macOS 上运行 `scripts/build_dmg.sh`（签名并公证），再运行 `scripts/publish_release.sh` 替换草稿里的未签名 DMG，并生成、签名和上传更新清单 `update.json`。
+3. 在 macOS 上运行 `scripts/build_dmg.sh`（签名并公证），再运行 `scripts/publish_release.sh` 替换草稿里的未签名 DMG，并生成、签名和上传更新清单 `update.json`。清单里的更新说明取自本机的 `CHANGELOG.md`，会显示在应用的更新对话框里，所以要先定稿；缺少该版本的小节时脚本会停下。
 4. 检查草稿、删掉发布说明中关于未签名 macOS 包的文字，确认附件里有 `update.json` 和 `update.json.minisig`，然后手动发布。发布后已安装的应用才会看到新版本；缺少这两个文件时它们收不到更新。
 
 macOS 签名需要团队 `X6B6C6U6QV` 的 Developer ID Application 证书、notarytool 钥匙串配置 `vanjay_mac_stapler`（可用 `--keychain-profile` 覆盖）和 `create_pretty_dmg.sh`。

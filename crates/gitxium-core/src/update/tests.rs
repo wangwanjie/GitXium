@@ -42,6 +42,8 @@ fn finds_and_fetches_the_package_for_this_installation_once() {
     let release = find(&server).unwrap().unwrap();
     assert_eq!(release.version, version("9.0.0"));
     assert_eq!(release.page, format!("{}/tag/v9.0.0", server.url));
+    let notes = release.notes.iter().map(|note| note.version.to_string());
+    assert_eq!(notes.collect::<Vec<_>>(), ["9.0.0", "8.5.0"]);
     assert_eq!(downloaded(&release, folder.path()), None);
     let received = AtomicU64::new(0);
     let progress = |bytes| received.store(bytes, Ordering::Relaxed);
@@ -188,4 +190,36 @@ fn only_the_package_in_use_is_kept() {
     assert_eq!(left.len(), 1);
     assert!(keep.exists());
     prune(&folder.path().join("missing"), None);
+}
+
+#[test]
+fn notes_cover_what_is_new_to_this_version_only() {
+    let list = |notes: &str| format!(r#"{{"version": "3.0.0", "packages": []{notes}}}"#);
+    let read = |list: String, current: &str| read(list.as_bytes(), "https://x", &version(current), None);
+    let notes = list(
+        r#", "notes": [
+            {"version": "1.0.0", "text": "one"},
+            {"version": "3.0.0", "date": "2026-12-25", "text": "three"},
+            {"version": "2.0.0", "text": "two"},
+            {"version": "4.0.0", "text": "not out yet"}
+        ]"#,
+    );
+    let release = read(notes.clone(), "1.0.0").unwrap().unwrap();
+    let texts: Vec<_> = release.notes.iter().map(|note| note.text.as_str()).collect();
+    assert_eq!(texts, ["three", "two"]);
+    assert_eq!(release.notes[0].date.as_deref(), Some("2026-12-25"));
+    assert_eq!(read(notes, "2.5.0").unwrap().unwrap().notes.len(), 1);
+    // Lists of older releases have none
+    assert!(read(list(""), "1.0.0").unwrap().unwrap().notes.is_empty());
+}
+
+#[test]
+fn a_version_is_found_in_the_changelog() {
+    let log = "# Log\n\n## [Unreleased]\n\n## [1.10.0] - 2026-01-02\n\nText\n\n### Fixed\n\n- a\n\n## [1.1.0]\n\nOld\n";
+    let note = note_in(log, &version("1.10.0")).unwrap();
+    assert_eq!(note.date.as_deref(), Some("2026-01-02"));
+    assert_eq!(note.text, "Text\n\n### Fixed\n\n- a");
+    let old = note_in(log, &version("1.1.0")).unwrap();
+    assert_eq!((old.date, old.text.as_str()), (None, "Old"));
+    assert_eq!(note_in(log, &version("1.0.0")), None);
 }

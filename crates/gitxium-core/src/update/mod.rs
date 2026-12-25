@@ -1,8 +1,8 @@
 //! Newer versions of GitXium itself: finding them, fetching the package that fits this installation, and putting it in
 //! place (`install`).
 //!
-//! A release carries `update.json`, which lists its packages with their checksums, and a signature of that file made on
-//! a maintainer's machine. Nothing is trusted because of where it came from: neither the host nor whoever may upload to
+//! A release carries `update.json`, which lists its packages with their checksums and says what is new, and a signature
+//! of that file made on a maintainer's machine. Nothing is trusted because of where it came from: neither the host nor whoever may upload to
 //! the release can make GitXium install something without that key.
 
 pub mod install;
@@ -27,7 +27,7 @@ use crate::{
 const RELEASES: &str = "https://github.com/wangwanjie/GitXium/releases";
 const KEY: &str = include_str!("../../../../packaging/update-key.pub");
 const MANIFEST: &str = "update.json";
-/// The list is a few hundred bytes.
+/// The packages take a few hundred bytes, the notes of all versions some kilobytes.
 const MAX_MANIFEST: u64 = 1 << 20;
 /// Many times the size of a package; only keeps a mistake in the list from filling the disk.
 const MAX_PACKAGE: u64 = 1 << 30;
@@ -81,8 +81,21 @@ pub struct Release {
     pub version: Version,
     /// The package for this installation, if the release has one.
     pub package: Option<Package>,
-    /// What is new, for people.
+    /// Where people read about it and download it by hand.
     pub page: String,
+    /// What changed since the version in use, newest first. Releases up to 0.2.1 came without.
+    pub notes: Vec<Note>,
+}
+
+/// What is new in one version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Note {
+    pub version: Version,
+    /// `2026-12-25`
+    #[serde(default)]
+    pub date: Option<String>,
+    /// Markdown.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -97,6 +110,8 @@ pub struct Package {
 struct Manifest {
     version: Version,
     packages: Vec<Package>,
+    #[serde(default)]
+    notes: Vec<Note>,
 }
 
 fn untrusted(message: impl Into<String>) -> GitError {
@@ -250,7 +265,12 @@ pub fn check(
         Ok((list, signature))
     })?;
     source.verify(&list, &signature)?;
-    let manifest: Manifest = serde_json::from_slice(&list)
+    read(&list, &source.base, current, target)
+}
+
+/// What a list that has been verified offers to `current`.
+fn read(list: &[u8], base: &str, current: &Version, target: Option<&str>) -> Result<Option<Release>> {
+    let manifest: Manifest = serde_json::from_slice(list)
         .map_err(|error| untrusted(format!("the list of packages cannot be read: {error}")))?;
     // An older list with a valid signature must not lead back to a version with known problems
     if manifest.version <= *current {
@@ -261,11 +281,30 @@ pub fn check(
     if package.as_ref().is_some_and(|package| !package.is_plausible()) {
         return Err(untrusted("the list of packages contains an impossible entry"));
     }
+    // Whoever skipped some versions wants to know about all of them
+    let mut notes = manifest.notes;
+    notes.retain(|note| note.version > *current && note.version <= manifest.version);
+    notes.sort_by(|a, b| b.version.cmp(&a.version));
     Ok(Some(Release {
-        page: format!("{}/tag/v{}", source.base, manifest.version),
+        page: format!("{base}/tag/v{}", manifest.version),
+        notes,
         version: manifest.version,
         package,
     }))
+}
+
+/// The section about one version in a changelog like that of GitXium: `## [0.2.1] - 2026-12-25` and what follows.
+pub fn note_in(changelog: &str, version: &Version) -> Option<Note> {
+    let heading = format!("## [{version}]");
+    let mut lines = changelog.lines();
+    let rest = lines.find_map(|line| line.strip_prefix(&heading))?;
+    let date = rest.trim_start_matches([' ', '-']).trim();
+    let text: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
+    Some(Note {
+        version: version.clone(),
+        date: (!date.is_empty()).then(|| date.to_owned()),
+        text: text.join("\n").trim().to_owned(),
+    })
 }
 
 /// Where the package of a release is kept once it has arrived completely.

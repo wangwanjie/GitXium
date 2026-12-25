@@ -395,7 +395,7 @@ impl SettingsForm {
                         .on_click(|_, window, cx| updates::open(window, cx))
                         .into_any_element(),
                 ],
-                note: None,
+                note: updates::last_checked(cx),
             },
             Section::Appearance => {
                 let mut rows = vec![

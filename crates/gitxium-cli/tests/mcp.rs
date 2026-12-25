@@ -449,3 +449,42 @@ fn stays_inside_the_allowed_directories() {
     let mut empty = Client::start(nowhere.path(), &[]);
     empty.fails("repo_status", json!({}), "not_a_repository");
 }
+
+#[test]
+fn many_branches_are_handled_without_leaving_the_folder_or_touching_protected_ones() {
+    let t = seeded();
+    let origin = t.add_origin();
+    let old = t.git(&["rev-parse", "HEAD"]);
+    t.commit("a.txt", "new\n", "second");
+    for name in ["side", "elsewhere", "done"] {
+        t.git(&["branch", name]);
+    }
+    t.git(&["push", "-q", "-u", "origin", "side", "elsewhere", "done"]);
+    for name in ["side", "elsewhere"] {
+        t.git(&["update-ref", &format!("refs/heads/{name}"), &old]);
+    }
+    let path = t.sibling("elsewhere");
+    t.git(&["worktree", "add", "-q", &path.to_string_lossy(), "elsewhere"]);
+    let mut client = Client::start(t.path(), &["--protect-branch", "main"]);
+    let error = client.fails(
+        "sync_remote",
+        json!({ "action": "pull_branches" }),
+        "not_permitted",
+    );
+    assert!(error["message"].as_str().unwrap().contains("main"), "{error}");
+    let call = json!({ "action": "pull_branches", "branches": ["side", "elsewhere"] });
+    let done = client.ok("sync_remote", call);
+    assert_eq!(done["branches"][0]["result"], "updated");
+    assert_eq!(done["branches"][1]["reason"], "other_worktree");
+    assert_eq!(t.git(&["rev-parse", "elsewhere"]), old);
+
+    t.git(&["-C", &origin.to_string_lossy(), "branch", "-D", "done"]);
+    client.ok("sync_remote", json!({ "action": "fetch" }));
+    let done = client.ok("manage_branches", json!({ "action": "delete_gone" }));
+    assert_eq!(done["gone"]["delete"][0]["name"], "done");
+    client.fails(
+        "manage_branches",
+        json!({ "action": "delete" }),
+        "invalid_argument",
+    );
+}

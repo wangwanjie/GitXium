@@ -211,6 +211,7 @@ const REPOSITORY: &[Node] = &[
             C(&all::PULL),
             C(&all::PULL_REBASE),
             Separator,
+            C(&all::PULL_BRANCHES),
             C(&all::PULL_OPTIONS),
         ],
     ),
@@ -257,6 +258,7 @@ const BRANCH: &[Node] = &[
     C(&all::RENAME_BRANCH),
     C(&all::DELETE_REF),
     C(&all::TIDY_BRANCHES),
+    C(&all::DELETE_GONE),
     Separator,
     C(&all::INTEGRATE),
     Node::Group(

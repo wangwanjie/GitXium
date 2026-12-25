@@ -54,6 +54,7 @@ mod hosting;
 mod keys;
 mod large;
 mod layout;
+mod many_branches;
 mod menus;
 mod merging;
 mod navigation;

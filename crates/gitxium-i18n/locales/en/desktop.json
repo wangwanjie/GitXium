@@ -176,14 +176,20 @@
   "desktop.update.diverged": "Skipped: both sides have new commits; merge or rebase is needed",
   "desktop.update.failed": "Not updated: {reason}",
   "desktop.update.in_the_way": "Skipped: uncommitted changes would be overwritten",
+  "desktop.update.in_use": "Skipped: an unfinished rebase or bisect needs the branch",
   "desktop.update.no_upstream": "Skipped: the branch does not track a remote branch",
   "desktop.update.nothing": "There are no favorites or groups to update yet.",
   "desktop.update.ongoing": "Skipped: a merge or rebase is not finished",
+  "desktop.update.other_worktree": "Skipped: another worktree has the branch checked out",
   "desktop.update.running": "Repositories are being updated",
   "desktop.update.stop": "Stop updating",
+  "desktop.update.stopped": "Stopped before its turn",
   "desktop.update.summary": "{updated} updated, {current} up to date, {skipped} skipped, {failed} failed.",
   "desktop.update.up_to_date": "Up to date",
   "desktop.update.updated": "Updated by {count} commits",
+  "desktop.update.upstream_gone": "Skipped: the remote branch was deleted",
   "desktop.update.waiting": "Waiting",
-  "desktop.update.working": "Updating…"
+  "desktop.update.working": "Updating…",
+  "desktop.update.worktree_changed": "Skipped: the worktree that has it checked out has uncommitted changes",
+  "desktop.update.worktree_missing": "Skipped: the worktree that has it checked out cannot be read"
 }

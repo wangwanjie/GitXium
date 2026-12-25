@@ -25,6 +25,7 @@
   "action.branch.create": "ブランチを作成",
   "action.branch.rename": "ブランチ名を変更",
   "action.branch.delete": "ブランチを削除",
+  "action.branch.pull": "複数のブランチをプル",
   "action.branch.set_upstream": "上流ブランチを設定",
   "action.tag.create": "タグを作成",
   "action.tag.delete": "タグを削除",

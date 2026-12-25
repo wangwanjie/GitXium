@@ -134,8 +134,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
 | `hand_over_task` | 完成或中途停下时向用户交接 | `title`、`summary`、`checks`、`unfinished` | |
 | `discard_changes` | 丢弃未暂存改动（可撤销） | `paths` 或 `all` | |
-| `manage_branches` | 新建、切换、分离检出、重命名、删除分支 | `action`、`name`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote` |
-| `sync_remote` | 获取、拉取、推送 | `action`、`remote`、`branch`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
+| `manage_branches` | 新建、切换、分离检出、重命名、删除分支；`delete_gone` 删除上游已消失的本地分支（以上次获取为准，不给 `names` 时只删不会丢提交的） | `action`、`name`、`names`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote`；`delete_gone` 会丢下独有提交时 |
+| `sync_remote` | 获取、拉取、推送；`pull_branches` 一次快进多个本地分支并逐个报告结果，不动其他工作树签出的分支 | `action`、`remote`、`branch`、`branches`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
 | `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
@@ -328,6 +328,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `rewrite <起点> [--steps 文件]` | 不带 `--steps` 时列出提交；步骤文件是与 MCP `steps` 相同的 JSON，`-` 读标准输入 |
 | `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--author '名字 <邮箱>'] [--no-sign] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
+| `branch pull [名称…] [--this-worktree-only]` | 获取后快进多个本地分支，不给名称时为全部；逐个报告更新、跳过原因或失败，不合并也不变基 |
+| `branch delete-gone [名称…] [--force]` | 删除上游已消失的本地分支，以上次获取为准；含独有提交的要 `--force` 和 `--yes` |
 | `switch <名称> [--detach]` | 切换 |
 | `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件（需要 Git 2.38，变基需要 2.40） |

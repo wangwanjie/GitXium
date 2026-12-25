@@ -76,7 +76,7 @@ pub fn session(
         "how": if policy.strict { "client_elicitation" } else { "confirm" },
         "proves_consent": policy.strict && can_ask,
         "client_can_ask": can_ask,
-        "needed_for": ["push", "remote.branch.delete", "worktree.remove with force", "rebase.interactive of published commits"],
+        "needed_for": ["push", "remote.branch.delete", "worktree.remove with force", "branch.delete of commits no other branch has", "rebase.interactive of published commits"],
     });
     data
 }

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use gitxium_core::{ErrorCode, GitError, Repository, Result, fingerprint::Fingerprint, model::Risk};
 use serde_json::{Value, json};
 
-use crate::ops::{Operation, Preview};
+use crate::{
+    branches,
+    ops::{Operation, Preview},
+};
 
 /// Tools that change something, for `--allow-tool`.
 pub const WRITE_TOOLS: [&str; 18] = [
@@ -172,6 +175,10 @@ impl Policy {
                 touched.push(name.clone());
             }
             Operation::BranchRename { from, to } => touched.extend([from.clone(), to.clone()]),
+            Operation::BranchDeleteGone { gone } => {
+                touched.extend(gone.delete.iter().map(|branch| branch.name.clone()));
+            }
+            Operation::BranchPull { .. } => touched.extend(branches::names(&preview.pulls)),
             Operation::BranchDeleteRemote { branch, .. } => touched.push(branch.clone()),
             Operation::WorktreeAdd {
                 branch, create: true, ..

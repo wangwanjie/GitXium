@@ -657,7 +657,8 @@ impl Repository {
         let _ = self.store(CHECKS_FILE, &checks);
     }
 
-    fn last_check(&self, remote: &str) -> Option<i64> {
+    /// When a remote was last fetched from, in Unix seconds.
+    pub(crate) fn last_check(&self, remote: &str) -> Option<i64> {
         let own = self
             .stored::<BTreeMap<String, i64>>(CHECKS_FILE)
             .get(remote)

@@ -680,3 +680,100 @@ fn errors_use_the_envelope_and_stable_exit_codes() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("error[not_a_repository]"));
     assert!(run(dir.path(), &["--version"]).status.success());
 }
+
+/// `side` is one commit behind its upstream; the upstreams of `done` and `own` are gone, and `own` has a commit
+/// nobody else has.
+fn tracking() -> TestRepo {
+    let t = seeded();
+    let origin = t.add_origin();
+    let old = t.git(&["rev-parse", "HEAD"]);
+    t.git(&["switch", "-q", "-c", "own"]);
+    t.commit("own.txt", "own\n", "only here");
+    t.git(&["switch", "-q", "-c", "side", "main"]);
+    t.commit("a.txt", "new\n", "second");
+    t.git(&["branch", "done", "main"]);
+    t.git(&["push", "-q", "-u", "origin", "side", "done", "own"]);
+    t.git(&["switch", "-q", "main"]);
+    t.git(&["update-ref", "refs/heads/side", &old]);
+    for name in ["done", "own"] {
+        t.git(&["-C", &origin.to_string_lossy(), "branch", "-D", name]);
+    }
+    t
+}
+
+#[test]
+fn several_branches_are_pulled_at_once() {
+    let t = tracking();
+    let new = t.git(&["rev-parse", "origin/side"]);
+    let preview = ok(t.path(), &["branch", "pull", "--dry-run"]);
+    assert_eq!(preview["preview"]["pulls"].as_array().unwrap().len(), 4);
+    assert_ne!(t.git(&["rev-parse", "side"]), new);
+
+    let done = ok(t.path(), &["branch", "pull", "side", "done"]);
+    let result = |ix: usize| (&done["branches"][ix]["branch"], &done["branches"][ix]["result"]);
+    assert_eq!(result(0), (&"side".into(), &"updated".into()));
+    assert_eq!(result(1), (&"done".into(), &"skipped".into()));
+    assert_eq!(done["branches"][1]["reason"], "upstream_gone");
+    assert_eq!(done["undoable"], true);
+    assert_eq!(t.git(&["rev-parse", "side"]), new);
+
+    let text = run(t.path(), &["branch", "pull"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains("side: up to date") && text.contains("done: skipped: upstream gone"),
+        "{text}"
+    );
+    fails(t.path(), &["branch", "pull", "nope"], "not_found", 4);
+}
+
+#[test]
+fn branches_without_an_upstream_go_only_when_nothing_is_lost() {
+    let t = tracking();
+    let names = || t.git(&["branch", "--format=%(refname:short)"]);
+    let none = ok(t.path(), &["branch", "delete-gone"]);
+    assert_eq!(
+        none["gone"]["delete"],
+        serde_json::json!([]),
+        "nothing is known before a fetch"
+    );
+    ok(t.path(), &["fetch"]);
+    fails(t.path(), &["branch", "delete-gone", "side"], "not_found", 4);
+    fails(
+        t.path(),
+        &["branch", "delete-gone", "own"],
+        "confirmation_required",
+        17,
+    );
+    let done = ok(t.path(), &["branch", "delete-gone"]);
+    assert_eq!(done["gone"]["delete"][0]["name"], "done");
+    assert_eq!(done["gone"]["keep"][0]["name"], "own");
+    assert_eq!(names(), "main\nown\nside");
+
+    // Commits that are nowhere else need a second word
+    let forced = ["branch", "delete-gone", "--force"];
+    fails(t.path(), &forced, "confirmation_required", 17);
+    assert_eq!(names(), "main\nown\nside");
+    let done = ok(t.path(), &["branch", "delete-gone", "--force", "--yes"]);
+    assert_eq!(
+        (&done["gone"]["lonely_commits"], &done["undoable"]),
+        (&1.into(), &true.into())
+    );
+    assert_eq!(names(), "main\nside");
+    ok(t.path(), &["undo"]);
+    assert_eq!(names(), "main\nown\nside");
+}
+
+#[test]
+fn a_plan_to_delete_branches_is_bound_to_what_was_shown() {
+    let t = tracking();
+    ok(t.path(), &["fetch"]);
+    let call = ["branch", "delete-gone", "done"];
+    let preview = ok(t.path(), &["branch", "delete-gone", "done", "--dry-run"]);
+    let plan = preview["plan_id"].as_str().unwrap();
+    t.git(&["branch", "another"]);
+    let with_plan = [&call[..], &["--plan", plan]].concat();
+    fails(t.path(), &with_plan, "stale_plan", 21);
+    let preview = ok(t.path(), &["branch", "delete-gone", "done", "--dry-run"]);
+    let plan = preview["plan_id"].as_str().unwrap();
+    ok(t.path(), &[&call[..], &["--plan", plan]].concat());
+}

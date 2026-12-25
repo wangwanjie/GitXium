@@ -176,14 +176,20 @@
   "desktop.update.diverged": "スキップ：双方に新しいコミットがあり、マージかリベースが必要です",
   "desktop.update.failed": "更新できませんでした：{reason}",
   "desktop.update.in_the_way": "スキップ：コミットしていない変更が上書きされます",
+  "desktop.update.in_use": "スキップ：途中のリベースまたは原因コミットの調査がこのブランチを使っています",
   "desktop.update.no_upstream": "スキップ：追跡するリモートブランチがありません",
   "desktop.update.nothing": "お気に入りやグループのリポジトリがまだありません。",
   "desktop.update.ongoing": "スキップ：マージかリベースが途中です",
+  "desktop.update.other_worktree": "スキップ：別のワークツリーでチェックアウトされています",
   "desktop.update.running": "リポジトリを更新中",
   "desktop.update.stop": "更新を中止",
+  "desktop.update.stopped": "中止したため更新していません",
   "desktop.update.summary": "更新 {updated}、最新 {current}、スキップ {skipped}、失敗 {failed}",
   "desktop.update.up_to_date": "最新です",
   "desktop.update.updated": "更新しました（{count} コミット）",
+  "desktop.update.upstream_gone": "スキップ：リモートブランチは削除されています",
   "desktop.update.waiting": "待機中",
-  "desktop.update.working": "更新中…"
+  "desktop.update.working": "更新中…",
+  "desktop.update.worktree_changed": "スキップ：チェックアウト先のワークツリーにコミットしていない変更があります",
+  "desktop.update.worktree_missing": "スキップ：チェックアウト先のワークツリーを読み取れません"
 }

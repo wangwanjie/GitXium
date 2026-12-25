@@ -6,7 +6,8 @@ use std::rc::Rc;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -28,6 +29,8 @@ pub struct Check {
     pub label: String,
     /// Smaller, below the label.
     pub detail: String,
+    /// What to think about before ticking it, set off from the detail.
+    pub warning: Option<String>,
     pub checked: bool,
     /// Why it cannot be ticked.
     pub blocked: Option<String>,
@@ -36,6 +39,10 @@ pub struct Check {
 pub enum Part {
     /// Explains what follows.
     Note(String),
+    /// A remark with a way to do something about it first. That closes the form.
+    Offer { text: String, action: String, run: Run },
+    /// A list to read, without anything to tick.
+    Rows { label: String, items: Vec<Check> },
     Text {
         label: String,
         value: String,
@@ -140,13 +147,15 @@ impl Entered {
 }
 
 type Submit = Rc<dyn Fn(Entered, &mut Window, &mut App)>;
+pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 struct Form {
     parts: Vec<Part>,
     inputs: Vec<Option<Entity<InputState>>>,
     submit_label: SharedString,
     danger: bool,
-    submit: Submit,
+    /// `None` for a form that only tells something.
+    submit: Option<Submit>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,7 +183,7 @@ impl Form {
             .iter()
             .zip(&self.inputs)
             .map(|(part, input)| match part {
-                Part::Note(_) => Value::Nothing,
+                Part::Note(_) | Part::Offer { .. } | Part::Rows { .. } => Value::Nothing,
                 Part::Text { .. } => Value::Text(
                     input
                         .as_ref()
@@ -198,7 +207,9 @@ impl Form {
         // Closing first lets the handler open a follow-up dialog on top
         window.defer(cx, move |window, cx| {
             window.close_dialog(cx);
-            submit(entered, window, cx);
+            if let Some(submit) = submit {
+                submit(entered, window, cx);
+            }
         });
     }
 
@@ -211,6 +222,43 @@ impl Form {
                 .text_color(muted)
                 .child(text.clone())
                 .into_any_element(),
+            Part::Offer { text, action, run } => {
+                let run = run.clone();
+                h_flex()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(hint(text)))
+                    .child(
+                        Button::new(("sheet-offer", ix))
+                            .small()
+                            .label(action.clone())
+                            .on_click(move |_, window, cx| {
+                                let run = run.clone();
+                                window.defer(cx, move |window, cx| {
+                                    window.close_dialog(cx);
+                                    run(window, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
+            Part::Rows { label, items } => {
+                let rows = items.iter().map(|item| {
+                    let name = div()
+                        .id(SharedString::from(format!("sheet-row:{}", item.label)))
+                        .test_support()
+                        .role(gpui_kit::Role::ListItem)
+                        .aria_label(format!("{} {}", item.label, facts(item)))
+                        .text_sm()
+                        .child(item.label.clone());
+                    render_row(name.into_any_element(), item, false, cx)
+                });
+                let rows: Vec<_> = rows.collect();
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().child(label.clone()))
+                    .child(boxed(rows, cx))
+                    .into_any_element()
+            }
             Part::Text { label, .. } => v_flex()
                 .gap_1()
                 .child(div().text_sm().child(label.clone()))
@@ -270,8 +318,7 @@ impl Form {
     }
 
     fn render_checks(&self, ix: usize, label: &str, items: &[Check], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, radius) = (theme.muted_foreground, theme.border, theme.radius);
+        let muted = cx.theme().muted_foreground;
         let free = items.iter().filter(|item| item.blocked.is_none());
         let all = free.clone().all(|item| item.checked);
         let count = items.iter().filter(|item| item.checked).count();
@@ -280,28 +327,19 @@ impl Form {
             .iter()
             .enumerate()
             .map(|(row, item)| {
-                let detail = match &item.blocked {
-                    Some(reason) => reason.clone(),
-                    None => item.detail.clone(),
-                };
-                v_flex()
-                    .child(
-                        Checkbox::new(SharedString::from(format!("sheet-check:{}", item.label)))
-                            .label(item.label.clone())
-                            .checked(item.checked)
-                            .disabled(item.blocked.is_some())
-                            .on_click(cx.listener(move |this, now: &bool, _, cx| {
-                                this.tick(ix, |place, item| {
-                                    if place == row {
-                                        item.checked = *now;
-                                    }
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .when(!detail.is_empty(), |this| {
-                        this.child(div().pl_6().text_xs().text_color(muted).child(detail))
-                    })
+                let check = Checkbox::new(SharedString::from(format!("sheet-check:{}", item.label)))
+                    .label(item.label.clone())
+                    .checked(item.checked)
+                    .disabled(item.blocked.is_some())
+                    .on_click(cx.listener(move |this, now: &bool, _, cx| {
+                        this.tick(ix, |place, item| {
+                            if place == row {
+                                item.checked = *now;
+                            }
+                        });
+                        cx.notify();
+                    }));
+                render_row(check.into_any_element(), item, true, cx)
             })
             .collect();
         v_flex()
@@ -333,15 +371,7 @@ impl Form {
                         )
                     }),
             )
-            .child(
-                div()
-                    .max_h(rems(18.))
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
-                    .overflow_y_scrollbar()
-                    .child(v_flex().p_2().gap_2().children(rows)),
-            )
+            .child(boxed(rows, cx))
             .into_any_element()
     }
 
@@ -355,6 +385,48 @@ impl Form {
             }
         }
     }
+}
+
+/// What is said below the name of an entry.
+fn facts(item: &Check) -> String {
+    let detail = item.blocked.as_ref().unwrap_or(&item.detail);
+    let parts = item
+        .warning
+        .iter()
+        .chain([detail])
+        .filter(|part| !part.is_empty());
+    parts.cloned().collect::<Vec<_>>().join(" · ")
+}
+
+/// An entry of a list: its name or check box, and below it what there is to know.
+fn render_row(name: AnyElement, item: &Check, indented: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let detail = item.blocked.as_ref().unwrap_or(&item.detail);
+    let below = |text: &str, color| {
+        div()
+            .when(indented, |this| this.pl_6())
+            .text_xs()
+            .text_color(color)
+            .child(text.to_owned())
+    };
+    v_flex()
+        .child(name)
+        .children(item.warning.as_ref().map(|text| below(text, theme.warning)))
+        .when(!detail.is_empty(), |this| {
+            this.child(below(detail, theme.muted_foreground))
+        })
+        .into_any_element()
+}
+
+fn boxed(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .max_h(rems(18.))
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_y_scrollbar()
+        .child(v_flex().p_2().gap_2().children(rows))
 }
 
 impl Render for Form {
@@ -385,11 +457,13 @@ impl Render for Form {
                     .pt_1()
                     .gap_2()
                     .justify_end()
-                    .child(
-                        Button::new("sheet-cancel")
-                            .label(t!("app.common.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .when(self.submit.is_some(), |this| {
+                        this.child(
+                            Button::new("sheet-cancel")
+                                .label(t!("app.common.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                    })
                     .child(if self.danger {
                         submit.danger()
                     } else {
@@ -411,6 +485,21 @@ pub fn open(
     cx: &mut App,
     on_submit: impl Fn(Entered, &mut Window, &mut App) + 'static,
 ) {
+    show(sheet, Some(Rc::new(on_submit)), window, cx);
+}
+
+/// Shows parts that only tell something, with nothing to decide.
+pub fn tell(title: String, parts: Vec<Part>, window: &mut Window, cx: &mut App) {
+    let sheet = Sheet {
+        title,
+        parts,
+        submit: t!("app.common.close"),
+        danger: false,
+    };
+    show(sheet, None, window, cx);
+}
+
+fn show(sheet: Sheet, submit: Option<Submit>, window: &mut Window, cx: &mut App) {
     let title: SharedString = crate::windows::question_title(without_dots(sheet.title), window, cx).into();
     let form = cx.new(|cx| {
         let mut subscriptions = vec![];
@@ -446,7 +535,7 @@ pub fn open(
             inputs,
             submit_label: without_dots(sheet.submit).into(),
             danger: sheet.danger,
-            submit: Rc::new(on_submit),
+            submit,
             _subscriptions: subscriptions,
         }
     });

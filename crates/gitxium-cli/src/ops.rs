@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
+    branches::{BranchPull, BranchPullOptions},
     candidate::{Candidate, CandidateId, CandidateInfo, CommitScope},
     commit::CommitOptions,
     conflict::Resolution,
@@ -29,7 +30,12 @@ use gitxium_core::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{blocks, plan::Plan, rewriting};
+use crate::{
+    blocks,
+    branches::{self, Gone},
+    plan::Plan,
+    rewriting,
+};
 
 /// Commits listed in a preview; enough to recognize what is affected.
 const PREVIEW_COMMITS: usize = 20;
@@ -64,6 +70,14 @@ pub enum Operation {
     BranchDelete {
         name: String,
         force: bool,
+    },
+    /// Deletes branches whose upstream is gone, as chosen when they were looked at.
+    BranchDeleteGone {
+        gone: Box<Gone>,
+    },
+    /// Fetches and moves several branches forward.
+    BranchPull {
+        options: BranchPullOptions,
     },
     BranchDeleteRemote {
         remote: String,
@@ -213,6 +227,12 @@ pub struct Preview {
     /// Commands that contact a remote to work this out. They only ask; nothing is fetched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_queries: Vec<String>,
+    /// For pulling several branches: what each of them needs, as far as known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pulls: Vec<BranchPull>,
+    /// For deleting branches whose upstream is gone: which go and which stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gone: Option<Gone>,
     /// For parts of a task: every file that is written.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<PatchFile>,
@@ -345,7 +365,8 @@ impl Operation {
             Self::Commit { .. } => "commit",
             Self::BranchCreate { .. } => "branch.create",
             Self::BranchRename { .. } => "branch.rename",
-            Self::BranchDelete { .. } => "branch.delete",
+            Self::BranchDelete { .. } | Self::BranchDeleteGone { .. } => "branch.delete",
+            Self::BranchPull { .. } => "branch.pull",
             Self::BranchDeleteRemote { .. } => "remote.branch.delete",
             Self::Switch { .. } => "switch",
             Self::Detach { .. } => "checkout.detached",
@@ -392,6 +413,8 @@ impl Operation {
             Self::Push { .. }
             | Self::BranchDeleteRemote { .. }
             | Self::WorktreeRemove { force: true, .. } => Risk::Danger,
+            // Nothing but the snapshot has these commits afterwards
+            Self::BranchDeleteGone { gone } if gone.lonely_commits > 0 => Risk::Danger,
             // Others may have these commits, and the way to publish the new ones is a force push
             Self::Rewrite { plan, .. } if plan.published() > 0 => Risk::Danger,
             Self::Stage { .. }
@@ -466,6 +489,10 @@ impl Operation {
             }
             Self::BranchRename { from, to } => vec![branch(from), branch(to)],
             Self::BranchDelete { name, .. } => vec![branch(name)],
+            Self::BranchDeleteGone { .. } => vec![Watch::Branches],
+            Self::BranchPull { .. } => {
+                vec![Watch::Branches, Watch::Remotes, index(&[]), Watch::Ongoing]
+            }
             Self::BranchDeleteRemote { .. } | Self::Fetch { .. } | Self::Push { .. } => {
                 vec![Watch::Remotes]
             }
@@ -511,6 +538,12 @@ impl Operation {
                 name.clone()
             }
             Self::BranchRename { from, to } => format!("{from} -> {to}"),
+            Self::BranchDeleteGone { gone } => {
+                let names: Vec<_> = gone.delete.iter().map(|branch| branch.name.as_str()).collect();
+                names.join(", ")
+            }
+            Self::BranchPull { options } if options.names.is_empty() => "all local branches".to_owned(),
+            Self::BranchPull { options } => options.names.join(", "),
             Self::BranchDeleteRemote { remote, branch } => format!("{remote}/{branch}"),
             Self::Detach { revision } | Self::Merge { revision, .. } => revision.clone(),
             Self::Fetch { options } => options.remote.clone().unwrap_or_else(|| "all remotes".to_owned()),
@@ -595,6 +628,7 @@ impl Operation {
                 check_name(to)
             }
             Self::BranchDelete { name, .. } | Self::Switch { name } => check_name(name),
+            Self::BranchPull { options } => options.names.iter().try_for_each(|name| check_name(name)),
             Self::BranchDeleteRemote { remote, branch } => {
                 check_name(remote)?;
                 check_name(branch)
@@ -701,6 +735,8 @@ impl Operation {
             candidate: None,
             impact: None,
             taken: Vec::new(),
+            pulls: Vec::new(),
+            gone: None,
             resulting_commits: Vec::new(),
             remote_queries: Vec::new(),
             plan: None,
@@ -767,6 +803,8 @@ impl Operation {
                         .push("Deletes the branch even when it is not merged.".into());
                 }
             }
+            Self::BranchDeleteGone { gone } => branches::preview_deletion(gone, &mut preview),
+            Self::BranchPull { options } => branches::preview_pull(repo, options, &mut preview)?,
             Self::BranchDeleteRemote { remote, branch } => {
                 preview.summary = format!("delete branch {branch} on remote {remote}");
                 let name = format!("refs/heads/{branch}");
@@ -974,6 +1012,20 @@ impl Operation {
             }
             Self::BranchRename { from, to } => repo.rename_branch(from, to)?,
             Self::BranchDelete { name, force } => repo.delete_branch(name, *force)?,
+            Self::BranchDeleteGone { gone } => {
+                // Nothing to delete is a result and not a mistake
+                if !gone.delete.is_empty() {
+                    repo.delete_refs_planned(&gone.picked(), &gone.agreed)?;
+                }
+                let mut reply = done;
+                reply["gone"] = json!(gone);
+                return Ok(reply);
+            }
+            Self::BranchPull { options } => {
+                let mut reply = done;
+                reply["branches"] = json!(repo.pull_branches(options, cancel, on_progress)?);
+                return Ok(reply);
+            }
             Self::BranchDeleteRemote { remote, branch } => {
                 repo.delete_remote_branch_at(remote, branch, bound.remote_branch.as_deref())?;
             }

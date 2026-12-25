@@ -131,6 +131,28 @@ pub enum Skip {
     Diverged,
     /// Uncommitted changes are in the way of the new version.
     ChangesInTheWay,
+    /// The branch it tracks was deleted on the remote.
+    UpstreamGone,
+    /// An unfinished rebase or bisect will come back to the branch.
+    InUse,
+    /// Another worktree has it checked out and is not clean.
+    WorktreeChanged,
+    /// Another worktree has it checked out, which this run leaves alone.
+    OtherWorktree,
+    /// The folder of the worktree that has it checked out cannot be read.
+    WorktreeMissing,
+}
+
+impl Skip {
+    /// The reason a refused fast-forward stands for; `None` for real failures.
+    pub(crate) fn of(error: &GitError) -> Option<Self> {
+        match error.code {
+            ErrorCode::NoUpstream => Some(Self::NoUpstream),
+            ErrorCode::NonFastForward => Some(Self::Diverged),
+            ErrorCode::DirtyWorktree => Some(Self::ChangesInTheWay),
+            _ => None,
+        }
+    }
 }
 
 impl Repository {
@@ -180,16 +202,8 @@ impl Repository {
             return skipped(Skip::Detached);
         };
         let before = self.head_commit()?;
-        match self.pull(PullMode::FastForward, cancel, on_progress) {
-            Ok(()) => {}
-            Err(error) => {
-                return match error.code {
-                    ErrorCode::NoUpstream => skipped(Skip::NoUpstream),
-                    ErrorCode::NonFastForward => skipped(Skip::Diverged),
-                    ErrorCode::DirtyWorktree => skipped(Skip::ChangesInTheWay),
-                    _ => Err(error),
-                };
-            }
+        if let Err(error) = self.pull(PullMode::FastForward, cancel, on_progress) {
+            return Skip::of(&error).map_or(Err(error), skipped);
         }
         let after = self.head_commit()?;
         if before == after {

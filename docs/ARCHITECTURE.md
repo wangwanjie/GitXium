@@ -33,6 +33,9 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 **D3b 读取可以重来一次**：Git 在后台整理时，正在读取的对象可能刚好换了位置（`Could not read <id>`、`Failed to traverse parents`）。`runner` 对未标记 `writes()` 的命令重试一次，
 前提是还没有把任何输出交出去；历史列表自己判断，只收集、未交出的提交不算。写入从不重试。对象真的丢失时错误文字相同，第二次仍会失败并照常报告。
 
+**D3c 其他工作树的分支在那里移动**：操作记录按工作树分开，快照只含本工作树的文件。`branches::pull` 因此先把本工作树的改动记成一条，
+再逐个打开签出了其他分支的工作树，在干净时连同文件更新，各记一条、各自撤销。从这里直接移动那些分支会让那边的文件与分支不符。
+
 **D4 CLI、MCP、界面共用 core**：任何能力先进 core，再由三个入口暴露。
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。
@@ -84,7 +87,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | rewrite / topology / edit_commit / rebuild | 整理历史、保留合并的整理、拆分与并入较早的提交；`rebuild` 在临时索引和临时对象库里做出新提交，核对后才移动分支 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
-| branches / autofetch | 多个分支、标签一起处理（清理、批量推送 / 获取 / 删除），后台静默获取与退避 | write 会话 |
+| branches / autofetch | 多个分支、标签一起处理（清理、批量推送 / 获取 / 删除；`branches::pull` 批量快进），后台静默获取与退避 | write 会话 |
 | cloning / sparse / submodule / lfs | 部分克隆、稀疏检出、子模块、LFS；只看不改的部分不依赖 `git-lfs` | write 会话 |
 | flow | Git Flow，键名与 git-flow 命令行相同；完成到哪一步从仓库推算，不靠计数 | write 会话 |
 | maintenance / worktree::manage | 仓库维护（不动快照和引用日志）；工作树移动、锁定、修复、清理和带上忽略内容 | write 会话 |

@@ -176,14 +176,20 @@
   "desktop.update.diverged": "已略過：本機和遠端都有新提交，需要合併或變基",
   "desktop.update.failed": "更新失敗：{reason}",
   "desktop.update.in_the_way": "已略過：未提交的改動會被覆寫",
-  "desktop.update.no_upstream": "已略過：目前分支沒有對應的遠端分支",
+  "desktop.update.in_use": "已略過：未完成的變基或二分搜尋還要用到這個分支",
+  "desktop.update.no_upstream": "已略過：分支沒有對應的遠端分支",
   "desktop.update.nothing": "首頁還沒有收藏或分組的儲存庫。",
   "desktop.update.ongoing": "已略過：有未完成的合併或變基",
+  "desktop.update.other_worktree": "已略過：分支已在其他工作樹簽出",
   "desktop.update.running": "正在更新儲存庫",
   "desktop.update.stop": "停止更新",
+  "desktop.update.stopped": "已停止，未更新",
   "desktop.update.summary": "更新 {updated} 個，已是最新 {current} 個，略過 {skipped} 個，失敗 {failed} 個。",
   "desktop.update.up_to_date": "已是最新",
   "desktop.update.updated": "已更新，新增 {count} 個提交",
+  "desktop.update.upstream_gone": "已略過：遠端分支已被刪除",
   "desktop.update.waiting": "等待更新",
-  "desktop.update.working": "正在更新…"
+  "desktop.update.working": "正在更新…",
+  "desktop.update.worktree_changed": "已略過：簽出它的工作樹有未提交的改動",
+  "desktop.update.worktree_missing": "已略過：簽出它的工作樹無法讀取"
 }

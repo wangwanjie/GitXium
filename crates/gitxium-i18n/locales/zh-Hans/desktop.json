@@ -176,14 +176,20 @@
   "desktop.update.diverged": "已跳过：本地和远端都有新提交，需要合并或变基",
   "desktop.update.failed": "更新失败：{reason}",
   "desktop.update.in_the_way": "已跳过：未提交的改动会被覆盖",
-  "desktop.update.no_upstream": "已跳过：当前分支没有对应的远端分支",
+  "desktop.update.in_use": "已跳过：未完成的变基或二分查找还要用到这个分支",
+  "desktop.update.no_upstream": "已跳过：分支没有对应的远端分支",
   "desktop.update.nothing": "首页还没有收藏或分组的仓库。",
   "desktop.update.ongoing": "已跳过：有未完成的合并或变基",
+  "desktop.update.other_worktree": "已跳过：分支已在其他工作树签出",
   "desktop.update.running": "正在更新仓库",
   "desktop.update.stop": "停止更新",
+  "desktop.update.stopped": "已停止，未更新",
   "desktop.update.summary": "更新 {updated} 个，已是最新 {current} 个，跳过 {skipped} 个，失败 {failed} 个。",
   "desktop.update.up_to_date": "已是最新",
   "desktop.update.updated": "已更新，新增 {count} 个提交",
+  "desktop.update.upstream_gone": "已跳过：远端分支已被删除",
   "desktop.update.waiting": "等待更新",
-  "desktop.update.working": "正在更新…"
+  "desktop.update.working": "正在更新…",
+  "desktop.update.worktree_changed": "已跳过：签出它的工作树有未提交的改动",
+  "desktop.update.worktree_missing": "已跳过：签出它的工作树无法读取"
 }

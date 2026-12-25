@@ -8,7 +8,7 @@ use gitxium_core::{
 };
 use serde_json::{Value, json};
 
-use crate::{execute::Failure, ops::Preview};
+use crate::{branches, execute::Failure, ops::Preview};
 
 /// Exit codes are part of the public interface: add only, never renumber. 0 is success.
 pub fn exit_code(code: ErrorCode) -> u8 {
@@ -118,6 +118,19 @@ pub fn files_text(files: &[FileChange]) -> String {
 pub fn preview_text(preview: &Preview) -> String {
     let mut text = format!("preview: {} [{:?}]\n", preview.summary, preview.risk);
     text.push_str(&files_text(&preview.files));
+    if !preview.pulls.is_empty() {
+        let pulls = serde_json::to_value(&preview.pulls).unwrap_or_default();
+        let _ = writeln!(text, "{}", branches::pull_text(&pulls).trim_start_matches('\n'));
+    }
+    for branch in preview.gone.iter().flat_map(|gone| &gone.delete) {
+        let _ = writeln!(
+            text,
+            "  {} {} {}",
+            branch.name,
+            short(&branch.target),
+            one_line(&branch.subject)
+        );
+    }
     if let Some(plan) = &preview.push {
         for update in plan.updates.iter().take(50) {
             let _ = writeln!(

@@ -356,22 +356,34 @@ impl Repository {
                 self.fetch_one(git, remote, options, cancel, on_progress)
             });
         }
-        let mut reports = vec![];
         self.mutate("fetch", "", |git| {
-            for remote in self.fetched_by_default()? {
-                let result = self.fetch_one(git.clone(), &remote, options, cancel, on_progress);
-                if let Err(error) = &result
-                    && error.code == ErrorCode::Cancelled
-                {
-                    return result;
-                }
-                reports.push(FetchReport {
-                    remote,
-                    error: result.err(),
-                });
-            }
-            summarize(&reports)
+            let remotes = self.fetched_by_default()?;
+            summarize(&self.fetch_each(&git, &remotes, options, cancel, on_progress)?)
         })
+    }
+
+    /// Fetches remotes one after the other. One that fails does not keep the others from being fetched; only being
+    /// cancelled ends it.
+    pub(crate) fn fetch_each(
+        &self,
+        git: &Git,
+        remotes: &[String],
+        options: &FetchOptions,
+        cancel: &Cancel,
+        on_progress: OnProgress<'_>,
+    ) -> Result<Vec<FetchReport>> {
+        let mut reports = vec![];
+        for remote in remotes {
+            let error = match self.fetch_one(git.clone(), remote, options, cancel, on_progress) {
+                Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                result => result.err(),
+            };
+            reports.push(FetchReport {
+                remote: remote.clone(),
+                error,
+            });
+        }
+        Ok(reports)
     }
 
     pub(crate) fn fetch_one(
@@ -475,47 +487,52 @@ impl Repository {
                     "the remote branch tracked by {branch} no longer exists"
                 )));
             }
-            let upstream = output.line();
             let commit = self.resolve("@{upstream}")?;
-            match mode {
-                PullMode::Rebase => self.guard_ignored(&commit)?,
-                _ => self.guard_ignored_merge(&commit)?,
-            }
-            let git = self
-                .git()
-                .writes()
-                .env("GIT_EDITOR", ":")
-                .env("GIT_SEQUENCE_EDITOR", ":");
-            let stashes = self.stashes()?.len();
-            let git = match mode {
-                PullMode::FastForward => git.args(["merge", "--ff-only", "--no-overwrite-ignore"]),
-                PullMode::Merge => git.args(["merge", "--no-edit", "--ff", "--no-overwrite-ignore"]),
-                PullMode::NoFastForward => {
-                    git.args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore"])
-                }
-                PullMode::Rebase => git.arg("rebase"),
-            };
-            // Said either way, so that the user's configuration cannot decide it unseen
-            git.arg(if autostash {
-                "--autostash"
-            } else {
-                "--no-autostash"
-            })
-            .arg(&upstream)
-            .run()
-            .map_err(explain_fast_forward)?;
-            // Git calls it a success when the changes put aside do not fit any more, and keeps them as a stash
-            if autostash && self.stashes()?.len() > stashes {
-                return Err(GitError::new(
-                    ErrorCode::Conflict,
-                    "the new commits are in, but your uncommitted changes conflict with them",
-                )
-                .with_hint(
-                    "Your changes are kept in the latest stash. Resolve the conflicts, then drop it.",
-                ));
-            }
-            Ok(())
+            self.integrate_upstream(&output.line(), &commit, PullOptions { mode, autostash })
         })
+    }
+
+    /// Brings `commit`, which `upstream` names, into the current branch. Called inside `mutate`.
+    pub(crate) fn integrate_upstream(
+        &self,
+        upstream: &str,
+        commit: &str,
+        PullOptions { mode, autostash }: PullOptions,
+    ) -> Result<()> {
+        match mode {
+            PullMode::Rebase => self.guard_ignored(commit)?,
+            _ => self.guard_ignored_merge(commit)?,
+        }
+        let git = self
+            .git()
+            .writes()
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":");
+        let stashes = if autostash { self.stashes()?.len() } else { 0 };
+        let git = match mode {
+            PullMode::FastForward => git.args(["merge", "--ff-only", "--no-overwrite-ignore"]),
+            PullMode::Merge => git.args(["merge", "--no-edit", "--ff", "--no-overwrite-ignore"]),
+            PullMode::NoFastForward => git.args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore"]),
+            PullMode::Rebase => git.arg("rebase"),
+        };
+        // Said either way, so that the user's configuration cannot decide it unseen
+        git.arg(if autostash {
+            "--autostash"
+        } else {
+            "--no-autostash"
+        })
+        .arg(upstream)
+        .run()
+        .map_err(explain_fast_forward)?;
+        // Git calls it a success when the changes put aside do not fit any more, and keeps them as a stash
+        if autostash && self.stashes()?.len() > stashes {
+            return Err(GitError::new(
+                ErrorCode::Conflict,
+                "the new commits are in, but your uncommitted changes conflict with them",
+            )
+            .with_hint("Your changes are kept in the latest stash. Resolve the conflicts, then drop it."));
+        }
+        Ok(())
     }
 
     /// Remote name and full ref the branch is configured to track.
@@ -590,7 +607,7 @@ impl FetchOptions {
 }
 
 /// Turns the outcome per remote into one result that names every remote.
-fn summarize(reports: &[FetchReport]) -> Result<()> {
+pub(crate) fn summarize(reports: &[FetchReport]) -> Result<()> {
     let failed: Vec<(&str, &GitError)> = reports
         .iter()
         .filter_map(|report| Some((report.remote.as_str(), report.error.as_ref()?)))

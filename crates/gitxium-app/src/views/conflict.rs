@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gitxium_core::{
     Repository, Result,
     conflict::{ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers},
+    merge::{Choice, HunkState, tool},
     model::{ChangeKind, ConflictPart},
 };
 use gitxium_i18n::t;
@@ -35,11 +36,7 @@ use super::common;
 use crate::{
     icons::IconName,
     settings::{settings, update_settings},
-    state::{
-        ConflictDraft, Load, Op, RepoState,
-        repo::SLOW_AFTER,
-        resolution::{Choice, HunkState, is_textual},
-    },
+    state::{ConflictDraft, Load, Op, RepoState, repo::SLOW_AFTER, resolution::is_textual},
 };
 
 /// Longer sections are shortened on screen; the result always contains every line.
@@ -178,7 +175,7 @@ impl ConflictView {
                 // Work on another conflict in the same file is not thrown away without a word
                 let earlier = known.and_then(|draft| {
                     let draft = draft.read(cx);
-                    if draft.touched {
+                    if draft.result.touched {
                         Some(draft.result(cx).to_string().into())
                     } else {
                         draft.earlier.clone()
@@ -238,7 +235,7 @@ impl ConflictView {
                 return;
             };
             let saved = running.await.is_some();
-            draft.update(cx, |draft, _| draft.touched &= !saved);
+            draft.update(cx, |draft, _| draft.result.touched &= !saved);
             let _ = this.update(cx, |this, cx| {
                 if this.draft.as_ref() == Some(&draft) {
                     this.busy = false;
@@ -285,7 +282,7 @@ impl ConflictView {
         cx.notify();
         let (text, revision) = {
             let draft = draft.read(cx);
-            (draft.result(cx), draft.revision)
+            (draft.result(cx), draft.result.revision)
         };
         let details = draft.read(cx).details.clone();
         let check = cx.background_spawn(async move {
@@ -301,14 +298,14 @@ impl ConflictView {
                 this.busy &= !is_shown;
                 cx.notify();
                 // Typed in the meantime: what was checked is not what would be expected in the file
-                if draft.read(cx).revision != revision || !can_save(draft.read(cx)) {
+                if draft.read(cx).result.revision != revision || !can_save(draft.read(cx)) {
                     return;
                 }
                 match leftover {
                     Some(line) if is_shown => {
-                        draft.update(cx, |draft, cx| draft.show_leftover(line, window, cx));
+                        draft.update(cx, |draft, cx| draft.result.show_leftover(line, window, cx));
                     }
-                    Some(line) => draft.update(cx, |draft, _| draft.leftover = Some(line)),
+                    Some(line) => draft.update(cx, |draft, _| draft.result.leftover = Some(line)),
                     None => this.resolve_draft(draft, Resolution::Content(text), cx),
                 }
             });
@@ -329,7 +326,7 @@ impl ConflictView {
             item_ix: part + 1,
             offset_in_item: px(0.),
         });
-        draft.update(cx, |draft, cx| draft.show_conflict(part, window, cx));
+        draft.update(cx, |draft, cx| draft.result.show(part, window, cx));
         if let Some(panes) = &self.panes {
             panes.show(conflict, cx);
         }
@@ -350,6 +347,37 @@ impl ConflictView {
             self.current = conflict.unwrap_or(0);
             draft.update(cx, |draft, cx| draft.choose(part, choice, window, cx));
         }
+    }
+
+    /// Decides the conflict that is offered now. Returns whether there is one on show.
+    pub fn decide_current(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let part = self
+            .draft
+            .as_ref()
+            .and_then(|draft| draft.read(cx).part_of(self.current));
+        let (Some(part), Some(draft)) = (part, &self.draft) else {
+            return false;
+        };
+        let draft = draft.read(cx);
+        let is_new = draft.state_of(part) != Some(HunkState::Chosen(choice));
+        if is_new && draft.result.plan().offers(part, choice) {
+            self.choose(part, choice, window, cx);
+        }
+        true
+    }
+
+    /// Goes on in a merge window, together with what was done here. Returns whether a text file is on show.
+    pub fn open_window(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = self.draft.as_ref().map(|draft| draft.read(cx)) else {
+            return false;
+        };
+        if self.busy || !is_textual(&draft.details) {
+            return false;
+        }
+        let begun = draft.result.touched.then(|| draft.result(cx).to_string());
+        let path = draft.details.file.path.clone();
+        super::merge_window::open_conflict(&self.repo, path, begun, cx);
+        true
     }
 
     /// Hands the file to the merge program set up in Git and waits for its result. The repository stays free meanwhile.
@@ -374,7 +402,7 @@ impl ConflictView {
         });
         cx.spawn(async move |this, cx| {
             let saved = work.await.is_some();
-            draft.update(cx, |draft, _| draft.touched &= !saved);
+            draft.update(cx, |draft, _| draft.result.touched &= !saved);
             let _ = this.update(cx, |this, cx| {
                 this.busy &= this.draft.as_ref() != Some(&draft);
                 cx.notify();
@@ -403,7 +431,7 @@ impl ConflictView {
             .filter(|file| Some(&file.path) != self.path.as_ref())
             .filter(|file| {
                 let draft = state.conflict_drafts.get(&file.path);
-                draft.is_some_and(|draft| draft.read(cx).touched)
+                draft.is_some_and(|draft| draft.read(cx).result.touched)
             })
             .map(|file| file.path.clone())
             .collect()
@@ -467,20 +495,34 @@ impl ConflictView {
             .gap_2()
             .child(whole("take-ours", ours, || Resolution::Ours))
             .child(whole("take-theirs", theirs, || Resolution::Theirs))
-            .when(!settings(cx).simple, |this| {
-                let hint = match &self.tool {
-                    Some(tool) => t!("merge.tool_hint", name = tool),
-                    None => t!("merge.tool_missing"),
-                };
-                this.child(
-                    Button::new("merge-tool")
-                        .small()
-                        .label(t!("merge.tool"))
-                        .tooltip(hint)
-                        .disabled(blocked || self.tool.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| this.open_tool(cx))),
-                )
-            })
+            .child(
+                Button::new("merge-window")
+                    .small()
+                    .icon(IconName::GitMerge)
+                    .label(t!("merging.open_window"))
+                    .disabled(blocked)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_window(cx);
+                    })),
+            )
+            // When Git starts GitXium itself, that is the window above
+            .when(
+                !settings(cx).simple && self.tool.as_deref() != Some(tool::NAME),
+                |this| {
+                    let hint = match &self.tool {
+                        Some(tool) => t!("merge.tool_hint", name = tool),
+                        None => t!("merge.tool_missing"),
+                    };
+                    this.child(
+                        Button::new("merge-tool")
+                            .small()
+                            .label(t!("merge.tool"))
+                            .tooltip(hint)
+                            .disabled(blocked || self.tool.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_tool(cx))),
+                    )
+                },
+            )
             .child(
                 Button::new("conflict-layout")
                     .small()
@@ -621,7 +663,7 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
-        let touched = draft.read(cx).touched;
+        let touched = draft.read(cx).result.touched;
         v_flex()
             .id("conflict-result")
             .test_support()
@@ -666,7 +708,7 @@ impl ConflictView {
                             .disabled(!touched)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(draft) = &this.draft {
-                                    draft.update(cx, |draft, cx| draft.start_over(window, cx));
+                                    draft.update(cx, |draft, cx| draft.result.start_over(window, cx));
                                 }
                             })),
                     ),
@@ -686,7 +728,7 @@ impl ConflictView {
         let (count, undecided) = (draft.count(), draft.undecided());
         let text = if draft.outside.is_some() {
             t!("app.conflict.outside_first")
-        } else if let Some(line) = draft.leftover {
+        } else if let Some(line) = draft.result.leftover {
             t!("app.conflict.marker_line", line = line)
         } else if undecided > 0 {
             t!("app.conflict.remaining", count = undecided, total = count)
@@ -803,7 +845,7 @@ impl ConflictView {
         };
         let chosen = |choice: Choice| state == Some(HunkState::Chosen(choice));
         let uses = |choice: Choice| {
-            chosen(choice) || (chosen(Choice::Both) || chosen(Choice::Words)) && choice != Choice::Base
+            chosen(choice) || (chosen(Choice::Both) || chosen(Choice::Words)) && choice != Choice::Neither
         };
         let dimmed = |choice: Choice| matches!(state, Some(HunkState::Chosen(_))) && !uses(choice);
         let theme = cx.theme();
@@ -845,24 +887,18 @@ impl ConflictView {
                     .child(
                         h_flex()
                             .items_stretch()
-                            .child(side(ours_name, ours, ours_color, dimmed(Choice::Ours), cx))
+                            .child(side(ours_name, ours, ours_color, dimmed(Choice::Left), cx))
                             .when_some(base, |this, base| {
                                 this.child(line()).child(side(
                                     t!("app.conflict.base"),
                                     base,
                                     base_color,
-                                    dimmed(Choice::Base),
+                                    dimmed(Choice::Neither),
                                     cx,
                                 ))
                             })
                             .child(line())
-                            .child(side(
-                                theirs_name,
-                                theirs,
-                                theirs_color,
-                                dimmed(Choice::Theirs),
-                                cx,
-                            )),
+                            .child(side(theirs_name, theirs, theirs_color, dimmed(Choice::Right), cx)),
                     ),
             )
             .into_any_element()
@@ -878,7 +914,7 @@ impl ConflictView {
                 .tooltip(t!("merge.combine_hint"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(draft) = &this.draft {
-                        draft.update(cx, |draft, cx| draft.combine_words(window, cx));
+                        draft.update(cx, |draft, cx| draft.result.combine_words(window, cx));
                     }
                 }))
         })
@@ -911,8 +947,8 @@ impl ConflictView {
             .p_2()
             .gap_2()
             .flex_wrap()
-            .child(button("use-ours", use_side(&ours), Choice::Ours))
-            .child(button("use-theirs", use_side(&theirs), Choice::Theirs))
+            .child(button("use-ours", use_side(&ours), Choice::Left))
+            .child(button("use-theirs", use_side(&theirs), Choice::Right))
             .child(button("use-both", t!("app.conflict.use_both"), Choice::Both))
             .when(has_words, |this| {
                 this.child(
@@ -921,7 +957,7 @@ impl ConflictView {
                 )
             })
             .when(with_base, |this| {
-                this.child(button("use-base", t!("app.conflict.use_base"), Choice::Base))
+                this.child(button("use-base", t!("app.conflict.use_base"), Choice::Neither))
             })
             .when(state == Some(HunkState::Edited), |this| {
                 this.child(

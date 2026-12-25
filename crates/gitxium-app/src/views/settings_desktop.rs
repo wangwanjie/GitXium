@@ -80,6 +80,8 @@ impl DesktopSettings {
         let found = &self.tools[ix];
         let chosen = current.desktop.tools.chosen(kind);
         let automatic = match found.first() {
+            // Nothing else is needed for comparing and merging
+            _ if kind == ToolKind::Diff => t!("merging.built_in"),
             Some(first) => t!("desktop.settings.automatic_tool", name = first.name),
             None => t!("desktop.settings.no_tool"),
         };
@@ -367,6 +369,9 @@ impl DesktopSettings {
         let actions = small("open-actions", t!("desktop.custom.title"))
             .on_click(|_, window, cx| perform(&registry::EDIT_ACTIONS, None, window, cx))
             .into_any_element();
-        own.into_iter().chain(std::iter::once(actions)).collect()
+        let setup = small("set-up-merge-tool", registry::MERGE_TOOL_SETUP.label())
+            .on_click(|_, window, cx| perform(&registry::MERGE_TOOL_SETUP, None, window, cx))
+            .into_any_element();
+        own.into_iter().chain([setup, actions]).collect()
     }
 }

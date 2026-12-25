@@ -1,4 +1,4 @@
-//! A window that compares two files or two folders, wherever they are. It only looks, so it can be closed any time.
+//! A window that compares two files or two folders, wherever they are. Nothing is kept here, so it can be closed any time.
 
 use std::{
     path::{Path, PathBuf},
@@ -6,8 +6,8 @@ use std::{
 };
 
 use gitxium_core::{
-    model::FileChange,
-    pairs::{self, FolderComparison, Pair, PairSide},
+    model::{ChangeKind, FileChange},
+    pairs::{self, FolderComparison, Pair, PairSide, Transfer},
     runner::Cancel,
 };
 use gitxium_i18n::t;
@@ -16,7 +16,10 @@ use gpui_kit::{
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TaskExt as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
+        button::Button,
+        h_flex,
+        notification::Notification,
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         tooltip::Tooltip,
@@ -30,14 +33,17 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffPaneEvent},
+    merge_window,
 };
 use crate::{
     actions::{
         APP_CONTEXT, Activate, CloseTab, CloseWindow, LIST_CONTEXT, NextChange, PreviousChange, Search,
         SelectNext, SelectPrevious,
     },
+    commands::merge_paths,
+    dialogs::{self, Confirmation},
     icons::IconName,
-    state::{Load, repo::SLOW_AFTER},
+    state::{Load, merging::Goal, repo::SLOW_AFTER},
     windows,
 };
 
@@ -54,6 +60,8 @@ pub struct PairView {
     content: Load<Arc<FolderComparison>>,
     cancel: Cancel,
     selected: Option<usize>,
+    /// A file is being taken over to the other folder.
+    busy: bool,
     diff: Entity<DiffPane>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -136,6 +144,7 @@ impl PairView {
             content: Load::default(),
             cancel: Cancel::new(),
             selected: None,
+            busy: false,
             diff,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -175,7 +184,13 @@ impl PairView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.content.finish(generation, result) {
-                    this.select(0, cx);
+                    // Whatever follows the file that was just dealt with
+                    let last = this
+                        .content
+                        .value
+                        .as_ref()
+                        .map_or(0, |content| content.files.len());
+                    this.select(this.selected.unwrap_or(0).min(last.saturating_sub(1)), cx);
                     cx.notify();
                 }
             });
@@ -218,6 +233,140 @@ impl PairView {
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         self.diff.update(cx, |diff, cx| diff.show_pair(pair, cx));
         cx.notify();
+    }
+
+    fn selected_file(&self) -> Option<&FileChange> {
+        self.content.value.as_ref()?.files.get(self.selected?)
+    }
+
+    /// The files on show, as long as both exist.
+    fn merged_paths(&self) -> Option<(PathBuf, PathBuf)> {
+        let pair = match &self.what {
+            What::Pair(pair) => pair.clone(),
+            What::Folders(old, new) => pairs::in_folders(old, new, self.selected_file()?),
+        };
+        match (pair.old, pair.new) {
+            (PairSide::File(old), PairSide::File(new)) => Some((old, new)),
+            _ => None,
+        }
+    }
+
+    fn merge(&mut self, cx: &mut Context<Self>) {
+        if let Some((old, new)) = self.merged_paths() {
+            merge_window::open(merge_paths(None, old, new, Goal::Choose), None, cx);
+        }
+    }
+
+    /// Makes the file on one side like the other. Asks before anything is replaced or deleted.
+    fn take_over(&mut self, to_new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (What::Folders(old, new), Some(file)) = (&self.what, self.selected_file()) else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let (old, new, path) = (old.clone(), new.clone(), file.path.clone());
+        self.busy = true;
+        cx.notify();
+        let look = cx.background_spawn(async move { Transfer::new(&old, &new, &path, to_new) });
+        cx.spawn_in(window, async move |this, cx| {
+            let transfer = look.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                cx.notify();
+                match transfer {
+                    Ok(transfer) if transfer.is_destructive() => this.confirm_transfer(transfer, window, cx),
+                    Ok(transfer) => this.transfer(transfer, window, cx),
+                    Err(error) => dialogs::show_error(error, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_transfer(&mut self, transfer: Transfer, window: &mut Window, cx: &mut Context<Self>) {
+        let name = transfer.target().display().to_string();
+        let (title, effect, confirm) = if transfer.deletes() {
+            (
+                t!("merging.delete_title"),
+                t!("merging.delete_effect", name = name),
+                t!("app.common.delete"),
+            )
+        } else {
+            (
+                t!("merging.replace_title"),
+                t!("merging.replace_effect", name = name),
+                t!("merging.replace"),
+            )
+        };
+        let spec = Confirmation {
+            title,
+            effect,
+            scope: t!("diff.edit.discard_scope"),
+            undo: t!("merging.replace_undo"),
+            confirm,
+        };
+        let owner = cx.entity().downgrade();
+        dialogs::confirm(spec, window, cx, move |window, cx| {
+            let _ = owner.update(cx, |this, cx| this.transfer(transfer.clone(), window, cx));
+        });
+    }
+
+    fn transfer(&mut self, transfer: Transfer, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let work = cx.background_spawn(async move { transfer.run() });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match done {
+                    Ok(undoable) => {
+                        let text = if undoable {
+                            t!("merging.saved_undoable")
+                        } else {
+                            t!("merging.saved")
+                        };
+                        window.push_notification(Notification::success(text), cx);
+                    }
+                    Err(error) => dialogs::show_error(error, window, cx),
+                }
+                this.load(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What can be done with the file on show.
+    fn render_actions(&self, cx: &Context<Self>) -> Vec<Button> {
+        let mut actions = vec![];
+        if let (What::Folders(..), Some(file)) = (&self.what, self.selected_file()) {
+            let (left, right) = match file.kind {
+                ChangeKind::Added => (t!("merging.copy_left"), t!("merging.delete_right")),
+                ChangeKind::Deleted => (t!("merging.delete_left"), t!("merging.copy_right")),
+                _ => (t!("merging.copy_left"), t!("merging.copy_right")),
+            };
+            for (id, label, to_new) in [("pair-to-left", left, false), ("pair-to-right", right, true)] {
+                actions.push(
+                    Button::new(id)
+                        .small()
+                        .label(label)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.take_over(to_new, window, cx))),
+                );
+            }
+        }
+        if self.merged_paths().is_some() {
+            actions.push(
+                Button::new("pair-merge")
+                    .small()
+                    .icon(IconName::GitMerge)
+                    .label(t!("merging.open_window"))
+                    .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+            );
+        }
+        actions
     }
 
     fn neighbour(&self, forward: bool) -> Option<usize> {
@@ -266,6 +415,7 @@ impl PairView {
             )
             .child(end("pair-new", new))
             .child(div().flex_1())
+            .children(self.render_actions(cx))
             .child(
                 common::icon_button("pair-swap", IconName::Replace, t!("app.compare.swap"))
                     .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),

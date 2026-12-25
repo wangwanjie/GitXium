@@ -15,12 +15,13 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Hsla, SharedString, Subscription, Task, Window,
     component::{
         ActiveTheme as _,
-        diff::DiffFile,
         input::{
             EditorState, InputEditsEvent, LineDecoration, LineDecorationProvider, Position, Rope, TabSize,
         },
     },
 };
+
+use super::language;
 
 /// Changed lines are marked again this long after the last key.
 const MARK_AFTER: Duration = Duration::from_millis(200);
@@ -111,7 +112,7 @@ impl FileDraft {
             rows: self.rows.clone(),
             color: |cx| cx.theme().success.opacity(0.12),
         });
-        let language = language(&self.file.path);
+        let language = language::of(&self.file.path, self.text.matches('\n').count());
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language(language)
@@ -254,20 +255,6 @@ impl FileDraft {
     }
 }
 
-/// The name of the language, found in the same way as for diffs.
-fn language(path: &str) -> SharedString {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-    if !name.chars().all(safe) {
-        return "text".into();
-    }
-    let patch = format!("--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n");
-    let file = DiffFile::parse(&patch)
-        .ok()
-        .and_then(|files| files.into_iter().next());
-    file.map_or_else(|| "text".into(), |file| file.language())
-}
-
 /// Rows of the text that the old version does not have.
 fn changed_rows(base: &str, text: String) -> Vec<Range<usize>> {
     let pair = Pair {
@@ -307,11 +294,5 @@ mod tests {
         assert_eq!(rows("a\nb\nc\n", "a\nx\ny\nc\nz"), [1..3, 4..5]);
         assert!(rows("a\n", "a\n").is_empty());
         assert!(rows("a\nb\n", "a\n").is_empty());
-    }
-
-    #[test]
-    fn languages_follow_the_name() {
-        assert_eq!(language("src/main.rs").as_ref(), "rust");
-        assert_eq!(language("说明 文件").as_ref(), "text");
     }
 }

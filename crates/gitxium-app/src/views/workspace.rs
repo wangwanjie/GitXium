@@ -5,7 +5,7 @@ mod terminals;
 
 use std::rc::Rc;
 
-use gitxium_core::{line_history::LineHistoryQuery, model::DiffSource};
+use gitxium_core::{line_history::LineHistoryQuery, merge::Choice, model::DiffSource};
 use gitxium_i18n::t;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{
@@ -33,6 +33,7 @@ use super::{
     commit_box::CommitBox,
     common,
     compare::{self, CompareEvent, CompareView},
+    conflict::ConflictView,
     diff_pane::DiffPane,
     flow_banner,
     history::{HistoryEvent, HistoryView},
@@ -912,6 +913,41 @@ impl Workspace {
             Some(diff) => diff.update(cx, |diff, cx| run(diff, window, cx)),
             None => windows::refuse(t!("diff.none_open"), window, cx),
         }
+    }
+
+    /// The conflict page of the mode in use.
+    fn conflict_view(&self, cx: &App) -> Option<Entity<ConflictView>> {
+        if self.page != Page::Changes {
+            return None;
+        }
+        Some(if settings(cx).simple {
+            self.simple.as_ref()?.changes.read(cx).conflict().clone()
+        } else {
+            self.professional.as_ref()?.changes.read(cx).conflict().clone()
+        })
+    }
+
+    fn with_conflict(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut ConflictView, &mut Window, &mut Context<ConflictView>) -> bool,
+    ) {
+        let view = self.conflict_view(cx);
+        let done = view.is_some_and(|view| view.update(cx, |view, cx| run(view, window, cx)));
+        if !done {
+            windows::refuse(t!("merging.no_conflict"), window, cx);
+        }
+    }
+
+    pub fn decide_conflict(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_conflict(window, cx, |view, window, cx| {
+            view.decide_current(choice, window, cx)
+        });
+    }
+
+    pub fn open_merge_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_conflict(window, cx, |view, _, cx| view.open_window(cx));
     }
 
     pub fn step_change(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {

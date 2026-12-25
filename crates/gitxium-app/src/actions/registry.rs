@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gitxium_core::{
     commit::ResetMode,
     link::Link,
+    merge::Choice,
     model::{DiffSource, FileChange, RefInfo, RefKind},
     patch::PatchSource,
     remote::PullMode,
@@ -430,6 +431,12 @@ const BACK_KEYS: &[&str] = &["alt-left"];
 #[cfg(not(target_os = "macos"))]
 const FORWARD_KEYS: &[&str] = &["alt-right"];
 
+// Where arrow keys with these modifiers mean nothing in a text
+#[cfg(target_os = "macos")]
+const TAKE_KEYS: [&[&str]; 3] = [&["ctrl-cmd-left"], &["ctrl-cmd-right"], &["ctrl-cmd-b"]];
+#[cfg(not(target_os = "macos"))]
+const TAKE_KEYS: [&[&str]; 3] = [&["alt-shift-left"], &["alt-shift-right"], &["alt-shift-b"]];
+
 macro_rules! commands {
     ($($name:ident = $command:expr;)*) => {
         $(pub static $name: Command = $command;)*
@@ -541,6 +548,22 @@ commands! {
         "previous change hunk diff",
         Run::Workspace(|view, window, cx| view.step_change(false, window, cx)))
         .on(|| Box::new(PreviousChange)).keys(&["shift-f7"]).reads();
+    TAKE_LEFT = command("merge.take_left", "merging.command.take_left", IconName::ArrowLeft,
+        "merge resolve conflict ours left accept",
+        Run::Workspace(|view, window, cx| view.decide_conflict(Choice::Left, window, cx)))
+        .on(|| Box::new(TakeLeft)).keys(TAKE_KEYS[0]).reads();
+    TAKE_RIGHT = command("merge.take_right", "merging.command.take_right", IconName::ArrowRight,
+        "merge resolve conflict theirs right accept",
+        Run::Workspace(|view, window, cx| view.decide_conflict(Choice::Right, window, cx)))
+        .on(|| Box::new(TakeRight)).keys(TAKE_KEYS[1]).reads();
+    TAKE_BOTH = command("merge.take_both", "merging.command.take_both", IconName::ArrowDownUp,
+        "merge resolve conflict both union accept",
+        Run::Workspace(|view, window, cx| view.decide_conflict(Choice::Both, window, cx)))
+        .on(|| Box::new(TakeBoth)).keys(TAKE_KEYS[2]).reads();
+    TAKE_NEITHER = command("merge.take_neither", "merging.command.take_neither", IconName::Close,
+        "merge resolve conflict base neither ancestor",
+        Run::Workspace(|view, window, cx| view.decide_conflict(Choice::Neither, window, cx)))
+        .on(|| Box::new(TakeNeither)).reads();
     FULL_DIFF = command("diff.full", "diff.command.full", IconName::Maximize2, "full screen diff maximize zoom",
         Run::Workspace(Workspace::toggle_full_diff))
         .on(|| Box::new(FullDiff)).keys(&["shift-f11"]).reads();
@@ -693,6 +716,18 @@ commands! {
     COMPARE_FILES = command("compare.files", "diff.command.compare_files", IconName::Columns2,
         "compare diff two files any",
         Run::App(|_, window, cx| commands::compare_any_files(window, cx))).reads();
+    MERGE_FILES = command("merge.files", "merging.command.files", IconName::GitMerge,
+        "merge two files any filemerge opendiff",
+        Run::App(|_, window, cx| commands::merge_any_files(false, window, cx))).reads();
+    MERGE_THREE_FILES = command("merge.three_files", "merging.command.three_files", IconName::GitMerge,
+        "merge three way files base ancestor",
+        Run::App(|_, window, cx| commands::merge_any_files(true, window, cx))).reads();
+    MERGE_TOOL_SETUP = command("merge.tool_setup", "merging.command.setup", IconName::Settings,
+        "git mergetool difftool merge.tool diff.tool config",
+        Run::App(|_, window, cx| commands::set_up_merge_tool(window, cx))).reads();
+    MERGE_CONFLICT = command("merge.conflict", "merging.command.conflict", IconName::GitMerge,
+        "merge window conflict three way",
+        Run::Workspace(Workspace::open_merge_window)).reads();
     COMPARE_FOLDERS = command("compare.folders", "diff.command.compare_folders", IconName::FolderTree,
         "compare diff two folders directories",
         Run::App(|_, window, cx| commands::compare_any_folders(window, cx))).reads();
@@ -700,6 +735,18 @@ commands! {
         "compare diff file with another",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::compare_file_with(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+    MERGE_FILE_WITH = command("merge.file_with", "merging.command.file_with", IconName::GitMerge,
+        "merge file with another",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::merge_file_with(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+    MERGE_FILE_REVISION = command("merge.file_revision", "merging.command.file_revision", IconName::GitMerge,
+        "merge file with revision commit branch tag",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::merge_file_with_revision(repo, files, window, cx));
         }))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
     COMPARE_FILE_CLIPBOARD = command("compare.file_clipboard", "diff.command.compare_clipboard", IconName::Copy,

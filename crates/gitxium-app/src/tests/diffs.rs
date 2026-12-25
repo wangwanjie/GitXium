@@ -565,7 +565,7 @@ async fn a_comparison_leaves_the_files_of_the_application_alone(cx: &mut TestApp
         std::fs::write(config.path().join(name), text).unwrap();
     }
     cx.update(|cx| {
-        crate::init_comparison(config.path().to_owned(), cx);
+        crate::init_tool(config.path().to_owned(), cx);
         pair_window::open_paths(old, new, cx);
     });
     cx.run_until_parked();

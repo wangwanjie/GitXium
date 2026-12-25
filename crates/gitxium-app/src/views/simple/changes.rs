@@ -393,6 +393,10 @@ impl SimpleChanges {
         self.files.iter().position(|file| file.path == *current)
     }
 
+    pub fn conflict(&self) -> &Entity<ConflictView> {
+        &self.conflict
+    }
+
     pub fn diff(&self) -> &Entity<DiffPane> {
         &self.diff
     }

@@ -1,6 +1,6 @@
 //! Both versions beside the result. The three texts scroll together, and blank rows keep every conflict level.
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
@@ -9,7 +9,7 @@ use gpui_kit::{
         ActiveTheme as _, StyledExt as _, h_flex,
         input::{
             Editor, EditorState, LineDecoration, LineDecorationProvider, RangeDecoration,
-            RangeDecorationStyle, RopeExt as _, Spacer, SpacerProvider,
+            RangeDecorationStyle, RopeExt as _,
         },
         resizable::{h_resizable, resizable_panel},
         v_flex,
@@ -18,14 +18,14 @@ use gpui_kit::{
 };
 
 use super::{ConflictView, HEAD_HEIGHT, sides};
-use crate::state::{ConflictDraft, resolution::ShownSides};
+use crate::{
+    state::{ConflictDraft, resolution::ShownSides},
+    views::side_texts::{Blank, Linked, Pads, level},
+};
 
 /// Ours, the result and theirs.
 const PANES: usize = 3;
 const RESULT: usize = 1;
-
-/// Blank rows above a line.
-type Pads = Rc<RefCell<Vec<(usize, usize)>>>;
 
 /// Lines of one side with their colors.
 struct SideLines {
@@ -48,62 +48,13 @@ impl LineDecorationProvider for SideLines {
     }
 }
 
-struct Blank(Pads);
-
-impl SpacerProvider for Blank {
-    fn spacers(&self, lines: Range<usize>, cx: &App) -> Vec<Spacer> {
-        let color = cx.theme().muted.opacity(0.6);
-        self.0
-            .borrow()
-            .iter()
-            .filter(|(line, _)| lines.contains(line))
-            .map(|(line, rows)| Spacer::above(*line, *rows).with_background(color))
-            .collect()
-    }
-}
-
-/// The blank rows each text needs above which line, so that the conflicts begin and end level. The lines of all texts
-/// are given with the places of the conflicts in them.
-fn level(texts: [(&[Range<usize>], usize); PANES]) -> [Vec<(usize, usize)>; PANES] {
-    let mut pads: [Vec<(usize, usize)>; PANES] = Default::default();
-    let mut added = [0; PANES];
-    let count = texts.iter().map(|(places, _)| places.len()).min().unwrap_or(0);
-    for conflict in 0..count {
-        for at_end in [false, true] {
-            let lines = texts.map(|(places, _)| {
-                let place = &places[conflict];
-                if at_end { place.end } else { place.start }
-            });
-            let lowest = (0..PANES)
-                .map(|pane| lines[pane] + added[pane])
-                .max()
-                .unwrap_or(0);
-            for pane in 0..PANES {
-                let missing = lowest - lines[pane] - added[pane];
-                if missing == 0 {
-                    continue;
-                }
-                added[pane] += missing;
-                // Past the last line no row would be shown
-                let line = lines[pane].min(texts[pane].1.saturating_sub(1));
-                match pads[pane].last_mut() {
-                    Some((last, rows)) if *last == line => *rows += missing,
-                    _ => pads[pane].push((line, missing)),
-                }
-            }
-        }
-    }
-    pads
-}
-
 /// What the window shows of one draft beside its result.
 pub(super) struct Panes {
     draft: Entity<ConflictDraft>,
     sides: [Entity<EditorState>; 2],
     result: Entity<EditorState>,
     pads: [Pads; PANES],
-    /// Where each text was scrolled to when last looked at.
-    scrolled: [f64; PANES],
+    linked: Linked<PANES>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,9 +72,10 @@ impl Panes {
             .iter()
             .enumerate()
             .map(|(pane, editor)| {
-                cx.observe(editor, move |this, editor, cx| {
+                cx.observe(editor, move |this, _, cx| {
                     if let Some(panes) = &mut this.panes {
-                        panes.follow_scroll(pane, &editor, cx);
+                        let texts = panes.editors().map(Clone::clone);
+                        panes.linked.follow(texts.each_ref(), pane, cx);
                     }
                 })
             })
@@ -133,7 +85,7 @@ impl Panes {
             sides,
             result,
             pads,
-            scrolled: [0.; PANES],
+            linked: Linked::default(),
             _subscriptions: subscriptions,
         };
         this.level(cx);
@@ -142,7 +94,7 @@ impl Panes {
 
     pub fn is_of(&self, draft: &Entity<ConflictDraft>, cx: &App) -> bool {
         // Moving to another window makes a new editor for the same draft
-        self.draft == *draft && draft.read(cx).has_editor(&self.result)
+        self.draft == *draft && draft.read(cx).result.has_editor(&self.result)
     }
 
     fn editors(&self) -> [&Entity<EditorState>; PANES] {
@@ -160,36 +112,19 @@ impl Panes {
         let draft = self.draft.read(cx);
         let sides = &draft.sides.sides;
         let [ours_rows, theirs_rows] = draft.sides.row_counts;
+        let (rows, row_count) = draft.result.rows();
         let now = level([
             (&sides.ours.conflicts, ours_rows),
-            (&draft.rows, draft.row_count),
+            (&rows, row_count),
             (&sides.theirs.conflicts, theirs_rows),
         ]);
-        for (pane, rows) in now.into_iter().enumerate() {
+        for (pane, rows) in now.pads.into_iter().enumerate() {
             if *self.pads[pane].borrow() != rows {
                 *self.pads[pane].borrow_mut() = rows;
                 self.editors()[pane]
                     .clone()
                     .update(cx, |editor, cx| editor.refresh_spacers(cx));
             }
-        }
-    }
-
-    fn follow_scroll(&mut self, pane: usize, editor: &Entity<EditorState>, cx: &mut App) {
-        let now = editor.read(cx).scroll_y_f64();
-        if (now - self.scrolled[pane]).abs() < 0.5 {
-            return;
-        }
-        self.scrolled[pane] = now;
-        for other in (0..PANES).filter(|other| *other != pane) {
-            if (self.scrolled[other] - now).abs() < 0.5 {
-                continue;
-            }
-            // Noted first, so that the answer of the other text is not taken for scrolling by the user
-            self.scrolled[other] = now;
-            self.editors()[other]
-                .clone()
-                .update(cx, |editor, cx| editor.set_scroll_y_f64(now, cx));
         }
     }
 
@@ -211,9 +146,10 @@ impl Panes {
     fn conflict_at(&self, pane: usize, cx: &App) -> Option<usize> {
         let row = self.editors()[pane].read(cx).cursor_position().line as usize;
         let draft = self.draft.read(cx);
+        let (rows, _) = draft.result.rows();
         let places = match pane {
             0 => &draft.sides.sides.ours.conflicts,
-            RESULT => &draft.rows,
+            RESULT => &rows,
             _ => &draft.sides.sides.theirs.conflicts,
         };
         places.iter().position(|place| place.contains(&row))
@@ -344,42 +280,5 @@ impl ConflictView {
             self.current = conflict;
             cx.notify();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn conflicts_begin_and_end_on_the_same_row() {
-        let ours = [2..3, 6..6];
-        let result = [4..9, 13..14];
-        let theirs = [1..5, 5..6];
-        let pads = level([(&ours, 8), (&result, 20), (&theirs, 7)]);
-        let shown = |line: usize, pane: usize| {
-            let above: usize = pads[pane]
-                .iter()
-                .filter(|(at, _)| *at <= line)
-                .map(|(_, rows)| rows)
-                .sum();
-            line + above
-        };
-        for conflict in 0..2 {
-            let starts = [
-                shown(ours[conflict].start, 0),
-                shown(result[conflict].start, 1),
-                shown(theirs[conflict].start, 2),
-            ];
-            // An empty place shares its row with whatever follows, so only places with lines can be compared
-            if conflict == 0 {
-                assert_eq!(starts, [4, 4, 4]);
-            }
-        }
-        assert_eq!(shown(14, 1), 14);
-        assert_eq!(pads[RESULT], []);
-        // Without places nothing is moved
-        let none = level([(&ours, 8), (&[], 20), (&theirs, 7)]);
-        assert_eq!(none, <[Vec<(usize, usize)>; 3]>::default());
     }
 }

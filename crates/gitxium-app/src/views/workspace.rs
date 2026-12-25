@@ -243,6 +243,11 @@ impl Workspace {
         this
     }
 
+    #[cfg(test)]
+    pub fn sidebar(&self) -> Option<&Entity<Sidebar>> {
+        self.professional.as_ref().map(|views| &views.sidebar)
+    }
+
     /// Where the user is, in terms that survive the views.
     pub fn view(&self, cx: &App) -> TabView {
         let mut view = self.luggage.view.clone();

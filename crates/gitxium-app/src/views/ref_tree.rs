@@ -11,8 +11,8 @@ pub enum Node {
         /// What is left of it below the parent folder.
         label: String,
         depth: usize,
-        /// Entries inside, also in folders below.
-        count: usize,
+        /// Positions of the entries inside, also in folders below.
+        members: Vec<usize>,
         open: bool,
     },
     /// Position in the list of names.
@@ -48,7 +48,12 @@ fn add(
         }
     }
     for &ix in members {
-        let inside = folder_of(ix).and_then(|folder| folders.get(folder));
+        let folder = folder_of(ix);
+        // Shown together with the first one, which has taken them out already
+        if folder.is_some_and(|folder| !folders.contains_key(folder)) {
+            continue;
+        }
+        let inside = folder.and_then(|folder| folders.remove(folder));
         let Some(inside) = inside.filter(|inside| inside.len() > 1) else {
             nodes.push(Node::Leaf {
                 ix,
@@ -57,21 +62,21 @@ fn add(
             });
             continue;
         };
-        if inside[0] != ix {
-            // Shown together with the first one
-            continue;
-        }
-        let path = shared_folder(names, inside);
+        let path = shared_folder(names, &inside);
         let open = !is_closed(path);
+        let place = nodes.len();
         nodes.push(Node::Folder {
             path: path.to_owned(),
             label: path[parent.len()..].trim_end_matches('/').to_owned(),
             depth,
-            count: inside.len(),
+            members: vec![],
             open,
         });
         if open {
-            add(names, inside, path, depth + 1, is_closed, nodes);
+            add(names, &inside, path, depth + 1, is_closed, nodes);
+        }
+        if let Node::Folder { members, .. } = &mut nodes[place] {
+            *members = inside;
         }
     }
 }
@@ -99,13 +104,14 @@ mod tests {
                 Node::Folder {
                     label,
                     depth,
-                    count,
+                    members,
                     open,
                     ..
                 } => format!(
-                    "{}{}{label} {count}",
+                    "{}{}{label} {}",
                     " ".repeat(depth),
-                    if open { "▾" } else { "▸" }
+                    if open { "▾" } else { "▸" },
+                    members.len()
                 ),
                 Node::Leaf { label, depth, .. } => format!("{}{label}", " ".repeat(depth)),
             })

@@ -8,6 +8,7 @@ pub mod history_layout;
 pub mod load;
 pub mod patch;
 pub mod rebase_draft;
+pub mod ref_index;
 pub mod repo;
 pub mod resolution;
 pub mod scope;
@@ -16,8 +17,16 @@ pub mod split_draft;
 pub use file_draft::FileDraft;
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;
+pub use ref_index::RefIndex;
 #[cfg(test)]
 pub use repo::TEST_WATCHERS;
 pub use repo::{Completion, FlowState, Op, RepoEvent, RepoState, WATCHING};
 pub use resolution::ConflictDraft;
 pub use scope::{HistoryScope, ScopeRefs};
+
+use gpui_kit::{App, AppContext as _};
+
+/// Frees something off the UI thread. Taking apart what consists of many thousands of pieces takes milliseconds.
+pub fn discard<T: Send + 'static>(value: T, cx: &App) {
+    cx.background_spawn(async move { drop(value) }).detach();
+}

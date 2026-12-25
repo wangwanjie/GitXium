@@ -16,7 +16,7 @@ use gitxium_core::{
     flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
     history::HistoryQuery,
-    model::{Actor, JournalEntry, Oid, RefInfo, RefKind, Remote, Stash, Status, Worktree},
+    model::{Actor, JournalEntry, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
     sequence::SequenceProgress,
@@ -28,7 +28,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CommitList, ConflictDraft, FileDraft, HistoryScope, Load,
+    CommitList, ConflictDraft, FileDraft, HistoryScope, Load, RefIndex, ScopeRefs, discard,
     history::{Ancestry, HistoryChunk, layout},
 };
 use crate::{
@@ -39,6 +39,8 @@ use crate::{
 /// Loads shorter than this show no placeholder, so fast repositories never flicker.
 pub const SLOW_AFTER: Duration = Duration::from_millis(150);
 const JOURNAL_LIMIT: usize = 500;
+/// More batches of commits than a repository of millions has waiting at any time.
+const BATCHES_AT_ONCE: usize = 256;
 
 /// Widths of the parts of a tab, where the user has changed them. The settings hold those for new tabs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -47,39 +49,6 @@ pub struct Widths {
     pub sidebar: Option<f32>,
     pub files: Option<f32>,
     pub detail: Option<f32>,
-}
-
-/// Branches, tags and remotes with a lookup by commit for the history badges.
-#[derive(Debug, Default)]
-pub struct RefIndex {
-    pub refs: Vec<RefInfo>,
-    by_commit: HashMap<Oid, Vec<usize>>,
-}
-
-impl RefIndex {
-    fn new(refs: Vec<RefInfo>) -> Self {
-        let mut by_commit: HashMap<Oid, Vec<usize>> = HashMap::new();
-        for (ix, info) in refs.iter().enumerate() {
-            by_commit.entry(info.target.clone()).or_default().push(ix);
-        }
-        Self { refs, by_commit }
-    }
-
-    pub fn at(&self, commit: &str) -> impl Iterator<Item = &RefInfo> {
-        self.by_commit
-            .get(commit)
-            .into_iter()
-            .flatten()
-            .map(|ix| &self.refs[*ix])
-    }
-
-    pub fn of_kind(&self, kind: RefKind) -> impl Iterator<Item = &RefInfo> {
-        self.refs.iter().filter(move |info| info.kind == kind)
-    }
-
-    pub fn head(&self) -> Option<&RefInfo> {
-        self.refs.iter().find(|info| info.is_head)
-    }
 }
 
 /// An operation started from the UI. `name` is a journal action, which is already translated.
@@ -157,7 +126,7 @@ pub enum RepoEvent {
 }
 
 /// Whether Git Flow is set up, and what it is in the middle of.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlowState {
     pub config: Option<FlowConfig>,
     pub pending: Option<PendingFinish>,
@@ -219,7 +188,7 @@ pub struct RepoState {
     /// The first side of a comparison, chosen from a menu.
     pub compare_base: Option<crate::commands::CompareEnd>,
     history_cancel: Cancel,
-    /// Refs and HEAD the history was loaded for.
+    /// What the shown history starts from; see `tips`.
     history_tips: Option<u64>,
     next_op: u64,
     #[cfg(not(test))]
@@ -474,8 +443,9 @@ impl RepoState {
         }
     }
 
-    /// Runs a read in the background and stores it in a slot, dropping stale results.
-    fn load<T: Send + 'static>(
+    /// Runs a read in the background and stores it in a slot, dropping stale results. A value that is equal to the one
+    /// before is given up for it, so that views can tell by the pointer that nothing changed.
+    fn load<T: Clone + PartialEq + Send + Sync + 'static>(
         &mut self,
         slot: fn(&mut Self) -> &mut Load<T>,
         read: fn(&Repository) -> Result<T>,
@@ -485,13 +455,19 @@ impl RepoState {
         let Some(generation) = slot(self).begin_or_queue() else {
             return;
         };
-        let repo = self.repo.clone();
+        let (repo, before) = (self.repo.clone(), slot(self).value.clone());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { read(&repo) }).await;
+            let result = cx.background_spawn(async move {
+                let value = read(&repo)?;
+                Ok(before.filter(|before| *before == value).unwrap_or(value))
+            });
+            let result = result.await;
             let _ = this.update(cx, |this, cx| {
+                let before = slot(this).value.clone();
                 if !slot(this).finish(generation, result) {
                     return;
                 }
+                discard(before, cx);
                 done(this, cx);
                 cx.notify();
                 if slot(this).take_again() {
@@ -591,25 +567,58 @@ impl RepoState {
         self.refresh_all(cx);
     }
 
-    /// Loading history is the most expensive read, so it runs only when a ref or HEAD moved.
-    fn reload_history_if_moved(&mut self, cx: &mut Context<Self>) {
+    /// Identifies the commits the listed history starts from, and HEAD, whose commits are marked. Names do not matter:
+    /// a branch that goes away changes nothing while another one leads to the same commits.
+    fn tips(&self, cx: &App) -> Option<u64> {
         let (Some(refs), Some(status)) = (&self.refs.value, &self.status.value) else {
-            return;
+            return None;
         };
         let mut hasher = DefaultHasher::new();
         status.head.hash(&mut hasher);
-        for info in &refs.refs {
-            (&info.full_name, &info.target).hash(&mut hasher);
+        match self.listed_scope(cx).refs {
+            ScopeRefs::All => refs.commits().hash(&mut hasher),
+            ScopeRefs::Current => {}
+            ScopeRefs::Chosen(names) => {
+                let chosen: Vec<_> = names.iter().filter_map(|name| refs.find(name)).collect();
+                for info in &chosen {
+                    info.target.hash(&mut hasher);
+                }
+                if chosen.is_empty() {
+                    // Everything is listed then
+                    refs.commits().hash(&mut hasher);
+                }
+            }
         }
-        let tips = Some(hasher.finish());
-        let before = std::mem::replace(&mut self.history_tips, tips);
-        if before.is_some() && before != tips {
+        Some(hasher.finish())
+    }
+
+    /// Loading history is the most expensive read, so it runs only when it would list something else.
+    fn reload_history_if_moved(&mut self, cx: &mut Context<Self>) {
+        let Some(tips) = self.tips(cx) else {
+            return;
+        };
+        if *self.history_tips.get_or_insert(tips) != tips {
             self.load_history(cx);
         }
     }
 
     pub fn scope(&self) -> &HistoryScope {
         &self.scope
+    }
+
+    /// Ends the reading of the history that is going on.
+    #[cfg(test)]
+    pub fn history_cancel(&self) -> Cancel {
+        self.history_cancel.clone()
+    }
+
+    /// What is really listed: simple mode has no choice.
+    fn listed_scope(&self, cx: &App) -> HistoryScope {
+        if crate::settings::settings(cx).simple {
+            HistoryScope::default()
+        } else {
+            self.scope.clone()
+        }
     }
 
     /// Lists another part of the history, or sorts it differently.
@@ -634,13 +643,10 @@ impl RepoState {
         self.history_cancel.cancel();
         self.history_cancel = Cancel::new();
         let generation = self.history.begin();
-        let (sender, mut receiver) = mpsc::unbounded::<Arc<HistoryChunk>>();
+        self.history_tips = self.tips(cx);
+        let (sender, receiver) = mpsc::unbounded::<Arc<HistoryChunk>>();
         let (repo, cancel) = (self.repo.clone(), self.history_cancel.clone());
-        let scope = if crate::settings::settings(cx).simple {
-            HistoryScope::default()
-        } else {
-            self.scope.clone()
-        };
+        let scope = self.listed_scope(cx);
         let read = cx.background_spawn(async move {
             let query = HistoryQuery {
                 revisions: scope.revisions(&repo)?,
@@ -666,21 +672,25 @@ impl RepoState {
         });
         cx.spawn(async move |this, cx| {
             let mut fresh = CommitList::default();
-            while let Some(rows) = receiver.next().await {
-                fresh.push(rows);
+            // Whatever has arrived is shown at once. One at a time, batches that arrive faster than views follow would
+            // keep this going without a pause, and the window could not react until all of them are through
+            let mut receiver = receiver.ready_chunks(BATCHES_AT_ONCE);
+            while let Some(batches) = receiver.next().await {
+                batches.into_iter().for_each(|rows| fresh.push(rows));
                 let current = this.update(cx, |this, cx| {
                     if !this.history.is_current(generation) {
                         return false;
                     }
                     let replaced = std::mem::take(&mut this.history_replaced);
                     if replaced || this.history.value.is_none() || fresh.len() > this.history_needed {
-                        this.history.value = Some(fresh.clone());
+                        discard(this.history.value.replace(fresh.clone()), cx);
                         cx.emit(RepoEvent::History);
                         cx.notify();
                     }
                     true
                 });
                 if !matches!(current, Ok(true)) {
+                    cx.update(|cx| discard(fresh, cx));
                     return;
                 }
             }

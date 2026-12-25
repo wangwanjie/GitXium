@@ -1,0 +1,356 @@
+//! Works out the rows of the sidebar. A repository may have tens of thousands of branches and tags, so this happens in
+//! the background, and only when something that is listed has changed.
+
+use std::{collections::HashSet, sync::Arc};
+
+use gitxium_core::{
+    model::{RefInfo, RefKind, Remote, Stash, Worktree},
+    submodule::Submodule,
+};
+
+use super::{
+    super::ref_tree::{self, Node},
+    Page, Row, Section,
+};
+use crate::state::{RefIndex, RepoState};
+
+/// What is listed. Cheap to copy.
+#[derive(Clone, Default)]
+pub(super) struct Source {
+    refs: Arc<RefIndex>,
+    recent: Arc<Vec<String>>,
+    remotes: Arc<Vec<Remote>>,
+    stashes: Arc<Vec<Stash>>,
+    worktrees: Arc<Vec<Worktree>>,
+    submodules: Arc<Vec<Submodule>>,
+}
+
+impl Source {
+    pub fn of(state: &RepoState) -> Self {
+        Self {
+            refs: state.refs.value.clone().unwrap_or_default(),
+            recent: state.recent.value.clone().unwrap_or_default(),
+            remotes: state.remotes.value.clone().unwrap_or_default(),
+            stashes: state.stashes.value.clone().unwrap_or_default(),
+            worktrees: state.worktrees.value.clone().unwrap_or_default(),
+            submodules: state.submodules.value.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Whether the rows would be the same. What was read again without a change keeps its place in memory; see
+    /// `RepoState::load`. An empty list that is not loaded yet is a new one every time, but there is nothing in it.
+    pub fn is_same(&self, other: &Self) -> bool {
+        fn same<T>(one: &Arc<Vec<T>>, other: &Arc<Vec<T>>) -> bool {
+            Arc::ptr_eq(one, other) || (one.is_empty() && other.is_empty())
+        }
+        let refs = |source: &Self| source.refs.refs.is_empty();
+        (Arc::ptr_eq(&self.refs, &other.refs) || (refs(self) && refs(other)))
+            && same(&self.recent, &other.recent)
+            && same(&self.remotes, &other.remotes)
+            && same(&self.stashes, &other.stashes)
+            && same(&self.worktrees, &other.worktrees)
+            && same(&self.submodules, &other.submodules)
+    }
+
+    pub fn refs(&self) -> &RefIndex {
+        &self.refs
+    }
+}
+
+/// How it is listed.
+#[derive(Clone)]
+pub(super) struct Look {
+    pub collapsed: HashSet<Section>,
+    /// Closed folders by key.
+    pub closed: HashSet<String>,
+    pub query: String,
+}
+
+pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Page(Page::Changes),
+        Row::Page(Page::History),
+        Row::Page(Page::Journal),
+        Row::Page(Page::Hosting),
+    ];
+    let words: Vec<String> = look.query.split_whitespace().map(str::to_lowercase).collect();
+    let found = |name: &str| {
+        let name = name.to_lowercase();
+        words.iter().all(|word| name.contains(word))
+    };
+    let searching = !words.is_empty();
+    // A search looks everywhere, and shows only where it found something
+    let mut add = |section: Section, count: usize, optional: bool, entries: &mut dyn FnMut(&mut Vec<Row>)| {
+        if count == 0 && (searching || optional) {
+            return;
+        }
+        rows.push(Row::Section(section, count));
+        if searching || !look.collapsed.contains(&section) {
+            entries(&mut rows);
+        }
+    };
+
+    if !searching {
+        let names = source.recent.iter();
+        let recent: Vec<&Arc<RefInfo>> = names
+            .filter_map(|name| source.refs.find(&format!("refs/heads/{name}")))
+            .filter(|info| !info.is_head)
+            .collect();
+        add(Section::Recent, recent.len(), true, &mut |rows| {
+            rows.extend(recent.iter().map(|info| Row::Ref {
+                info: Arc::clone(info),
+                label: info.name.clone(),
+                depth: 0,
+                recent: true,
+            }));
+        });
+    }
+
+    let of = |kind: RefKind| -> Vec<&Arc<RefInfo>> {
+        let all = source.refs.shared(kind).iter();
+        all.filter(|info| !searching || found(&info.name)).collect()
+    };
+    let branches = of(RefKind::LocalBranch);
+    add(Section::Branches, branches.len(), false, &mut |rows| {
+        add_tree(rows, look, "heads", "", &branches, 0);
+    });
+
+    let remote_branches = of(RefKind::RemoteBranch);
+    let listed: Vec<(&Remote, Vec<&Arc<RefInfo>>)> = source
+        .remotes
+        .iter()
+        .map(|remote| {
+            let prefix = format!("{}/", remote.name);
+            let own = remote_branches.iter().copied();
+            let own = own.filter(|info| info.name.starts_with(&prefix) && !info.name.ends_with("/HEAD"));
+            (remote, own.collect::<Vec<_>>())
+        })
+        .filter(|(remote, own)| !searching || !own.is_empty() || found(&remote.name))
+        .collect();
+    add(Section::Remotes, listed.len(), false, &mut |rows| {
+        for (remote, own) in &listed {
+            rows.push(Row::Remote((*remote).clone()));
+            // The remote's own row right above already says which remote this is
+            add_tree(rows, look, "remotes", &format!("{}/", remote.name), own, 1);
+        }
+    });
+
+    let tags = of(RefKind::Tag);
+    add(Section::Tags, tags.len(), false, &mut |rows| {
+        add_tree(rows, look, "tags", "", &tags, 0);
+    });
+
+    let stashes = source.stashes.iter();
+    let stashes: Vec<&Stash> = stashes.filter(|stash| found(&stash.message)).collect();
+    add(Section::Stashes, stashes.len(), false, &mut |rows| {
+        rows.extend(stashes.iter().map(|stash| Row::Stash((*stash).clone())));
+    });
+
+    let worktrees: Vec<&Worktree> = source
+        .worktrees
+        .iter()
+        .filter(|worktree| {
+            found(&worktree.path.to_string_lossy()) || worktree.branch.as_deref().is_some_and(found)
+        })
+        .collect();
+    add(Section::Worktrees, worktrees.len(), false, &mut |rows| {
+        rows.extend(
+            worktrees
+                .iter()
+                .map(|worktree| Row::Worktree((*worktree).clone())),
+        );
+    });
+
+    let modules = source.submodules.iter();
+    let modules: Vec<&Submodule> = modules.filter(|module| found(&module.path)).collect();
+    add(Section::Submodules, modules.len(), true, &mut |rows| {
+        rows.extend(modules.iter().map(|module| Row::Submodule((*module).clone())));
+    });
+    rows
+}
+
+/// Adds branches or tags with their folders. Results of a search are listed as they are.
+fn add_tree(
+    rows: &mut Vec<Row>,
+    look: &Look,
+    kind: &str,
+    prefix: &str,
+    refs: &[&Arc<RefInfo>],
+    depth: usize,
+) {
+    let names: Vec<&str> = refs
+        .iter()
+        .map(|info| info.name.strip_prefix(prefix).unwrap_or(&info.name))
+        .collect();
+    if !look.query.trim().is_empty() {
+        rows.extend(refs.iter().zip(names).map(|(info, name)| Row::Ref {
+            info: Arc::clone(info),
+            label: name.to_owned(),
+            depth,
+            recent: false,
+        }));
+        return;
+    }
+    let key = |path: &str| format!("{kind}:{prefix}{path}");
+    let nodes = ref_tree::build(&names, &|path| look.closed.contains(&key(path)));
+    rows.extend(nodes.into_iter().map(|node| match node {
+        Node::Leaf {
+            ix,
+            label,
+            depth: below,
+        } => Row::Ref {
+            info: Arc::clone(refs[ix]),
+            label,
+            depth: depth + below,
+            recent: false,
+        },
+        Node::Folder {
+            path,
+            label,
+            depth: below,
+            open,
+            members,
+        } => Row::Folder {
+            key: key(&path),
+            label,
+            depth: depth + below,
+            open,
+            refs: members.into_iter().map(|ix| Arc::clone(refs[ix])).collect(),
+        },
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(kind: RefKind, name: &str) -> RefInfo {
+        let prefix = match kind {
+            RefKind::LocalBranch => "refs/heads/",
+            RefKind::RemoteBranch => "refs/remotes/",
+            RefKind::Tag => "refs/tags/",
+        };
+        RefInfo {
+            name: name.into(),
+            full_name: format!("{prefix}{name}"),
+            kind,
+            target: "1".into(),
+            is_head: name == "main",
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            upstream_gone: false,
+            worktree: None,
+            time: 0,
+        }
+    }
+
+    fn look(query: &str, closed: &[&str]) -> Look {
+        Look {
+            collapsed: HashSet::from([Section::Tags]),
+            closed: closed.iter().map(|key| (*key).to_owned()).collect(),
+            query: query.into(),
+        }
+    }
+
+    fn source(remote_branches: usize) -> Source {
+        let mut refs: Vec<RefInfo> = ["main", "topic/a", "topic/b"]
+            .map(|name| info(RefKind::LocalBranch, name))
+            .into();
+        refs.extend((0..remote_branches).map(|ix| {
+            let name = format!("origin/team{}/person{}/{ix}", ix % 7, ix % 50);
+            info(RefKind::RemoteBranch, &name)
+        }));
+        refs.push(info(RefKind::Tag, "v1"));
+        Source {
+            refs: Arc::new(RefIndex::new(refs)),
+            recent: Arc::new(vec!["topic/b".into(), "main".into(), "gone".into()]),
+            remotes: Arc::new(vec![Remote {
+                name: "origin".into(),
+                fetch_url: String::new(),
+                push_url: String::new(),
+            }]),
+            ..Source::default()
+        }
+    }
+
+    fn keys(rows: &[Row]) -> Vec<String> {
+        // Past the pages
+        rows.iter().skip(4).map(|row| row.key().to_string()).collect()
+    }
+
+    #[test]
+    fn lists_recent_branches_folders_and_collapsed_sections() {
+        let rows = rows(&source(0), &look("", &[]));
+        assert_eq!(
+            keys(&rows),
+            [
+                "section:Recent",
+                "recent:refs/heads/topic/b",
+                "section:Branches",
+                "refs/heads/main",
+                "folder:heads:topic/",
+                "refs/heads/topic/a",
+                "refs/heads/topic/b",
+                "section:Remotes",
+                "remote:origin",
+                "section:Tags",
+                "section:Stashes",
+                "section:Worktrees",
+            ]
+        );
+        for (ix, row) in rows.iter().enumerate() {
+            let key = row.key();
+            assert_eq!(rows.iter().position(|row| row.is(&key)), Some(ix), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_search_opens_everything_and_leaves_out_what_is_empty() {
+        let found = rows(&source(0), &look("V1", &["heads:topic/"]));
+        assert_eq!(keys(&found), ["section:Tags", "refs/tags/v1"]);
+        let found = rows(&source(0), &look("topic", &["heads:topic/"]));
+        assert_eq!(
+            keys(&found),
+            ["section:Branches", "refs/heads/topic/a", "refs/heads/topic/b"]
+        );
+        assert!(keys(&rows(&source(0), &look("missing", &[]))).is_empty());
+    }
+
+    #[test]
+    fn folders_of_many_branches_know_what_is_in_them() {
+        let source = source(20_000);
+        let open = rows(&source, &look("", &[]));
+        let mut inside = 0;
+        for row in &open {
+            if let Row::Folder { key, refs, depth, .. } = row {
+                let prefix = key.replacen("remotes:", "refs/remotes/", 1);
+                let prefix = prefix.replacen("heads:", "refs/heads/", 1);
+                assert!(
+                    refs.iter().all(|info| info.full_name.starts_with(&prefix)),
+                    "{key}"
+                );
+                // The outermost ones contain all others
+                if *depth == 1 {
+                    inside += refs.len();
+                }
+            }
+        }
+        assert_eq!(inside, 20_000);
+        let leaves = |rows: &[Row]| rows.iter().filter(|row| matches!(row, Row::Ref { .. })).count();
+        assert_eq!(leaves(&open), 20_000 + 4);
+        let closed = rows(&source, &look("", &["remotes:origin/team0/"]));
+        assert!(leaves(&closed) < leaves(&open));
+    }
+
+    #[test]
+    fn only_new_data_counts_as_a_change() {
+        let one = source(3);
+        assert!(one.is_same(&one.clone()));
+        assert!(Source::default().is_same(&Source::default()));
+        assert!(!one.is_same(&Source::default()));
+        let mut other = one.clone();
+        other.recent = Arc::default();
+        assert!(!one.is_same(&other));
+    }
+}

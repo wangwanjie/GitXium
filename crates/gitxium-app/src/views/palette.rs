@@ -36,9 +36,8 @@ use crate::{
     icons::IconName,
     settings::settings,
     state::{
-        CommitList, RepoState,
+        CommitList, RefIndex, RepoState,
         filter::{SavedFilter, filters},
-        repo::RefIndex,
     },
 };
 

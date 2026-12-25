@@ -20,9 +20,8 @@ use crate::{
     commands::custom_items,
     format,
     state::{
-        HistoryRow, RepoState,
+        HistoryRow, RefIndex, RepoState,
         history_layout::{Column, ColumnLayout},
-        repo::RefIndex,
     },
 };
 

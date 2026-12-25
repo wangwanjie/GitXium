@@ -1,7 +1,9 @@
 //! Professional mode's sidebar: pages, branches, remotes, tags, stashes, worktrees and submodules. Names with slashes
 //! form folders, a filter narrows everything down, and several branches or tags can be chosen for one command.
 
-use std::{collections::HashSet, rc::Rc};
+mod listing;
+
+use std::{cell::Cell, collections::HashSet, sync::Arc};
 
 use gitxium_core::{
     model::{RefInfo, RefKind, Remote, Stash, Worktree},
@@ -11,7 +13,7 @@ use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         input::{Input, InputEvent, InputState},
@@ -26,11 +28,12 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
+use listing::{Look, Source};
+
 use super::{
     common,
     history_row::compare_menu,
     list::{self, RowAnchor},
-    ref_tree::{self, Node},
 };
 use crate::{
     actions::{
@@ -40,7 +43,7 @@ use crate::{
     },
     commands::custom_items,
     icons::IconName,
-    state::{RepoEvent, RepoState},
+    state::{RepoState, discard},
 };
 
 /// Branch names longer than this may be cut off at the default width.
@@ -101,7 +104,7 @@ enum Row {
     Page(Page),
     Section(Section, usize),
     Ref {
-        info: RefInfo,
+        info: Arc<RefInfo>,
         /// The name below its folder.
         label: String,
         depth: usize,
@@ -115,7 +118,7 @@ enum Row {
         depth: usize,
         open: bool,
         /// Everything inside, for commands on all of it.
-        refs: Rc<Vec<RefInfo>>,
+        refs: Arc<[Arc<RefInfo>]>,
     },
     Remote(Remote),
     Stash(Stash),
@@ -141,10 +144,24 @@ impl Row {
         }
     }
 
+    /// Whether this is the row with that key. There may be too many rows to put together the key of each one.
+    fn is(&self, key: &str) -> bool {
+        match self {
+            Self::Ref {
+                info, recent: false, ..
+            } => info.full_name == key,
+            _ => self.key() == *key,
+        }
+    }
+
     /// Whether a right click on it opens a menu.
     fn has_menu(&self) -> bool {
         !matches!(self, Self::Page(_) | Self::Section(..))
     }
+}
+
+fn place_of(rows: &[Row], key: &str) -> Option<usize> {
+    rows.iter().position(|row| row.is(key))
 }
 
 pub enum SidebarEvent {
@@ -156,19 +173,23 @@ pub enum SidebarEvent {
 pub struct Sidebar {
     repo: Entity<RepoState>,
     page: Page,
-    collapsed: HashSet<Section>,
-    /// Closed folders by key.
-    closed: HashSet<String>,
+    look: Look,
     /// Full names of the branches and tags chosen for one command.
     chosen: HashSet<String>,
     /// Where a range starts.
     pivot: Option<SharedString>,
     /// Created with the first frame, which has a window.
     filter: Option<Entity<InputState>>,
-    query: String,
-    rows: Rc<Vec<Row>>,
+    /// What the rows are made from, or will be when that is done.
+    source: Source,
+    rows: Arc<Vec<Row>>,
+    rebuilding: Task<()>,
+    #[cfg(test)]
+    pub rebuilds: usize,
     /// The row the keyboard is on.
     current: Option<SharedString>,
+    /// Where it was last found, so that drawing does not search for it.
+    current_place: Cell<usize>,
     anchor: RowAnchor,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -178,24 +199,29 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&repo, |this, _, cx| this.rebuild(cx)).detach();
-        cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
-            if matches!(event, RepoEvent::Refs) {
-                this.rebuild(cx);
-            }
-        })
-        .detach();
+        cx.observe(&repo, |this, _, cx| this.follow(cx)).detach();
+        let look = Look {
+            collapsed: HashSet::from([Section::Tags]),
+            closed: HashSet::new(),
+            query: String::new(),
+        };
+        let source = Source::of(repo.read(cx));
+        // The pages and headings are there from the first frame on
+        let rows = Arc::new(listing::rows(&Source::default(), &look));
         let mut this = Self {
             repo,
             page: Page::Changes,
-            collapsed: HashSet::from([Section::Tags]),
-            closed: HashSet::new(),
+            look,
             chosen: HashSet::new(),
             pivot: None,
             filter: None,
-            query: String::new(),
-            rows: Rc::default(),
+            source,
+            rows,
+            rebuilding: Task::ready(()),
+            #[cfg(test)]
+            rebuilds: 0,
             current: None,
+            current_place: Cell::new(0),
             anchor: RowAnchor::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -209,184 +235,53 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let state = self.repo.read(cx);
-        let mut rows = vec![
-            Row::Page(Page::Changes),
-            Row::Page(Page::History),
-            Row::Page(Page::Journal),
-            Row::Page(Page::Hosting),
-        ];
-        let refs = state.refs.value.clone().unwrap_or_default();
-        let words: Vec<String> = self.query.split_whitespace().map(str::to_lowercase).collect();
-        let found = |name: &str| {
-            let name = name.to_lowercase();
-            words.iter().all(|word| name.contains(word))
-        };
-        let searching = !words.is_empty();
-        // A search looks everywhere, and shows only where it found something
-        let mut add =
-            |section: Section, count: usize, optional: bool, entries: &mut dyn FnMut(&mut Vec<Row>)| {
-                if count == 0 && (searching || optional) {
-                    return;
-                }
-                rows.push(Row::Section(section, count));
-                if searching || !self.collapsed.contains(&section) {
-                    entries(&mut rows);
-                }
-            };
-
-        if !searching {
-            let names = state.recent.value.clone().unwrap_or_default();
-            let recent: Vec<&RefInfo> = names
-                .iter()
-                .filter_map(|name| {
-                    refs.of_kind(RefKind::LocalBranch)
-                        .find(|info| info.name == *name && !info.is_head)
-                })
-                .collect();
-            add(Section::Recent, recent.len(), true, &mut |rows| {
-                rows.extend(recent.iter().map(|info| Row::Ref {
-                    info: (*info).clone(),
-                    label: info.name.clone(),
-                    depth: 0,
-                    recent: true,
-                }));
-            });
-        }
-
-        let of = |kind: RefKind| -> Vec<&RefInfo> {
-            refs.of_kind(kind).filter(|info| found(&info.name)).collect()
-        };
-        let branches = of(RefKind::LocalBranch);
-        add(Section::Branches, branches.len(), false, &mut |rows| {
-            self.add_tree(rows, "heads", "", &branches, 0);
-        });
-
-        let remotes = state.remotes.value.clone().unwrap_or_default();
-        let remote_branches = of(RefKind::RemoteBranch);
-        let listed: Vec<(&Remote, Vec<&RefInfo>)> = remotes
-            .iter()
-            .map(|remote| {
-                let prefix = format!("{}/", remote.name);
-                let own = remote_branches.iter().copied();
-                let own = own.filter(|info| info.name.starts_with(&prefix) && !info.name.ends_with("/HEAD"));
-                (remote, own.collect::<Vec<_>>())
-            })
-            .filter(|(remote, own)| !searching || !own.is_empty() || found(&remote.name))
-            .collect();
-        add(Section::Remotes, listed.len(), false, &mut |rows| {
-            for (remote, own) in &listed {
-                rows.push(Row::Remote((*remote).clone()));
-                // The remote's own row right above already says which remote this is
-                self.add_tree(rows, "remotes", &format!("{}/", remote.name), own, 1);
-            }
-        });
-
-        let tags = of(RefKind::Tag);
-        add(Section::Tags, tags.len(), false, &mut |rows| {
-            self.add_tree(rows, "tags", "", &tags, 0);
-        });
-
-        let stashes = state.stashes.value.clone().unwrap_or_default();
-        let stashes: Vec<&Stash> = stashes.iter().filter(|stash| found(&stash.message)).collect();
-        add(Section::Stashes, stashes.len(), false, &mut |rows| {
-            rows.extend(stashes.iter().map(|stash| Row::Stash((*stash).clone())));
-        });
-
-        let worktrees = state.worktrees.value.clone().unwrap_or_default();
-        let worktrees: Vec<&Worktree> = worktrees
-            .iter()
-            .filter(|worktree| {
-                found(&worktree.path.to_string_lossy()) || worktree.branch.as_deref().is_some_and(&found)
-            })
-            .collect();
-        add(Section::Worktrees, worktrees.len(), false, &mut |rows| {
-            rows.extend(
-                worktrees
-                    .iter()
-                    .map(|worktree| Row::Worktree((*worktree).clone())),
-            );
-        });
-
-        let modules = state.submodules.value.clone().unwrap_or_default();
-        let modules: Vec<&Submodule> = modules.iter().filter(|module| found(&module.path)).collect();
-        add(Section::Submodules, modules.len(), true, &mut |rows| {
-            rows.extend(modules.iter().map(|module| Row::Submodule((*module).clone())));
-        });
-
-        // What is gone cannot stay chosen
-        if !self.chosen.is_empty() {
-            let known: HashSet<&str> = refs.refs.iter().map(|info| info.full_name.as_str()).collect();
-            self.chosen.retain(|name| known.contains(name.as_str()));
-        }
-        self.rows = Rc::new(rows);
-        cx.notify();
-    }
-
-    /// Adds branches or tags with their folders. Results of a search are listed as they are.
-    fn add_tree(&self, rows: &mut Vec<Row>, kind: &str, prefix: &str, refs: &[&RefInfo], depth: usize) {
-        let names: Vec<&str> = refs
-            .iter()
-            .map(|info| info.name.strip_prefix(prefix).unwrap_or(&info.name))
-            .collect();
-        if !self.query.trim().is_empty() {
-            rows.extend(refs.iter().zip(names).map(|(info, name)| Row::Ref {
-                info: (*info).clone(),
-                label: name.to_owned(),
-                depth,
-                recent: false,
-            }));
+    /// Most changes of the repository, such as commits arriving one batch after the other, are not listed here.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let source = Source::of(self.repo.read(cx));
+        if source.is_same(&self.source) {
+            // The number of changed files is
+            cx.notify();
             return;
         }
-        let key = |path: &str| format!("{kind}:{prefix}{path}");
-        let nodes = ref_tree::build(&names, &|path| self.closed.contains(&key(path)));
-        rows.extend(nodes.into_iter().map(|node| {
-            match node {
-                Node::Leaf {
-                    ix,
-                    label,
-                    depth: below,
-                } => Row::Ref {
-                    info: refs[ix].clone(),
-                    label,
-                    depth: depth + below,
-                    recent: false,
-                },
-                Node::Folder {
-                    path,
-                    label,
-                    depth: below,
-                    open,
-                    ..
-                } => Row::Folder {
-                    key: key(&path),
-                    label,
-                    depth: depth + below,
-                    open,
-                    refs: Rc::new(
-                        names
-                            .iter()
-                            .zip(refs)
-                            .filter(|(name, _)| name.starts_with(&path))
-                            .map(|(_, info)| (*info).clone())
-                            .collect(),
-                    ),
-                },
-            }
-        }));
+        discard(std::mem::replace(&mut self.source, source), cx);
+        self.rebuild(cx);
+    }
+
+    /// Starts over when it is asked for again before it is done, because replacing the task ends the one before.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
+        let (source, look, current) = (self.source.clone(), self.look.clone(), self.current.clone());
+        let rows = cx.background_spawn(async move {
+            let rows = listing::rows(&source, &look);
+            let current = current.and_then(|key| place_of(&rows, &key));
+            (rows, current)
+        });
+        self.rebuilding = cx.spawn(async move |this, cx| {
+            let (rows, current) = rows.await;
+            let _ = this.update(cx, |this, cx| {
+                discard(std::mem::replace(&mut this.rows, Arc::new(rows)), cx);
+                this.current_place.set(current.unwrap_or_default());
+                // What is gone cannot stay chosen
+                let refs = this.source.refs();
+                this.chosen.retain(|name| refs.find(name).is_some());
+                cx.notify();
+            });
+        });
     }
 
     fn toggle_folder(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.closed.remove(key) {
-            self.closed.insert(key.to_owned());
+        if !self.look.closed.remove(key) {
+            self.look.closed.insert(key.to_owned());
         }
         self.rebuild(cx);
     }
 
     fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        if self.query != query {
-            self.query = query.to_owned();
+        if self.look.query != query {
+            self.look.query = query.to_owned();
             self.rebuild(cx);
         }
     }
@@ -402,7 +297,7 @@ impl Sidebar {
 
     /// Chooses everything from the last chosen row to this one.
     fn choose_range(&mut self, key: &SharedString, cx: &mut Context<Self>) {
-        let place = |wanted: &SharedString| self.rows.iter().position(|row| row.key() == *wanted);
+        let place = |wanted: &SharedString| place_of(&self.rows, wanted);
         let Some(end) = place(key) else {
             return;
         };
@@ -425,30 +320,33 @@ impl Sidebar {
     /// The chosen branches and tags in the order they are listed.
     fn chosen_refs(&self, cx: &App) -> Vec<RefInfo> {
         let refs = self.repo.read(cx).refs.value.clone().unwrap_or_default();
-        let chosen = refs
-            .refs
-            .iter()
-            .filter(|info| self.chosen.contains(&info.full_name));
-        chosen.cloned().collect()
+        let mut names: Vec<&String> = self.chosen.iter().collect();
+        names.sort_unstable();
+        let chosen = names.into_iter().filter_map(|name| refs.find(name));
+        chosen.map(|info| RefInfo::clone(info)).collect()
     }
 
     fn toggle(&mut self, section: Section, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&section) {
-            self.collapsed.insert(section);
+        if !self.look.collapsed.remove(&section) {
+            self.look.collapsed.insert(section);
         }
         self.rebuild(cx);
     }
 
     /// Without a row of its own yet, the keyboard starts at the open page.
     fn current_ix(&self) -> usize {
-        let rows = self.rows.iter();
-        let current = self.current.as_ref();
+        let current = self.current.as_ref().and_then(|key| {
+            let known = self.current_place.get();
+            if self.rows.get(known).is_some_and(|row| row.is(key)) {
+                return Some(known);
+            }
+            let place = place_of(&self.rows, key)?;
+            self.current_place.set(place);
+            Some(place)
+        });
+        let is_open = |row: &Row| matches!(row, Row::Page(page) if *page == self.page);
         current
-            .and_then(|key| rows.clone().position(|row| row.key() == *key))
-            .or_else(|| {
-                rows.clone()
-                    .position(|row| matches!(row, Row::Page(page) if *page == self.page))
-            })
+            .or_else(|| self.rows.iter().position(is_open))
             .unwrap_or(0)
     }
 
@@ -457,6 +355,7 @@ impl Sidebar {
         let ix = if forward { ix + 1 } else { ix.saturating_sub(1) };
         if let Some(row) = self.rows.get(ix) {
             self.current = Some(row.key());
+            self.current_place.set(ix);
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -559,7 +458,7 @@ impl Sidebar {
     }
 
     fn render_section(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let open = !self.collapsed.contains(&section);
+        let open = !self.look.collapsed.contains(&section);
         h_flex()
             .id(SharedString::from(format!("section:{section:?}")))
             .test_support()
@@ -721,7 +620,10 @@ impl Sidebar {
                     .child(refs.len().to_string()),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(&key, cx)))
-            .context_menu(move |menu, _, cx| refs_menu(menu, &repo, refs.to_vec(), cx))
+            .context_menu(move |menu, _, cx| {
+                let refs = refs.iter().map(|info| RefInfo::clone(info));
+                refs_menu(menu, &repo, refs.collect(), cx)
+            })
             .into_any_element()
     }
 

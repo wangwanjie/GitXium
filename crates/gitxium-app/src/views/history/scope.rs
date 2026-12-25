@@ -25,7 +25,7 @@ use super::{super::common, HistoryView};
 use crate::{
     actions::registry::is_selectable,
     icons::IconName,
-    state::{RepoState, ScopeRefs, repo::RefIndex},
+    state::{RefIndex, RepoState, ScopeRefs},
 };
 
 /// Between all branches and the current one, whatever was chosen before.

@@ -243,10 +243,7 @@ impl Object {
             Self::Commit(_) | Self::Commits(_) | Self::Project(_) => true,
             Self::Ref { info, remote } => {
                 let refs = state.refs.value.as_ref();
-                let found = refs.is_some_and(|refs| {
-                    refs.of_kind(info.kind)
-                        .any(|now| now.full_name == info.full_name && now.target == info.target)
-                });
+                let found = refs.is_some_and(|refs| refs.contains(info));
                 let known = |name: &String| {
                     let remotes = state.remotes.value.as_ref();
                     remotes.is_some_and(|remotes| remotes.iter().any(|remote| remote.name == *name))
@@ -255,13 +252,7 @@ impl Object {
             }
             Self::Refs(all) => {
                 let refs = state.refs.value.as_ref();
-                let now: HashSet<_> = refs
-                    .into_iter()
-                    .flat_map(|refs| &refs.refs)
-                    .map(|info| (&info.full_name, &info.target))
-                    .collect();
-                all.iter()
-                    .all(|info| now.contains(&(&info.full_name, &info.target)))
+                refs.is_some_and(|refs| all.iter().all(|info| refs.contains(info)))
             }
             Self::Remote(remote) => {
                 let remotes = state.remotes.value.as_ref();

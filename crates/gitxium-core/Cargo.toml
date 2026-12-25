@@ -31,6 +31,9 @@ regex = "1"
 sha2 = "0.11"
 # Scratch index for working out a commit before it is made
 tempfile = "3"
+# Signed updates of the application (`update`)
+minisign-verify = "0.3"
+semver = { version = "1", features = ["serde"] }
 memchr = "2.8.4"
 notify = "9.0.1"
 reflink-copy = "0.1"

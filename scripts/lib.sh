@@ -40,8 +40,19 @@ assert_no_driver_feature() {
     fi
 }
 
+# Refuses to package a build that looks for updates anywhere but at the project's own releases
+assert_official_updates() {
+    if [[ -n "${GITXIUM_UPDATE_BASE:-}" || -n "${GITXIUM_UPDATE_KEY:-}" ]]; then
+        if [[ "${GITXIUM_UPDATE_TRIAL:-}" != "yes" ]]; then
+            fail "GITXIUM_UPDATE_BASE or GITXIUM_UPDATE_KEY is set; a release must use the official ones"
+        fi
+        echo "warning: trial build with another source of updates, never publish it" >&2
+    fi
+}
+
 release_build() {
     local target="$1"
+    assert_official_updates
     assert_no_driver_feature "${target}"
     (cd "${ROOT_DIR}" && cargo build --release --locked --target "${target}" -p gitxium-app -p gitxium-cli)
 }

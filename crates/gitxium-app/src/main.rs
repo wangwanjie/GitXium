@@ -24,6 +24,7 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 mod themes;
+mod updates;
 mod views;
 mod windows;
 
@@ -48,6 +49,7 @@ fn init(config: PathBuf, cx: &mut App) {
         loaded.values.open_tabs.clear();
     }
     prepare(loaded, session, cx);
+    updates::init(cx);
 }
 
 /// The same for a process that only shows a comparison. The application may run next to it, so the files of its
@@ -147,6 +149,7 @@ async fn serve(
     cx.update(|cx| {
         links::follow_all(first.links, cx);
         views::crash_reports::mention(cx);
+        updates::start(cx);
     });
     while let Some(call) = calls.next().await {
         let request = match call {

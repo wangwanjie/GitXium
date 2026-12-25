@@ -97,7 +97,15 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, Vec::new(), |_| {}).await;
     ui.perform(cx, &registry::SETTINGS);
     let sections: [(Section, &[&str]); 7] = [
-        (Section::General, &["setting-language", "setting-mode"]),
+        (
+            Section::General,
+            &[
+                "setting-language",
+                "setting-mode",
+                "setting-updates",
+                "check-updates",
+            ],
+        ),
         (
             Section::Appearance,
             &[

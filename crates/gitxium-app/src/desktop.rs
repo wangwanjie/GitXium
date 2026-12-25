@@ -19,6 +19,17 @@ pub enum Motion {
     Full,
 }
 
+/// What happens on its own when there is a newer version. Installing it always waits for the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Updates {
+    #[default]
+    Download,
+    /// Only tells about it.
+    Notify,
+    Off,
+}
+
 /// Programs the user has chosen. Without a choice the first one found is used.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,6 +87,7 @@ pub struct Desktop {
     /// Name of the newest crash report the user has been told about.
     pub seen_crash: Option<String>,
     pub library: Library,
+    pub updates: Updates,
 }
 
 impl Default for Desktop {
@@ -94,6 +106,7 @@ impl Default for Desktop {
             trusted: BTreeMap::new(),
             seen_crash: None,
             library: Library::default(),
+            updates: Updates::default(),
         }
     }
 }

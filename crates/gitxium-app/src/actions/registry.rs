@@ -39,6 +39,7 @@ use crate::{
         settings_dialog, shortcuts,
         sidebar::Page,
         simple::Include,
+        updates,
         workspace::Workspace,
     },
     windows::{self, Destination},
@@ -1562,6 +1563,10 @@ commands! {
     CRASH_REPORTS = command("app.crash_reports", "desktop.crash.title", IconName::TriangleAlert,
         "crash report log panic",
         Run::App(|_, window, cx| crash_reports::open(window, cx)))
+        .reads();
+    CHECK_UPDATES = command("app.check_updates", "update.command", IconName::CloudDownload,
+        "update upgrade new version download",
+        Run::App(|_, window, cx| updates::open(window, cx)))
         .reads();
     ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
         Run::App(|_, window, cx| crate::dialogs::about(window, cx)))

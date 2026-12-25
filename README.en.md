@@ -43,6 +43,8 @@ Performance targets are in [docs/PLAN.md](docs/PLAN.md) (in Chinese); `scripts/b
 | Windows 10 1809+ x64 | `..._windows_x64_setup.exe` or `..._portable.zip` | The installer can add `gitxium` to PATH; in the zip the CLI is in `cli\` |
 | Linux x64 | `..._linux_x64.deb` or `.AppImage` | Needs a working Vulkan driver; the deb installs `gitxium` and `gitxium-app` |
 
+Later versions update from within the app: by default GitXium asks GitHub for a new version every 6 hours, downloads it in the background and installs it with a restart once you agree. Change this to notifications only or turn it off under Settings → General, or use "Check for Updates" in the menu. 0.1.0 does not have this yet.
+
 Verify downloads against `SHA256SUMS.txt`. The minimum system versions have not been tested on every old system.
 
 To use the CLI on macOS, link it into your PATH:

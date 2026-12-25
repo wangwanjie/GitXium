@@ -242,3 +242,28 @@ impl Default for TestRepo {
         Self::new()
     }
 }
+
+/// Version 9.0.0 of GitXium with a package for every kind of installation, signed with a key that only tests accept.
+pub mod updates {
+    use super::{Answer, Asked, TestServer};
+    use crate::update::Source;
+
+    /// What every package contains.
+    pub const PACKAGE: &str = include_str!("../fixtures/update/package");
+    pub const LIST: &str = include_str!("../fixtures/update/update.json");
+    const SIGNATURE: &str = include_str!("../fixtures/update/update.json.minisig");
+    const KEY: &str = include_str!("../fixtures/update/test-key.pub");
+
+    pub fn answer(asked: &Asked) -> Answer {
+        match asked.path.as_str() {
+            "/latest/download/update.json" => Answer::new(200, LIST),
+            "/latest/download/update.json.minisig" => Answer::new(200, SIGNATURE),
+            path if path.starts_with("/download/v9.0.0/GitXium_9.0.0_") => Answer::new(200, PACKAGE),
+            _ => Answer::new(404, ""),
+        }
+    }
+
+    pub fn source(server: &TestServer) -> Source {
+        Source::new(&server.url, KEY)
+    }
+}

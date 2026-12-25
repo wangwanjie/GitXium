@@ -70,6 +70,7 @@ mod sync;
 mod tabs;
 mod terminal;
 mod tidy;
+mod updates;
 mod windows;
 
 struct Ui {

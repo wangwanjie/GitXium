@@ -47,8 +47,103 @@ Root: HKA; Subkey: "Software\Classes\gitxium\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\GitXium.exe"; Description: "{cm:LaunchProgram,GitXium}"; Flags: nowait postinstall skipifsilent
+; An update that GitXium started itself. It may run as administrator, the application must not
+Filename: "{app}\GitXium.exe"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[UninstallDelete]
+Type: files; Name: "{app}\cli\gitxium.exe.old"
 
 [Code]
+const
+  ProcessSynchronize = $100000;
+  WaitObject0 = 0;
+  // Long enough for a question about work that is not saved
+  WaitForExit = 600000;
+
+function OpenProcess(Access: DWORD; Inherit: BOOL; Process: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  Installed: Boolean;
+
+// GitXium passes its process number (crates/gitxium-core/src/update/install.rs)
+function UpdatedProcess: DWORD;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:UPDATEPID|0}'), 0);
+end;
+
+function IsUpdate: Boolean;
+begin
+  Result := UpdatedProcess <> 0;
+end;
+
+function RunningCli: String;
+begin
+  Result := ExpandConstant('{app}\cli\gitxium.exe');
+end;
+
+// Runs after any question for permission, so from here on GitXium may end
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Process: THandle;
+  Ready: String;
+begin
+  Result := '';
+  if IsUpdate then
+  begin
+    Process := OpenProcess(ProcessSynchronize, False, UpdatedProcess);
+    Ready := ExpandConstant('{param:UPDATEREADY|}');
+    if Ready <> '' then
+    begin
+      SaveStringToFile(Ready, 'ready', False);
+    end;
+    if Process <> 0 then
+    begin
+      if WaitForSingleObject(Process, WaitForExit) <> WaitObject0 then
+      begin
+        Result := 'GitXium is still running.';
+      end;
+      CloseHandle(Process);
+    end;
+  end;
+  // An agent may keep the command line tool running as its MCP server. A running program can be
+  // renamed but not overwritten
+  if Result = '' then
+  begin
+    DeleteFile(RunningCli + '.old');
+    RenameFile(RunningCli, RunningCli + '.old');
+  end;
+end;
+
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if Installed then
+  begin
+    exit;
+  end;
+  // Not set when Setup ends before a folder is known
+  try
+    if (not FileExists(RunningCli)) and FileExists(RunningCli + '.old') then
+    begin
+      RenameFile(RunningCli + '.old', RunningCli);
+    end;
+    // The update failed after GitXium had ended for it: bring back the version that is there. If it
+    // still runs, it only comes to the front
+    if IsUpdate and FileExists(ExpandConstant('{app}\GitXium.exe')) then
+    begin
+      ExecAsOriginalUser(ExpandConstant('{app}\GitXium.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    end;
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
 // PATH is edited in code because [Registry] can only replace the whole value and could not
 // remove our entry again on uninstall.
 
@@ -108,6 +203,12 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssPostInstall then
+  begin
+    Installed := True;
+    // Fails while it is still running; the next update or the uninstaller removes it then
+    DeleteFile(RunningCli + '.old');
+  end;
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
   begin
     UpdatePath(True);

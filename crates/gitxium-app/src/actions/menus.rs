@@ -89,6 +89,7 @@ use Node::{Command as C, Separator, Text};
 
 const APPLICATION: &[Node] = &[
     C(&all::ABOUT),
+    C(&all::CHECK_UPDATES),
     Separator,
     C(&all::SETTINGS),
     C(&all::ACCOUNTS),
@@ -391,6 +392,7 @@ const HELP: &[Node] = &[
     C(&all::SHORTCUTS),
     C(&all::MENU_BAR),
     C(&all::CRASH_REPORTS),
+    C(&all::CHECK_UPDATES),
     Separator,
     C(&all::ABOUT),
 ];

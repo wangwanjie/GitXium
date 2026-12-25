@@ -52,6 +52,19 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 **D9 自定义操作不经过 shell**：`core::custom` 逐个传递参数；会改动仓库的操作放进 `mutate`，因此可以撤销，运行期间会占用操作日志锁。
 仓库共享的操作在 `.gitxium/actions.json`，信任记录的是定义与其引用的仓库内文件的指纹，执行前重新计算；脚本再调用的其他脚本不在指纹内。
 
+**D10 更新只信签名，不信来源**：每个发布带有 `update.json`（版本、各安装包的大小和 SHA-256）和它的 minisign 签名，私钥只在维护者本机，公钥编译进应用。
+`core::update` 验签、比较版本（只升不降）、下载并核对；`core::update::install` 按安装方式替换：
+
+| 安装方式 | 做法 |
+| --- | --- |
+| macOS 应用 | 挂载 DMG，复制到应用旁边，验证代码签名和开发者，再用改名交换 |
+| Windows 安装程序 | 静默运行新的安装程序；它先确认取得权限，再等 GitXium 退出，装好后重新启动它 |
+| Windows 便携包、AppImage | 在旁边解包，用改名逐个替换；中途失败全部还原 |
+| deb | 经 `pkexec` 调用 `apt-get install`，由系统询问密码 |
+
+替换前的准备都在旁边完成，失败不影响当前版本；换下的旧版本在下次启动时删除。源码构建、其他打包方式和没有写权限的位置只提示并打开下载页。
+界面侧是 `updates`（状态与定时）和 `views/updates`（对话框与通知），退出前走 `closing` 的同一次检查，因此不会打断进行中的操作。
+
 ## core 模块归属
 
 | 文件 | 内容 | 归属 |
@@ -79,6 +92,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | hosting | 托管平台：识别与网页地址（`address`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
 | annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
+| update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
 | config | 配置目录，桌面与命令行共用 | hosting 会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。

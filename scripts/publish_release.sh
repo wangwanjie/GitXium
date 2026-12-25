@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
 # Replaces the unsigned macOS packages of a draft release with the notarized ones built on this
-# machine, and rewrites SHA256SUMS.txt. The release stays a draft; publish it on GitHub.
+# machine, rewrites SHA256SUMS.txt, and adds the signed list of packages that running copies of
+# GitXium look for updates in. The release stays a draft; publish it on GitHub.
 #
 # Usage: scripts/publish_release.sh [--tag vX.Y.Z] [--repo OWNER/REPO] [--allow-single-arch]
-# Needs a finished release workflow, `gh auth login` and scripts/build_dmg.sh output.
+# Needs a finished release workflow, `gh auth login`, scripts/build_dmg.sh output, and minisign with
+# the update key (see scripts/update_manifest.sh).
 
 set -euo pipefail
 
@@ -38,6 +40,7 @@ done
 
 require_command gh
 require_command xcrun
+require_command minisign
 VERSION="$(workspace_version)"
 if [[ -z "${TAG}" ]]; then
     TAG="v${VERSION}"
@@ -84,5 +87,16 @@ for dmg in "${dmgs[@]}"; do
     mv "${sums}.new" "${sums}"
 done
 gh release upload "${TAG}" "${sums}" --repo "${REPO}" --clobber
+
+# What gets signed is what users will download, so fetch it again instead of trusting local files
+packages="${work_dir}/packages"
+gh release download "${TAG}" --repo "${REPO}" --dir "${packages}" --pattern 'GitXium_*'
+(cd "${packages}" && shasum -a 256 -c "${sums}")
+manifest_options=()
+if [[ "${ALLOW_SINGLE_ARCH}" == true ]]; then
+    manifest_options+=(--allow-missing)
+fi
+"${SCRIPTS_DIR}/update_manifest.sh" ${manifest_options[@]+"${manifest_options[@]}"} "${packages}"
+gh release upload "${TAG}" "${packages}/update.json" "${packages}/update.json.minisig" --repo "${REPO}" --clobber
 
 echo "uploaded ${#dmgs[@]} notarized DMG(s) to the draft ${TAG}; update the note about unsigned macOS packages before publishing"

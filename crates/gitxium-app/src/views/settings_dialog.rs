@@ -23,10 +23,11 @@ use gpui_kit::{
 use crate::{
     actions::keymap,
     ai,
+    desktop::Updates,
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Settings, SpaceKey, settings, update_settings},
     themes,
-    views::{connections, settings_desktop::DesktopSettings, shortcuts},
+    views::{connections, settings_desktop::DesktopSettings, shortcuts, updates},
 };
 
 /// What the settings are sorted into. Each shows only its own rows.
@@ -138,6 +139,21 @@ fn modes(simple: bool) -> Vec<Choice> {
             apply: Box::new(move |settings| settings.simple = value),
         })
         .collect()
+}
+
+fn update_choices(current: Updates) -> Vec<Choice> {
+    [
+        (Updates::Download, t!("update.setting.download")),
+        (Updates::Notify, t!("update.setting.notify")),
+        (Updates::Off, t!("update.setting.off")),
+    ]
+    .into_iter()
+    .map(|(value, label)| Choice {
+        label: label.into(),
+        selected: current == value,
+        apply: Box::new(move |settings| settings.desktop.updates = value),
+    })
+    .collect()
 }
 
 fn appearances(current: Appearance) -> Vec<Choice> {
@@ -366,8 +382,20 @@ impl SettingsForm {
                         modes(current.simple),
                         cx,
                     ),
+                    row(
+                        "setting-updates",
+                        t!("update.title"),
+                        t!("update.setting.hint"),
+                        update_choices(current.desktop.updates),
+                        cx,
+                    ),
                 ],
-                ..Page::default()
+                buttons: vec![
+                    small("check-updates", t!("update.check"))
+                        .on_click(|_, window, cx| updates::open(window, cx))
+                        .into_any_element(),
+                ],
+                note: None,
             },
             Section::Appearance => {
                 let mut rows = vec![

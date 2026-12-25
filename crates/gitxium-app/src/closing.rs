@@ -20,7 +20,7 @@ use gpui_kit::{
     rems,
 };
 
-use crate::windows;
+use crate::{updates, windows};
 
 /// How often the open question looks whether the work has ended.
 const LOOK_AGAIN: Duration = Duration::from_millis(150);
@@ -31,6 +31,10 @@ pub enum What {
     Tabs(WindowId, Vec<PathBuf>),
     Window(WindowId),
     App,
+    /// The application, to install the update that was downloaded.
+    Update,
+    /// The application, once the update is in place. Starts again from this path; without one the installer does it.
+    Restart(Option<PathBuf>),
 }
 
 pub type Stop = Rc<dyn Fn(&mut App)>;
@@ -68,6 +72,13 @@ struct Asking(Option<(WindowId, WeakEntity<Closing>)>);
 
 impl Global for Asking {}
 
+/// What the user agreed to lose for an update, by its description. Installing takes a moment, and the same question
+/// right after it would only be a nuisance.
+#[derive(Default)]
+struct Agreed(Vec<String>);
+
+impl Global for Agreed {}
+
 /// Everything that is at stake. No shell may be in use while this runs.
 fn at_stake(what: &What, cx: &App) -> Vec<Work> {
     windows::all(cx)
@@ -76,7 +87,7 @@ fn at_stake(what: &What, cx: &App) -> Vec<Work> {
             let tabs = match what {
                 What::Tabs(id, tabs) if *id == window.id() => Some(tabs.as_slice()),
                 What::Window(id) if *id == window.id() => None,
-                What::App => None,
+                What::App | What::Update | What::Restart(_) => None,
                 _ => return Vec::new(),
             };
             let shell = windows::shell_of(window.id(), cx);
@@ -89,6 +100,20 @@ fn at_stake(what: &What, cx: &App) -> Vec<Work> {
 pub fn request(what: What, cx: &mut App) {
     cx.defer(move |cx| {
         if at_stake(&what, cx).is_empty() {
+            carry_out(&what, cx);
+        } else {
+            ask(what, cx);
+        }
+    });
+}
+
+/// Ends the application after an update was installed. Asks only about what was not part of the question before.
+pub fn restart(path: Option<PathBuf>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let what = What::Restart(path);
+        let agreed = std::mem::take(&mut cx.default_global::<Agreed>().0);
+        let known = |work: &Work| !work.running && agreed.contains(&work.text);
+        if at_stake(&what, cx).iter().all(known) {
             carry_out(&what, cx);
         } else {
             ask(what, cx);
@@ -111,6 +136,18 @@ fn carry_out(what: &What, cx: &mut App) {
         What::Tabs(id, keys) => windows::drop_tabs(*id, keys.clone(), cx),
         What::Window(id) => windows::close(*id, cx),
         What::App => cx.quit(),
+        What::Update => {
+            let agreed = at_stake(what, cx).into_iter().map(|work| work.text);
+            let agreed = agreed.collect();
+            cx.default_global::<Agreed>().0 = agreed;
+            updates::install(cx);
+        }
+        What::Restart(None) => cx.quit(),
+        What::Restart(Some(path)) => {
+            cx.set_restart_path(path.clone());
+            cx.set_restart_arguments(Vec::new());
+            cx.restart();
+        }
     }
 }
 
@@ -127,7 +164,9 @@ fn ask(what: What, cx: &mut App) {
     let front = cx.active_window().map(|window| window.window_id());
     let id = match &what {
         What::Tabs(id, _) | What::Window(id) => Some(*id),
-        What::App => front.or_else(|| windows::all(cx).first().map(windows::OpenWindow::id)),
+        What::App | What::Update | What::Restart(_) => {
+            front.or_else(|| windows::all(cx).first().map(windows::OpenWindow::id))
+        }
     };
     let Some(window) = windows::all(cx).iter().find(|window| Some(window.id()) == id) else {
         return;
@@ -190,6 +229,7 @@ impl Closing {
             What::Tabs(_, keys) => t!("app.closing.tabs", count = keys.len()),
             What::Window(_) => t!("app.closing.window"),
             What::App => t!("app.closing.app"),
+            What::Update | What::Restart(_) => t!("update.closing"),
         }
     }
 

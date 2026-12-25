@@ -45,10 +45,14 @@ scripts/make_demo_repo.sh /tmp/demo
 
 1. 在 `CHANGELOG.md` 的「未发布」下写好内容，运行 `scripts/bump_version.sh X.Y.Z`，提交。
 2. 推送标签 `vX.Y.Z`。`release.yml` 生成三平台安装包和草稿发布。
-3. 在 macOS 上运行 `scripts/build_dmg.sh`（签名并公证），再运行 `scripts/publish_release.sh` 替换草稿里的未签名 DMG。
-4. 检查草稿、删掉发布说明中关于未签名 macOS 包的文字，然后手动发布。
+3. 在 macOS 上运行 `scripts/build_dmg.sh`（签名并公证），再运行 `scripts/publish_release.sh` 替换草稿里的未签名 DMG，并生成、签名和上传更新清单 `update.json`。
+4. 检查草稿、删掉发布说明中关于未签名 macOS 包的文字，确认附件里有 `update.json` 和 `update.json.minisig`，然后手动发布。发布后已安装的应用才会看到新版本；缺少这两个文件时它们收不到更新。
 
 macOS 签名需要团队 `X6B6C6U6QV` 的 Developer ID Application 证书、notarytool 钥匙串配置 `vanjay_mac_stapler`（可用 `--keychain-profile` 覆盖）和 `create_pretty_dmg.sh`。
+
+更新清单用 minisign（`brew install minisign`）签名，私钥在维护者本机的 `~/.minisign/gitxium-update.key`（可用 `GITXIUM_UPDATE_SECRET_KEY` 指定），公钥是 `packaging/update-key.pub`，编译进应用。**私钥不进仓库和 CI，并且必须另行备份**：丢失后已安装的应用无法再收到更新，泄露后他人可以伪造更新。更换密钥要先用旧密钥发布一个内含新公钥的版本。
+
+试验更新流程时，用 `GITXIUM_UPDATE_TRIAL=yes GITXIUM_UPDATE_BASE=http://127.0.0.1:端口 GITXIUM_UPDATE_KEY=试验公钥` 编译一旧一新两个版本，用 `scripts/update_manifest.sh` 签名新版本的目录并在本机提供下载。这两个地址和公钥只在编译时生效，打包脚本在没有 `GITXIUM_UPDATE_TRIAL` 时拒绝带着它们打包。
 
 ## 图标
 

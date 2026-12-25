@@ -43,6 +43,8 @@ Git 客户端只有三件事：看懂现状、放心地改、和别人（或 Age
 | Windows 10 1809+ x64 | `..._windows_x64_setup.exe` 或 `..._portable.zip` | 安装程序可把 `gitxium` 加入 PATH；便携版的命令行在 `cli\` 目录 |
 | Linux x64 | `..._linux_x64.deb` 或 `.AppImage` | 需要可用的 Vulkan 驱动；deb 会安装 `gitxium` 与 `gitxium-app` |
 
+之后的版本可在应用内更新：GitXium 默认每 6 小时向 GitHub 检查一次新版本并在后台下载，经你同意后重启安装。可在「设置 → 通用」改为仅提醒或关闭，也可从菜单「检查更新」手动检查。0.1.0 尚无此功能。
+
 用 `SHA256SUMS.txt` 核对下载的文件。系统版本下限尚未在旧系统上逐一实测。
 
 macOS 上若使用命令行，可以建立链接：

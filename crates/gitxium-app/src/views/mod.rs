@@ -57,4 +57,5 @@ pub mod split;
 pub mod sync_status;
 pub mod terminal;
 pub mod toolbar;
+pub mod updates;
 pub mod workspace;

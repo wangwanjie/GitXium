@@ -11,17 +11,17 @@ const WORDS = {
     copy: "复制",
     copied: "已复制",
     selected: "已选中，请手动复制",
-    mac: ["下载 macOS 版", "版本 0.2.1，Apple 芯片，29 MB。Intel 芯片请看其他版本"],
-    windows: ["下载 Windows 版", "版本 0.2.1，安装程序，24 MB"],
-    linux: ["下载 Linux 版", "版本 0.2.1，deb 软件包，30 MB。也有 AppImage"],
+    mac: ["下载 macOS 版", "版本 0.3.0，Apple 芯片，30 MB。Intel 芯片请看其他版本"],
+    windows: ["下载 Windows 版", "版本 0.3.0，安装程序，25 MB"],
+    linux: ["下载 Linux 版", "版本 0.3.0，deb 软件包，31 MB。也有 AppImage"],
   },
   en: {
     copy: "Copy",
     copied: "Copied",
     selected: "Selected, copy it by hand",
-    mac: ["Download for macOS", "Version 0.2.1 for Apple silicon, 29 MB. For Intel, see other versions"],
-    windows: ["Download for Windows", "Version 0.2.1, installer, 24 MB"],
-    linux: ["Download for Linux", "Version 0.2.1, deb package, 30 MB. There is an AppImage too"],
+    mac: ["Download for macOS", "Version 0.3.0 for Apple silicon, 30 MB. For Intel, see other versions"],
+    windows: ["Download for Windows", "Version 0.3.0, installer, 25 MB"],
+    linux: ["Download for Linux", "Version 0.3.0, deb package, 31 MB. There is an AppImage too"],
   },
 }[language];
 

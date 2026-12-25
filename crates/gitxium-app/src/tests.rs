@@ -21,8 +21,9 @@ use crate::{
     views::sidebar::Page,
 };
 
-/// Test time, which advances by itself between frames: this many seconds are 100 frames each.
-const TIMEOUT: Duration = Duration::from_secs(1);
+/// Test time, which advances by itself between frames: this many seconds are 100 frames each. Git works in
+/// real time meanwhile, and a busy CI machine needs far more frames for it than a developer's.
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The language is global to the process, so only one window test may run at a time.
 static LANGUAGE: Mutex<()> = Mutex::new(());

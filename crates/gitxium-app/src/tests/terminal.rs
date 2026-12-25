@@ -241,6 +241,12 @@ async fn closing_asks_only_while_something_runs_and_leaves_no_process(cx: &mut T
 
     // Closing the tab of the repository names the program and can end it
     ui.press(cx, primary!("w"));
+    if !cfg!(target_os = "macos") {
+        // Plain Ctrl combinations belong to the shell there, so the key must not close anything
+        assert_eq!(cx.update(|cx| ui.shell.read(cx).tab_paths().len()), 1);
+        ui.act(cx, |window, _| assert!(window.try_find("stop-work").is_none()));
+        ui.perform(cx, &registry::CLOSE_TAB);
+    }
     ui.wait_for(cx, "stop-work").await;
     ui.click(cx, "stop-work");
     ui.until(cx, "the second shell", || second.wait_gone(Duration::ZERO))

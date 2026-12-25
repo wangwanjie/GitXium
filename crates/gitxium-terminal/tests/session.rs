@@ -25,8 +25,8 @@ fn start() -> Running {
 fn start_with(arguments: &[&str], edit: impl FnOnce(&mut Options)) -> Running {
     let folder = tempfile::tempdir().unwrap();
     let mut options = Options::new(folder.path().canonicalize().unwrap());
-    let arguments = arguments.iter().map(|argument| (*argument).to_owned());
-    options.program = Some(("/bin/sh".into(), arguments.collect()));
+    let owned = arguments.iter().map(|argument| (*argument).to_owned());
+    options.program = Some(("/bin/sh".into(), owned.collect()));
     edit(&mut options);
     let (sender, events) = channel();
     let sender = std::sync::Mutex::new(sender);
@@ -34,6 +34,11 @@ fn start_with(arguments: &[&str], edit: impl FnOnce(&mut Options)) -> Running {
         let _ = sender.lock().unwrap().send(event);
     })
     .unwrap();
+    // What is typed before the prompt appears is echoed first, and the prompt then ends up in front of
+    // the output on the same line
+    if arguments == ["-i"] {
+        wait("the prompt", || !session.frame().screen().trim().is_empty());
+    }
     Running {
         session,
         events,

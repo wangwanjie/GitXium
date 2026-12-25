@@ -1133,3 +1133,27 @@ fn git_signs_in_without_showing_the_token() {
             .all(|asked| !asked.headers.contains_key("authorization"))
     );
 }
+
+#[test]
+fn git_asks_a_server_on_this_computer_without_a_proxy() {
+    // Accepts connections and never answers, so a request that arrives here proves the proxy was used
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let account = Account {
+        platform: Platform::Gitea,
+        base: base.clone(),
+        login: "ada".into(),
+    };
+    let git = GitLogin::new(&account, token())
+        .apply(crate::runner::Git::bare())
+        .env("no_proxy", "")
+        .env("NO_PROXY", "")
+        .args(["-c", &format!("http.proxy={address}")])
+        .args(["ls-remote", &format!("{base}/a/b.git")]);
+    assert!(git.run().is_err());
+    assert!(proxy.accept().is_err(), "the proxy was asked");
+}

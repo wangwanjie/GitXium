@@ -8,6 +8,7 @@ use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     ai::{KeyStore, Keychain},
     config,
+    diagnose::Cause,
     handover::plain,
     hosting::{
         self, Account, Accounts, Caution, CheckState, Client, Filter, GitLogin, Hosted, Issue, MergeMethod,
@@ -209,9 +210,10 @@ pub enum SshCommand {
     Test {
         /// Such as `git@github.com`.
         address: String,
-        /// Trust the key of a server this computer does not know yet.
-        #[arg(long)]
-        trust_new: bool,
+        /// Trust a server this computer does not know yet, but only with this key: the `SHA256:...` that the test
+        /// without this option shows, once it was compared with the one the platform publishes.
+        #[arg(long, value_name = "FINGERPRINT")]
+        trust: Option<String>,
     },
 }
 
@@ -802,8 +804,26 @@ fn run_ssh(cli: &Cli, command: &SshCommand) -> Outcome {
             let text = format!("{}\n", key.public);
             reply(&key, text)
         }
-        SshCommand::Test { address, trust_new } => {
-            let test = ssh.test(address, *trust_new, &Cancel::new())?;
+        SshCommand::Test { address, trust } => {
+            let mut test = ssh.test(address, &Cancel::new())?;
+            if let Some(agreed) = trust.as_ref().filter(|_| !test.accepted) {
+                if test.cause != Some(Cause::HostKeyUnknown) {
+                    return Err(GitError::invalid(
+                        "the key of the server is not what keeps it from connecting",
+                    )
+                    .with_hint("Test it without --trust to see why.")
+                    .into());
+                }
+                let shown = test.host_key.as_deref().unwrap_or_default();
+                if !shown.split_whitespace().any(|word| word == agreed) {
+                    return Err(
+                        GitError::invalid("the server does not show this key, so it is not trusted")
+                            .with_hint("Test it without --trust to see its key.")
+                            .into(),
+                    );
+                }
+                test = ssh.trust(&test, &Cancel::new())?;
+            }
             let word = if test.accepted { "accepted" } else { "not accepted" };
             let mut text = format!("{}: {word}\n{}\n", test.host, test.message);
             if let Some(key) = test.host_key.as_ref().filter(|_| !test.accepted) {

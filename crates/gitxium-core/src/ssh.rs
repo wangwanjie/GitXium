@@ -244,15 +244,10 @@ impl Ssh {
         Ok(builder.create(&self.dir)?)
     }
 
-    /// Connects to a server the way Git does, without running anything there. An unknown server is only trusted with
-    /// `trust_new`, which stores its key.
-    pub fn test(&self, address: &str, trust_new: bool, cancel: &Cancel) -> Result<SshTest> {
-        let checking = if trust_new {
-            "StrictHostKeyChecking=accept-new"
-        } else {
-            "StrictHostKeyChecking=yes"
-        };
-        self.connect(address, &[checking.to_owned()], cancel)
+    /// Connects to a server the way Git does, without running anything there. An unknown server is
+    /// refused; see `trust`.
+    pub fn test(&self, address: &str, cancel: &Cancel) -> Result<SshTest> {
+        self.connect(address, &["StrictHostKeyChecking=yes".to_owned()], cancel)
     }
 
     /// Stores the key of a server that was tested, then tests it again. The server has to show the very key the user
@@ -293,7 +288,7 @@ impl Ssh {
             ));
         }
         self.remember(&seen.address, &entry, cancel)?;
-        self.test(&seen.address, false, cancel)
+        self.test(&seen.address, cancel)
     }
 
     /// Adds lines to the file SSH itself would add them to.
@@ -561,15 +556,14 @@ exec 3>&2; [ -z \"${{log}}\" ] || exec 2>>\"${{log}}\"\n{script}\n",
     #[test]
     fn connections_are_tested_without_trusting_strangers() {
         let dir = tempfile::tempdir().unwrap();
-        let run = |script: &str, trust| {
+        let run = |script: &str| {
             answering(dir.path(), script)
-                .test("git@example.com:a/b.git", trust, &Cancel::new())
+                .test("git@example.com:a/b.git", &Cancel::new())
                 .unwrap()
         };
         // Platforms end the connection with an error even when the key is right
         let good = run(
             "echo 'debug1: Server host key: ssh-ed25519 SHA256:abc' >&2; echo 'Authenticated to example.com ([1.2.3.4]:22) using \"publickey\".' >&2; echo 'Hi me!' >&2; exit 1",
-            false,
         );
         assert!(good.accepted && good.cause.is_none());
         assert_eq!(
@@ -580,25 +574,19 @@ exec 3>&2; [ -z \"${{log}}\" ] || exec 2>>\"${{log}}\"\n{script}\n",
         assert!(args.contains("StrictHostKeyChecking=yes") && args.contains("BatchMode=yes"));
         assert!(args.ends_with("-- git@example.com "), "{args}");
 
-        let refused = run(
-            "echo 'git@example.com: Permission denied (publickey).' >&2; exit 255",
-            false,
-        );
+        let refused = run("echo 'git@example.com: Permission denied (publickey).' >&2; exit 255");
         assert_eq!(
             (refused.accepted, refused.cause),
             (false, Some(Cause::KeyRejected))
         );
-        let unknown = run("echo 'Host key verification failed.' >&2; exit 255", false);
+        let unknown = run("echo 'Host key verification failed.' >&2; exit 255");
         assert_eq!(unknown.cause, Some(Cause::HostKeyUnknown));
-        run("exit 0", true);
-        let args = fs::read_to_string(dir.path().join("args")).unwrap();
-        assert!(args.contains("StrictHostKeyChecking=accept-new"));
 
         let missing = Ssh {
             ssh: dir.path().join("nope"),
             ..at(dir.path())
         };
-        let error = missing.test("h", false, &Cancel::new()).unwrap_err();
+        let error = missing.test("h", &Cancel::new()).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
     }
 
@@ -624,7 +612,7 @@ echo 'Host key verification failed.' >&2; exit 255",
         fs::write(&known, "older ssh-ed25519 AAAA").unwrap();
 
         let seen = answering(dir.path(), &showing(&shown))
-            .test("ssh://me@example.com:2222/a/b", false, &Cancel::new())
+            .test("ssh://me@example.com:2222/a/b", &Cancel::new())
             .unwrap();
         assert_eq!(seen.address, "ssh://me@example.com:2222");
         assert_eq!(seen.cause, Some(Cause::HostKeyUnknown));
@@ -665,7 +653,7 @@ echo 'Host key verification failed.' >&2; exit 255",
         // The jump host is another process and writes to the error output
         let run = |script: &str| {
             answering(dir.path(), script)
-                .test("git@example.com", false, &Cancel::new())
+                .test("git@example.com", &Cancel::new())
                 .unwrap()
         };
         let jump = "echo 'debug1: Server host key: ssh-ed25519 SHA256:jump' >&3; ";

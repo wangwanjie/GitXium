@@ -41,7 +41,7 @@ impl GitLogin {
             .and_then(|count| count.parse::<usize>().ok())
             .unwrap_or(0);
         let login = BASE64_STANDARD.encode(format!("{}:{}", self.user, self.token.reveal()));
-        let settings = [
+        let mut settings = vec![
             (
                 format!("http.{}/.extraHeader", self.base),
                 format!("Authorization: Basic {login}"),
@@ -49,6 +49,10 @@ impl GitLogin {
             // The header must not follow to another address
             (format!("http.{}/.followRedirects", self.base), "false".to_owned()),
         ];
+        if crate::ai::is_loopback(&self.base) {
+            // A server on this computer may use plain HTTP, and a proxy would read the token along the way
+            settings.push((format!("http.{}/.proxy", self.base), String::new()));
+        }
         let mut git = git.env("GIT_CONFIG_COUNT", (known + settings.len()).to_string());
         for (index, (key, value)) in settings.into_iter().enumerate() {
             git = git

@@ -387,7 +387,7 @@ impl ConnectionsView {
         self.tested.clear();
         self.load(
             |this| &mut this.tested,
-            move || ssh()?.test(&address, false, &Cancel::new()),
+            move || ssh()?.test(&address, &Cancel::new()),
             cx,
         );
     }

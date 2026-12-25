@@ -527,6 +527,19 @@ fn is_binary(line: &str) -> bool {
             > 8
 }
 
+/// A whole line of Base64, as in the middle of a private key whose first line is not part of the diff. It means nothing
+/// to a model either way. Hashes in hexadecimal have no capitals, and code has other characters.
+fn is_encoded(line: &str) -> bool {
+    let text = line.trim_start_matches(['+', '-', ' ', '\t']).trim_end();
+    text.len() >= 60
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        && text.bytes().any(|byte| byte.is_ascii_uppercase())
+        && text.bytes().any(|byte| byte.is_ascii_lowercase())
+        && text.bytes().any(|byte| byte.is_ascii_digit())
+}
+
 /// The part of a diff that starts with this line is about another file.
 fn is_file_header(line: &str) -> bool {
     ["diff --git ", "diff --cc ", "diff --combined "]
@@ -644,6 +657,7 @@ fn sanitize_diff(text: &str, max_bytes: usize) -> (String, HashSet<String>) {
                 Some("") => continue,
                 Some(instead) => replacement = Some(instead.to_owned()),
                 None if is_binary(line) => replacement = Some("[binary content omitted]".to_owned()),
+                None if is_encoded(line) => replacement = Some("[encoded data omitted]".to_owned()),
                 None => {}
             }
         }
@@ -1514,6 +1528,19 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
 
     // Windows has no such names
     #[cfg(unix)]
+    #[test]
+    fn the_middle_of_a_key_is_not_sent() {
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let long = "pub fn a_function_with_a_rather_long_name_that_has_ABC_and_123_in_it() {}";
+        let diff =
+            format!("diff --git a/k.yml b/k.yml\n@@ -9,2 +9,3 @@\n-      {body}\n+  {hash}\n+{long}\n");
+        let sent = sanitize(&diff, 10_000);
+        assert!(!sent.contains(body), "{sent}");
+        assert!(sent.contains("[encoded data omitted]"));
+        assert!(sent.contains(hash) && sent.contains(long), "{sent}");
+    }
+
     #[test]
     fn sensitive_files_in_quoted_folders_are_not_drafted_from() {
         let t = crate::testing::TestRepo::new();

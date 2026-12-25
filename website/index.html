@@ -63,9 +63,9 @@
 <main id="main">
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-copy">
-      <h1 id="hero-title">改坏了，<br>退得回来。</h1>
-      <div class="hero-side">
-        <p>GitXium 是开源的 Git 客户端。每次改动仓库前先存一份快照，合并、变基、重置、丢弃，都能撤销。</p>
+      <h1 id="hero-title"><span class="phrase">改坏了，</span><span class="phrase">退得回来。</span></h1>
+      <p>GitXium 是开源的 Git 客户端。每次改动仓库前先存一份快照，合并、变基、重置、丢弃，都能撤销。</p>
+      <div class="hero-get">
         <div class="cta">
           <a class="btn btn-gold" id="download-main" href="#download">下载 GitXium</a>
           <a class="btn btn-line" href="#download">全部版本</a>
@@ -74,18 +74,37 @@
       </div>
     </div>
 
-    <div class="play" id="play">
-      <svg id="graph" role="img" aria-label="一个可以操作的提交图"></svg>
-      <div class="deck">
-        <div class="ops" role="group" aria-label="对这个仓库做点什么">
-          <button type="button" class="btn btn-white" data-action="commit">提交</button>
-          <button type="button" class="btn btn-white" data-action="branch">开分支</button>
-          <button type="button" class="btn btn-white" data-action="merge">合并</button>
-          <button type="button" class="btn btn-red" data-action="wreck">搞砸它</button>
-          <button type="button" class="btn btn-gold" data-action="undo">撤销</button>
-          <button type="button" class="btn btn-line" data-action="redo">重做</button>
+    <div class="stage">
+      <div class="demo" id="play">
+        <div class="demo-bar">
+          <div class="ops" role="group" aria-label="对这个仓库做点什么">
+            <button type="button" data-action="commit">提交</button>
+            <button type="button" data-action="branch">开分支</button>
+            <button type="button" data-action="merge">合并</button>
+            <button type="button" class="op-wreck" data-action="wreck">搞砸它</button>
+            <button type="button" class="op-undo" data-action="undo">撤销</button>
+            <button type="button" data-action="redo">重做</button>
+          </div>
+          <p class="log" id="log" aria-live="polite">这个仓库是活的。先点「搞砸它」，再点「撤销」。</p>
         </div>
-        <p class="log" id="log" aria-live="polite">这个仓库是活的。先点「搞砸它」，再点「撤销」。</p>
+        <div class="demo-body">
+          <div class="demo-history" id="history" role="region" aria-label="提交历史" tabindex="0">
+            <div class="canvas" id="canvas">
+              <div class="camera" id="camera">
+                <svg id="graph" width="1" height="1" aria-hidden="true"></svg>
+                <div id="rows"></div>
+              </div>
+            </div>
+            <div class="gone" id="gone" hidden>
+              <strong id="gone-text"></strong>
+              <button type="button" class="btn btn-gold" data-action="undo">撤销，全部找回</button>
+            </div>
+          </div>
+          <div class="demo-journal">
+            <p class="demo-title">操作记录</p>
+            <ol id="steps"></ol>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -124,7 +143,7 @@
     <div class="compare-names"><span>简洁模式</span><span>专业模式</span></div>
   </section>
 
-  <section class="band" id="agent" aria-labelledby="agent-title">
+  <section class="band band-ink" id="agent" aria-labelledby="agent-title">
     <div class="split split-even">
       <div class="copy">
         <h2 id="agent-title"><span class="phrase">让 Agent 动手，</span><span class="phrase">你留着刹车</span></h2>
@@ -147,7 +166,7 @@
           <button type="button" role="tab" id="tab-undo" aria-controls="term" data-scene="undo" aria-selected="false" tabindex="-1">做错能撤销</button>
         </div>
         <pre id="term" role="tabpanel" aria-labelledby="tab-push" tabindex="0"></pre>
-        <p class="fine">以上是 0.1.0 命令行的实际输出，有删节。</p>
+        <p class="fine">以上是 0.2.0 命令行的实际输出，有删节。</p>
       </div>
     </div>
   </section>
@@ -157,8 +176,8 @@
       <h2 id="new-title">0.2.0 新功能</h2>
       <p>Agent 干完活有交接，冲突改成三栏合并，终端就在窗口里。</p>
     </div>
-    <div class="tour">
-      <div class="tour-list" role="tablist" aria-label="选择新功能" aria-orientation="vertical">
+    <div class="tour tour-wide">
+      <div class="tour-list" role="tablist" aria-label="选择新功能">
         <button type="button" role="tab" id="tab-handover" aria-controls="new-view" data-tour="handover" aria-selected="true"><strong>任务交接</strong><span>看清 Agent 做了什么，再决定收下全部、几个提交，还是其中几行</span></button>
         <button type="button" role="tab" id="tab-conflict" aria-controls="new-view" data-tour="conflict" aria-selected="false" tabindex="-1"><strong>三栏合并</strong><span>两边对照，中间就是结果，可以直接改</span></button>
         <button type="button" role="tab" id="tab-terminal" aria-controls="new-view" data-tour="terminal" aria-selected="false" tabindex="-1"><strong>内置终端</strong><span>按 Ctrl+` 打开，可开多个标签页</span></button>
@@ -199,7 +218,7 @@
     <div class="head">
       <h2 id="features-title"><span class="phrase">日常要用的，</span><span class="phrase">都在一个窗口里</span></h2>
     </div>
-    <div class="tour">
+    <div class="tour tour-flip">
       <div class="tour-list" role="tablist" aria-label="选择功能" aria-orientation="vertical">
         <button type="button" role="tab" id="tab-history" aria-controls="tour-view" data-tour="history" aria-selected="true"><strong>分支图与搜索</strong><span>按说明、作者或编号查找，选中就看详情</span></button>
         <button type="button" role="tab" id="tab-changes" aria-controls="tour-view" data-tour="changes" aria-selected="false" tabindex="-1"><strong>按文件、块、行暂存</strong><span>提交前检查敏感信息</span></button>

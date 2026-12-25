@@ -88,3 +88,19 @@ test("any sequence keeps every parent and branch pointing at an existing, earlie
     assert.ok(state.branches.some((branch) => branch.name === state.head));
   }
 });
+
+test("going to a step keeps the later ones for redo", () => {
+  const journal = new Journal(initialState());
+  journal.record(run(journal.state, "commit"));
+  journal.record(run(journal.state, "wreck"));
+  const wrecked = journal.state;
+  assert.equal(journal.goTo(0), true);
+  assert.deepEqual(journal.state, initialState());
+  assert.equal(journal.canUndo, false);
+  assert.equal(journal.goTo(2), true);
+  assert.equal(journal.state, wrecked);
+  for (const count of [2, -1, 3, 0.5]) {
+    assert.equal(journal.goTo(count), false);
+  }
+  assert.equal(journal.state, wrecked);
+});

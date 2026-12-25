@@ -26,74 +26,83 @@ function html(name, className, text) {
   return element;
 }
 
-/* ---------- Playable graph ---------- */
+/* ---------- Playable repository ---------- */
 
-const graph = $("#graph");
-const camera = svg("g", { class: "camera" });
-const layers = { edges: svg("g"), nodes: svg("g"), flags: svg("g") };
-camera.append(layers.edges, layers.nodes, layers.flags);
-graph.append(camera);
+const AUTHORS = ["Lin Chen", "Maya Novak", "Sora Tanaka"];
+const LANE = 22;
+const LEFT = 26;
+const drawn = { edges: new Map(), rows: new Map(), last: 0 };
+let rowHeight = 44;
 
+// Two steps are in the log from the start, so that there is something to go back to
 const journal = new Journal(initialState());
-const drawn = { edges: new Map(), nodes: new Map(), flags: new Map() };
-let sizes = {};
+journal.record(run(journal.state, "commit"));
+journal.record(run(journal.state, "commit"));
 
-function measure() {
-  const { width, height } = graph.getBoundingClientRect();
-  const small = width < 640;
-  const gap = small ? 66 : Math.min(150, Math.max(104, width / 10));
-  const lane = Math.min(small ? 70 : 104, (height - 90) / 2.4);
-  const gutter = parseFloat(getComputedStyle($(".deck")).paddingLeft);
-  sizes = { width, gap, lane, gutter, radius: small ? 14 : 19, top: small ? 72 : 88 };
-}
-
+/** The oldest commit is the origin, so that new ones only move the camera and nothing else. */
 function point(commit) {
-  return { x: commit.column * sizes.gap, y: sizes.top + commit.lane * sizes.lane };
+  return { x: LEFT + commit.lane * LANE, y: -commit.column * rowHeight };
 }
 
 function edgePath(parent, child) {
   const from = point(parent);
   const to = point(child);
-  if (from.y === to.y) {
-    return `M${from.x} ${from.y}L${to.x} ${to.y}`;
+  if (from.x === to.x) {
+    return `M${from.x} ${from.y}V${to.y}`;
   }
-  const bend = sizes.gap;
-  const half = bend / 2;
-  if (to.y > from.y) {
+  const half = rowHeight / 2;
+  if (to.x > from.x) {
     // A new lane leaves its parent at once and then runs straight
-    const x = from.x + bend;
-    return `M${from.x} ${from.y}C${from.x + half} ${from.y} ${x - half} ${to.y} ${x} ${to.y}L${to.x} ${to.y}`;
+    const y = from.y - rowHeight;
+    return `M${from.x} ${from.y}C${from.x} ${from.y - half} ${to.x} ${y + half} ${to.x} ${y}V${to.y}`;
   }
   // A merge runs straight and joins just before the merge commit
-  const x = to.x - bend;
-  return `M${from.x} ${from.y}L${x} ${from.y}C${x + half} ${from.y} ${to.x - half} ${to.y} ${to.x} ${to.y}`;
+  const y = to.y + rowHeight;
+  return `M${from.x} ${from.y}V${y}C${from.x} ${y - half} ${to.x} ${to.y + half} ${to.x} ${to.y}`;
 }
 
 /** Adds, updates and removes elements by key. Removed ones stay for their exit animation. */
-function sync(kind, wanted, create, update) {
-  const known = drawn[kind];
+function sync(known, layer, wanted, create, update) {
   for (const [key, element] of known) {
     if (!wanted.has(key)) {
       known.delete(key);
       element.classList.add("leaving");
-      if (element.matches(".flag")) {
-        element.removeAttribute("tabindex");
-      }
-      setTimeout(() => element.remove(), 1300);
+      element.inert = true;
+      setTimeout(() => element.remove(), 900);
     }
   }
   for (const [key, value] of wanted) {
     let element = known.get(key);
     if (!element) {
-      element = create(value, key);
+      element = create(value);
       known.set(key, element);
-      layers[kind].append(element);
+      layer.append(element);
     }
-    update(element, value, key);
+    update(element, value);
   }
 }
 
-function drawGraph() {
+function createRow(commit) {
+  const row = html("div", "row");
+  const dot = html("i", `dot lane-${commit.lane}`);
+  dot.style.left = `${point(commit).x}px`;
+  const refs = html("span", "refs");
+  row.append(dot, refs, html("span", "subject", commit.message), html("em", "", AUTHORS[commit.id % AUTHORS.length]));
+  // The rows do not fall in step
+  row.style.setProperty("--delay", `${(commit.id * 5 % 8) * 0.03}s`);
+  row.style.setProperty("--tilt", `${(commit.id % 5) - 2}deg`);
+  return row;
+}
+
+function createRef(branch, head) {
+  const chip = html("button", head ? "ref active" : "ref", branch.name);
+  chip.type = "button";
+  chip.dataset.branch = branch.name;
+  chip.setAttribute("aria-label", head ? `当前分支 ${branch.name}` : `切换到分支 ${branch.name}`);
+  return chip;
+}
+
+function drawRepository() {
   const { state } = journal;
   const byId = new Map(state.commits.map((commit) => [commit.id, commit]));
   const last = Math.max(...state.commits.map((commit) => commit.column));
@@ -101,76 +110,52 @@ function drawGraph() {
   const edges = new Map();
   for (const commit of state.commits) {
     for (const parent of commit.parents) {
-      edges.set(`${parent}-${commit.id}`, edgePath(byId.get(parent), commit));
+      const from = byId.get(parent);
+      edges.set(`${parent}-${commit.id}`, { path: edgePath(from, commit), lane: Math.max(from.lane, commit.lane) });
     }
   }
-  // The trunk comes in from outside the page: history did not start here
-  edges.set("trunk", `M-4000 ${sizes.top}L0 ${sizes.top}`);
-  sync("edges", edges, () => {
-    const element = svg("path", { class: "edge entering", pathLength: 1 });
-    // A leftover dash pattern leaves hairline gaps once the path is redrawn at another size
-    element.addEventListener("animationend", () => element.classList.remove("entering"));
-    return element;
-  }, (element, path) => element.setAttribute("d", path));
-
-  const nodes = new Map(state.commits.map((commit) => [commit.id, commit]));
-  sync("nodes", nodes, (commit) => {
-    const element = svg("g", { class: "node hidden" });
-    const fall = svg("g", { class: "fall" });
-    fall.append(svg("circle"), svg("text", {}, commit.message));
-    fall.style.setProperty("--delay", `${(commit.id % 6) * 0.05}s`);
-    element.append(fall);
-    requestAnimationFrame(() => requestAnimationFrame(() => element.classList.remove("hidden")));
-    return element;
-  }, (element, commit) => {
-    const { x, y } = point(commit);
-    element.setAttribute("transform", `translate(${x} ${y})`);
-    element.querySelector("circle").setAttribute("r", sizes.radius);
-    element.querySelector("text").setAttribute("y", sizes.radius + 24);
+  sync(drawn.edges, $("#graph"), edges, ({ lane }) => svg("path", { class: `edge lane-${lane}` }), (element, { path }) => {
+    element.setAttribute("d", path);
   });
 
-  const stacked = new Map();
-  const flags = new Map();
-  // The current branch sits closest to its commit
-  const ordered = [...state.branches].sort((a, b) => Number(b.name === state.head) - Number(a.name === state.head));
-  for (const branch of ordered) {
-    const level = stacked.get(branch.commit) ?? 0;
-    stacked.set(branch.commit, level + 1);
-    flags.set(branch.name, { ...branch, level });
-  }
-  sync("flags", flags, (branch) => {
-    const width = branch.name.length * 10 + 26;
-    const half = width / 2;
-    const element = svg("g", { class: "flag", role: "button", tabindex: 0 });
-    element.append(
-      svg("path", { d: `M${-half + 6} -44H${half - 6}Q${half} -44 ${half} -38V-2L0 -11L${-half} -2V-38Q${-half} -44 ${-half + 6} -44Z` }),
-      svg("text", { y: -21 }, branch.name),
-    );
-    const activate = () => step(switchTo(journal.state, branch.name));
-    element.addEventListener("click", activate);
-    element.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        activate();
-      }
-    });
-    return element;
-  }, (element, branch, name) => {
-    const { x, y } = point(byId.get(branch.commit));
-    const current = name === state.head;
-    element.style.transform = `translate(${x}px, ${y - sizes.radius - 5 - branch.level * 46}px)`;
-    element.classList.toggle("head", current);
-    element.setAttribute("aria-label", current ? `当前分支 ${name}` : `切换到分支 ${name}`);
+  const current = state.branches.find((branch) => branch.name === state.head).commit;
+  sync(drawn.rows, $("#rows"), byId, createRow, (element, commit) => {
+    element.style.top = `${point(commit).y - rowHeight / 2}px`;
+    element.classList.toggle("current", commit.id === current);
+    const chips = state.branches
+      .filter((branch) => branch.commit === commit.id)
+      .sort((a, b) => Number(b.name === state.head) - Number(a.name === state.head))
+      .map((branch) => createRef(branch, branch.name === state.head));
+    element.querySelector(".refs").replaceChildren(...chips);
   });
 
-  // Follow the newest commit once the history is wider than the page
-  const room = sizes.width - sizes.gutter - 56;
-  const shift = Math.min(sizes.gutter + 44, room - last * sizes.gap);
-  camera.style.transform = `translateX(${shift}px)`;
+  // After the wreck the last commit stays where it is until the others have fallen
+  $("#camera").classList.toggle("late", last < drawn.last - 1);
+  drawn.last = last;
+  $("#camera").style.transform = `translateY(${(last + 0.5) * rowHeight}px)`;
+  $("#canvas").style.height = `${(last + 1) * rowHeight}px`;
 }
 
-function drawControls(message) {
-  for (const button of document.querySelectorAll("[data-action]")) {
+function drawSteps() {
+  const items = journal.steps.map((step, index) => {
+    const undone = index >= journal.done;
+    const item = html("li", undone ? "undone" : "");
+    const text = html("div");
+    text.append(html("strong", "", step.title), html("span", "", step.detail));
+    const back = html("button", "", undone ? "重做到这里" : "回到这步之前");
+    back.type = "button";
+    back.dataset.step = undone ? index + 1 : index;
+    back.setAttribute("aria-label", `${back.textContent}：${step.title} ${step.detail}`);
+    item.append(text, back);
+    return item;
+  });
+  $("#steps").replaceChildren(...items.reverse());
+}
+
+function drawPlay(message) {
+  drawRepository();
+  drawSteps();
+  for (const button of document.querySelectorAll("#play [data-action]")) {
     const { action } = button.dataset;
     if (action === "undo") {
       button.disabled = !journal.canUndo;
@@ -180,42 +165,53 @@ function drawControls(message) {
       button.disabled = !canRun(journal.state, action);
     }
   }
+  // Only right after the wreck: whatever is done next brings the list back to life
+  const latest = journal.steps[journal.done - 1];
+  const wrecked = latest?.wreck === true;
+  $("#gone").hidden = !wrecked;
+  $("#play").classList.toggle("wrecked", wrecked);
+  if (wrecked) {
+    $("#gone-text").textContent = `${latest.detail}，分支也没了`;
+  }
   if (message) {
     $("#log").textContent = message;
+    $("#history").scrollTop = 0;
   }
 }
 
 function step(result) {
   if (journal.record(result)) {
-    drawGraph();
-    drawControls(`${result.title}：${result.detail}。已存快照，可撤销。`);
+    drawPlay(`${result.title}：${result.detail}。已存快照，可撤销。`);
   }
 }
 
-$(".ops").addEventListener("click", (event) => {
-  const action = event.target.closest("[data-action]")?.dataset.action;
-  if (action === "undo") {
+$("#play").addEventListener("click", (event) => {
+  const { action, branch, step: target } = event.target.closest("button")?.dataset ?? {};
+  if (branch) {
+    step(switchTo(journal.state, branch));
+  } else if (target !== undefined) {
+    const forward = Number(target) > journal.done;
+    if (journal.goTo(Number(target))) {
+      drawPlay(forward ? "已重做到这一步。" : "仓库回到了这一步之前，后面的操作还能重做。");
+    }
+  } else if (action === "undo") {
     const undone = journal.steps[journal.done - 1];
     if (journal.undo()) {
-      drawGraph();
-      drawControls(`已撤销「${undone.title}：${undone.detail}」，仓库回到这一步之前。`);
+      drawPlay(`已撤销「${undone.title}：${undone.detail}」，仓库回到这一步之前。`);
     }
   } else if (action === "redo") {
     if (journal.redo()) {
       const redone = journal.steps[journal.done - 1];
-      drawGraph();
-      drawControls(`已重做「${redone.title}：${redone.detail}」。`);
+      drawPlay(`已重做「${redone.title}：${redone.detail}」。`);
     }
   } else if (action) {
     step(run(journal.state, action));
   }
 });
 
-new ResizeObserver(() => {
-  measure();
-  drawGraph();
-}).observe(graph);
-drawControls();
+drawPlay();
+// Nothing moves until the first picture is there
+requestAnimationFrame(() => requestAnimationFrame(() => $("#play").classList.add("ready")));
 
 /* ---------- Appearance of the page ---------- */
 
@@ -249,12 +245,9 @@ $("#theme-toggle").addEventListener("click", () => {
 
 /* ---------- Screenshots ---------- */
 
-// These exist in one appearance only
-const FIXED_SHOTS = new Set(["blame-light-en", "split-diff-dark-en", "palette-dark-en"]);
-
 function drawShot(holder) {
   const { shot, alt } = holder.dataset;
-  const name = FIXED_SHOTS.has(shot) ? shot : `${shot}-${isDark() ? "dark" : "light"}`;
+  const name = `${shot}-${isDark() ? "dark" : "light"}`;
   let image = holder.querySelector("img");
   if (!image) {
     image = html("img");
@@ -325,13 +318,13 @@ const SETUPS = {
 }`,
 };
 
-// Captured from the released 0.1.0 command line; only shortened
+// Captured from the released 0.2.0 command line; only shortened
 const SCENES = {
   push: [
     ["cmd", "$ gitxium --json push"],
     ["", '{\n  "ok": false,\n  "error": {'],
     ["warn", '    "code": "confirmation_required",'],
-    ["", '    "preview": {\n      "summary": "push main to origin/main (1 commit(s) ahead)",\n      "risk": "danger",\n      "undoable": false,\n      "commits": [{ "id": "8056da64…",\n                    "subject": "Warn when it gets too hot" }],'],
+    ["", '    "preview": {\n      "summary": "push main to origin (1 new commit(s))",\n      "risk": "danger",\n      "undoable": false,\n      "commits": [{ "id": "9108f708…",\n                    "subject": "Warn when it gets too hot" }],'],
     ["warn", '      "notes": ["A push cannot be undone on the remote."]'],
     ["", "    }\n  }\n}"],
   ],
@@ -345,13 +338,12 @@ const SCENES = {
   ],
   undo: [
     ["cmd", '$ gitxium commit -m "Warn when it gets too hot"'],
-    ["", "提交 8056da64"],
+    ["", "提交 9108f708"],
     ["cmd", "$ gitxium undo"],
-    ["warn", "撤销 1798125706211879 commit"],
+    ["warn", "撤销 1798185070902544 commit"],
     ["cmd", "$ gitxium journal"],
-    ["", "1798125706211879 2026-12-24 15:21 UTC Cli 撤销 commit"],
-    ["dim", "1798125706076997 2026-12-24 15:21 UTC Cli 提交 Warn when it gets too hot (undone)"],
-    ["", "1798125705797303 2026-12-24 15:21 UTC Cli 推送 main → origin"],
+    ["", "1798185070902544 2026-12-25 07:51 UTC Cli 撤销 commit"],
+    ["dim", "1798185070614074 2026-12-25 07:51 UTC Cli 提交 Warn when it gets too hot (undone)"],
   ],
 };
 
@@ -367,9 +359,9 @@ const TOUR = {
   conflict: ["conflict", "三栏合并，左右是两个分支的内容，中间是合成结果，第一处冲突已经选好"],
   terminal: ["terminal", "改动页面下方打开了终端，显示带颜色的提交图"],
   image: ["image-diff", "同一张图片改动前后并排显示，白天变成了夜晚"],
-  split: ["split-diff-dark-en", "英文界面的并排差异，左右两列分别是修改前和修改后"],
-  blame: ["blame-light-en", "英文界面的逐行追溯，每段代码左侧标出提交说明和作者"],
-  palette: ["palette-dark-en", "英文界面的命令面板，列出同步、提交、撤销等命令和快捷键"],
+  split: ["split-diff", "全屏的并排差异，左右两列分别是修改前和修改后，改动的字词有底色"],
+  blame: ["blame", "逐行追溯，每段代码左侧标出提交说明和作者，还没提交的行单独标出"],
+  palette: ["palette", "命令面板里输入 fix，列出匹配的命令、分支和提交"],
 };
 
 const [setupTabs, sceneTabs] = document.querySelectorAll(".tabs");

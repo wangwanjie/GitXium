@@ -120,6 +120,7 @@ export function run(state, action) {
   const root = state.commits[0];
   return {
     state: { ...state, commits: [root], branches: [{ name: "main", lane: 0, commit: root.id }], head: "main" },
+    wreck: true,
     title: "重置并删掉分支",
     detail: `丢掉 ${state.commits.length - 1} 个提交`,
   };
@@ -175,6 +176,15 @@ export class Journal {
       return false;
     }
     this.done += 1;
+    return true;
+  }
+
+  /** Goes to the state after the first `count` steps. The later ones stay and can be redone. */
+  goTo(count) {
+    if (!Number.isInteger(count) || count < 0 || count > this.steps.length || count === this.done) {
+      return false;
+    }
+    this.done = count;
     return true;
   }
 }

@@ -936,9 +936,11 @@ impl Workspace {
         }
     }
 
-    /// The conflict page of the mode in use.
+    /// The conflict page of the mode in use, while it can be seen.
     fn conflict_view(&self, cx: &App) -> Option<Entity<ConflictView>> {
-        if self.page != Page::Changes {
+        let is_covered =
+            self.is_terminal(cx) || self.preview.is_some() || self.full.is_some() || self.file.is_some();
+        if is_covered || self.page != Page::Changes {
             return None;
         }
         Some(if settings(cx).simple {
@@ -1096,6 +1098,10 @@ impl Workspace {
 
     /// The object a command acts on when it is not started from a menu. `None` when nothing is selected.
     pub fn selection(&self, kind: Kind, _: &Window, cx: &App) -> Option<Object> {
+        // What the terminal covers is still selected, but nobody sees that a key would act on it
+        if self.is_terminal(cx) {
+            return None;
+        }
         let object = if settings(cx).simple {
             let simple = self.simple.as_ref()?;
             match self.page {

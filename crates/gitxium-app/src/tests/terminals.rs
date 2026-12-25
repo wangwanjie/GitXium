@@ -9,7 +9,7 @@ use super::{terminal::shows, *};
 use crate::{
     actions::{
         perform, registry,
-        target::{Object, Target},
+        target::{Kind, Object, Target},
     },
     settings::settings,
     terminal::layout::Toward,
@@ -108,6 +108,33 @@ async fn a_project_opens_as_a_terminal_without_reading_its_history(cx: &mut Test
     ui.wait_for(cx, "full-terminal").await;
     assert_eq!(cx.update(|cx| ui.shell.read(cx).tab_paths().len()), 1);
     assert!(std::rc::Rc::ptr_eq(&session, &ui.session(cx).unwrap()));
+}
+
+/// The key that enlarges text in many terminals stages files in the default scheme.
+#[gpui_kit::test]
+async fn keys_do_not_reach_what_a_terminal_covers(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    let selected = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            ui.shell.read(cx).selection(Kind::Files, window, cx).is_some()
+        })
+    };
+    assert!(selected(cx));
+    ui.perform(cx, &registry::FILL_TERMINAL);
+    ui.wait_for(cx, "full-terminal").await;
+    ui.shell_in_front(cx).await;
+    assert!(!selected(cx));
+    ui.press(cx, primary!("+"));
+    ui.press(cx, primary!("5"));
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    assert!(
+        selected(cx),
+        "it is still there when the repository is shown again"
+    );
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
 }
 
 #[gpui_kit::test]

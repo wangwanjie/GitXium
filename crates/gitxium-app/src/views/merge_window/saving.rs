@@ -1,6 +1,6 @@
 //! Saving the result, and what to do when the file is no longer what it was.
 
-use gitxium_core::ErrorCode;
+use gitxium_core::{ErrorCode, merge::files::Saved};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 use super::*;
@@ -10,6 +10,20 @@ pub struct Problem {
     text: String,
     /// The file changed on disk: the user can agree to replace it.
     place: Option<Place>,
+}
+
+/// What came out of looking at a result before it is saved.
+enum Checked {
+    /// The line, counted from 1, with a forgotten marker.
+    Marker(usize),
+    /// Nobody can tell whether everything is decided.
+    Unclear,
+    Written(gitxium_core::Result<(Option<Saved>, bool)>),
+}
+
+fn describe(error: &GitError) -> String {
+    let parts = [Some(error.message.as_str()), error.hint.as_deref()];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 impl MergeView {
@@ -27,17 +41,19 @@ impl MergeView {
     }
 
     pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = match &self.request.inputs.right {
-            gitxium_core::merge::files::Source::File(path) => path.parent().map(std::path::Path::to_owned),
-            _ => None,
-        };
-        let folder = folder.unwrap_or_else(std::env::temp_dir);
+        let folder = self.draft.as_ref().and_then(|draft| {
+            let opened = &draft.read(cx).opened;
+            let path = opened.right.path.as_ref().or(opened.left.path.as_ref())?;
+            path.parent().map(std::path::Path::to_owned)
+        });
+        let folder = folder.or_else(gitxium_core::config::home_dir).unwrap_or_default();
         // The dialog of the system asks before an existing file is chosen
         let picked = cx.prompt_for_new_path(&folder, Some(&self.request.name));
         cx.spawn_in(window, async move |this, cx| {
             let answer = picked.await;
             let _ = this.update_in(cx, |this, window, cx| match answer {
-                Ok(Ok(Some(path))) => this.save(Place::Path(path), false, window, cx),
+                // So whatever is there now may go
+                Ok(Ok(Some(path))) => this.save(Place::Path(path), true, window, cx),
                 Ok(Err(_)) => {
                     window.push_notification(Notification::error(t!("app.file.no_picker")), cx);
                 }
@@ -49,10 +65,26 @@ impl MergeView {
 
     /// Checks the result for forgotten markers, then writes it.
     pub(super) fn save(&mut self, place: Place, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_checked(place, replace, false, window, cx);
+    }
+
+    /// `is_confirmed` when the user said that a text whose differences cannot be told apart is finished.
+    fn save_checked(
+        &mut self,
+        place: Place,
+        replace: bool,
+        is_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = self.draft.clone().filter(|_| !self.saving) else {
             return;
         };
-        if !draft.read(cx).is_decided() {
+        if draft.read(cx).result.is_resuming() {
+            return;
+        }
+        let is_decided = draft.read(cx).is_decided();
+        if is_decided == Some(false) {
             self.step_open(window, cx);
             window.push_notification(Notification::warning(t!("merging.still_open")), cx);
             return;
@@ -67,9 +99,11 @@ impl MergeView {
         cx.notify();
         let work = cx.background_spawn(async move {
             let text = text.to_string();
-            match plan.leftover_markers(&text).first() {
-                Some(line) if plan.has_base() => Err(*line),
-                _ => Ok(writing.run(&text)),
+            let leftover = plan.leftover_markers(&text);
+            match leftover.first().filter(|_| plan.has_conflicts()) {
+                Some(line) => Checked::Marker(*line),
+                None if is_decided.is_none() && !is_confirmed => Checked::Unclear,
+                None => Checked::Written(writing.run(&text)),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -78,9 +112,12 @@ impl MergeView {
                 this.saving = false;
                 cx.notify();
                 match done {
-                    Err(line) => draft.update(cx, |draft, cx| draft.result.show_leftover(line, window, cx)),
-                    Ok(Err(error)) => this.explain(error, place),
-                    Ok(Ok((saved, undoable))) => {
+                    Checked::Marker(line) => {
+                        draft.update(cx, |draft, cx| draft.result.show_leftover(line, window, cx));
+                    }
+                    Checked::Unclear => this.ask_finished(place, replace, window, cx),
+                    Checked::Written(Err(error)) => this.explain(error, place),
+                    Checked::Written(Ok((saved, undoable))) => {
                         draft.update(cx, |draft, cx| {
                             draft.saved(place.clone(), saved.as_ref(), revision);
                             cx.notify();
@@ -93,6 +130,35 @@ impl MergeView {
         .detach();
     }
 
+    fn ask_finished(&mut self, place: Place, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = crate::dialogs::Confirmation {
+            title: t!("merging.finished_title"),
+            effect: t!("merging.finished_effect"),
+            scope: t!("diff.edit.discard_scope"),
+            undo: t!("merging.replace_undo"),
+            confirm: t!("merging.finished"),
+        };
+        let owner = cx.entity().downgrade();
+        let revision = self.draft.as_ref().map(|draft| draft.read(cx).result.revision);
+        crate::dialogs::confirm(spec, window, cx, move |window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                // Agreed to this text and to no other
+                let now = this.draft.as_ref().map(|draft| draft.read(cx).result.revision);
+                if now == revision {
+                    this.save_checked(place.clone(), replace, true, window, cx);
+                }
+            });
+        });
+    }
+
+    /// Tells about an error without a way to go on.
+    pub(super) fn explain_text(&mut self, error: &GitError) {
+        self.problem = Some(Problem {
+            text: describe(error),
+            place: None,
+        });
+    }
+
     fn explain(&mut self, error: GitError, place: Place) {
         let is_stale = error.code == ErrorCode::StalePlan;
         // A conflict that moved on is no longer the same question, so it cannot be answered anyway
@@ -101,11 +167,7 @@ impl MergeView {
             text: if is_stale {
                 t!("merging.changed_outside")
             } else {
-                [Some(error.message), error.hint]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                describe(&error)
             },
             place: can_replace.then_some(place),
         });
@@ -176,10 +238,11 @@ impl MergeView {
 
     pub(super) fn render_footer(&self, draft: &Entity<MergeDraft>, cx: &Context<Self>) -> AnyElement {
         let shown = draft.read(cx);
-        let (open, count) = (shown.result.draft().undecided(), shown.sections.len());
+        let (undecided, count) = (shown.result.draft().undecided(), shown.sections.len());
+        let open = undecided.unwrap_or(0);
         let text = if let Some(line) = shown.result.leftover {
             t!("app.conflict.marker_line", line = line)
-        } else if !shown.result.draft().is_located() {
+        } else if undecided.is_none() {
             t!("app.conflict.unlocated")
         } else if open > 0 {
             t!("app.conflict.remaining", count = open, total = count)
@@ -191,22 +254,30 @@ impl MergeView {
         } else {
             t!("app.conflict.ready")
         };
-        let blocked = self.saving || open > 0;
+        let blocked = self.saving || shown.result.is_resuming() || open > 0;
         let button = |id: &'static str, label: String, place: Place, cx: &Context<Self>| {
             Button::new(id)
                 .label(label)
-                .disabled(blocked || !shown.has_target(&place))
+                .disabled(blocked)
                 .on_click(cx.listener(move |this, _, window, cx| this.save(place.clone(), false, window, cx)))
         };
         let buttons = if matches!(self.request.goal, Goal::Choose) {
-            vec![
-                button("merge-save-left", t!("merging.save_left"), Place::Left, cx),
-                button("merge-save-right", t!("merging.save_right"), Place::Right, cx),
+            // A side that is a version from Git or one of its copies is no place to save to
+            let sides = [
+                ("merge-save-left", t!("merging.save_left"), Place::Left),
+                ("merge-save-right", t!("merging.save_right"), Place::Right),
+            ];
+            let sides = sides.into_iter().filter(|(_, _, place)| shown.has_target(place));
+            let mut buttons: Vec<Button> = sides
+                .map(|(id, label, place)| button(id, label, place, cx))
+                .collect();
+            buttons.push(
                 Button::new("merge-save-as")
                     .label(t!("merging.save_as"))
                     .disabled(blocked)
                     .on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx))),
-            ]
+            );
+            buttons
         } else {
             vec![button("merge-save", t!("merging.save"), Place::Goal, cx).primary()]
         };

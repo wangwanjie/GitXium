@@ -6,7 +6,10 @@ use std::{
     process::{Command as Process, ExitCode, Stdio},
 };
 
-use gitxium_core::{ErrorCode, GitError, Result, merge::tool};
+use gitxium_core::{
+    ErrorCode, GitError, Result,
+    merge::{files::is_nothing, tool},
+};
 use serde_json::json;
 
 use crate::{
@@ -17,7 +20,13 @@ use crate::{
 /// `None` for all other commands.
 pub fn run(cli: &Cli) -> Option<Result<ExitCode>> {
     let base = directory(cli);
-    let full = |path: &Path| std::path::absolute(base.join(path)).map(OsString::from);
+    let full = |path: &Path| {
+        // A name for nothing, not one of a file in this folder
+        if is_nothing(path) {
+            return Ok(path.into());
+        }
+        std::path::absolute(base.join(path)).map(OsString::from)
+    };
     let arguments = match &cli.command {
         Command::Mergetool {
             base,

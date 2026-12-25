@@ -181,7 +181,7 @@ async fn a_file_changed_elsewhere_is_never_overwritten(cx: &mut TestAppContext) 
     assert_eq!(ui.result(cx, "a.txt"), other);
     ui.click(cx, "result-undo");
     assert_eq!(ui.result(cx, "a.txt"), mine);
-    assert_eq!(ui.draft(cx, "a.txt", |draft, _| draft.undecided()), 0);
+    assert_eq!(ui.draft(cx, "a.txt", |draft, _| draft.undecided()), Some(0));
     ui.click(cx, "result-redo");
     assert_eq!(ui.result(cx, "a.txt"), other);
     ui.click(cx, "save-resolution");

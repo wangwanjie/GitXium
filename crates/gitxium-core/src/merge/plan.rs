@@ -334,6 +334,11 @@ impl Plan {
         self.base.is_some()
     }
 
+    /// Whether there is anything the user has to decide.
+    pub fn has_conflicts(&self) -> bool {
+        self.sections.iter().any(|section| section.kind == Kind::Conflict)
+    }
+
     pub fn span(&self, side: Side, section: usize) -> &Span {
         let section = &self.sections[section];
         match side {

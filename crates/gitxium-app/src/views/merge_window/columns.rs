@@ -6,8 +6,8 @@ use gitxium_core::merge::{Choice, HunkState, Plan, Side};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, canvas,
+    MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, SharedString, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, canvas,
     component::{
         ActiveTheme as _, h_flex,
         input::{
@@ -23,11 +23,12 @@ use super::MergeView;
 use crate::{
     state::{
         language,
+        marks::Marks,
         merging::{MergeDraft, tint},
         result_text::States,
     },
     views::{
-        overview::{self, Marks},
+        overview,
         side_texts::{Blank, Level, Linked, Pads, level},
     },
 };
@@ -157,7 +158,7 @@ impl Columns {
             });
             let pads: Pads = Default::default();
             pads.borrow_mut().clone_from(&level.pads[side as usize]);
-            let text = plan.whole(side).to_string();
+            let text = SharedString::from(plan.whole(side).clone());
             let language = language::of(name, plan.line_count(side));
             let editor = cx.new(|cx| {
                 let mut editor = EditorState::new(window, cx)

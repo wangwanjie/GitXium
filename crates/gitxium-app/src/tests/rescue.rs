@@ -32,7 +32,7 @@ async fn a_lost_commit_gets_a_branch_from_the_operations_page(cx: &mut TestAppCo
     let (repo, lost) = repo_with_a_lost_commit();
     let head = repo.git(&["rev-parse", "HEAD"]);
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "open-rescue").await;
     ui.click(cx, "open-rescue");
     ui.wait_for(cx, "rescue-view").await;

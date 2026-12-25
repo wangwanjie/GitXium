@@ -191,7 +191,7 @@ async fn going_back_restores_filter_selection_and_viewport(cx: &mut TestAppConte
         window.click(("parent", 0usize), cx);
     });
     ui.wait_for(cx, &ids[28]).await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "journal-view").await;
     let (back, forward) = match cfg!(target_os = "macos") {
         true => ("cmd-[", "cmd-]"),

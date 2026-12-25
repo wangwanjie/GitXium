@@ -1,4 +1,5 @@
-//! Which keys run which command: the defaults of the registry, the user's own keys and the meaning of Space.
+//! Which keys run which command: the user's own keys, then those of the chosen scheme, then the base in the registry,
+//! and the meaning of Space.
 
 use std::{collections::BTreeMap, time::Instant};
 
@@ -10,6 +11,7 @@ use gpui_kit::{
 use super::{
     APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectNext, SelectPrevious,
     registry::{self, Command},
+    schemes::Scheme,
 };
 use crate::{
     commands::CustomId,
@@ -139,9 +141,14 @@ pub fn is_meant(query: &str, keys: &[String]) -> bool {
 }
 
 /// Keys a command has without the user's changes.
-pub fn default_keys(command: &Command, scheme: SpaceKey) -> Vec<String> {
-    let mut keys: Vec<String> = command.keys.iter().map(|keys| (*keys).to_owned()).collect();
-    if *space_command(scheme) == *command {
+pub fn default_keys(command: &Command, settings: &Settings) -> Vec<String> {
+    default_keys_on(os(), command, settings)
+}
+
+pub(super) fn default_keys_on(os: OperatingSystem, command: &Command, settings: &Settings) -> Vec<String> {
+    let given = Scheme::of(settings).keys(command).on(os);
+    let mut keys: Vec<String> = given.iter().map(|keys| (*keys).to_owned()).collect();
+    if *space_command(settings.space) == *command {
         keys.push("space".into());
     } else if *command == registry::PREVIEW {
         keys.push(CLASSIC_PREVIEW.into());
@@ -152,7 +159,85 @@ pub fn default_keys(command: &Command, scheme: SpaceKey) -> Vec<String> {
 pub fn keys(command: &Command, settings: &Settings) -> Vec<String> {
     match settings.keymap.get(command.id) {
         Some(own) => own.clone(),
-        None => default_keys(command, settings.space),
+        None => {
+            let mut keys = default_keys(command, settings);
+            keys.retain(|keys| chosen_for(keys, settings).is_none());
+            keys
+        }
+    }
+}
+
+/// Default keys a command does without because the user has given them to something else.
+pub fn displaced(command: &Command, settings: &Settings) -> Vec<(String, Problem)> {
+    if settings.keymap.contains_key(command.id) {
+        return Vec::new();
+    }
+    default_keys(command, settings)
+        .into_iter()
+        .filter_map(|keys| {
+            let holder = chosen_for(&keys, settings)?;
+            Some((keys, holder))
+        })
+        .collect()
+}
+
+/// What the user has given a key to.
+fn chosen_for(keys: &str, settings: &Settings) -> Option<Problem> {
+    let key = parse(keys)?;
+    let same = |keys: &str| parse(keys).is_some_and(|other| is_same(&other, &key));
+    let mut own = settings.keymap.iter();
+    let command = own.find_map(|(id, own)| {
+        // Settings may still name a command that is gone
+        let command = registry::ALL.iter().find(|command| command.id == *id)?;
+        own.iter().any(|keys| same(keys)).then_some(*command)
+    });
+    let mut actions = settings.desktop.actions.iter();
+    command.map(Problem::Taken).or_else(|| {
+        actions
+            .any(|own| own.key.as_deref().is_some_and(same))
+            .then_some(Problem::TakenByOwn)
+    })
+}
+
+fn is_same(one: &Keystroke, other: &Keystroke) -> bool {
+    one.modifiers == other.modifiers && one.key == other.key
+}
+
+fn is_reserved(key: &Keystroke, os: OperatingSystem) -> bool {
+    let mut reserved = RESERVED
+        .iter()
+        .filter_map(|keys| Keystroke::parse_with_os(keys, os).ok());
+    reserved.any(|reserved| is_same(&reserved, key))
+}
+
+/// Whether a key types something instead of being a combination.
+fn types(key: &Keystroke, os: OperatingSystem) -> bool {
+    let modifiers = key.modifiers;
+    let function = key.key.len() > 1 && key.key.starts_with('f') && key.key[1..].parse::<u8>().is_ok();
+    // Alt alone, and Ctrl with Alt on Windows, type characters
+    !function
+        && (!(modifiers.platform || modifiers.control)
+            || (os != OperatingSystem::Mac && modifiers.control && modifiers.alt))
+}
+
+/// Why a default key would not work, for the tests of all schemes.
+#[cfg(test)]
+pub(super) fn unusable(key: &Keystroke, os: OperatingSystem, in_lists: bool) -> Option<&'static str> {
+    let modifiers = key.modifiers;
+    let single = key.key.chars().count() == 1;
+    // Nobody types with these. The user still cannot choose them, because Alt also belongs to menus and layouts
+    let harmless = os != OperatingSystem::Mac
+        && modifiers.alt
+        && !modifiers.control
+        && (!single || key.key.parse::<u8>().is_ok());
+    if is_reserved(key, os) {
+        Some("it is reserved")
+    } else if modifiers.shift && single && !key.key.chars().all(char::is_alphabetic) {
+        Some("the system reports the symbol without Shift")
+    } else if !in_lists && types(key, os) && !harmless {
+        Some("it types text")
+    } else {
+        None
     }
 }
 
@@ -184,19 +269,12 @@ enum Owner<'a> {
 }
 
 fn check_for(owner: Owner, key: &Keystroke, settings: &Settings) -> Result<(), Problem> {
-    let same = |keys: &str| {
-        parse(keys).is_some_and(|other| other.modifiers == key.modifiers && other.key == key.key)
-    };
+    let same = |keys: &str| parse(keys).is_some_and(|other| is_same(&other, key));
     let in_lists = matches!(owner, Owner::Command(command) if command.has_list_keys());
-    if RESERVED.iter().any(|keys| same(keys)) {
+    if is_reserved(key, os()) {
         return Err(Problem::Reserved);
     }
-    let modifiers = key.modifiers;
-    let function = key.key.len() > 1 && key.key.starts_with('f') && key.key[1..].parse::<u8>().is_ok();
-    // Alt alone, and Ctrl with Alt on Windows, type characters
-    let types = !(modifiers.platform || modifiers.control)
-        || (!cfg!(target_os = "macos") && modifiers.control && modifiers.alt);
-    if !in_lists && !function && types {
+    if !in_lists && types(key, os()) {
         return Err(Problem::NeedsModifier);
     }
     let taken = registry::ALL
@@ -223,6 +301,7 @@ impl Global for Base {}
 /// What the current bindings were made from.
 #[derive(PartialEq)]
 struct Applied {
+    scheme: &'static str,
     keymap: BTreeMap<String, Vec<String>>,
     space: SpaceKey,
     double_shift: bool,
@@ -231,6 +310,17 @@ struct Applied {
 }
 
 impl Global for Applied {}
+
+/// Counts how often the bindings were made anew.
+#[derive(Default)]
+struct Revision(u64);
+
+impl Global for Revision {}
+
+/// Changes whenever keys do, for whoever keeps a copy of them.
+pub fn revision(cx: &App) -> u64 {
+    cx.try_global::<Revision>().map_or(0, |revision| revision.0)
+}
 
 pub fn init(cx: &mut App) {
     let base = cx.key_bindings().borrow().bindings().cloned().collect();
@@ -243,6 +333,7 @@ pub fn apply(cx: &mut App) -> bool {
     let current = settings(cx);
     let own = current.desktop.actions.iter();
     let wanted = Applied {
+        scheme: Scheme::of(current).id,
         keymap: current.keymap.clone(),
         space: current.space,
         double_shift: current.desktop.double_shift,
@@ -257,20 +348,25 @@ pub fn apply(cx: &mut App) -> bool {
         return false;
     }
     let mut bindings = cx.global::<Base>().0.clone();
+    let app = Some(APP_CONTEXT);
+    if wanted.double_shift {
+        // Before the real key of the palette, which is the one to show
+        bindings.extend(bind("shift shift", registry::PALETTE.action(), app, cx));
+    }
     for command in registry::ALL {
         let context = context(command);
-        for keys in keys(command, settings(cx)) {
-            bindings.extend(bind(&keys, command.action(), context, cx));
+        let keys = keys(command, settings(cx));
+        // The system menu shows the first binding of a command and everything else the last one, so with several keys
+        // the first is bound at both ends
+        let again = keys.first().filter(|_| keys.len() > 1);
+        for keys in keys.iter().chain(again) {
+            bindings.extend(bind(keys, command.action(), context, cx));
         }
     }
     bindings.extend(preview_bindings(settings(cx), cx));
-    let app = Some(APP_CONTEXT);
     for (id, keys) in &wanted.own {
         let action = Box::new(RunCustom(CustomId::Own(id.clone())));
         bindings.extend(bind(keys, action, app, cx));
-    }
-    if wanted.double_shift {
-        bindings.extend(bind("shift shift", registry::PALETTE.action(), app, cx));
     }
     bindings.extend(bind("escape", Box::new(Dismiss), app, cx));
     bindings.extend(bind("menu", Box::new(ShowContextMenu), None, cx));
@@ -283,6 +379,7 @@ pub fn apply(cx: &mut App) -> bool {
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     cx.set_global(wanted);
+    cx.default_global::<Revision>().0 += 1;
     true
 }
 
@@ -437,6 +534,48 @@ mod tests {
             check_own("a", &palette, &settings),
             Err(Problem::Taken(&registry::PALETTE))
         );
+    }
+
+    #[test]
+    fn the_users_key_beats_the_scheme_which_beats_the_base() {
+        let mut settings = Settings::default();
+        assert_eq!(keys(&registry::SHOW_PROJECTS, &settings), ["secondary-0"]);
+        assert_eq!(keys(&registry::PUSH, &settings), ["secondary-shift-p"]);
+        settings.key_scheme = Some("gitxium".into());
+        assert!(keys(&registry::PUSH, &settings).is_empty());
+        settings
+            .keymap
+            .insert(registry::PUSH.id.into(), vec!["secondary-u".into()]);
+        for scheme in crate::actions::schemes::ALL {
+            settings.key_scheme = Some(scheme.id.into());
+            assert_eq!(keys(&registry::PUSH, &settings), ["secondary-u"]);
+        }
+    }
+
+    #[test]
+    fn a_clash_with_a_scheme_goes_to_the_user_and_is_told() {
+        let mut settings = Settings::default();
+        assert!(displaced(&registry::COMMIT, &settings).is_empty());
+        settings
+            .keymap
+            .insert(registry::SYNC.id.into(), vec!["shift-secondary-c".into()]);
+        settings
+            .keymap
+            .insert("command.gone".into(), vec!["secondary-enter".into()]);
+        // The other key of the command stays
+        assert_eq!(keys(&registry::COMMIT, &settings), ["secondary-enter"]);
+        assert_eq!(
+            displaced(&registry::COMMIT, &settings),
+            [("secondary-shift-c".into(), Problem::Taken(&registry::SYNC))]
+        );
+        settings.key_scheme = Some("gitxium".into());
+        assert!(displaced(&registry::COMMIT, &settings).is_empty());
+        assert_eq!(displaced(&registry::COPY_COMMIT, &settings).len(), 1);
+        // Without a key of its own by the user's wish there is nothing to miss
+        settings
+            .keymap
+            .insert(registry::COPY_COMMIT.id.into(), Vec::new());
+        assert!(displaced(&registry::COPY_COMMIT, &settings).is_empty());
     }
 
     /// Space means exactly one thing in either scheme, and staging keeps a key of its own in both.

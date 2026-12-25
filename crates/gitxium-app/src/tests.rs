@@ -422,7 +422,7 @@ async fn changes_made_by_an_agent_appear_with_their_actor(cx: &mut TestAppContex
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;
     ui.wait_for(cx, "change:one.txt").await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "journal-view").await;
     let agent = repo.repo.clone().with_actor(Actor::Agent);
     let entry = agent.checkpoint("Before the refactoring").unwrap();

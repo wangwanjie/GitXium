@@ -40,7 +40,7 @@ use crate::{
     commands, dialogs,
     icons::IconName,
     session::{self, Place, TabSession, WindowSession},
-    settings::{AppSettings, Appearance, SpaceKey, settings},
+    settings::{AppSettings, Appearance, settings},
     state::{RepoEvent, RepoState},
     themes,
     views::{
@@ -49,6 +49,7 @@ use crate::{
         luggage::{Luggage, TabView},
         menu_bar::MenuBar,
         palette::{self, Palette},
+        shortcuts,
         workspace::{SelectionChanged, Workspace},
     },
     windows::{self, Show, Windows},
@@ -126,8 +127,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// Texts were last set for this language and mode.
     labels: (gitxium_i18n::Language, bool),
-    /// The keys the system menu shows.
-    keymap: (std::collections::BTreeMap<String, Vec<String>>, SpaceKey),
+    /// Which bindings the system menu shows; see `keymap::revision`.
+    keymap: u64,
 }
 
 impl Shell {
@@ -220,7 +221,7 @@ impl Shell {
             menus: Vec::new(),
             focus: cx.focus_handle(),
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
-            keymap: (settings(cx).keymap.clone(), settings(cx).space),
+            keymap: actions::keymap::revision(cx),
         };
         this.focus.focus(window, cx);
         this.home.update(cx, |home, cx| home.look(cx));
@@ -356,11 +357,12 @@ impl Shell {
             // The views of the other mode are gone from the screen, and the focus with them
             self.focus_content(window, cx);
         }
-        let keymap = (settings(cx).keymap.clone(), settings(cx).space);
+        let keymap = actions::keymap::revision(cx);
         if self.keymap != keymap {
             self.keymap = keymap;
             // Shortcuts are copied into the native items
             self.menus.clear();
+            shortcuts::keys_changed(window, cx);
         }
         self.refresh_menus(window, cx);
         cx.notify();
@@ -699,6 +701,12 @@ impl Shell {
     pub fn choose_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home
             .update(cx, |_, cx| choose_folder(t!("app.home.open"), window, cx));
+    }
+
+    /// Brings the repositories to choose from to the front, ready for the keyboard.
+    pub fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.focus_list(window, cx));
     }
 
     pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

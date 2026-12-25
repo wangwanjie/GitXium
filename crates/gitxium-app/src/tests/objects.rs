@@ -255,7 +255,7 @@ async fn refs_and_journal_entries_can_be_named_and_found(cx: &mut TestAppContext
 
     let older = repo.repo.checkpoint("One").unwrap();
     let newer = repo.repo.checkpoint("Two").unwrap();
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, &format!("journal:{}", newer.id)).await;
     let row = format!("journal:{}", older.id);
     ui.open_menu(cx, &row);

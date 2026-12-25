@@ -73,7 +73,7 @@ impl Workspace {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn terminal_panel(&self) -> Option<gpui_kit::Entity<TerminalPanel>> {
         self.terminal.clone()
     }

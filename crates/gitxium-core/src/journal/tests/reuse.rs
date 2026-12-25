@@ -229,11 +229,19 @@ fn notices_edits_within_the_same_tick() {
         let content = format!("{round:04}");
         fs::write(&file, &content).unwrap();
         if round % 3 == 0 {
-            // A coarse clock would give both the same time, provided the index is not older either
-            let index = repo.repo.git_dir().join("gitxium/shadow/index");
-            let written = fs::metadata(index).unwrap().modified().unwrap();
+            // A coarse clock would give both the same time, provided neither index is older. Nobody could notice an
+            // edit from before the staging it follows.
+            let written = |index: &str| {
+                let index = repo.repo.git_dir().join(index);
+                fs::metadata(index).unwrap().modified().unwrap()
+            };
+            let mut coarse = written("gitxium/shadow/index").max(time);
+            if cfg!(windows) {
+                // Git compares whole seconds there
+                coarse = coarse.max(written("index"));
+            }
             let open = fs::File::options().write(true).open(&file).unwrap();
-            open.set_modified(written.max(time)).unwrap();
+            open.set_modified(coarse).unwrap();
         }
         let state = assert_reuse_is_right(&repo.repo, &content);
         assert_complete(&repo.repo, &state, &format!("{content} after {}", entry.action));

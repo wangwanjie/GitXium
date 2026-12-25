@@ -55,7 +55,23 @@ fn choose_language() {
     }
 }
 
+/// Windows gives the first thread only 1 MB, which reading the arguments alone can exceed.
+const STACK: usize = 8 << 20;
+
 fn main() -> ExitCode {
+    let work = std::thread::Builder::new()
+        .name("gitxium".into())
+        .stack_size(STACK)
+        .spawn(run);
+    match work.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        // The panic has been reported already
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(error) => fail(false, &GitError::from(error).into()),
+    }
+}
+
+fn run() -> ExitCode {
     choose_language();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

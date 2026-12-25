@@ -483,15 +483,19 @@ mod tests {
             .collect()
     }
 
+    /// Windows does not allow quotes in names.
+    const UNUSUAL: &str = if cfg!(windows) {
+        "-a '中文'.txt"
+    } else {
+        "-a \"中文\".txt"
+    };
+
     #[test]
     fn two_files_with_unusual_names_outside_of_any_repository() {
         let long: String = (0..50).map(|n| format!("{n}\n")).collect();
         let changed = long.replace("25\n", "changed");
-        let dir = folder(&[
-            ("-a \"中文\".txt", long.as_bytes()),
-            ("b c.txt", changed.as_bytes()),
-        ]);
-        let pair = Pair::files(dir.path().join("-a \"中文\".txt"), dir.path().join("b c.txt"));
+        let dir = folder(&[(UNUSUAL, long.as_bytes()), ("b c.txt", changed.as_bytes())]);
+        let pair = Pair::files(dir.path().join(UNUSUAL), dir.path().join("b c.txt"));
         let view = pair.view(DiffOptions::default(), None, Reach::Short).unwrap();
         assert_eq!(view.diff.change.path, "b c.txt");
         assert_eq!(

@@ -497,7 +497,9 @@ mod tests {
         repo.git(&["commit", "-q", "-m", "big"]);
         let origin = repo.sibling("origin.git");
         repo.git(&["init", "-q", "--bare", "-b", "main", &origin.to_string_lossy()]);
-        let url = format!("file://{}", origin.display());
+        let place = origin.to_string_lossy().replace('\\', "/");
+        // A drive letter needs a slash before it
+        let url = format!("file://{}{place}", if cfg!(windows) { "/" } else { "" });
         repo.git(&["remote", "add", "origin", &url]);
         repo.repo
             .push(&PushOptions::default(), &Cancel::new(), &mut quiet)

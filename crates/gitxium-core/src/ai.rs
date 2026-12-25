@@ -1541,6 +1541,8 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
         assert!(sent.contains(hash) && sent.contains(long), "{sent}");
     }
 
+    // Windows allows none of these characters in names
+    #[cfg(unix)]
     #[test]
     fn sensitive_files_in_quoted_folders_are_not_drafted_from() {
         let t = crate::testing::TestRepo::new();

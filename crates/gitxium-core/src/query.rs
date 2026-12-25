@@ -627,6 +627,8 @@ mod tests {
         assert_eq!(seen, 1);
     }
 
+    // Windows has no `sh` outside of Git Bash
+    #[cfg(unix)]
     #[test]
     fn arguments_survive_the_shell() {
         for text in [
@@ -651,6 +653,7 @@ mod tests {
     }
 
     /// The copied command, run by a real shell, finds exactly what the search finds.
+    #[cfg(unix)]
     #[test]
     fn the_command_finds_the_same_commits() {
         let repo = TestRepo::new();

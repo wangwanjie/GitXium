@@ -1,6 +1,18 @@
 use super::*;
 use crate::testing::TestRepo;
 
+/// Names that have to be quoted somewhere. Windows does not allow tabs in them.
+const MOVED: &str = if cfg!(windows) {
+    "数 moved to"
+} else {
+    "数 moved\tto"
+};
+const ODD: &str = if cfg!(windows) {
+    "数 a[1] b"
+} else {
+    "数 a[1]\tb"
+};
+
 /// Every changed line of the hunk, or the whole file for `None`.
 fn piece(plan: &SplitPlan, path: &str, hunk: Option<usize>) -> SplitPiece {
     let file = position(plan, path);
@@ -73,8 +85,8 @@ fn mixed() -> (TestRepo, String) {
     repo.git(&["add", "."]);
     repo.git(&["commit", "-qm", "base"]);
     repo.write("text", numbered(&[(2, "two"), (3, "three"), (25, "late")]));
-    repo.git(&["mv", "moved from", "数 moved\tto"]);
-    repo.write("数 moved\tto", numbered(&[(1, "moved"), (28, "edited")]));
+    repo.git(&["mv", "moved from", MOVED]);
+    repo.write(MOVED, numbered(&[(1, "moved"), (28, "edited")]));
     repo.write("tool.sh", "echo 1\necho 3\n");
     repo.write("bin", b"\0two");
     repo.write("-new [1]", "x\ny");
@@ -145,7 +157,7 @@ fn files_blocks_and_lines_become_commits_of_their_own() {
             vec![
                 SplitPiece {
                     lines: vec![],
-                    ..piece(&plan, "数 moved\tto", None)
+                    ..piece(&plan, MOVED, None)
                 },
                 SplitPiece {
                     lines: vec![],
@@ -210,7 +222,7 @@ fn every_part_of_a_new_deleted_or_renamed_file_can_come_later() {
         lines: changed_lines(&plan.files[position(&plan, path)])[..1].to_vec(),
         file: position(&plan, path),
     };
-    let edit = piece(&plan, "数 moved\tto", Some(0));
+    let edit = piece(&plan, MOVED, Some(0));
     let parts = [
         part("halves", vec![first("-new [1]"), first("gone")]),
         // The content first, under the old name
@@ -672,8 +684,8 @@ fn staged_renames_and_modes_join_an_older_commit() {
     repo.git(&["add", "."]);
     repo.git(&["commit", "-qm", "tool"]);
     repo.commit("last", "x", "last");
-    repo.git(&["mv", "tool", "数 a[1]\tb"]);
-    repo.git(&["update-index", "--chmod=+x", "数 a[1]\tb"]);
+    repo.git(&["mv", "tool", ODD]);
+    repo.git(&["update-index", "--chmod=+x", ODD]);
     let status = repo.git(&["diff"]);
     let staged = repo.git(&["write-tree"]);
     let plan = repo.repo.amend_plan("HEAD~1").unwrap();

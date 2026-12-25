@@ -30,6 +30,10 @@ fn windows_resources() {
     // builds keep the console to show logs
     let release = std::env::var("PROFILE").is_ok_and(|profile| profile == "release");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
+    if msvc {
+        // The first thread has only 1 MB otherwise, a fraction of what other systems give it
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     if release && msvc {
         println!("cargo:rustc-link-arg-bins=/SUBSYSTEM:WINDOWS");
         println!("cargo:rustc-link-arg-bins=/ENTRY:mainCRTStartup");

@@ -67,8 +67,7 @@ struct Move {
     place: usize,
     branch: String,
     way: Way,
-    /// The upstream by its short name and its commit.
-    upstream: String,
+    /// The commit its upstream points to. Names are not passed on: a tag or local branch may have the same one.
     to: Oid,
     commits: u32,
 }
@@ -278,7 +277,6 @@ impl Repository {
                         place: branches.len(),
                         branch: name.clone(),
                         way: self.way_to(info),
-                        upstream: upstream.name.clone(),
                         to: upstream.target.clone(),
                         commits: info.behind,
                     }),
@@ -315,10 +313,14 @@ impl Repository {
         if self.ongoing_blocks() {
             return skipped(Skip::Ongoing);
         }
-        match self.integrate_upstream(&step.upstream, &step.to, PullOptions::default()) {
-            Ok(()) => Ok(step.done()),
-            Err(error) => Skip::of(&error).map_or(Err(error), skipped),
+        if let Err(error) = self.integrate_upstream(&step.to, &step.to, PullOptions::default()) {
+            return Skip::of(&error).map_or(Err(error), skipped);
         }
+        // Git is also content when the branch has moved past that commit since it was looked at
+        if self.head_commit()?.as_ref() != Some(&step.to) {
+            return Err(GitError::stale(&step.branch));
+        }
+        Ok(step.done())
     }
 
     /// Moves a branch together with the files of the worktree that has it checked out.
@@ -592,6 +594,41 @@ mod tests {
             "refs/heads/odd: updated 1",
         ];
         assert_eq!(told(&pull(&repo, &[]).unwrap()), expected);
+    }
+
+    /// Git looks for tags and local branches before remote ones, so either can take the short name of an upstream.
+    #[test]
+    fn a_tag_or_branch_named_like_the_upstream_is_not_mistaken_for_it() {
+        let names = ["main", "side", "elsewhere"];
+        for namespace in ["refs/tags", "refs/heads"] {
+            // The other thing is ahead in a direction of its own, or where the branches are already
+            for ahead in [true, false] {
+                let repo = behind(&["side", "elsewhere"]);
+                let path = repo.sibling("elsewhere");
+                repo.repo.add_worktree(&path, "elsewhere", false).unwrap();
+                let old = repo.git(&["rev-parse", "main"]);
+                let new = repo.git(&["rev-parse", "refs/remotes/origin/main"]);
+                let other = if ahead {
+                    repo.git(&["commit-tree", "-p", &old, "-m", "Other", "main^{tree}"])
+                } else {
+                    old.clone()
+                };
+                for name in names {
+                    repo.git(&["update-ref", &format!("{namespace}/origin/{name}"), &other]);
+                }
+                let pulled = pull(&repo, &names).unwrap();
+                let expected = names.map(|name| format!("{name}: updated 1"));
+                assert_eq!(told(&pulled), expected, "{namespace} {ahead}");
+                for name in names {
+                    let tip = repo.git(&["rev-parse", &format!("refs/heads/{name}")]);
+                    assert_eq!(tip, new, "{name} {namespace} {ahead}");
+                    let kept = repo.git(&["rev-parse", &format!("{namespace}/origin/{name}")]);
+                    assert_eq!(kept, other);
+                }
+                assert_eq!(repo.read("a.txt"), "2\n");
+                assert_eq!(std::fs::read_to_string(path.join("a.txt")).unwrap(), "2\n");
+            }
+        }
     }
 
     #[test]

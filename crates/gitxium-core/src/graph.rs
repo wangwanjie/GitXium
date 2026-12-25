@@ -44,32 +44,26 @@ impl GraphBuilder {
         Self::default()
     }
 
-    /// Appends a commit and returns the layout of its row.
-    pub fn push(&mut self, id: &str, parents: &[String]) -> GraphRow {
+    /// Puts a commit into its lane and appends the lines that start at it to `links`.
+    fn place(&mut self, id: &str, parents: &[String], links: &mut Vec<Link>) -> Node {
         let awaited = self.awaited.remove(id);
         let has_child = awaited.is_some();
         let lane = awaited.unwrap_or_else(|| self.open_lane());
         let color = self.lanes[usize::from(lane)].take().unwrap_or(0);
-
-        // Everything still in place passes straight through
-        let mut edges = Vec::with_capacity(self.awaited.len() + parents.len());
-        edges.extend(self.lanes.iter().zip(0..).filter_map(|(color, lane)| {
-            color.map(|color| Edge {
-                from: lane,
-                to: lane,
-                color,
-                from_node: false,
-            })
-        }));
-
-        let mut width = self.used_lanes().max(lane + 1);
         for (index, parent) in parents.iter().enumerate() {
             if parents[..index].contains(parent) {
                 continue;
             }
-            let (to, edge_color) = match self.awaited.get(parent) {
-                Some(to) if index == 0 => (*to, color),
-                Some(to) => (*to, self.lanes[usize::from(*to)].unwrap_or(color)),
+            let link = match self.awaited.get(parent) {
+                Some(to) => Link {
+                    to: *to,
+                    color: if index == 0 {
+                        color
+                    } else {
+                        self.lanes[usize::from(*to)].unwrap_or(color)
+                    },
+                    opens: false,
+                },
                 None => {
                     let to = if index == 0 {
                         // The first parent continues the line, which keeps branches straight
@@ -79,25 +73,21 @@ impl GraphBuilder {
                         self.open_lane()
                     };
                     self.awaited.insert(parent.clone(), to);
-                    (to, self.lanes[usize::from(to)].unwrap_or(color))
+                    Link {
+                        to,
+                        color: self.lanes[usize::from(to)].unwrap_or(color),
+                        opens: true,
+                    }
                 }
             };
-            width = width.max(to + 1);
-            edges.push(Edge {
-                from: lane,
-                to,
-                color: edge_color,
-                from_node: true,
-            });
+            links.push(link);
         }
-        let used = usize::from(self.used_lanes());
-        self.lanes.truncate(used);
-        GraphRow {
+        self.lanes.truncate(used_lanes(&self.lanes).into());
+        Node {
             lane,
             color,
             has_child,
-            edges,
-            width,
+            links_end: links.len() as u32,
         }
     }
 
@@ -118,12 +108,158 @@ impl GraphBuilder {
         self.lanes[index] = Some(color);
         index as u16
     }
+}
 
-    fn used_lanes(&self) -> u16 {
-        self.lanes
+/// Number of lanes up to the last one in use.
+fn used_lanes(lanes: &[Option<u16>]) -> u16 {
+    lanes
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |last| last as u16 + 1)
+}
+
+/// Rows between two copies of the lanes. More of them save memory, fewer make a row quicker to rebuild.
+const CHECKPOINT: usize = 128;
+
+/// What only this row knows. The lines passing through it follow from the rows above.
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    lane: u16,
+    color: u16,
+    has_child: bool,
+    /// Where its lines end in `GraphRows::links`.
+    links_end: u32,
+}
+
+/// A line from a commit to one of its parents.
+#[derive(Debug, Clone, Copy)]
+struct Link {
+    to: u16,
+    color: u16,
+    /// Takes a free lane; otherwise it joins a line that is already there.
+    opens: bool,
+}
+
+/// The layout of successive rows.
+///
+/// A repository with hundreds of parallel branches has hundreds of lines passing through every row, which would
+/// take far more memory than the commits themselves. Only what changes from row to row is kept, with a copy of the
+/// lanes now and then, and the few rows on screen are put together when they are needed.
+#[derive(Debug, Clone, Default)]
+pub struct GraphRows {
+    nodes: Vec<Node>,
+    links: Vec<Link>,
+    /// The lanes above every `CHECKPOINT`th row.
+    checkpoints: Vec<Box<[Option<u16>]>>,
+}
+
+impl GraphRows {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes room for this many rows at once.
+    pub fn with_capacity(rows: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(rows),
+            links: Vec::with_capacity(rows + rows / 4),
+            checkpoints: Vec::with_capacity(rows.div_ceil(CHECKPOINT)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Lays out the next commit. The builder carries the lanes on, also from one `GraphRows` to the next.
+    pub fn push(&mut self, builder: &mut GraphBuilder, id: &str, parents: &[String]) {
+        if self.nodes.len().is_multiple_of(CHECKPOINT) {
+            self.checkpoints.push(builder.lanes.as_slice().into());
+        }
+        self.nodes.push(builder.place(id, parents, &mut self.links));
+    }
+
+    /// Gives back spare room once nothing more is added.
+    pub fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.links.shrink_to_fit();
+        self.checkpoints.shrink_to_fit();
+    }
+
+    /// Approximate heap usage in bytes.
+    pub fn memory_usage(&self) -> usize {
+        let lanes: usize = self.checkpoints.iter().map(|lanes| size_of_val(&**lanes)).sum();
+        self.nodes.capacity() * size_of::<Node>()
+            + self.links.capacity() * size_of::<Link>()
+            + self.checkpoints.capacity() * size_of::<Box<[Option<u16>]>>()
+            + lanes
+    }
+
+    pub fn get(&self, row: usize) -> Option<GraphRow> {
+        let node = *self.nodes.get(row)?;
+        let mut lanes = self.checkpoints[row / CHECKPOINT].to_vec();
+        for above in row / CHECKPOINT * CHECKPOINT..row {
+            self.follow(above, &mut lanes);
+        }
+        free(&mut lanes, node.lane);
+
+        // Everything still in place passes straight through
+        let mut edges: Vec<Edge> = lanes
             .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |last| last as u16 + 1)
+            .zip(0..)
+            .filter_map(|(color, lane)| {
+                color.map(|color| Edge {
+                    from: lane,
+                    to: lane,
+                    color,
+                    from_node: false,
+                })
+            })
+            .collect();
+        let mut width = used_lanes(&lanes).max(node.lane + 1);
+        for link in self.links(row) {
+            width = width.max(link.to + 1);
+            edges.push(Edge {
+                from: node.lane,
+                to: link.to,
+                color: link.color,
+                from_node: true,
+            });
+        }
+        Some(GraphRow {
+            lane: node.lane,
+            color: node.color,
+            has_child: node.has_child,
+            edges,
+            width,
+        })
+    }
+
+    fn links(&self, row: usize) -> &[Link] {
+        let start = row.checked_sub(1).map_or(0, |above| self.nodes[above].links_end);
+        &self.links[start as usize..self.nodes[row].links_end as usize]
+    }
+
+    /// Turns the lanes above a row into those below it.
+    fn follow(&self, row: usize, lanes: &mut Vec<Option<u16>>) {
+        free(lanes, self.nodes[row].lane);
+        for link in self.links(row).iter().filter(|link| link.opens) {
+            let to = usize::from(link.to);
+            if to >= lanes.len() {
+                lanes.resize(to + 1, None);
+            }
+            lanes[to] = Some(link.color);
+        }
+    }
+}
+
+fn free(lanes: &mut [Option<u16>], lane: u16) {
+    if let Some(lane) = lanes.get_mut(usize::from(lane)) {
+        *lane = None;
     }
 }
 
@@ -142,15 +278,17 @@ pub(crate) mod tests {
         }
     }
 
+    fn push(rows: &mut GraphRows, builder: &mut GraphBuilder, id: usize, parents: &[usize]) {
+        let parents: Vec<_> = parents.iter().map(usize::to_string).collect();
+        rows.push(builder, &id.to_string(), &parents);
+    }
+
     fn layout(commits: &[(usize, Vec<usize>)]) -> Vec<GraphRow> {
-        let mut builder = GraphBuilder::new();
-        commits
-            .iter()
-            .map(|(id, parents)| {
-                let parents: Vec<_> = parents.iter().map(usize::to_string).collect();
-                builder.push(&id.to_string(), &parents)
-            })
-            .collect()
+        let (mut builder, mut rows) = (GraphBuilder::new(), GraphRows::new());
+        for (id, parents) in commits {
+            push(&mut rows, &mut builder, *id, parents);
+        }
+        (0..rows.len()).filter_map(|row| rows.get(row)).collect()
     }
 
     /// Follows every line down to its commit and checks that rows fit together.
@@ -233,6 +371,40 @@ pub(crate) mod tests {
             check(&random_dag(seed, 200));
         }
         check(&random_dag(7, 5000));
+    }
+
+    /// Batches end anywhere, also between two copies of the lanes.
+    #[test]
+    fn batches_continue_each_other() {
+        let commits = random_dag(11, 3 * CHECKPOINT + 50);
+        let mut builder = GraphBuilder::new();
+        let mut rows = vec![];
+        for batch in commits.chunks(CHECKPOINT + 7) {
+            let mut part = GraphRows::new();
+            for (id, parents) in batch {
+                push(&mut part, &mut builder, *id, parents);
+            }
+            part.shrink_to_fit();
+            assert!(part.get(batch.len()).is_none());
+            rows.extend((0..batch.len()).filter_map(|row| part.get(row)));
+        }
+        assert_eq!(rows, layout(&commits));
+    }
+
+    /// Hundreds of open branches must not be stored again for every row they pass.
+    #[test]
+    fn parallel_branches_cost_little_memory() {
+        let (branches, count) = (400, 4000);
+        let mut builder = GraphBuilder::new();
+        let mut rows = GraphRows::new();
+        for id in 0..count {
+            push(&mut rows, &mut builder, id, &[id + branches]);
+        }
+        let last = rows.get(count - 1).expect("row");
+        assert_eq!((last.width, last.edges.len()), (400, 400));
+        let lanes: usize = rows.checkpoints.iter().map(|lanes| lanes.len()).sum();
+        assert_eq!(rows.links.len(), count);
+        assert!(lanes < 4 * count, "{lanes}");
     }
 
     #[test]

@@ -403,7 +403,8 @@ impl CommitReader {
 }
 
 /// Rows per segment. Full segments never change, so background searches can share them with the UI thread.
-const SEGMENT: usize = 4096;
+/// Small, so that filling one takes no large blocks: allocators keep those for later instead of returning them.
+const SEGMENT: usize = 512;
 /// Longest object ID in bytes (SHA-256).
 const MAX_ID: usize = 32;
 /// Longer subjects are cut in the store; this keeps text offsets within a segment in 32 bits.
@@ -513,6 +514,21 @@ impl<'a> CommitRow<'a> {
         self.segment.subject(self.local())
     }
 
+    /// Whether the ID starts with these digits, without writing it out.
+    pub fn id_starts_with(&self, digits: &str) -> bool {
+        let id = self.store.id_bytes(self.row);
+        digits.len() <= id.len() * 2
+            && is_hex(digits)
+            && digits.bytes().enumerate().all(|(at, digit)| {
+                let byte = id[at / 2];
+                nibble(digit) == if at % 2 == 0 { byte >> 4 } else { byte & 15 }
+            })
+    }
+
+    pub fn is_merge(&self) -> bool {
+        self.store.parent_slots(self.row).len() > 1
+    }
+
     pub fn parents(&self) -> Vec<Oid> {
         self.store
             .parent_slots(self.row)
@@ -540,6 +556,18 @@ impl<'a> CommitRow<'a> {
 impl HistoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes room for this many rows at once, instead of leaving outgrown blocks behind on the way.
+    pub fn with_capacity(rows: usize) -> Self {
+        let index = (rows * 4).div_ceil(3).next_power_of_two().max(1024);
+        Self {
+            segments: Vec::with_capacity(rows.div_ceil(SEGMENT)),
+            parents: Vec::with_capacity(rows + rows / 4),
+            parent_ends: Vec::with_capacity(rows),
+            index: vec![EMPTY; index],
+            ..Self::default()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -620,6 +648,22 @@ impl HistoryStore {
             segment: &self.segments[row / SEGMENT],
             row,
         })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = CommitRow<'_>> {
+        (0..self.len).filter_map(|row| self.row(row))
+    }
+
+    /// Gives back spare room once nothing more is added.
+    pub fn shrink_to_fit(&mut self) {
+        if let Some(last) = self.segments.last_mut() {
+            Arc::make_mut(last).shrink();
+        }
+        self.segments.shrink_to_fit();
+        self.parents.shrink_to_fit();
+        self.parent_ends.shrink_to_fit();
+        self.missing.shrink_to_fit();
+        self.free_missing.shrink_to_fit();
     }
 
     /// Row of a full commit ID.

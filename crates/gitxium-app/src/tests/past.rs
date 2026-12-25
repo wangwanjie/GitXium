@@ -6,6 +6,7 @@ use super::{preview::label, *};
 use crate::{
     actions::registry,
     state::{ScopeRefs, history_layout::Column},
+    views::simple::timeline::TimelineView,
 };
 
 impl Ui {
@@ -495,4 +496,19 @@ async fn a_version_is_saved_as_an_archive(cx: &mut TestAppContext) {
         assert!(std::fs::metadata(&saved).unwrap().len() > 0);
     }
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+/// Each pass goes through the whole history, so a long one must not start another for every batch that arrives.
+#[gpui_kit::test]
+async fn a_growing_timeline_is_put_together_one_pass_at_a_time(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let versions = repo.git(&["rev-list", "--count", "HEAD"]).parse().unwrap();
+    let ui = Ui::repo(cx, &repo, true).await;
+    let timeline = ui.act(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        cx.new(|cx| TimelineView::new(state, cx))
+    });
+    ui.wait(cx, |_, cx| timeline.read(cx).is_settled(versions)).await;
+    assert!(ui.act(cx, |_, cx| timeline.update(cx, |timeline, cx| timeline.crowd(cx))));
+    ui.wait(cx, |_, cx| timeline.read(cx).is_settled(versions)).await;
 }

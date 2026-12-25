@@ -537,7 +537,7 @@ impl CompareView {
             .children(content.bases.iter().enumerate().map(|(ix, id)| {
                 let subject = self.repo.read(cx).history.value.as_ref().and_then(|list| {
                     let ix = list.position(id)?;
-                    Some(list.get(ix)?.commit.subject.clone())
+                    Some(list.row(ix)?.subject().to_owned())
                 });
                 let id = id.clone();
                 Button::new(("compare-base", ix))

@@ -247,7 +247,7 @@ impl HostingView {
             .and_then(|id| {
                 // The tip is at the top; nobody wants to wait for a search through everything
                 let mut newest = state.history.value.as_ref()?.iter().take(200);
-                Some(newest.find(|row| row.commit.id == id)?.commit.subject.to_string())
+                Some(newest.find(|row| row.id() == id)?.subject().to_owned())
             })
             .unwrap_or_default();
         let spec = Compose {

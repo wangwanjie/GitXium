@@ -7,7 +7,7 @@ use std::{fmt::Write, hint::black_box, path::Path, time::Duration};
 use criterion::{Criterion, criterion_group, criterion_main};
 use gitxium_core::{
     Repository,
-    graph::GraphBuilder,
+    graph::{GraphBuilder, GraphRows},
     history::{Commit, HistoryQuery, HistoryStore},
     model::{DiffOptions, DiffSource},
     runner::{Cancel, Git},
@@ -132,11 +132,24 @@ fn history(c: &mut Criterion) {
     }
     group.bench_function("graph_layout", |b| {
         b.iter(|| {
-            let mut builder = GraphBuilder::new();
-            commits
-                .iter()
-                .map(|commit| builder.push(&commit.id, &commit.parents))
-                .collect::<Vec<_>>()
+            let (mut builder, mut rows) = (GraphBuilder::new(), GraphRows::new());
+            for commit in &commits {
+                rows.push(&mut builder, &commit.id, &commit.parents);
+            }
+            rows
+        });
+    });
+    // What every frame of a scrolling list needs, where 400 branches are open at the same time
+    let (mut builder, mut rows) = (GraphBuilder::new(), GraphRows::new());
+    for index in 0..10_000 {
+        rows.push(&mut builder, &index.to_string(), &[(index + 400).to_string()]);
+    }
+    group.bench_function("graph_screen_400_lanes", |b| {
+        b.iter(|| {
+            (5000..5060)
+                .filter_map(|row| rows.get(black_box(row)))
+                .map(|row| row.edges.len())
+                .sum::<usize>()
         });
     });
     group.finish();

@@ -418,7 +418,7 @@ fn find(
     let is_hit =
         |id: &String| found.contains(id) || before.as_ref().is_some_and(|before| before.contains(id));
     if let Some(mut rows) = by_list {
-        rows.retain(|ix| list.get(*ix).is_some_and(|row| is_hit(&row.commit.id)));
+        rows.retain(|ix| list.id(*ix).is_some_and(|id| is_hit(&id)));
         return Ok(Matches {
             rows: Arc::new(rows),
             outside: 0,
@@ -427,7 +427,7 @@ fn find(
     let rows: Vec<usize> = list
         .iter()
         .enumerate()
-        .filter(|(_, row)| is_hit(&row.commit.id))
+        .filter(|(_, row)| is_hit(&row.id()))
         .map(|(ix, _)| ix)
         .collect();
     Ok(Matches {

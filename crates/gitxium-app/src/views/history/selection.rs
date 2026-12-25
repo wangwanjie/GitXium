@@ -72,7 +72,7 @@ impl Marks {
         self.commits = std::mem::take(&mut self.commits)
             .into_iter()
             .filter_map(|(ix, id)| Some((moved(ix)?, id)))
-            .filter(|(ix, id)| list.get(*ix).is_some_and(|row| row.commit.id == *id))
+            .filter(|(ix, id)| list.id(*ix).as_ref() == Some(id))
             .collect();
         self.anchor = self.anchor.and_then(moved);
         self.settle();
@@ -107,7 +107,7 @@ impl HistoryView {
     }
 
     fn id_at(&self, ix: usize, cx: &Context<Self>) -> Option<String> {
-        Some(self.rows(cx)?.get(ix)?.commit.id.clone())
+        self.rows(cx)?.id(ix)
     }
 
     fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -272,12 +272,18 @@ mod tests {
     use crate::state::history::layout;
     use gitxium_core::{graph::GraphBuilder, history::Commit};
 
+    /// A full ID for a short name.
+    fn id(name: &str) -> String {
+        let digits: String = name.bytes().map(|byte| format!("{byte:02x}")).collect();
+        format!("{digits:0<40}")
+    }
+
     fn list(ids: &[&str]) -> CommitList {
         let mut list = CommitList::default();
         let commits = ids
             .iter()
-            .map(|id| Commit {
-                id: (*id).into(),
+            .map(|name| Commit {
+                id: id(name),
                 parents: vec![],
                 author: "a".into(),
                 email: "a".into(),
@@ -291,7 +297,7 @@ mod tests {
 
     fn marks(entries: &[(usize, &str)]) -> Marks {
         Marks {
-            commits: entries.iter().map(|(ix, id)| (*ix, (*id).to_owned())).collect(),
+            commits: entries.iter().map(|(ix, name)| (*ix, id(name))).collect(),
             anchor: Some(entries[0].0),
         }
     }

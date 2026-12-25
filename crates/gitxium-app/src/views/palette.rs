@@ -4,7 +4,6 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use gitxium_core::{
-    history::Commit,
     model::{ChangeKind, FileChange, RefInfo, RefKind},
     runner::Cancel,
 };
@@ -314,12 +313,9 @@ impl Palette {
             .map(|object| {
                 let (label, note, icon) = match &object {
                     Object::Commit(id) => {
-                        let commit = commits
-                            .as_ref()
-                            .and_then(|list| list.get(list.position(id)?))
-                            .map(|row| &row.commit);
+                        let commit = commits.as_ref().and_then(|list| list.row(list.position(id)?));
                         (
-                            commit.map_or_else(|| id.clone(), subject),
+                            commit.map_or_else(|| id.clone(), |commit| subject(commit.subject())),
                             format::short_id(id).to_owned(),
                             IconName::GitCommitHorizontal,
                         )
@@ -585,13 +581,11 @@ impl Source {
                 }
             }
             Self::Commits(list) => {
-                for row in list.iter() {
-                    let commit = &row.commit;
-                    if matches(&commit.subject)
-                        || matches(&commit.author)
-                        || commit.id.starts_with(&words.join(" "))
+                let start = words.join(" ");
+                for commit in list.iter() {
+                    if matches(commit.subject()) || matches(commit.author()) || commit.id_starts_with(&start)
                     {
-                        add(Object::Commit(commit.id.clone()));
+                        add(Object::Commit(commit.id()));
                     }
                 }
             }
@@ -634,11 +628,11 @@ fn file_object(path: &str) -> Object {
     Object::Files(Files::new(FileSource::Worktree, vec![file]))
 }
 
-fn subject(commit: &Commit) -> String {
-    if commit.subject.is_empty() {
+fn subject(text: &str) -> String {
+    if text.is_empty() {
         t!("app.history.no_subject")
     } else {
-        commit.subject.clone()
+        text.to_owned()
     }
 }
 

@@ -6,7 +6,7 @@ use jiff::{Span, ZonedDateTime, civil::Date, tz::TimeZone};
 
 use crate::{
     error::{GitError, Result},
-    history::{ALL_REFS, Commit, HistoryQuery},
+    history::{ALL_REFS, Commit, CommitRow, HistoryQuery},
     repo::Repository,
     runner::Cancel,
     search::{AuthorMatcher, HistoryFilter, is_me},
@@ -200,6 +200,50 @@ pub struct PersonMatch {
     words: Vec<bool>,
 }
 
+/// What a query compares of a commit, whether it stands alone or in a `HistoryStore`.
+pub trait Searched {
+    fn time(&self) -> i64;
+    fn is_merge(&self) -> bool;
+    fn id_starts_with(&self, digits: &str) -> bool;
+    fn subject(&self) -> &str;
+}
+
+impl Searched for Commit {
+    fn time(&self) -> i64 {
+        self.time
+    }
+
+    fn is_merge(&self) -> bool {
+        self.parents.len() > 1
+    }
+
+    fn id_starts_with(&self, digits: &str) -> bool {
+        self.id.starts_with(digits)
+    }
+
+    fn subject(&self) -> &str {
+        &self.subject
+    }
+}
+
+impl Searched for CommitRow<'_> {
+    fn time(&self) -> i64 {
+        CommitRow::time(self)
+    }
+
+    fn is_merge(&self) -> bool {
+        CommitRow::is_merge(self)
+    }
+
+    fn id_starts_with(&self, digits: &str) -> bool {
+        CommitRow::id_starts_with(self, digits)
+    }
+
+    fn subject(&self) -> &str {
+        CommitRow::subject(self)
+    }
+}
+
 impl QueryMatcher {
     /// "me" must have been replaced by [`Repository::with_identity`].
     pub fn new(query: &SearchQuery) -> Self {
@@ -224,15 +268,13 @@ impl QueryMatcher {
         }
     }
 
-    pub fn matches(&self, person: &PersonMatch, commit: &Commit) -> bool {
+    pub fn matches(&self, person: &PersonMatch, commit: &impl Searched) -> bool {
         person.wanted
-            && self.since.is_none_or(|since| commit.time >= since)
-            && self.until.is_none_or(|until| commit.time <= until)
-            && self
-                .merges
-                .is_none_or(|merges| merges == (commit.parents.len() > 1))
+            && self.since.is_none_or(|since| commit.time() >= since)
+            && self.until.is_none_or(|until| commit.time() <= until)
+            && self.merges.is_none_or(|merges| merges == commit.is_merge())
             && self.words.iter().zip(&person.words).all(|(word, by_person)| {
-                *by_person || commit.id.starts_with(word.as_str()) || contains_folded(&commit.subject, word)
+                *by_person || commit.id_starts_with(word) || contains_folded(commit.subject(), word)
             })
     }
 }

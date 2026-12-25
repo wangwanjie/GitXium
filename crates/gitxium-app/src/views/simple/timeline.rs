@@ -1,5 +1,7 @@
 //! Timeline: saved versions grouped by day, with "view changes" and "back to this version".
 
+mod days;
+
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -26,6 +28,7 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
+use self::days::{Days, Grouper, Row};
 use super::compare::CompareView;
 use crate::{
     actions::{
@@ -49,29 +52,16 @@ use crate::{
 const READ_AHEAD: usize = 200;
 const ROW_HEIGHT: f32 = 4.4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Row {
-    Day(String),
-    Version(usize),
-}
-
-impl Row {
-    fn version(&self) -> Option<usize> {
-        match self {
-            Self::Version(ix) => Some(*ix),
-            Self::Day(_) => None,
-        }
-    }
-}
-
 pub struct TimelineView {
     repo: Entity<RepoState>,
-    rows: Arc<Vec<Row>>,
-    /// The versions among the rows, for walking through them without the headings.
-    order: Arc<Vec<usize>>,
+    days: Arc<Days>,
+    /// Goes on with the rows as more history arrives; away while it works in the background.
+    grouper: Grouper,
     top_version: Option<usize>,
     versions: CommitList,
-    generation: u64,
+    /// The rows are being put together, and once more after that.
+    grouping: bool,
+    group_again: bool,
     /// HEAD the rows were built for.
     head: Option<String>,
     /// Files per version, read when a card first becomes visible.
@@ -123,11 +113,12 @@ impl TimelineView {
         ];
         let mut this = Self {
             repo,
-            rows: Arc::default(),
-            order: Arc::default(),
+            days: Arc::default(),
+            grouper: Grouper::default(),
             top_version: None,
             versions: CommitList::default(),
-            generation: 0,
+            grouping: false,
+            group_again: false,
             head: None,
             file_counts: HashMap::new(),
             requested: HashSet::new(),
@@ -146,36 +137,34 @@ impl TimelineView {
         this
     }
 
+    /// Where the current version is among the versions, without the headings.
+    fn current_place(&self) -> Option<usize> {
+        self.days
+            .place_of(self.versions.position(self.current.as_ref()?)?)
+    }
+
     fn current_row(&self) -> Option<usize> {
-        let current = self.current.as_ref()?;
-        self.rows.iter().position(|row| match row {
-            Row::Version(ix) => self
-                .versions
-                .get(*ix)
-                .is_some_and(|row| row.commit.id == *current),
-            Row::Day(_) => false,
-        })
+        self.current_place().map(|place| self.days.row_of(place))
     }
 
     fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(Row::Version(ix)) = self.rows.get(row)
-            && let Some(version) = self.versions.get(*ix)
+        if let Some(Row::Version(ix)) = self.days.row(row)
+            && let Some(version) = self.versions.id(ix)
         {
-            self.current = Some(version.commit.id.clone());
+            self.current = Some(version);
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let is_version = |row: &usize| matches!(self.rows.get(*row), Some(Row::Version(_)));
-        let next = match self.current_row() {
-            Some(row) if forward => (row + 1..self.rows.len()).find(is_version),
-            Some(row) => (0..row).rev().find(is_version),
-            None => (0..self.rows.len()).find(is_version),
+        let next = match self.current_place() {
+            Some(place) if forward => Some(place + 1),
+            Some(place) => place.checked_sub(1),
+            None => Some(0),
         };
-        if let Some(row) = next {
-            self.select_row(row, cx);
+        if let Some(place) = next.filter(|place| *place < self.days.versions()) {
+            self.select_row(self.days.row_of(place), cx);
         }
     }
 
@@ -208,18 +197,17 @@ impl TimelineView {
     ) {
         match event {
             FindEvent::Query(query) => {
-                let (rows, versions) = (self.rows.clone(), self.versions.clone());
+                let (days, versions) = (self.days.clone(), self.versions.clone());
                 let (query, from) = (query.clone(), self.current_row().unwrap_or(0));
                 let work = move || {
-                    let matches = |row: &Row| match row {
-                        Row::Version(ix) => versions.get(*ix).is_some_and(|row| {
-                            find::contains(&row.commit.subject, &query)
-                                || find::contains(&row.commit.author, &query)
-                        }),
-                        Row::Day(_) => false,
+                    let matches = |place: &usize| {
+                        let row = days.version(*place).and_then(|ix| versions.row(ix));
+                        row.is_some_and(|row| {
+                            find::contains(row.subject(), &query) || find::contains(row.author(), &query)
+                        })
                     };
-                    let hits = rows.iter().enumerate();
-                    hits.filter(|(_, row)| matches(row)).map(|(ix, _)| ix).collect()
+                    let hits = (0..days.versions()).filter(matches);
+                    hits.map(|place| days.row_of(place)).collect()
                 };
                 bar.update(cx, |bar, cx| bar.search(from, work, cx));
             }
@@ -232,38 +220,58 @@ impl TimelineView {
         self.focus.focus(window, cx);
     }
 
-    /// Groups by day in the background; history can be very long.
+    /// Groups by day in the background; history can be very long. One pass at a time: while the history is read it
+    /// grows many times a second, and each pass goes on where the last one ended.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        if self.grouping {
+            self.group_again = true;
+            return;
+        }
         let state = self.repo.read(cx);
         let Some(list) = state.history.value.clone() else {
             return;
         };
         let head = state.status().and_then(|status| status.head.clone());
         self.head = head.clone();
-        self.generation += 1;
-        let generation = self.generation;
+        self.grouping = true;
+        let mut grouper = std::mem::take(&mut self.grouper);
         cx.spawn(async move |this, cx| {
             let grouped = list.clone();
-            let (rows, order) = cx
+            let (grouper, days) = cx
                 .background_spawn(async move {
-                    let rows = group_by_day(&grouped, head.as_deref());
-                    let order = rows.iter().filter_map(Row::version).collect();
-                    (rows, order)
+                    grouper.read(grouped, head);
+                    let days = Arc::new(grouper.days().clone());
+                    (grouper, days)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.rows = Arc::new(rows);
-                    this.order = Arc::new(order);
-                    this.versions = list;
-                    if let Some((bar, _)) = &this.find {
-                        bar.update(cx, |bar, cx| bar.refresh(cx));
-                    }
-                    cx.notify();
+                this.grouping = false;
+                this.grouper = grouper;
+                this.days = days;
+                this.versions = list;
+                if let Some((bar, _)) = &this.find {
+                    bar.update(cx, |bar, cx| bar.refresh(cx));
                 }
+                if std::mem::take(&mut this.group_again) {
+                    this.rebuild(cx);
+                }
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Asks for several passes in a row, as a history does while it is read. Tells whether the later ones wait.
+    #[cfg(test)]
+    pub fn crowd(&mut self, cx: &mut Context<Self>) -> bool {
+        (0..3).for_each(|_| self.rebuild(cx));
+        self.grouping && self.group_again
+    }
+
+    /// Whether nothing is left to do and every version is listed.
+    #[cfg(test)]
+    pub fn is_settled(&self, versions: usize) -> bool {
+        !self.grouping && !self.group_again && self.days.versions() == versions
     }
 
     /// The files of the opened version, or the versions from the topmost one on screen.
@@ -275,15 +283,13 @@ impl TimelineView {
         if self.viewing.is_some() {
             return self.detail.read(cx).preview();
         }
-        let (order, list) = (self.order.clone(), self.versions.clone());
-        let top = self.top_version.and_then(|ix| order.binary_search(&ix).ok());
-        let current = self.current.as_ref().and_then(|id| list.position(id));
-        let current = current.and_then(|ix| order.binary_search(&ix).ok());
-        (!order.is_empty()).then(|| {
+        let (days, list) = (self.days.clone(), self.versions.clone());
+        let top = self.top_version.and_then(|ix| days.place_of(ix));
+        (days.versions() > 0).then(|| {
             PreviewList::Commits(Items {
-                count: order.len(),
-                ix: current.or(top).unwrap_or(0),
-                get: Rc::new(move |ix| Some(list.get(*order.get(ix)?)?.commit.id.clone())),
+                count: days.versions(),
+                ix: self.current_place().or(top).unwrap_or(0),
+                get: Rc::new(move |ix| list.id(days.version(ix)?)),
             })
         })
     }
@@ -506,14 +512,14 @@ impl TimelineView {
         }
         let head = state.status().and_then(|status| status.head.clone());
         let view = cx.entity();
-        uniform_list("timeline", self.rows.len(), move |range, _, cx| {
+        uniform_list("timeline", self.days.len(), move |range, _, cx| {
             view.update(cx, |this, cx| {
-                let rows = this.rows.clone();
-                let visible: Vec<_> = range.filter_map(|ix| rows.get(ix)).collect();
+                let days = this.days.clone();
+                let visible: Vec<_> = range.filter_map(|ix| days.row(ix)).collect();
                 let ids: Vec<String> = visible
                     .iter()
                     .filter_map(|row| match row {
-                        Row::Version(ix) => this.versions.get(*ix).map(|row| row.commit.id.clone()),
+                        Row::Version(ix) => this.versions.id(*ix),
                         Row::Day(_) => None,
                     })
                     .collect();
@@ -523,8 +529,8 @@ impl TimelineView {
                     .map(|row| match row {
                         Row::Day(day) => render_day(day, cx),
                         Row::Version(ix) => {
-                            let current = this.versions.get(*ix).map(|row| &row.commit.id) == head.as_ref();
-                            this.render_version(*ix, current, cx)
+                            let current = this.versions.id(ix) == head;
+                            this.render_version(ix, current, cx)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -599,32 +605,11 @@ fn render_day(day: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Versions of the current branch only: other branches are separate progress and would confuse here.
-fn group_by_day(list: &CommitList, head: Option<&str>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let mut last_day = String::new();
-    // Parents always come after their children, so one pass finds everything reachable from HEAD
-    let mut wanted: HashSet<&str> = head.into_iter().collect();
-    for (ix, row) in list.iter().enumerate() {
-        if head.is_some() && !wanted.remove(row.commit.id.as_str()) {
-            continue;
-        }
-        wanted.extend(row.commit.parents.iter().map(String::as_str));
-        let day = format::day(row.commit.time);
-        if day != last_day {
-            rows.push(Row::Day(day.clone()));
-            last_day = day;
-        }
-        rows.push(Row::Version(ix));
-    }
-    rows
-}
-
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let offset = -self.scroll.0.borrow().base_handle.offset().y;
         let top = (offset / rems(ROW_HEIGHT).to_pixels(window.rem_size())).max(0.) as usize;
-        let top_version = self.rows.iter().skip(top).find_map(Row::version);
+        let top_version = self.days.version_from(top);
         self.top_version = top_version;
         let needed = top_version.unwrap_or(0) + READ_AHEAD;
         self.repo.update(cx, |repo, _| repo.history_needed = needed);

@@ -6,18 +6,27 @@ use std::{
 };
 
 use gitxium_core::{
-    graph::{GraphBuilder, GraphRow},
-    history::Commit,
+    graph::{GraphBuilder, GraphRow, GraphRows},
+    history::{Commit, CommitRow, HistoryStore},
     model::Oid,
     query::{PersonMatch, QueryMatcher, SearchQuery},
 };
 
+/// An owned copy of one row, made for what is on screen.
 #[derive(Debug, Clone)]
 pub struct HistoryRow {
     pub commit: Commit,
-    pub graph: GraphRow,
     /// Part of what is checked out.
     pub in_head: bool,
+}
+
+/// One batch of commits with its part of the graph. Never changes, so the list on screen, searches in the
+/// background and a reload can share it.
+#[derive(Debug)]
+pub struct HistoryChunk {
+    commits: HistoryStore,
+    graph: GraphRows,
+    in_head: Vec<bool>,
 }
 
 /// Finds out which commits belong to HEAD while the history is read, where children come before their parents.
@@ -42,19 +51,19 @@ impl Ancestry {
 /// Rows in chunks, so appending never copies and cloning the list is cheap.
 #[derive(Debug, Clone, Default)]
 pub struct CommitList {
-    chunks: Vec<Arc<[HistoryRow]>>,
+    chunks: Vec<Arc<HistoryChunk>>,
     /// Index of the first row of each chunk.
     starts: Vec<usize>,
     len: usize,
 }
 
 impl CommitList {
-    pub fn push(&mut self, chunk: Arc<[HistoryRow]>) {
-        if chunk.is_empty() {
+    pub fn push(&mut self, chunk: Arc<HistoryChunk>) {
+        if chunk.commits.is_empty() {
             return;
         }
         self.starts.push(self.len);
-        self.len += chunk.len();
+        self.len += chunk.commits.len();
         self.chunks.push(chunk);
     }
 
@@ -66,13 +75,38 @@ impl CommitList {
         self.len == 0
     }
 
-    pub fn get(&self, ix: usize) -> Option<&HistoryRow> {
+    /// The chunk with this row, and the place of the row in it.
+    fn locate(&self, ix: usize) -> Option<(&HistoryChunk, usize)> {
         let chunk = self.starts.partition_point(|start| *start <= ix).checked_sub(1)?;
-        self.chunks[chunk].get(ix - self.starts[chunk])
+        Some((&*self.chunks[chunk], ix - self.starts[chunk]))
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &HistoryRow> {
-        self.chunks.iter().flat_map(|chunk| chunk.iter())
+    /// Copies the row; use [`Self::row`] or [`Self::iter`] to look through many.
+    pub fn get(&self, ix: usize) -> Option<HistoryRow> {
+        let (chunk, row) = self.locate(ix)?;
+        Some(HistoryRow {
+            commit: chunk.commits.get(row)?,
+            in_head: chunk.in_head[row],
+        })
+    }
+
+    pub fn row(&self, ix: usize) -> Option<CommitRow<'_>> {
+        let (chunk, row) = self.locate(ix)?;
+        chunk.commits.row(row)
+    }
+
+    pub fn id(&self, ix: usize) -> Option<Oid> {
+        self.row(ix).map(|row| row.id())
+    }
+
+    /// Puts together the lines of one row, which is meant for rows on screen.
+    pub fn graph(&self, ix: usize) -> Option<GraphRow> {
+        let (chunk, row) = self.locate(ix)?;
+        chunk.graph.get(row)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = CommitRow<'_>> {
+        self.chunks.iter().flat_map(|chunk| chunk.commits.iter())
     }
 
     /// Whether both come from one reading of the history, so that one continues the other.
@@ -84,7 +118,8 @@ impl CommitList {
     }
 
     pub fn position(&self, id: &str) -> Option<usize> {
-        self.iter().position(|row| row.commit.id == id)
+        let mut chunks = self.chunks.iter().zip(&self.starts);
+        chunks.find_map(|(chunk, start)| Some(start + chunk.commits.find(id)?))
     }
 
     /// Rows that meet the query, as far as a commit can tell by itself.
@@ -93,12 +128,11 @@ impl CommitList {
         // Authors repeat for thousands of commits, so their matches are computed once each
         let mut people: HashMap<(*const u8, *const u8), PersonMatch> = HashMap::new();
         let mut hits = Vec::new();
-        for (ix, row) in self.iter().enumerate() {
-            let commit = &row.commit;
+        for (ix, commit) in self.iter().enumerate() {
             let person = people
-                .entry((commit.author.as_ptr(), commit.email.as_ptr()))
-                .or_insert_with(|| matcher.person(&commit.author, &commit.email));
-            if matcher.matches(person, commit) {
+                .entry((commit.author().as_ptr(), commit.email().as_ptr()))
+                .or_insert_with(|| matcher.person(commit.author(), commit.email()));
+            if matcher.matches(person, &commit) {
                 hits.push(ix);
             }
         }
@@ -111,21 +145,23 @@ pub fn layout(
     builder: &mut GraphBuilder,
     mut ancestry: Option<&mut Ancestry>,
     commits: Vec<Commit>,
-) -> Arc<[HistoryRow]> {
-    commits
-        .into_iter()
-        .map(|commit| {
-            let graph = builder.push(&commit.id, &commit.parents);
-            let in_head = ancestry
-                .as_mut()
-                .is_none_or(|ancestry| ancestry.contains(&commit));
-            HistoryRow {
-                commit,
-                graph,
-                in_head,
-            }
-        })
-        .collect()
+) -> Arc<HistoryChunk> {
+    let mut chunk = HistoryChunk {
+        commits: HistoryStore::with_capacity(commits.len()),
+        graph: GraphRows::with_capacity(commits.len()),
+        in_head: Vec::with_capacity(commits.len()),
+    };
+    for commit in commits {
+        chunk.graph.push(builder, &commit.id, &commit.parents);
+        let in_head = ancestry
+            .as_mut()
+            .is_none_or(|ancestry| ancestry.contains(&commit));
+        chunk.in_head.push(in_head);
+        chunk.commits.push(&commit);
+    }
+    chunk.graph.shrink_to_fit();
+    chunk.commits.shrink_to_fit();
+    Arc::new(chunk)
 }
 
 #[cfg(test)]
@@ -159,7 +195,49 @@ mod tests {
         for ix in [0, 699, 700, 1399, 1400, 1999] {
             assert_eq!(list.get(ix).expect("row").commit.id, format!("{ix:040x}"));
         }
-        assert!(list.get(2000).is_none());
+        assert!(list.get(2000).is_none() && list.id(2000).is_none() && list.graph(2000).is_none());
+    }
+
+    #[test]
+    fn rows_are_the_same_in_every_form() {
+        let list = list(1500);
+        for ix in [0, 699, 700, 1499] {
+            let copy = list.get(ix).expect("row").commit;
+            assert_eq!(copy.subject, format!("Fix Parser case {ix}"));
+            // The last parent of a chunk is in the next one
+            assert_eq!(copy.parents, [format!("{:040x}", ix + 1)]);
+            assert_eq!(list.id(ix).as_ref(), Some(&copy.id));
+            assert_eq!(list.position(&copy.id), Some(ix));
+            let graph = list.graph(ix).expect("row");
+            assert_eq!((graph.lane, graph.has_child, graph.edges.len()), (0, ix > 0, 1));
+        }
+        assert_eq!(list.position(&format!("{:040x}", 1500)), None);
+        assert_eq!(list.position("main"), None);
+        assert!(
+            list.iter()
+                .map(|row| row.id())
+                .eq((0..1500).map(|ix| format!("{ix:040x}")))
+        );
+    }
+
+    /// Compared with `Vec<Commit>` and stored lines this was ten times as much with many branches.
+    #[test]
+    fn a_long_history_with_many_branches_stays_small() {
+        let (branches, count) = (300, 10_000);
+        let commits = (0..count)
+            .map(|ix| Commit {
+                id: format!("{:08x}{ix:032x}", ix * 7919),
+                parents: vec![format!("{:08x}{:032x}", (ix + branches) * 7919, ix + branches)],
+                author: "Ada".into(),
+                email: "a@example.com".into(),
+                time: 0,
+                subject: "Fix the parser".into(),
+            })
+            .collect();
+        let chunk = layout(&mut GraphBuilder::new(), None, commits);
+        assert_eq!(chunk.graph.get(count - 1).expect("row").edges.len(), branches);
+        let bytes = chunk.commits.memory_usage() + chunk.graph.memory_usage() + chunk.in_head.capacity();
+        assert!(bytes / count < 200, "{} bytes per commit", bytes / count);
     }
 
     #[test]
@@ -187,13 +265,14 @@ mod tests {
     #[test]
     fn commits_outside_the_current_branch_are_marked() {
         // 0 and 1 are the tips of two branches that share 2 and 3; 4 is unrelated
-        let parents: [&[&str]; 5] = [&["2"], &["2"], &["3"], &[], &[]];
+        let id = |ix: usize| format!("{ix:040x}");
+        let parents: [&[usize]; 5] = [&[2], &[2], &[3], &[], &[]];
         let commits: Vec<Commit> = parents
             .iter()
             .enumerate()
             .map(|(ix, parents)| Commit {
-                id: ix.to_string(),
-                parents: parents.iter().map(|id| (*id).to_owned()).collect(),
+                id: id(ix),
+                parents: parents.iter().map(|ix| id(*ix)).collect(),
                 author: "a".into(),
                 email: "a".into(),
                 time: 0,
@@ -202,9 +281,9 @@ mod tests {
             .collect();
         let marks = |ancestry: Option<&mut Ancestry>| -> Vec<bool> {
             let rows = layout(&mut GraphBuilder::new(), ancestry, commits.clone());
-            rows.iter().map(|row| row.in_head).collect()
+            rows.in_head.clone()
         };
-        let mut ancestry = Ancestry::of(Some("1".into()));
+        let mut ancestry = Ancestry::of(Some(id(1)));
         assert_eq!(marks(Some(&mut ancestry)), [false, true, true, true, false]);
         assert_eq!(marks(Some(&mut Ancestry::of(None))), [false; 5]);
         assert_eq!(marks(None), [true; 5]);

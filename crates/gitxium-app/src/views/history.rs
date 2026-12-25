@@ -8,7 +8,12 @@ mod selection;
 
 use std::rc::Rc;
 
-use gitxium_core::{graph::GraphBuilder, history::HistoryQuery, model::DiffSource, runner::Cancel};
+use gitxium_core::{
+    graph::{GraphBuilder, GraphRow},
+    history::HistoryQuery,
+    model::DiffSource,
+    runner::Cancel,
+};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
@@ -341,7 +346,7 @@ impl HistoryView {
             ix: self.row_of_commit(self.selected_ix?)?,
             get: Rc::new(move |row| {
                 let ix = rows.as_ref().map_or(Some(row), |rows| rows.get(row).copied())?;
-                Some(list.get(ix)?.commit.id.clone())
+                list.id(ix)
             }),
         }))
     }
@@ -398,9 +403,7 @@ impl HistoryView {
         let before = self.selected_ix;
         // Lists mostly grow at the end, so the old position usually still holds
         self.selected_ix = self.selected.as_ref().and_then(|id| {
-            let known = self
-                .selected_ix
-                .filter(|ix| list.get(*ix).is_some_and(|row| row.commit.id == *id));
+            let known = self.selected_ix.filter(|ix| list.id(*ix).as_ref() == Some(id));
             known.or_else(|| list.position(id))
         });
         self.marks.shift(before, self.selected_ix, &list);
@@ -416,9 +419,9 @@ impl HistoryView {
             }
         }
         if self.selected.is_none()
-            && let Some(first) = list.get(0)
+            && let Some(first) = list.id(0)
         {
-            self.selected = Some(first.commit.id.clone());
+            self.selected = Some(first);
             self.selected_ix = Some(0);
             self.detail
                 .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
@@ -427,7 +430,7 @@ impl HistoryView {
             self.run_search(false, cx);
         } else if let Some((id, before)) = &self.anchor
             && *before > 0
-            && list.get(*before).is_none_or(|row| row.commit.id != *id)
+            && list.id(*before).as_ref() != Some(id)
             && let Some(after) = list.position(id)
         {
             self.scroll.scroll_to_item_strict(after, ScrollStrategy::Top);
@@ -439,11 +442,7 @@ impl HistoryView {
         let Some(ix) = self.commit_ix(row) else {
             return;
         };
-        let Some(id) = self
-            .rows(cx)
-            .and_then(|list| list.get(ix))
-            .map(|row| row.commit.id.clone())
-        else {
+        let Some(id) = self.rows(cx).and_then(|list| list.id(ix)) else {
             return;
         };
         self.selected_ix = Some(ix);
@@ -664,10 +663,7 @@ impl HistoryView {
         let offset = -self.scroll.0.borrow().base_handle.offset().y;
         let row_height = rems(settings(cx).history.row_height()).to_pixels(window.rem_size());
         let top = (offset / row_height).max(0.) as usize;
-        let id = self
-            .rows(cx)
-            .and_then(|list| list.get(top))
-            .map(|row| row.commit.id.clone());
+        let id = self.rows(cx).and_then(|list| list.id(top));
         if self.anchor.as_ref().map(|(_, ix)| *ix) != Some(top) {
             self.anchor = id.map(|id| (id, top));
         }
@@ -732,17 +728,17 @@ impl HistoryView {
         let (repo, anchor, current) = (self.repo.clone(), self.row_anchor.clone(), self.selected_ix);
         uniform_list("history", count, move |range, _, cx| {
             let commit_ix = |row: usize| matches.as_ref().map_or(Some(row), |rows| rows.get(row).copied());
-            let visible: Vec<(usize, usize, &HistoryRow)> = range
+            let visible: Vec<(usize, usize, HistoryRow)> = range
                 .filter_map(|row| {
                     let ix = commit_ix(row)?;
                     Some((row, ix, rows.get(ix)?))
                 })
                 .collect();
-            let lanes = visible
+            let graphs: Vec<Option<GraphRow>> = visible
                 .iter()
-                .map(|(_, _, row)| row.graph.width)
-                .max()
-                .unwrap_or(1);
+                .map(|(_, ix, _)| rows.graph(*ix).filter(|_| show_graph))
+                .collect();
+            let lanes = graphs.iter().flatten().map(|row| row.width).max().unwrap_or(1);
             let selected: Vec<bool> = owner
                 .read_with(cx, |this, _| {
                     let selected = |ix: usize| !on_changes && this.is_selected(ix);
@@ -751,18 +747,18 @@ impl HistoryView {
                 .unwrap_or_default();
             visible
                 .into_iter()
+                .zip(graphs)
                 .zip(selected)
-                .map(|((row, ix, item), selected)| {
+                .map(|(((row, ix, item), graph), selected)| {
                     let is_head = head.as_ref() == Some(&item.commit.id);
                     let owner = owner.clone();
                     let (press_owner, menu_owner) = (owner.clone(), owner.clone());
                     let (repo, id) = (repo.clone(), item.commit.id.clone());
                     let dimmed = dim && !item.in_head;
-                    let graph = show_graph
-                        .then(|| graph::cell(item.graph.clone(), lanes, is_head).into_any_element());
-                    render_row(item, &refs, selected, dimmed, height, cx)
+                    let graph = graph.map(|row| graph::cell(row, lanes, is_head).into_any_element());
+                    render_row(&item, &refs, selected, dimmed, height, cx)
                         .child(render_columns(
-                            item,
+                            &item,
                             &refs,
                             &columns,
                             graph,

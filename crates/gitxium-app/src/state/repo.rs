@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CommitList, ConflictDraft, FileDraft, HistoryScope, Load,
-    history::{Ancestry, HistoryRow, layout},
+    history::{Ancestry, HistoryChunk, layout},
 };
 use crate::{
     settings::{RecentRepo, Settings, remember_repo, update_settings},
@@ -634,7 +634,7 @@ impl RepoState {
         self.history_cancel.cancel();
         self.history_cancel = Cancel::new();
         let generation = self.history.begin();
-        let (sender, mut receiver) = mpsc::unbounded::<Arc<[HistoryRow]>>();
+        let (sender, mut receiver) = mpsc::unbounded::<Arc<HistoryChunk>>();
         let (repo, cancel) = (self.repo.clone(), self.history_cancel.clone());
         let scope = if crate::settings::settings(cx).simple {
             HistoryScope::default()

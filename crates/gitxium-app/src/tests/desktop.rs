@@ -4,7 +4,10 @@ use gitxium_core::link::Link;
 use gpui_kit::component::ActiveTheme as _;
 
 use super::*;
-use crate::{actions::registry, desktop::Motion, instance::Request, links, session::Session, windows};
+use crate::{
+    actions::registry, desktop::Motion, instance::Request, links, session::Session,
+    views::settings_dialog::Section, windows,
+};
 
 fn link(repo: &TestRepo, commit: Option<&str>) -> Request {
     let link = Link {
@@ -93,15 +96,70 @@ async fn motion_follows_the_choice(cx: &mut TestAppContext) {
 async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, Vec::new(), |_| {}).await;
     ui.perform(cx, &registry::SETTINGS);
-    for name in [
-        "setting-text-size",
-        "setting-code-font",
-        "setting-motion",
-        "setting-diff",
-        "open-actions",
-    ] {
-        ui.wait_for(cx, name).await;
+    let sections: [(Section, &[&str]); 7] = [
+        (Section::General, &["setting-language", "setting-mode"]),
+        (
+            Section::Appearance,
+            &[
+                "setting-appearance",
+                "setting-light-theme",
+                "setting-dark-theme",
+                "setting-text-size",
+                "setting-motion",
+            ],
+        ),
+        (
+            Section::Code,
+            &[
+                "setting-code-font",
+                "setting-code-size",
+                "setting-light-code",
+                "setting-dark-code",
+                "enter-font",
+            ],
+        ),
+        (Section::Keyboard, &["setting-double-shift", "open-shortcuts"]),
+        (Section::Sync, &["setting-auto-fetch", "open-connections"]),
+        (Section::Ai, &["setting-ai"]),
+        (
+            Section::Tools,
+            &[
+                "setting-terminal",
+                "setting-editor",
+                "setting-diff",
+                "enter-diff",
+                "open-actions",
+            ],
+        ),
+    ];
+    assert_eq!(sections.map(|(section, _)| section), Section::ALL);
+    for (section, names) in sections {
+        ui.wait_for(cx, section.id()).await;
+        ui.click(cx, section.id());
+        for name in names {
+            ui.wait_for(cx, name).await;
+        }
     }
+}
+
+#[gpui_kit::test]
+async fn a_section_shows_only_its_own_settings(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.perform(cx, &registry::SETTINGS);
+    // Opens at the first section
+    ui.wait_for(cx, "setting-language").await;
+    let shown = |ui: &Ui, cx: &mut TestAppContext, name: &'static str| {
+        ui.act(cx, |window, _| window.try_find(id(name)).is_some())
+    };
+    assert!(!shown(&ui, cx, "setting-text-size"));
+    assert!(!shown(&ui, cx, "setting-diff"));
+    ui.click(cx, Section::Tools.id());
+    ui.wait_for(cx, "setting-diff").await;
+    assert!(!shown(&ui, cx, "setting-language"));
+    assert!(!shown(&ui, cx, "enter-font"));
+    ui.click(cx, Section::Keyboard.id());
+    ui.wait_for(cx, "setting-double-shift").await;
+    assert!(!shown(&ui, cx, "setting-diff"));
 }
 
 #[gpui_kit::test]

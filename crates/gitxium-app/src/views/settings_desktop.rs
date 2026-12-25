@@ -1,10 +1,11 @@
-//! Settings for fonts, code colors, motion, other programs and custom actions.
+//! Rows of the settings for fonts, code colors, motion, other programs and custom actions. The dialog decides which
+//! section shows them.
 
 use gitxium_core::tools::{Tool, ToolKind, discover};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    component::{Sizable as _, button::Button, h_flex, v_flex},
+    AnyElement, App, AppContext as _, Context, IntoElement as _, Window,
+    component::{Sizable as _, button::Button},
 };
 
 use super::{
@@ -16,7 +17,7 @@ use crate::{
     commands::{program_label, tool_name},
     desktop::Motion,
     dialogs::{Field, Prompt, prompt},
-    settings::{AppSettings, Settings, settings, update_settings},
+    settings::{Settings, settings, update_settings},
     themes,
 };
 
@@ -54,7 +55,6 @@ pub struct DesktopSettings {
 
 impl DesktopSettings {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<AppSettings>(|_, cx| cx.notify()).detach();
         // Looking for programs reads many folders
         let found = cx.background_spawn(async { KINDS.map(discover) });
         cx.spawn(async move |this, cx| {
@@ -245,24 +245,16 @@ fn enter_font(window: &mut Window, cx: &mut App) {
     });
 }
 
-impl Render for DesktopSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = settings(cx).clone();
+fn small(id: &'static str, label: String) -> Button {
+    Button::new(id).small().label(label)
+}
+
+impl DesktopSettings {
+    /// Size of the interface and how much of it moves.
+    pub fn appearance_rows(&self, current: &Settings, cx: &App) -> Vec<AnyElement> {
         let desktop = &current.desktop;
-        let tools: Vec<AnyElement> = KINDS
-            .into_iter()
-            .map(|kind| {
-                let (id, hint) = match kind {
-                    ToolKind::Terminal => ("setting-terminal", t!("desktop.settings.terminal_hint")),
-                    ToolKind::Editor => ("setting-editor", t!("desktop.settings.editor_hint")),
-                    ToolKind::Diff => ("setting-diff", t!("desktop.settings.diff_hint")),
-                };
-                row(id, tool_name(kind), hint, self.tool_choices(kind, &current), cx)
-            })
-            .collect();
-        let small = |id: &'static str, label: String| Button::new(id).small().label(label);
-        v_flex()
-            .child(row(
+        vec![
+            row(
                 "setting-text-size",
                 t!("desktop.settings.text_size"),
                 t!("desktop.settings.text_size_hint"),
@@ -274,15 +266,29 @@ impl Render for DesktopSettings {
                     },
                 ),
                 cx,
-            ))
-            .child(row(
+            ),
+            row(
+                "setting-motion",
+                t!("desktop.settings.motion"),
+                t!("desktop.settings.motion_hint"),
+                motions(desktop.motion),
+                cx,
+            ),
+        ]
+    }
+
+    /// Font, size and colors of code, changes and the terminal.
+    pub fn code_rows(&self, current: &Settings, cx: &App) -> Vec<AnyElement> {
+        let desktop = &current.desktop;
+        vec![
+            row(
                 "setting-code-font",
                 t!("desktop.settings.code_font"),
                 t!("desktop.settings.code_font_hint"),
                 fonts(&self.fonts, desktop.code_font.as_deref()),
                 cx,
-            ))
-            .child(row(
+            ),
+            row(
                 "setting-code-size",
                 t!("desktop.settings.code_size"),
                 t!("desktop.settings.code_size_hint"),
@@ -294,60 +300,73 @@ impl Render for DesktopSettings {
                     },
                 ),
                 cx,
-            ))
-            .child(row(
+            ),
+            row(
                 "setting-light-code",
                 t!("desktop.settings.light_code"),
                 t!("desktop.settings.code_theme_hint"),
-                code_themes(false, &current, cx),
+                code_themes(false, current, cx),
                 cx,
-            ))
-            .child(row(
+            ),
+            row(
                 "setting-dark-code",
                 t!("desktop.settings.dark_code"),
                 t!("desktop.settings.code_theme_hint"),
-                code_themes(true, &current, cx),
+                code_themes(true, current, cx),
                 cx,
-            ))
-            .child(row(
-                "setting-motion",
-                t!("desktop.settings.motion"),
-                t!("desktop.settings.motion_hint"),
-                motions(desktop.motion),
-                cx,
-            ))
-            .child(row(
-                "setting-double-shift",
-                t!("desktop.settings.double_shift"),
-                t!("desktop.settings.double_shift_hint"),
-                switch(desktop.double_shift, |settings, on| {
-                    settings.desktop.double_shift = on
-                }),
-                cx,
-            ))
-            .children(tools)
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .flex_wrap()
-                    .justify_end()
-                    .child(
-                        small("enter-font", t!("desktop.settings.other_font"))
-                            .on_click(|_, window, cx| enter_font(window, cx)),
-                    )
-                    .children(KINDS.map(|kind| {
-                        let (id, label) = match kind {
-                            ToolKind::Terminal => ("enter-terminal", t!("desktop.settings.own_terminal")),
-                            ToolKind::Editor => ("enter-editor", t!("desktop.settings.own_editor")),
-                            ToolKind::Diff => ("enter-diff", t!("desktop.settings.own_diff")),
-                        };
-                        small(id, label).on_click(move |_, window, cx| enter_tool(kind, window, cx))
-                    }))
-                    .child(
-                        small("open-actions", t!("desktop.custom.title"))
-                            .on_click(|_, window, cx| perform(&registry::EDIT_ACTIONS, None, window, cx)),
-                    ),
-            )
+            ),
+        ]
+    }
+
+    pub fn code_buttons(&self) -> Vec<AnyElement> {
+        vec![
+            small("enter-font", t!("desktop.settings.other_font"))
+                .on_click(|_, window, cx| enter_font(window, cx))
+                .into_any_element(),
+        ]
+    }
+
+    pub fn keyboard_rows(&self, current: &Settings, cx: &App) -> Vec<AnyElement> {
+        vec![row(
+            "setting-double-shift",
+            t!("desktop.settings.double_shift"),
+            t!("desktop.settings.double_shift_hint"),
+            switch(current.desktop.double_shift, |settings, on| {
+                settings.desktop.double_shift = on
+            }),
+            cx,
+        )]
+    }
+
+    /// The terminal, editor and comparing program that commands open.
+    pub fn tool_rows(&self, current: &Settings, cx: &App) -> Vec<AnyElement> {
+        KINDS
+            .into_iter()
+            .map(|kind| {
+                let (id, hint) = match kind {
+                    ToolKind::Terminal => ("setting-terminal", t!("desktop.settings.terminal_hint")),
+                    ToolKind::Editor => ("setting-editor", t!("desktop.settings.editor_hint")),
+                    ToolKind::Diff => ("setting-diff", t!("desktop.settings.diff_hint")),
+                };
+                row(id, tool_name(kind), hint, self.tool_choices(kind, current), cx)
+            })
+            .collect()
+    }
+
+    pub fn tool_buttons(&self) -> Vec<AnyElement> {
+        let own = KINDS.map(|kind| {
+            let (id, label) = match kind {
+                ToolKind::Terminal => ("enter-terminal", t!("desktop.settings.own_terminal")),
+                ToolKind::Editor => ("enter-editor", t!("desktop.settings.own_editor")),
+                ToolKind::Diff => ("enter-diff", t!("desktop.settings.own_diff")),
+            };
+            small(id, label)
+                .on_click(move |_, window, cx| enter_tool(kind, window, cx))
+                .into_any_element()
+        });
+        let actions = small("open-actions", t!("desktop.custom.title"))
+            .on_click(|_, window, cx| perform(&registry::EDIT_ACTIONS, None, window, cx))
+            .into_any_element();
+        own.into_iter().chain(std::iter::once(actions)).collect()
     }
 }

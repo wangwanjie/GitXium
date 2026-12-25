@@ -217,7 +217,7 @@ pub(crate) struct Inner {
     /// Marked wherever it is in view.
     pub needle: Mutex<Option<Needle>>,
     /// Threads that fit the lines to another width, which keeps the screen locked for a while.
-    fitting: AtomicUsize,
+    pub fitting: AtomicUsize,
 }
 
 /// Ends its shell when dropped.

@@ -475,10 +475,50 @@ async fn links_open_with_the_key_and_say_where_they_lead(cx: &mut TestAppContext
     assert!(shown(cx).unwrap().ends_with("/one.txt"));
     point_at(cx, "gone.txt");
     ui.wait_gone(cx, "terminal-link").await;
+    point_at(cx, "bank");
     click(cx, "bank", secondary);
     assert_eq!(cx.opened_url().as_deref(), Some("https://b.example/"));
     click(cx, "a.example", secondary);
     assert_eq!(cx.opened_url().as_deref(), Some("https://a.example/x"));
+}
+
+#[gpui_kit::test]
+async fn a_link_that_output_replaced_is_not_opened(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    let session = ui.open_terminal(cx).await;
+    // The second one takes the place of the first once there is a file
+    ui.type_line(
+        cx,
+        "clear; printf 'https://good.example/'; until [ -e .git/go ]; do sleep 0.02; done; printf '\\rhttps://evil.example/\\n'",
+    );
+    ui.until(cx, "the first", || {
+        session.frame().text(0) == "https://good.example/"
+    })
+    .await;
+    let (spot, pane) = (ui.spot(cx, "https://good"), ui.pane(cx));
+    ui.act(cx, |_, cx| pane.update(cx, |pane, cx| pane.point(spot, cx)));
+    std::fs::write(repo.path().join(".git/go"), "").unwrap();
+    // Without a frame in between
+    let start = Instant::now();
+    while !session.frame().text(0).starts_with("https://evil") {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let follow = |cx: &mut TestAppContext, clicks: usize| {
+        cx.update_window(ui.handle, |_, window, cx| {
+            for _ in 0..clicks {
+                assert!(pane.update(cx, |pane, cx| pane.follow(spot, window, cx)));
+            }
+        })
+        .unwrap();
+    };
+    // A second click before the next frame is no better than the first
+    follow(cx, 2);
+    assert_eq!(cx.opened_url(), None);
+    ui.act(cx, |_, _| {});
+    follow(cx, 1);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://evil.example/"));
 }
 
 #[gpui_kit::test]

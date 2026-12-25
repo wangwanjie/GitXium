@@ -168,25 +168,31 @@ fn file(chars: &[char], ix: usize) -> Option<(Target, Range<usize>)> {
     Some((Target::File(names), start..end))
 }
 
+/// Whether a path on Windows is on a drive with a letter. Merely looking at a share sends the user's credentials to its
+/// server, and there are many ways to write one, so everything else is refused.
+fn is_on_drive(path: &str) -> bool {
+    // As the system itself writes long paths
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
+}
+
 /// The first of these names that is a file or folder, seen from the folder of the shell. Reads the disk.
 pub fn existing(names: &[String], folder: &Path) -> Option<PathBuf> {
-    names.iter().find_map(|name| {
-        // On Windows, merely looking at a share sends the user's credentials to its server
-        if name.is_empty() || cfg!(windows) && (name.starts_with(r"\\") || name.starts_with("//")) {
-            return None;
-        }
+    names.iter().filter(|name| !name.is_empty()).find_map(|name| {
         let path = match name.strip_prefix("~/") {
-            Some(rest) => PathBuf::from(std::env::var_os(if cfg!(windows) {
-                "USERPROFILE"
-            } else {
-                "HOME"
-            })?)
-            .join(rest),
+            Some(rest) => {
+                let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+                PathBuf::from(std::env::var_os(home)?).join(rest)
+            }
             None => folder.join(name),
         };
+        // Only the whole path tells, as a name can replace the folder it is added to
+        if !path.is_absolute() || cfg!(windows) && !path.to_str().is_some_and(is_on_drive) {
+            return None;
+        }
         // Devices and pipes would block whoever reads them
         let kind = path.metadata().ok()?;
-        (path.is_absolute() && (kind.is_file() || kind.is_dir())).then_some(path)
+        (kind.is_file() || kind.is_dir()).then_some(path)
     })
 }
 
@@ -247,6 +253,38 @@ mod tests {
         assert_eq!(names("--- a/src/x.rs", "x.rs"), ["a/src/x.rs", "src/x.rs"]);
         assert_eq!(names("modified: \"b.txt\".", "b.txt"), ["b.txt"]);
         assert_eq!(found("a  b", "  "), None);
+    }
+
+    /// Merely looking at anything else can send the user's credentials to a server.
+    #[test]
+    fn only_paths_on_a_drive_are_looked_at_on_windows() {
+        for local in [
+            r"C:\src\x.rs",
+            "c:/src/x.rs",
+            r"D:\a\/server/share",
+            r"\\?\C:\src",
+            r"C:\",
+        ] {
+            assert!(is_on_drive(local), "{local}");
+        }
+        for other in [
+            r"\\server\share\x",
+            "//server/share/x",
+            r"\/server/share/x",
+            r"/\server\share\x",
+            r"\\?\UNC\server\share",
+            r"\\.\pipe\x",
+            r"\??\UNC\server\share",
+            r"\src\x",
+            "C:x",
+            "C:",
+            "1:\\x",
+            "é:\\x",
+            "src/x",
+            "",
+        ] {
+            assert!(!is_on_drive(other), "{other}");
+        }
     }
 
     #[test]

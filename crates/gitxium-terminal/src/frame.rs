@@ -69,6 +69,8 @@ pub struct Frame {
     /// Lines scrolled back, and lines there are to scroll back to.
     pub offset: usize,
     pub history: usize,
+    /// Anywhere, not only in view.
+    pub has_selection: bool,
 }
 
 impl Frame {
@@ -172,6 +174,7 @@ pub(crate) fn frame<T: EventListener>(term: &Term<T>, needle: Option<&Needle>) -
         cursor,
         offset,
         history: grid.history_size(),
+        has_selection: selection.is_some(),
     }
 }
 

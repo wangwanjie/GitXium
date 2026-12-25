@@ -31,6 +31,8 @@ pub(super) struct Hover {
     pub link: Link,
     /// Unknown until the disk was asked, and for good when there is no such file.
     place: Option<Place>,
+    /// The window has shown where it leads.
+    seen: bool,
 }
 
 /// Written the way it is going to be opened, which also uncovers foreign letters in the name of a server.
@@ -40,9 +42,12 @@ fn web(address: &str) -> Option<Url> {
 }
 
 impl PaneView {
-    /// What is opened by a click now.
-    pub(super) fn link_text(&self) -> Option<SharedString> {
-        Some(self.hover.as_ref()?.place.as_ref()?.text())
+    /// What is opened by a click from now on. Only for showing it.
+    pub(super) fn show_link(&mut self) -> Option<SharedString> {
+        let hover = self.hover.as_mut()?;
+        let text = hover.place.as_ref()?.text();
+        hover.seen = true;
+        Some(text)
     }
 
     /// The link to underline.
@@ -71,7 +76,12 @@ impl PaneView {
                 None
             }
         };
-        self.hover = Some(Hover { spot, link, place });
+        self.hover = Some(Hover {
+            spot,
+            link,
+            place,
+            seen: false,
+        });
         cx.notify();
     }
 
@@ -112,11 +122,16 @@ impl PaneView {
         }
     }
 
-    /// Opens the link that is shown, if it still is there. Returns whether there was one.
+    /// Opens the link that is shown, if it still is there. Output may have put another one in its place since, which is
+    /// only shown then. Returns whether there is a link.
     pub(super) fn follow_link(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.point_at(Some(spot), cx);
-        let Some(place) = self.hover.as_ref().and_then(|hover| hover.place.clone()) else {
+        let Some(hover) = &self.hover else {
             return false;
+        };
+        let Some(place) = hover.place.clone().filter(|_| hover.seen) else {
+            // A name may turn out to be no file, and then the click was meant for the text
+            return matches!(hover.link.target, Target::Web(_));
         };
         match place {
             Place::Web(url) => cx.open_url(url.as_str()),

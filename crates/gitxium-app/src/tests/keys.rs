@@ -763,3 +763,13 @@ async fn the_new_scheme_is_explained_once_with_a_way_back(cx: &mut TestAppContex
     ui.wait_visible(cx, "space-preview").await;
     assert!(!ui.shows(cx, "keep-keys"));
 }
+
+#[gpui_kit::test]
+async fn choosing_a_scheme_elsewhere_ends_the_explanation(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| settings.scheme_explained = false).await;
+    ui.wait_visible(cx, "keep-keys").await;
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.key_scheme = Some("jetbrains".into()));
+    });
+    ui.wait_gone(cx, "keep-keys").await;
+}

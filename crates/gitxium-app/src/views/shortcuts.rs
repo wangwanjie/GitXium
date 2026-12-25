@@ -338,6 +338,15 @@ impl Render for Shortcuts {
     }
 }
 
+struct SchemeNotice;
+
+/// Once a scheme is chosen, in whatever way, the notice about it would only be wrong.
+pub fn keys_changed(window: &mut Window, cx: &mut App) {
+    if settings(cx).key_scheme.is_some() {
+        window.remove_notification::<SchemeNotice>(cx);
+    }
+}
+
 /// Tells users of an earlier version once what is different about their keys. One thing at a time: what waits is told
 /// at the next start.
 pub fn explain_changes(window: &mut Window, cx: &mut App) {
@@ -346,7 +355,6 @@ pub fn explain_changes(window: &mut Window, cx: &mut App) {
         let is_new = current.key_scheme.is_none();
         update_settings(cx, |settings| settings.scheme_explained = true);
         if is_new {
-            struct SchemeNotice;
             explain::<SchemeNotice>(
                 t!("app.scheme.explain", name = Scheme::of(settings(cx)).name),
                 "keep-keys",

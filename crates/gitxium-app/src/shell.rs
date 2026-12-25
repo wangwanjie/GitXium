@@ -49,6 +49,7 @@ use crate::{
         luggage::{Luggage, TabView},
         menu_bar::MenuBar,
         palette::{self, Palette},
+        shortcuts,
         workspace::{SelectionChanged, Workspace},
     },
     windows::{self, Show, Windows},
@@ -361,6 +362,7 @@ impl Shell {
             self.keymap = keymap;
             // Shortcuts are copied into the native items
             self.menus.clear();
+            shortcuts::keys_changed(window, cx);
         }
         self.refresh_menus(window, cx);
         cx.notify();

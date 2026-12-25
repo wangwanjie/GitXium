@@ -409,7 +409,8 @@ async fn several_lines_are_pasted_only_after_a_question(cx: &mut TestAppContext)
     let copy = |cx: &mut TestAppContext, text: &str| {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.into())));
     };
-    copy(cx, "echo one\necho two\n");
+    // The results are told from the commands, wherever a shell puts its prompt when lines arrive at once
+    copy(cx, "echo one$((1))\necho two$((2))\n");
     ui.press(cx, paste);
     ui.wait_for(cx, "dialog").await;
     ui.press(cx, "escape");
@@ -419,7 +420,8 @@ async fn several_lines_are_pasted_only_after_a_question(cx: &mut TestAppContext)
     ui.wait_for(cx, "dialog").await;
     ui.click(cx, "ok");
     ui.until(cx, "both lines", || {
-        shows(&session, "one") && shows(&session, "two")
+        let screen = session.frame().screen();
+        screen.contains("one1") && screen.contains("two2")
     })
     .await;
     ui.wait_gone(cx, "dialog").await;
@@ -447,9 +449,10 @@ async fn several_lines_are_pasted_only_after_a_question(cx: &mut TestAppContext)
     ui.act(cx, |_, cx| {
         update_settings(cx, |settings| settings.desktop.terminal.ask_before_paste = false);
     });
-    copy(cx, "echo five\n");
+    copy(cx, "echo five$((5))\n");
     ui.press(cx, paste);
-    ui.until(cx, "the line", || shows(&session, "five")).await;
+    ui.until(cx, "the line", || session.frame().screen().contains("five5"))
+        .await;
 }
 
 #[gpui_kit::test]

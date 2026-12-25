@@ -323,7 +323,16 @@ pub fn revision(cx: &App) -> u64 {
 }
 
 pub fn init(cx: &mut App) {
-    let base = cx.key_bindings().borrow().bindings().cloned().collect();
+    #[allow(unused_mut)]
+    let mut base: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+    // Only debug builds have it, on Ctrl+Shift+I outside macOS; tests are about what users get
+    #[cfg(test)]
+    base.retain(|binding| {
+        !binding
+            .action()
+            .as_any()
+            .is::<gpui_kit::component::ToggleInspector>()
+    });
     cx.set_global(Base(base));
     apply(cx);
 }

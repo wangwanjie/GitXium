@@ -592,11 +592,12 @@ impl Repository {
         Ok(Arrival::Everywhere)
     }
 
-    /// Finishes what an interrupted first push would have configured.
+    /// Finishes what an interrupted first push would have configured. `target` is a remote and its branch.
     fn track(&self, branch: Option<&str>, wanted: bool, target: Option<&str>) -> Result<()> {
         match (branch, target) {
             (Some(branch), Some(target)) if wanted && self.upstream_of(branch)?.is_none() => {
-                self.set_upstream(branch, Some(target))
+                // Git refuses the short name when a tag or local branch has it as well
+                self.set_upstream(branch, Some(&format!("refs/remotes/{target}")))
             }
             _ => Ok(()),
         }
@@ -845,7 +846,11 @@ mod tests {
         assert_eq!(unpublished.outgoing.count, 1);
         repo.git(&["push", "-q", "origin", "topic"]);
         assert_eq!(plan(&repo).state, SyncState::SameName);
-        repo.repo.set_upstream("topic", Some("origin/topic")).unwrap();
+        repo.git(&["tag", "origin/topic", "main"]);
+        repo.repo
+            .track(Some("topic"), true, Some("origin/topic"))
+            .unwrap();
+        repo.git(&["tag", "-d", "origin/topic"]);
         assert_eq!(plan(&repo).state, SyncState::UpToDate);
         at(&origin, &["branch", "-D", "topic"]);
         assert_eq!(check(&repo).state, SyncState::UpstreamGone);

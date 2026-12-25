@@ -263,7 +263,7 @@ fn pull_branches(repo: &Entity<RepoState>, names: Vec<String>, cx: &mut App) {
     });
 }
 
-/// Says for each branch what happened, those that need attention first.
+/// Says for each branch what happened, those that need attention first. Those with nothing new are only counted.
 fn show_pulled(repo: &Entity<RepoState>, branches: Vec<BranchPull>, window: &mut Window, cx: &mut App) {
     let count = |rank: u8| branches.iter().filter(|branch| urgency(branch) == rank).count();
     let summary = t!(
@@ -277,7 +277,7 @@ fn show_pulled(repo: &Entity<RepoState>, branches: Vec<BranchPull>, window: &mut
         windows::tell(repo, Notification::info(summary), cx);
         return;
     }
-    let mut sorted: Vec<&BranchPull> = branches.iter().collect();
+    let mut sorted: Vec<&BranchPull> = branches.iter().filter(|branch| urgency(branch) < 3).collect();
     sorted.sort_by_key(|branch| urgency(branch));
     let items = sorted
         .into_iter()

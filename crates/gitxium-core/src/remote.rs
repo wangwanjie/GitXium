@@ -478,6 +478,7 @@ impl Repository {
             if remote != "." {
                 self.fetch_one(git, &remote, &FetchOptions::default(), cancel, on_progress)?;
             }
+            // Git lengthens the name when a tag or local branch has the short one as well
             let output = self
                 .git()
                 .args(["rev-parse", "--abbrev-ref", "--verify", "-q", "@{upstream}"])
@@ -492,7 +493,8 @@ impl Repository {
         })
     }
 
-    /// Brings `commit`, which `upstream` names, into the current branch. Called inside `mutate`.
+    /// Brings `commit` into the current branch. Called inside `mutate`. `upstream` has to stand for the same commit
+    /// without any doubt: Git takes it over into the message of a merge. A fast-forward has none and does not use it.
     pub(crate) fn integrate_upstream(
         &self,
         upstream: &str,
@@ -515,13 +517,17 @@ impl Repository {
             PullMode::NoFastForward => git.args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore"]),
             PullMode::Rebase => git.arg("rebase"),
         };
+        let source = match mode {
+            PullMode::FastForward => commit,
+            _ => upstream,
+        };
         // Said either way, so that the user's configuration cannot decide it unseen
         git.arg(if autostash {
             "--autostash"
         } else {
             "--no-autostash"
         })
-        .arg(upstream)
+        .arg(source)
         .run()
         .map_err(explain_fast_forward)?;
         // Git calls it a success when the changes put aside do not fit any more, and keeps them as a stash
@@ -642,6 +648,44 @@ mod tests {
     use crate::{commit::CommitOptions, testing::TestRepo};
 
     fn quiet(_: Progress) {}
+
+    /// Neither the pull nor the synchronization may take a tag or local branch for the upstream of the same name.
+    #[test]
+    fn a_pull_brings_in_the_upstream_whatever_else_has_its_name() {
+        let modes = [
+            PullMode::FastForward,
+            PullMode::Merge,
+            PullMode::NoFastForward,
+            PullMode::Rebase,
+        ];
+        for namespace in ["refs/tags", "refs/heads"] {
+            for mode in modes {
+                for sync in [false, true] {
+                    let repo = TestRepo::new();
+                    let old = repo.commit("a", "1", "one");
+                    repo.add_origin();
+                    let new = repo.commit("a", "2", "two");
+                    repo.git(&["push", "-q"]);
+                    repo.git(&["reset", "-q", "--hard", &old]);
+                    let other = repo.git(&["commit-tree", "-p", &old, "-m", "Other", "main^{tree}"]);
+                    repo.git(&["update-ref", &format!("{namespace}/origin/main"), &other]);
+                    if sync {
+                        let plan = repo.repo.sync_plan(None).unwrap();
+                        repo.repo.sync_integrate(&plan, mode).unwrap();
+                    } else {
+                        repo.repo.pull(mode, &Cancel::new(), &mut quiet).unwrap();
+                    }
+                    let tip = if mode == PullMode::NoFastForward {
+                        "HEAD^2"
+                    } else {
+                        "HEAD"
+                    };
+                    assert_eq!(repo.git(&["rev-parse", tip]), new, "{namespace} {mode:?} {sync}");
+                    assert_eq!(repo.read("a"), "2");
+                }
+            }
+        }
+    }
 
     fn push(repo: &TestRepo, options: PushOptions) -> Result<()> {
         repo.repo.push(&options, &Cancel::new(), &mut quiet)

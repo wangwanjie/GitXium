@@ -1,7 +1,10 @@
 //! How the user arranges repositories on the home page: groups, favorites, names and notes. Repositories that are
 //! not arranged are only listed as recent ones and drop out of that list by themselves.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +36,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn at(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            ..Self::default()
+        }
+    }
+
     /// Nothing is left that would keep it on the home page.
     fn is_plain(&self) -> bool {
         self.group.is_none() && !self.favorite && self.alias.is_none() && self.note.is_none()
@@ -63,10 +73,7 @@ impl Library {
     fn edit(&mut self, path: &Path, edit: impl FnOnce(&mut Entry)) {
         let ix = self.entries.iter().position(|entry| entry.path == path);
         let ix = ix.unwrap_or_else(|| {
-            self.entries.push(Entry {
-                path: path.to_owned(),
-                ..Entry::default()
-            });
+            self.entries.push(Entry::at(path));
             self.entries.len() - 1
         });
         edit(&mut self.entries[ix]);
@@ -75,8 +82,36 @@ impl Library {
         }
     }
 
-    pub fn set_favorite(&mut self, path: &Path, favorite: bool) {
-        self.edit(path, |entry| entry.favorite = favorite);
+    /// New favorites come last; the others keep their place.
+    pub fn set_favorites(&mut self, paths: &[PathBuf], favorite: bool) {
+        let mut missing: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        for entry in &mut self.entries {
+            if missing.remove(entry.path.as_path()) {
+                entry.favorite = favorite;
+            }
+        }
+        if favorite {
+            let new = paths.iter().filter(|path| missing.remove(path.as_path()));
+            let new = new.map(|path| Entry {
+                favorite: true,
+                ..Entry::at(path)
+            });
+            self.entries.extend(new);
+        }
+        self.entries.retain(|entry| !entry.is_plain());
+    }
+
+    pub fn are_favorites(&self, paths: &[PathBuf]) -> bool {
+        let favorites = self.entries.iter().filter(|entry| entry.favorite);
+        let favorites: HashSet<&Path> = favorites.map(|entry| entry.path.as_path()).collect();
+        paths.iter().all(|path| favorites.contains(path.as_path()))
+    }
+
+    /// How many of them have a group, a name or anything else that would be lost with them.
+    pub fn count_arranged(&self, paths: &[PathBuf]) -> usize {
+        let paths: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let known = self.entries.iter();
+        known.filter(|entry| paths.contains(entry.path.as_path())).count()
     }
 
     pub fn describe(&mut self, path: &Path, alias: &str, note: &str) {
@@ -128,6 +163,12 @@ impl Library {
         self.entries.retain(|entry| !entry.is_plain());
     }
 
+    pub fn is_collapsed(&self, name: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.name == name && group.collapsed)
+    }
+
     pub fn toggle_group(&mut self, name: &str) {
         for group in self.groups.iter_mut().filter(|group| group.name == name) {
             group.collapsed ^= true;
@@ -147,27 +188,67 @@ impl Library {
         self.groups.insert(to.unwrap_or(self.groups.len()), group);
     }
 
-    /// Puts a repository into a group, in front of another one or at the end.
-    pub fn place(&mut self, path: &Path, group: Option<&str>, before: Option<&Path>) {
-        if before == Some(path) {
-            return;
-        }
-        let ix = self.entries.iter().position(|entry| entry.path == path);
-        let mut entry = ix.map_or_else(
-            || Entry {
-                path: path.to_owned(),
-                ..Entry::default()
-            },
-            |ix| self.entries.remove(ix),
+    /// Puts repositories into a group in the order given, in front of another one or at the end. `None` takes them out
+    /// of their groups.
+    pub fn place(&mut self, paths: &[PathBuf], group: Option<&str>, before: Option<&Path>) {
+        let group = group.filter(|group| self.groups.iter().any(|known| known.name == *group));
+        self.shift(
+            paths,
+            before,
+            |entry| entry.group.as_deref() == group,
+            |entry| entry.group = group.map(str::to_owned),
         );
-        entry.group = group
-            .filter(|group| self.groups.iter().any(|known| known.name == *group))
-            .map(str::to_owned);
-        if entry.is_plain() {
-            return;
-        }
-        let to = before.and_then(|before| self.entries.iter().position(|entry| entry.path == before));
-        self.entries.insert(to.unwrap_or(self.entries.len()), entry);
+    }
+
+    /// Makes repositories favorites and puts them in front of another one. They stay in their groups.
+    pub fn place_favorites(&mut self, paths: &[PathBuf], before: Option<&Path>) {
+        self.shift(
+            paths,
+            before,
+            |entry| entry.favorite,
+            |entry| entry.favorite = true,
+        );
+    }
+
+    /// Changes entries and moves them. `is_listed` tells which entries are in the list they are moved in.
+    fn shift(
+        &mut self,
+        paths: &[PathBuf],
+        before: Option<&Path>,
+        is_listed: impl Fn(&Entry) -> bool,
+        change: impl Fn(&mut Entry),
+    ) {
+        let moved: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        // What is moved cannot mark the place, so the next one that stays does
+        let next = before
+            .and_then(|before| self.entries.iter().position(|entry| entry.path == before))
+            .and_then(|from| {
+                let mut rest = self.entries[from..].iter();
+                rest.find(|entry| is_listed(entry) && !moved.contains(entry.path.as_path()))
+            })
+            .map(|entry| entry.path.clone());
+        let (taken, mut kept): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|entry| moved.contains(entry.path.as_path()));
+        let mut taken: HashMap<PathBuf, Entry> = taken
+            .into_iter()
+            .map(|entry| (entry.path.clone(), entry))
+            .collect();
+        let mut seen = HashSet::new();
+        let placed: Vec<Entry> = paths
+            .iter()
+            .filter(|path| seen.insert(path.as_path()))
+            .map(|path| {
+                let mut entry = taken.remove(path).unwrap_or_else(|| Entry::at(path));
+                change(&mut entry);
+                entry
+            })
+            .filter(|entry| !entry.is_plain())
+            .collect();
+        let to = next.and_then(|next| kept.iter().position(|entry| entry.path == next));
+        let to = to.unwrap_or(kept.len());
+        kept.splice(to..to, placed);
+        self.entries = kept;
     }
 
     /// One step up or down among its neighbours, for those who do not drag.
@@ -190,8 +271,9 @@ impl Library {
         }
     }
 
-    pub fn forget(&mut self, path: &Path) {
-        self.entries.retain(|entry| entry.path != path);
+    pub fn forget(&mut self, paths: &[PathBuf]) {
+        let paths: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        self.entries.retain(|entry| !paths.contains(entry.path.as_path()));
     }
 }
 
@@ -199,13 +281,17 @@ impl Library {
 mod tests {
     use super::*;
 
+    fn paths(paths: &[&str]) -> Vec<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
     fn library() -> Library {
         let mut library = Library::default();
         for group in ["Work", "Home"] {
             library.add_group(group);
         }
         for (path, group) in [("/a", "Work"), ("/x", "Home"), ("/b", "Work"), ("/c", "Work")] {
-            library.place(Path::new(path), Some(group), None);
+            library.place(&paths(&[path]), Some(group), None);
         }
         library
     }
@@ -218,11 +304,11 @@ mod tests {
     #[test]
     fn repositories_are_moved_within_and_between_groups() {
         let mut library = library();
-        library.place(Path::new("/c"), Some("Work"), Some(Path::new("/a")));
+        library.place(&paths(&["/c"]), Some("Work"), Some(Path::new("/a")));
         assert_eq!(work(&library), ["/c", "/a", "/b"]);
-        library.place(Path::new("/x"), Some("Work"), Some(Path::new("/b")));
+        library.place(&paths(&["/x"]), Some("Work"), Some(Path::new("/b")));
         assert_eq!(work(&library), ["/c", "/a", "/x", "/b"]);
-        library.place(Path::new("/a"), Some("Work"), Some(Path::new("/a")));
+        library.place(&paths(&["/a"]), Some("Work"), Some(Path::new("/a")));
         library.step(Path::new("/a"), true);
         library.step(Path::new("/a"), true);
         assert_eq!(work(&library), ["/a", "/c", "/x", "/b"]);
@@ -230,14 +316,14 @@ mod tests {
         library.step(Path::new("/c"), false);
         assert_eq!(work(&library), ["/a", "/x", "/c", "/b"]);
         // A group that is gone in the meantime
-        library.place(Path::new("/b"), Some("Gone"), None);
+        library.place(&paths(&["/b"]), Some("Gone"), None);
         assert!(library.find(Path::new("/b")).is_none());
     }
 
     #[test]
     fn groups_keep_their_repositories_when_renamed_and_let_go_when_removed() {
         let mut library = library();
-        library.set_favorite(Path::new("/b"), true);
+        library.set_favorites(&paths(&["/b"]), true);
         assert!(library.rename_group("Work", " Day  job "));
         assert!(!library.rename_group("Day job", "Home"));
         assert!(!library.rename_group("Day job", "  "));
@@ -260,9 +346,53 @@ mod tests {
         assert_eq!(library.alias(path), Some("My app"));
         library.describe(path, "", " ");
         assert!(library.entries.is_empty());
-        library.set_favorite(path, true);
-        library.set_favorite(path, false);
+        library.set_favorites(&paths(&["/a"]), true);
+        library.set_favorites(&paths(&["/a"]), false);
         assert!(library.entries.is_empty());
         assert_eq!(library.add_group(" "), None);
+    }
+
+    #[test]
+    fn several_repositories_keep_their_order_when_they_move() {
+        let mut library = library();
+        library.place(
+            &paths(&["/d", "/x", "/a", "/d"]),
+            Some("Work"),
+            Some(Path::new("/c")),
+        );
+        assert_eq!(work(&library), ["/b", "/d", "/x", "/a", "/c"]);
+        // Dropped on one of them: they gather in front of the next one that stays
+        library.place(&paths(&["/b", "/x", "/a"]), Some("Work"), Some(Path::new("/x")));
+        assert_eq!(work(&library), ["/d", "/b", "/x", "/a", "/c"]);
+        library.place(&paths(&["/d", "/c"]), Some("Work"), Some(Path::new("/c")));
+        assert_eq!(work(&library), ["/b", "/x", "/a", "/d", "/c"]);
+        library.place(&paths(&["/b", "/x"]), None, None);
+        assert_eq!(work(&library), ["/a", "/d", "/c"]);
+        assert_eq!(library.entries.len(), 3);
+        library.place(&[], Some("Work"), None);
+        assert_eq!(work(&library), ["/a", "/d", "/c"]);
+    }
+
+    #[test]
+    fn several_repositories_become_favorites_and_are_forgotten() {
+        let mut library = library();
+        let some = paths(&["/new", "/b", "/new"]);
+        library.set_favorites(&some, true);
+        assert!(library.are_favorites(&some));
+        assert!(!library.are_favorites(&paths(&["/b", "/a"])));
+        assert_eq!(library.entries.len(), 5);
+        library.place_favorites(&paths(&["/x", "/new"]), Some(Path::new("/b")));
+        let favorites = library.entries.iter().filter(|entry| entry.favorite);
+        let favorites: Vec<_> = favorites.filter_map(|entry| entry.path.to_str()).collect();
+        assert_eq!(favorites, ["/x", "/new", "/b"]);
+        assert_eq!(
+            library.find(Path::new("/x")).unwrap().group.as_deref(),
+            Some("Home")
+        );
+        assert_eq!(library.count_arranged(&paths(&["/a", "/x", "/gone"])), 2);
+        library.set_favorites(&some, false);
+        assert!(library.find(Path::new("/new")).is_none());
+        library.forget(&paths(&["/a", "/b", "/gone"]));
+        assert_eq!(work(&library), ["/c"]);
     }
 }

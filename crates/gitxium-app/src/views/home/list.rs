@@ -1,18 +1,23 @@
 //! The repositories of the home page: favorites, groups and the recent ones that are not arranged.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gitxium_core::projects::Glance;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
-        input::Input,
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        input::{self, Input},
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem, ShowContextMenu},
         v_flex,
     },
     div,
@@ -23,19 +28,44 @@ use gpui_kit::{
 use super::{Home, HomeEvent, home_relative};
 use crate::{
     actions::{
-        item, perform, registry,
+        Activate, Dismiss, ExtendNext, ExtendPrevious, InvertSelection, LIST_CONTEXT, SelectAllRows,
+        SelectNext, SelectPrevious, item,
+        keymap::is_repeat,
+        perform, registry,
         target::{Object, Target},
     },
     commands::{arrange, folder_name, rename_group},
     icons::IconName,
     library::{Entry, Library},
     settings::{RecentRepo, settings},
-    views::common,
+    views::{
+        common, list,
+        selection::{self, Selection},
+    },
 };
 
-/// What is being dragged.
+/// What can be done with the selected repositories, in the order of their menu. A command that does not take several
+/// is left out where several are selected.
+const MENU: [&[&registry::Command]; 4] = [
+    &[
+        &registry::OPEN_PROJECT,
+        &registry::OPEN_IN_NEW_WINDOW,
+        &registry::UPDATE_PROJECT,
+    ],
+    &[
+        &registry::FAVORITE_PROJECT,
+        &registry::DESCRIBE_PROJECT,
+        &registry::GROUP_PROJECT,
+        &registry::RAISE_PROJECT,
+        &registry::LOWER_PROJECT,
+    ],
+    &[&registry::REVEAL_PROJECT, &registry::COPY_PROJECT_PATH],
+    &[&registry::FORGET_PROJECT],
+];
+
+/// What is being dragged: all selected repositories, or the one under the pointer.
 #[derive(Clone)]
-struct DraggedProject(PathBuf);
+struct DraggedProjects(Rc<[PathBuf]>);
 
 #[derive(Clone)]
 struct DraggedGroup(String);
@@ -60,8 +90,8 @@ impl Render for Shadow {
 }
 
 /// Where a row is, which decides what dropping something on it means.
-#[derive(Clone, PartialEq, Eq)]
-enum Section {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Section {
     Favorites,
     Group(String),
     Recent,
@@ -76,19 +106,40 @@ impl Section {
         }
     }
 
-    /// Puts a repository in front of another one of this section, or at its end.
-    fn take(&self, library: &mut Library, path: &Path, before: Option<&Path>) {
+    /// Puts repositories in front of another one of this section.
+    fn take(&self, library: &mut Library, paths: &[PathBuf], before: &Path) {
         match self {
-            Self::Group(name) => library.place(path, Some(name), before),
-            Self::Favorites => {
-                library.set_favorite(path, true);
-                let group = library.find(path).and_then(|entry| entry.group.clone());
-                library.place(path, group.as_deref(), before);
-            }
+            Self::Group(name) => library.place(paths, Some(name), Some(before)),
+            Self::Favorites => library.place_favorites(paths, Some(before)),
             // The order there is that of last use
             Self::Recent => {}
         }
     }
+}
+
+/// A row on the page. The repository is what counts for the selection, as a favorite may be in a group as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Place {
+    section: Section,
+    path: PathBuf,
+}
+
+impl selection::Row for Place {
+    type Id = PathBuf;
+
+    fn id(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+/// A section as it is shown.
+struct Shown {
+    section: Section,
+    /// Those that match the filter.
+    rows: Vec<Row>,
+    total: usize,
+    /// Only the heading is shown.
+    collapsed: bool,
 }
 
 struct Row {
@@ -138,10 +189,7 @@ fn sections(library: &Library, recent: &[RecentRepo]) -> Vec<(Section, Vec<Row>)
         .iter()
         .map(|recent| {
             let entry = library.find(&recent.path).cloned();
-            row(&entry.unwrap_or_else(|| Entry {
-                path: recent.path.clone(),
-                ..Entry::default()
-            }))
+            row(&entry.unwrap_or_else(|| Entry::at(&recent.path)))
         })
         .filter(|row| !is_arranged(&row.entry))
         .collect();
@@ -176,28 +224,156 @@ impl Home {
             .update(cx, |overviews, cx| overviews.refresh(paths, cx));
     }
 
-    pub(super) fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let all = {
-            let settings = settings(cx);
-            sections(&settings.desktop.library, &settings.recent)
-        };
+    fn words(&self, cx: &App) -> Vec<String> {
         let query = self.filter.read(cx).value().to_lowercase();
-        let words: Vec<String> = query.split_whitespace().map(str::to_owned).collect();
+        query.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The sections with what the filter leaves of them.
+    fn shown(&self, cx: &App) -> Vec<Shown> {
+        let settings = settings(cx);
+        let library = &settings.desktop.library;
+        let words = self.words(cx);
+        let all = sections(library, &settings.recent);
         let is_empty = all.iter().all(|(_, rows)| rows.is_empty());
-        let mut parts = Vec::new();
-        for (section, rows) in all {
-            let total = rows.len();
-            let rows: Vec<Row> = rows.into_iter().filter(|row| row.matches(&words)).collect();
-            let hidden = match section {
-                // An empty group is still a place to drop something on
-                Section::Group(_) => !words.is_empty() && rows.is_empty(),
-                Section::Favorites => rows.is_empty(),
-                Section::Recent => rows.is_empty() && !is_empty,
-            };
-            if !hidden {
-                parts.push(self.render_section(section, rows, total, !words.is_empty(), cx));
-            }
+        all.into_iter()
+            .filter_map(|(section, mut rows)| {
+                let total = rows.len();
+                rows.retain(|row| row.matches(&words));
+                let hidden = match section {
+                    // An empty group is still a place to drop something on
+                    Section::Group(_) => !words.is_empty() && rows.is_empty(),
+                    Section::Favorites => rows.is_empty(),
+                    Section::Recent => rows.is_empty() && !is_empty,
+                };
+                let collapsed = words.is_empty()
+                    && matches!(&section, Section::Group(name) if library.is_collapsed(name));
+                (!hidden).then_some(Shown {
+                    section,
+                    rows,
+                    total,
+                    collapsed,
+                })
+            })
+            .collect()
+    }
+
+    /// The rows on the page from top to bottom.
+    fn places(&self, cx: &App) -> Vec<Place> {
+        let shown = self.shown(cx).into_iter().filter(|shown| !shown.collapsed);
+        shown
+            .flat_map(|Shown { section, rows, .. }| {
+                rows.into_iter().map(move |row| Place {
+                    section: section.clone(),
+                    path: row.entry.path,
+                })
+            })
+            .collect()
+    }
+
+    /// The selected repositories, each once, in the order they are shown.
+    fn selected_paths(&self, cx: &App) -> Vec<PathBuf> {
+        if self.selected.is_empty() {
+            return Vec::new();
         }
+        let mut seen = HashSet::new();
+        self.places(cx)
+            .into_iter()
+            .map(|place| place.path)
+            .filter(|path| self.selected.contains(path) && seen.insert(path.clone()))
+            .collect()
+    }
+
+    /// What a command acts on that is not started from a menu.
+    pub fn selection(&self, cx: &App) -> Option<Object> {
+        Object::of_projects(self.selected_paths(cx))
+    }
+
+    /// Gives the keyboard to the list.
+    pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    /// Changes the selection with the rows on the page at hand.
+    fn select(&mut self, edit: impl FnOnce(&mut Selection<Place>, &[Place]), cx: &mut Context<Self>) {
+        let places = self.places(cx);
+        edit(&mut self.selected, &places);
+        self.selection_changed(cx);
+    }
+
+    fn selection_changed(&self, cx: &mut Context<Self>) {
+        cx.emit(HomeEvent::Selected);
+        cx.notify();
+    }
+
+    pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.clear() {
+            self.selection_changed(cx);
+        }
+    }
+
+    /// Lets go of what is not on the page any more.
+    pub(super) fn prune(&mut self, cx: &mut Context<Self>) {
+        if self.selected.prune(&self.places(cx)) {
+            self.selection_changed(cx);
+        }
+    }
+
+    fn click_row(&mut self, place: Place, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The page behind it clears the selection
+        cx.stop_propagation();
+        self.focus.focus(window, cx);
+        let modifiers = event.modifiers();
+        let opens = event.click_count() == 2 && !modifiers.modified();
+        let path = place.path.clone();
+        let places = self.places(cx);
+        self.selected.click(place, modifiers, || places, cx);
+        self.selection_changed(cx);
+        if opens {
+            cx.emit(HomeEvent::Open(path));
+        }
+    }
+
+    fn step(&mut self, forward: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Away from a button in some row, which would keep Enter
+        self.focus.focus(window, cx);
+        self.select(|selected, places| selected.step(forward, extend, places), cx);
+        self.anchor.reveal(&self.scroll);
+    }
+
+    /// Commands for all selected repositories.
+    fn menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let Some(object) = self.selection(cx) else {
+            return menu;
+        };
+        let several = object.is_several();
+        let menu = if several { menu.label(object.name()) } else { menu };
+        let target = Target::outside(object);
+        let library = &settings(cx).desktop.library;
+        // The recent ones are in the order of their last use
+        let is_arranged = target.object.projects().iter().all(|path| {
+            let entry = library.find(path);
+            entry.is_some_and(|entry| entry.favorite || entry.group.is_some())
+        });
+        let is_offered = |command: &registry::Command| {
+            let moves = *command == registry::RAISE_PROJECT || *command == registry::LOWER_PROJECT;
+            (!several || command.takes_several()) && (!moves || is_arranged)
+        };
+        MENU.iter().enumerate().fold(menu, |menu, (ix, commands)| {
+            let menu = if ix > 0 { menu.separator() } else { menu };
+            let offered = commands.iter().filter(|command| is_offered(command));
+            offered.fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+        })
+    }
+
+    pub(super) fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filtered = !self.words(cx).is_empty();
+        let selected: Rc<[PathBuf]> = self.selected_paths(cx).into();
+        let parts: Vec<_> = self
+            .shown(cx)
+            .into_iter()
+            .map(|shown| self.render_section(shown, filtered, &selected, cx))
+            .collect();
         let is_running = self.updating.is_running();
         v_flex()
             // The rows carry their own padding for the hover color
@@ -205,16 +381,29 @@ impl Home {
             .gap_4()
             .child(
                 h_flex()
+                    // Only the empty space of the page clears the selection
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .px_3()
                     .gap_2()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.filter)
-                                .id("home-filter")
-                                .aria_label(t!("desktop.home.filter"))
-                                .small()
-                                .cleanable(true),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            // One line has no other use for the key, and the rows are right below
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                let key = &event.keystroke;
+                                if key.key == "down" && !key.modifiers.modified() {
+                                    cx.stop_propagation();
+                                    this.step(true, false, window, cx);
+                                }
+                            }))
+                            .child(
+                                Input::new(&self.filter)
+                                    .id("home-filter")
+                                    .aria_label(t!("desktop.home.filter"))
+                                    .small()
+                                    .cleanable(true),
+                            ),
                     )
                     .child(
                         Button::new("home-scan")
@@ -239,26 +428,76 @@ impl Home {
                         )
                     }),
             )
+            .child(self.render_rows(parts, cx))
+            .into_any_element()
+    }
+
+    /// What has the keyboard. The filter is outside, so that letters stay text there.
+    fn render_rows(&self, parts: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .id("home-list")
+            .test_support()
+            .gap_4()
+            .track_focus(&self.focus)
+            .key_context(LIST_CONTEXT)
+            .role(gpui_kit::Role::List)
+            .aria_label(t!("desktop.home.list"))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(true, false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectPrevious, window, cx| this.step(false, false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExtendNext, window, cx| this.step(true, true, window, cx)))
+            .on_action(cx.listener(|this, _: &ExtendPrevious, window, cx| this.step(false, true, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
+                this.select(|selected, places| selected.select_all(places), cx);
+            }))
+            // The entry of the Edit menu
+            .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| {
+                this.select(|selected, places| selected.select_all(places), cx);
+            }))
+            .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
+                if !is_repeat(&registry::LIST_INVERT, cx) {
+                    this.select(|selected, places| selected.invert(places), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Activate, window, cx| {
+                if list::owns_key(&this.focus, window, cx)
+                    && let Some(object) = this.selection(cx)
+                {
+                    perform(&registry::OPEN_PROJECT, Some(Target::outside(object)), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.selected.is_empty() {
+                    cx.propagate();
+                } else {
+                    this.clear_selection(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                let current = this.selected.cursor();
+                if current.is_some_and(|place| this.selected.contains(&place.path)) {
+                    this.anchor.reveal(&this.scroll);
+                    this.anchor.open_menu(window, cx);
+                }
+            }))
             .children(parts)
             .into_any_element()
     }
 
     fn render_section(
         &self,
-        section: Section,
-        rows: Vec<Row>,
-        total: usize,
+        shown: Shown,
         filtered: bool,
+        selected: &Rc<[PathBuf]>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let collapsed = !filtered
-            && match &section {
-                Section::Group(name) => {
-                    let groups = &settings(cx).desktop.library.groups;
-                    groups.iter().any(|group| group.name == *name && group.collapsed)
-                }
-                _ => false,
-            };
+        let Shown {
+            section,
+            rows,
+            total,
+            collapsed,
+        } = shown;
         let head = self.render_head(&section, &rows, total, collapsed, cx);
         let is_empty = rows.is_empty();
         let rows: Vec<AnyElement> = if collapsed {
@@ -266,7 +505,7 @@ impl Home {
         } else {
             rows.iter()
                 .enumerate()
-                .map(|(ix, row)| self.render_row(&section, ix, row, cx))
+                .map(|(ix, row)| self.render_row(&section, ix, row, selected, cx))
                 .collect()
         };
         let hint = match &section {
@@ -355,13 +594,16 @@ impl Home {
             .child(count)
             .child(div().flex_1())
             .children(update)
-            .on_click(move |_, _, cx| arrange(cx, |library| library.toggle_group(&toggled)))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                arrange(cx, |library| library.toggle_group(&toggled));
+            })
             .on_drag(DraggedGroup(name.clone()), move |_, _, _, cx| {
                 cx.new(|_| Shadow(shadow.clone()))
             })
-            .drag_over::<DraggedProject>(move |style, _, _, _| style.bg(highlight))
+            .drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))
             .drag_over::<DraggedGroup>(move |style, _, _, _| style.bg(highlight))
-            .on_drop(move |dragged: &DraggedProject, _, cx| {
+            .on_drop(move |dragged: &DraggedProjects, _, cx| {
                 arrange(cx, |library| library.place(&dragged.0, Some(&dropped), None));
             })
             .on_drop(move |dragged: &DraggedGroup, _, cx| {
@@ -383,7 +625,14 @@ impl Home {
             .into_any_element()
     }
 
-    fn render_row(&self, section: &Section, ix: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        section: &Section,
+        ix: usize,
+        row: &Row,
+        selected: &Rc<[PathBuf]>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let path = row.entry.path.clone();
         let target = Target::outside(Object::Project(path.clone()));
@@ -406,7 +655,21 @@ impl Home {
         };
         let attention = outcome.is_some_and(|(_, attention)| attention);
         let (favorite, arranged) = (row.entry.favorite, *section != Section::Recent);
-        let (star, forget, shadow) = (target.clone(), target.clone(), name.clone());
+        let (star, forget) = (target.clone(), target);
+        let place = Place {
+            section: section.clone(),
+            path: path.clone(),
+        };
+        let is_selected = self.selected.contains(&path);
+        let is_current = self.selected.cursor() == Some(&place);
+        let (dragged, shadow) = if is_selected && selected.len() > 1 {
+            let count = t!("desktop.home.selected", count = selected.len());
+            (selected.clone(), count.into())
+        } else {
+            (Rc::from([path.clone()]), name.clone())
+        };
+        let (clicked, pressed) = (place.clone(), place);
+        let owner = cx.entity().downgrade();
         let highlight = theme.drop_target;
         let (into, before) = (section.clone(), path.clone());
         // Rows of the recent list keep the names they always had
@@ -430,13 +693,17 @@ impl Home {
         h_flex()
             .id(id)
             .test_support()
-            .role(gpui_kit::Role::Button)
+            .role(gpui_kit::Role::ListItem)
             .aria_label(name.clone())
+            .aria_selected(is_selected)
+            .relative()
             .px_3()
             .py_2()
             .gap_3()
             .rounded(theme.radius)
-            .hover(|this| this.bg(theme.list_hover))
+            .when(is_selected, |this| this.bg(common::selection(cx)))
+            .when(!is_selected, |this| this.hover(|this| this.bg(theme.list_hover)))
+            .when(is_current, |this| this.child(self.anchor.mark()))
             .child(Icon::new(IconName::FolderGit2).text_color(theme.muted_foreground))
             .child(
                 v_flex()
@@ -502,41 +769,31 @@ impl Home {
                         }),
                 )
             })
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(path.clone()))))
-            .on_drag(DraggedProject(row.entry.path.clone()), move |_, _, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_row(clicked.clone(), event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    // The menu gives the focus back to where it was before
+                    this.focus.focus(window, cx);
+                    if !this.selected.contains(&pressed.path) {
+                        this.select(|selected, _| selected.select(pressed.clone()), cx);
+                    }
+                }),
+            )
+            .on_drag(DraggedProjects(dragged), move |_, _, _, cx| {
                 cx.new(|_| Shadow(shadow.clone()))
             })
             .when(arranged, |this| {
-                this.drag_over::<DraggedProject>(move |style, _, _, _| style.bg(highlight))
-                    .on_drop(move |dragged: &DraggedProject, _, cx| {
-                        arrange(cx, |library| into.take(library, &dragged.0, Some(&before)));
+                this.drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))
+                    .on_drop(move |dragged: &DraggedProjects, _, cx| {
+                        arrange(cx, |library| into.take(library, &dragged.0, &before));
                     })
             })
-            .context_menu(move |menu, _, cx| {
-                let groups: [&[&'static registry::Command]; 3] = [
-                    &[&registry::OPEN_PROJECT, &registry::OPEN_IN_NEW_WINDOW],
-                    &[
-                        &registry::FAVORITE_PROJECT,
-                        &registry::DESCRIBE_PROJECT,
-                        &registry::GROUP_PROJECT,
-                    ],
-                    &[&registry::REVEAL_PROJECT, &registry::COPY_PROJECT_PATH],
-                ];
-                let mut menu = menu;
-                for (ix, commands) in groups.into_iter().enumerate() {
-                    for command in commands {
-                        menu = menu.item(item(command, &target, cx));
-                    }
-                    if ix == 1 && arranged {
-                        menu = menu.item(item(&registry::RAISE_PROJECT, &target, cx)).item(item(
-                            &registry::LOWER_PROJECT,
-                            &target,
-                            cx,
-                        ));
-                    }
-                    menu = menu.separator();
-                }
-                menu.item(item(&registry::FORGET_PROJECT, &target, cx))
+            .context_menu(move |menu, _, cx| match owner.upgrade() {
+                Some(owner) => owner.read(cx).menu(menu, cx),
+                None => menu,
             })
             .into_any_element()
     }

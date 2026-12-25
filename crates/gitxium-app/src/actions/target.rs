@@ -170,6 +170,8 @@ pub enum Object {
     Submodule(Submodule),
     Entry(String),
     Project(PathBuf),
+    /// Several repositories, for the commands that take more than one.
+    Projects(Vec<PathBuf>),
 }
 
 impl Object {
@@ -184,7 +186,7 @@ impl Object {
             Self::Worktree(_) => Kind::Worktree,
             Self::Submodule(_) => Kind::Submodule,
             Self::Entry(_) => Kind::Entry,
-            Self::Project(_) => Kind::Project,
+            Self::Project(_) | Self::Projects(_) => Kind::Project,
         }
     }
 
@@ -215,6 +217,7 @@ impl Object {
             Self::Submodule(module) => module.path.clone(),
             Self::Entry(id) => id.clone(),
             Self::Project(path) => folder_name(path),
+            Self::Projects(paths) => t!("desktop.home.selected", count = paths.len()),
         }
     }
 
@@ -223,6 +226,7 @@ impl Object {
             Self::Files(files) => files.files.len(),
             Self::Commits(ids) => ids.len(),
             Self::Refs(refs) => refs.len(),
+            Self::Projects(paths) => paths.len(),
             _ => 1,
         }
     }
@@ -236,11 +240,34 @@ impl Object {
         }
     }
 
+    /// `None` when there is nothing to act on.
+    pub fn of_projects(mut paths: Vec<PathBuf>) -> Option<Self> {
+        match paths.len() {
+            0 => None,
+            1 => paths.pop().map(Self::Project),
+            _ => Some(Self::Projects(paths)),
+        }
+    }
+
+    /// The repositories meant, one or several.
+    pub fn projects(&self) -> &[PathBuf] {
+        match self {
+            Self::Project(path) => std::slice::from_ref(path),
+            Self::Projects(paths) => paths,
+            _ => &[],
+        }
+    }
+
+    /// Several things that only some commands take together.
+    pub fn is_several(&self) -> bool {
+        matches!(self, Self::Commits(_) | Self::Projects(_))
+    }
+
     /// Whether the object is still there, exactly as it was when the command was offered.
     pub fn is_current(&self, state: &RepoState) -> bool {
         match self {
             // Commits never change, and Git reports one that has been pruned
-            Self::Commit(_) | Self::Commits(_) | Self::Project(_) => true,
+            Self::Commit(_) | Self::Commits(_) | Self::Project(_) | Self::Projects(_) => true,
             Self::Ref { info, remote } => {
                 let refs = state.refs.value.as_ref();
                 let found = refs.is_some_and(|refs| {

@@ -1,6 +1,6 @@
 //! Working tree changes: staged and unstaged files, the diff, conflicts and the commit box.
 
-use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 use gitxium_core::model::{DiffSource, FileChange, Status};
 use gitxium_i18n::t;
@@ -32,6 +32,7 @@ use super::{
     list::{self, RowAnchor},
     luggage::{ProfessionalWork, TabView},
     preview::{Items, PreviewFile, PreviewList},
+    selection::{self, Selection},
 };
 use crate::{
     actions::{
@@ -85,6 +86,14 @@ impl Group {
 
 type Key = (Group, String);
 
+impl selection::Row for Key {
+    type Id = Self;
+
+    fn id(&self) -> &Self {
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Header(Group),
@@ -101,7 +110,7 @@ pub struct ChangesView {
     wanted: Option<(bool, String)>,
     /// Where the current file was, so staging it moves on to its neighbour.
     current_row: usize,
-    selected: BTreeSet<Key>,
+    selected: Selection<Key>,
     diff: Entity<DiffPane>,
     conflict: Entity<ConflictView>,
     pub commit_box: Entity<CommitBox>,
@@ -135,7 +144,7 @@ impl ChangesView {
             current: None,
             wanted: None,
             current_row: 0,
-            selected: BTreeSet::new(),
+            selected: Selection::default(),
             diff,
             conflict,
             commit_box,
@@ -211,10 +220,7 @@ impl ChangesView {
         }
         self.status = status;
         self.rows = Rc::new(rows);
-        // One pass over the rows: checking each selected file separately would be quadratic
-        let present: std::collections::HashSet<Key> =
-            (0..self.rows.len()).filter_map(|row| self.key(row)).collect();
-        self.selected.retain(|key| present.contains(key));
+        self.selected.prune(&self.keys());
         if let Some((staged, path)) = self.wanted.take() {
             let groups = if staged {
                 [Group::Staged, Group::Conflicts, Group::Unstaged]
@@ -223,7 +229,7 @@ impl ChangesView {
             };
             let known = groups.map(|group| (group, path.clone()));
             if let Some(key) = known.into_iter().find(|key| self.row_of(key).is_some()) {
-                self.selected = BTreeSet::from([key.clone()]);
+                self.selected.select(key.clone());
                 self.current = Some(key);
             }
         }
@@ -236,7 +242,10 @@ impl ChangesView {
                     .or_else(|| self.file_row_from(self.current_row, false));
                 self.current = next.and_then(|row| self.key(row));
                 self.current_row = next.unwrap_or(0);
-                self.selected = self.current.iter().cloned().collect();
+                match &self.current {
+                    Some(key) => self.selected.select(key.clone()),
+                    None => self.selected = Selection::default(),
+                }
             }
         }
         self.show_current(true, cx);
@@ -244,6 +253,11 @@ impl ChangesView {
             bar.update(cx, |bar, cx| bar.refresh(cx));
         }
         cx.notify();
+    }
+
+    /// All files as they are listed.
+    fn keys(&self) -> Vec<Key> {
+        (0..self.rows.len()).filter_map(|row| self.key(row)).collect()
     }
 
     /// The nearest file row at or after (or before) a position, skipping headings.
@@ -290,21 +304,11 @@ impl ChangesView {
         let Some(key) = self.key(row) else {
             return;
         };
-        if modifiers.shift {
-            let (low, high) = (self.current_row.min(row), self.current_row.max(row));
-            // Files of different groups have different commands, so a range stays in one group
-            self.selected = (low..=high)
-                .filter_map(|row| self.key(row))
-                .filter(|(group, _)| *group == key.0)
-                .collect();
-        } else if modifiers.secondary(cx) {
-            self.selected.retain(|(group, _)| *group == key.0);
-            if !self.selected.remove(&key) {
-                self.selected.insert(key.clone());
-            }
-        } else {
-            self.selected = BTreeSet::from([key.clone()]);
-        }
+        let mut selected = std::mem::take(&mut self.selected);
+        selected.click(key.clone(), modifiers, || self.keys(), cx);
+        // Files of different groups have different commands, so a selection stays in one group
+        selected.retain(|(group, _)| *group == key.0);
+        self.selected = selected;
         if !modifiers.shift {
             self.current_row = row;
         }

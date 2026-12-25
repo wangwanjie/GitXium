@@ -312,6 +312,34 @@ pub fn choose(
     });
 }
 
+/// A question about something harmless that is still better not started by accident.
+pub fn ask(
+    title: String,
+    text: String,
+    ok: String,
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let (title, text, ok): (SharedString, SharedString, SharedString) =
+        (title.into(), text.into(), ok.into());
+    let on_ok = Rc::new(on_ok);
+    window.open_alert_dialog(cx, move |alert, window, _| {
+        let on_ok = on_ok.clone();
+        alert
+            .confirm()
+            .width(rems(28.).to_pixels(window.rem_size()))
+            .title(title.clone())
+            .child(div().text_sm().child(text.clone()))
+            .ok_text(ok.clone())
+            .cancel_text(t!("app.common.cancel"))
+            .on_ok(move |_, window, cx| {
+                on_ok(window, cx);
+                true
+            })
+    });
+}
+
 /// A decision about something that cannot simply be undone afterwards.
 pub struct Confirmation {
     pub title: String,

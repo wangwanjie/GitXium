@@ -15,22 +15,22 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
         input::{InputEvent, InputState},
         progress::Progress,
-        scroll::ScrollableElement as _,
+        scroll::Scrollbar,
         v_flex,
     },
     div, rems,
 };
 
-use super::clone_form;
+use super::{clone_form, list::RowAnchor, selection::Selection};
 use crate::{
     actions::{perform, registry},
     closing::Work,
@@ -38,10 +38,13 @@ use crate::{
     dialogs,
     icons::IconName,
     overview::{self, Overviews},
+    settings::AppSettings,
 };
 
 pub enum HomeEvent {
     Open(PathBuf),
+    /// Other repositories are selected than before.
+    Selected,
 }
 
 struct Cloning {
@@ -56,6 +59,10 @@ pub struct Home {
     filter: Entity<InputState>,
     overviews: Entity<Overviews>,
     updating: update::Updating,
+    selected: Selection<list::Place>,
+    focus: FocusHandle,
+    anchor: RowAnchor,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
@@ -63,10 +70,17 @@ impl EventEmitter<HomeEvent> for Home {}
 impl Home {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.home.filter")));
-        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.prune(cx);
                 cx.notify();
             }
+        })
+        .detach();
+        // Repositories are arranged, taken off the page or hidden in a closed group
+        cx.observe_global::<AppSettings>(|this, cx| {
+            this.prune(cx);
+            cx.notify();
         })
         .detach();
         let overviews = overview::shared(cx);
@@ -76,6 +90,10 @@ impl Home {
             filter,
             overviews,
             updating: update::Updating::default(),
+            selected: Selection::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            anchor: RowAnchor::default(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -308,6 +326,7 @@ pub fn open_failure(error: GitError) -> Option<GitError> {
 
 impl Render for Home {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
         let list = self.render_list(cx);
         let cloning = self
             .cloning
@@ -315,8 +334,9 @@ impl Render for Home {
             .map(|cloning| self.render_cloning(cloning, cx));
         let theme = cx.theme();
         let highlight = theme.primary.opacity(0.08);
-        div()
+        let page = div()
             .id("home")
+            .test_support()
             .size_full()
             .bg(theme.background)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(highlight))
@@ -325,7 +345,12 @@ impl Render for Home {
                     cx.emit(HomeEvent::Open(path.clone()));
                 }
             }))
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.clear_selection(cx);
+            }))
             .child(
                 v_flex()
                     .w_full()
@@ -346,6 +371,7 @@ impl Render for Home {
                     )
                     .child(
                         h_flex()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .items_stretch()
                             .gap_3()
                             .child(card(
@@ -374,16 +400,23 @@ impl Render for Home {
                             )),
                     )
                     .child(
-                        h_flex().child(
-                            Button::new("home-accounts")
-                                .small()
-                                .label(t!("hosting.home"))
-                                .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
-                        ),
+                        h_flex()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new("home-accounts")
+                                    .small()
+                                    .label(t!("hosting.home"))
+                                    .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
+                            ),
                     )
                     .children(cloning)
                     .child(list),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .child(Scrollbar::vertical(&self.scroll))
     }
 }
 

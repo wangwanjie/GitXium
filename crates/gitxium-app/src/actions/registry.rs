@@ -91,7 +91,8 @@ pub struct Command {
     label: &'static str,
     /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}` and `{base}`.
     named: Option<&'static str>,
-    /// Translation key of the name for several commits at once. Without it the command takes only one.
+    /// Translation key of the name for several commits or repositories at once; may use `{count}`. Without it the
+    /// command takes only one.
     many: Option<&'static str>,
     pub icon: IconName,
     /// English Git words, so commands are found whatever the interface language is.
@@ -236,6 +237,11 @@ impl Command {
         self.checked.is_some_and(|checked| checked(settings))
     }
 
+    /// Whether it can act on several commits or repositories at once.
+    pub fn takes_several(&self) -> bool {
+        self.many.is_some()
+    }
+
     /// What keys and the system menu dispatch.
     pub fn action(&'static self) -> Box<dyn Action> {
         match self.action {
@@ -268,8 +274,17 @@ impl Command {
 
     /// The name with its object, such as "Fetch origin".
     pub fn label_for(&self, object: Option<&Object>, scene: &Scene) -> String {
-        if let (Some(key), Some(Object::Commits(_))) = (self.many, object) {
-            return translate(key, &[]);
+        if let Some(object) = object.filter(|_| *self == FAVORITE_PROJECT) {
+            return if scene.settings.desktop.library.are_favorites(object.projects()) {
+                t!("desktop.home.unfavorite")
+            } else {
+                t!("desktop.home.add_favorite")
+            };
+        }
+        if let (Some(key), Some(object)) = (self.many, object)
+            && object.is_several()
+        {
+            return translate(key, &[("count", &object.count().to_string())]);
         }
         match (self.named, object) {
             // Without a base its name would leave a gap in the text
@@ -356,8 +371,13 @@ impl Command {
         {
             return Err(missing(kind));
         }
-        if self.many.is_none() && matches!(object, Some(Object::Commits(_))) {
-            return Err(t!("app.reason.one_commit"));
+        if let Some(object) = object.filter(|object| object.is_several())
+            && self.many.is_none()
+        {
+            return Err(match object.kind() {
+                Kind::Project => t!("desktop.reason.one_repository"),
+                _ => t!("app.reason.one_commit"),
+            });
         }
         if let (Some(object), Some(repo)) = (object, scene.repo)
             && self.risk != Risk::Read
@@ -1342,12 +1362,8 @@ commands! {
 
     // ---- A repository in the recent list or in a tab ----
     OPEN_PROJECT = command("project.open", "app.project.open", IconName::FolderOpen, "open recent",
-        Run::Tabs(|shell, object, window, cx| {
-            if let Object::Project(path) = object {
-                shell.open(path.clone(), window, cx);
-            }
-        }))
-        .reads().menu_only();
+        Run::Tabs(|_, object, window, cx| commands::open_projects(object.projects().to_vec(), window, cx)))
+        .many("desktop.home.open_many").reads().menu_only();
     REVEAL_PROJECT = command("project.reveal", "app.project.reveal", IconName::FolderOpen, "reveal finder explorer",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {
@@ -1357,11 +1373,10 @@ commands! {
         .reads();
     COPY_PROJECT_PATH = command("project.copy_path", "app.project.copy_path", IconName::Copy, "copy repository path",
         Run::Tabs(|_, object, window, cx| {
-            if let Object::Project(path) = object {
-                copy(path.display().to_string(), window, cx);
-            }
+            let paths: Vec<String> = object.projects().iter().map(|path| path.display().to_string()).collect();
+            copy(paths.join("\n"), window, cx);
         }))
-        .reads();
+        .many("desktop.home.copy_paths").reads();
     CLOSE_PROJECT = command("tab.close_this", "app.command.close_tab", IconName::Close, "close tab",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
@@ -1375,7 +1390,7 @@ commands! {
                 shell.shift_tab(path, false, window, cx);
             }
         }))
-        .needs(&[Need::RoomBefore]).keys(&["ctrl-shift-pageup"]).reads();
+        .needs(&[Need::Tab, Need::RoomBefore]).keys(&["ctrl-shift-pageup"]).reads();
     MOVE_TAB_RIGHT = command("tab.move_right", "app.command.move_tab_right", IconName::ArrowRight,
         "move tab right reorder",
         Run::Tabs(|shell, object, window, cx| {
@@ -1383,30 +1398,27 @@ commands! {
                 shell.shift_tab(path, true, window, cx);
             }
         }))
-        .needs(&[Need::RoomAfter]).keys(&["ctrl-shift-pagedown"]).reads();
+        .needs(&[Need::Tab, Need::RoomAfter]).keys(&["ctrl-shift-pagedown"]).reads();
     PIN_TAB = command("tab.pin", "app.command.pin_tab", IconName::Pin, "pin unpin tab",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
                 shell.toggle_pin(path, window, cx);
             }
         }))
-        .reads();
+        .needs(&[Need::Tab]).reads();
     CLOSE_OTHERS = command("tab.close_others", "app.command.close_other_tabs", IconName::Close, "close other tabs",
         Run::Tabs(|shell, object, window, cx| {
             if let Object::Project(path) = object {
                 shell.close_others(path, window, cx);
             }
         }))
-        .needs(&[Need::OtherTabs, Need::UnpinnedOthers]).reads();
+        .needs(&[Need::Tab, Need::OtherTabs, Need::UnpinnedOthers]).reads();
     OPEN_IN_NEW_WINDOW = command("project.open_in_new_window", "app.project.open_in_new_window", IconName::AppWindow,
         "open new window",
-        Run::Tabs(|_, object, _, cx| {
-            if let Object::Project(path) = object {
-                let path = path.clone();
-                windows::open_new(cx, move |shell, window, cx| shell.open(path, window, cx));
-            }
+        Run::Tabs(|_, object, window, cx| {
+            commands::open_in_windows(object.projects().to_vec(), window, cx);
         }))
-        .reads().menu_only();
+        .many("desktop.home.open_many_windows").reads().menu_only();
     MOVE_TO_NEW_WINDOW = command("tab.move_to_new_window", "app.command.move_to_new_window", IconName::AppWindow,
         "move tab new window detach",
         Run::Tabs(|shell, object, window, cx| {
@@ -1414,7 +1426,7 @@ commands! {
                 shell.move_path(path, Destination::New(None), window, cx);
             }
         }))
-        .needs(&[Need::OtherTabs]).reads();
+        .needs(&[Need::Tab, Need::OtherTabs]).reads();
     MOVE_TO_WINDOW = command("tab.move_to_window", "app.command.move_to_window", IconName::AppWindow,
         "move tab other window merge",
         Run::Tabs(|shell, object, window, cx| {
@@ -1422,25 +1434,21 @@ commands! {
                 shell.choose_window_for(path, window, cx);
             }
         }))
-        .needs(&[Need::OtherWindows]).reads();
+        .needs(&[Need::Tab, Need::OtherWindows]).reads();
     FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
-        Run::Tabs(|_, object, _, cx| {
-            if let Object::Project(path) = object {
-                update_settings(cx, |settings| {
-                    settings.recent.retain(|recent| recent.path != *path);
-                    settings.desktop.library.forget(path);
-                });
-            }
+        Run::Tabs(|_, object, window, cx| commands::forget_projects(object.projects().to_vec(), window, cx)))
+        .many("desktop.home.forget_many").reads().menu_only();
+    UPDATE_PROJECT = command("project.update", "desktop.home.update", IconName::ArrowDownToLine,
+        "pull fast-forward ff-only",
+        Run::Tabs(|shell, object, window, cx| {
+            let paths = object.projects().to_vec();
+            shell.home().update(cx, |home, cx| home.update_these(paths, window, cx));
         }))
-        .reads().menu_only();
+        .many("desktop.home.update_many").menu_only();
 
     FAVORITE_PROJECT = command("project.favorite", "desktop.home.favorite", IconName::Star, "favorite star pin",
-        Run::Tabs(|_, object, _, cx| {
-            if let Object::Project(path) = object {
-                commands::toggle_favorite(path, cx);
-            }
-        }))
-        .reads();
+        Run::Tabs(|_, object, _, cx| commands::toggle_favorites(object.projects(), cx)))
+        .many("desktop.home.favorite").reads();
     DESCRIBE_PROJECT = command("project.describe", "desktop.home.describe", IconName::Pencil, "alias note rename",
         Run::Tabs(|_, object, window, cx| {
             if let Object::Project(path) = object {
@@ -1450,11 +1458,9 @@ commands! {
         .reads();
     GROUP_PROJECT = command("project.group", "desktop.home.move_to_group", IconName::FolderTree, "group folder",
         Run::Tabs(|_, object, window, cx| {
-            if let Object::Project(path) = object {
-                commands::group_project(path.clone(), window, cx);
-            }
+            commands::group_projects(object.projects().to_vec(), window, cx);
         }))
-        .reads();
+        .many("desktop.home.move_to_group").reads();
     RAISE_PROJECT = command("project.move_up", "desktop.home.move_up", IconName::ArrowUp, "move up order",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {
@@ -1475,7 +1481,7 @@ commands! {
         Run::App(Shell::scan_folder))
         .reads();
     NEW_GROUP = command("app.new_group", "desktop.home.new_group", IconName::FolderPlus, "group new",
-        Run::App(|_, window, cx| commands::create_group(None, window, cx)))
+        Run::App(|_, window, cx| commands::create_group(Vec::new(), window, cx)))
         .reads();
     UPDATE_PROJECTS = command("app.update_projects", "desktop.home.update_all", IconName::ArrowDownToLine,
         "pull all fast-forward ff-only",
@@ -1586,6 +1592,10 @@ commands! {
     LIST_EXTEND_PREVIOUS = command("list.extend_previous", "app.command.list_extend_previous", IconName::ArrowUp,
         "", Run::List)
         .on(|| Box::new(ExtendPrevious)).keys(&["shift-k", "shift-up"]).reads();
+    LIST_SELECT_ALL = command("list.select_all", "desktop.list.select_all", IconName::Check, "", Run::List)
+        .on(|| Box::new(SelectAllRows)).keys(&["secondary-a"]).reads();
+    LIST_INVERT = command("list.invert", "desktop.list.invert", IconName::Check, "", Run::List)
+        .on(|| Box::new(InvertSelection)).keys(&["secondary-shift-i"]).reads();
     LIST_MOVE_UP = command("list.move_up", "app.command.list_move_up", IconName::ArrowUp, "", Run::List)
         .on(|| Box::new(MoveItemUp)).keys(&["alt-up"]).reads();
     LIST_MOVE_DOWN = command("list.move_down", "app.command.list_move_down", IconName::ArrowDown, "", Run::List)

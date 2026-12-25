@@ -88,6 +88,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | maintenance / worktree::manage | 仓库维护（不动快照和引用日志）；工作树移动、锁定、修复、清理和带上忽略内容 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
+| sourcetree | 读取 SourceTree 的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
 | hosting | 托管平台：识别与网页地址（`address`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |

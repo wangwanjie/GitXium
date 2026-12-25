@@ -80,7 +80,7 @@ pub fn scan(folder: &Path, depth: usize, cancel: &Cancel) -> Result<Found> {
 }
 
 /// Judged by the files alone: asking git about thousands of folders would take minutes.
-fn is_repository(folder: &Path) -> bool {
+pub(crate) fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     // Worktrees and submodules have a file there
     if git.join("HEAD").is_file() || git.is_file() {

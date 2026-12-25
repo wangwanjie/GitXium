@@ -77,8 +77,9 @@ impl Home {
         self.update_these(paths, window, cx);
     }
 
-    pub(super) fn update_these(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn update_these(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if self.updating.is_running() {
+            window.push_notification(t!("desktop.update.running"), cx);
             return;
         }
         if paths.is_empty() {

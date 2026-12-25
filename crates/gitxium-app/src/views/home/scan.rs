@@ -129,9 +129,7 @@ impl Results {
             window.close_dialog(cx);
             arrange(cx, |library| {
                 if let Some(name) = library.add_group(&name) {
-                    for path in chosen.iter() {
-                        library.place(path, Some(&name), None);
-                    }
+                    library.place(&chosen, Some(&name), None);
                 }
             });
         });

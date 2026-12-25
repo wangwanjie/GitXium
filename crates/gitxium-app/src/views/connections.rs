@@ -70,6 +70,8 @@ struct ConnectionsView {
     repo: Option<Entity<RepoState>>,
     shell: WeakEntity<Shell>,
     accounts: Load<Vec<Account>>,
+    /// Taken over from another program, without a token yet.
+    suggested: Vec<Account>,
     listing: Load<Listing>,
     keys: Load<Vec<SshKey>>,
     tested: Load<SshTest>,
@@ -80,6 +82,15 @@ struct ConnectionsView {
 
 /// Opens the dialog. Must not be called while the shell is in use.
 pub fn open(section: Section, window: &mut Window, cx: &mut App) {
+    open_with(section, Vec::new(), window, cx);
+}
+
+/// Opens the dialog with accounts that only need a token.
+pub fn suggest(accounts: Vec<Account>, window: &mut Window, cx: &mut App) {
+    open_with(Section::Accounts, accounts, window, cx);
+}
+
+fn open_with(section: Section, suggested: Vec<Account>, window: &mut Window, cx: &mut App) {
     let Some(shell) = windows::shell_of(window.window_handle().window_id(), cx) else {
         return;
     };
@@ -93,6 +104,7 @@ pub fn open(section: Section, window: &mut Window, cx: &mut App) {
             repo,
             shell: shell.downgrade(),
             accounts: Load::default(),
+            suggested,
             listing: Load::default(),
             keys: Load::default(),
             tested: Load::default(),
@@ -247,15 +259,27 @@ impl ConnectionsView {
         .detach();
     }
 
-    fn sign_in(&mut self, platform: Platform, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a token, and for the address unless the account is known from somewhere else.
+    fn sign_in(
+        &mut self,
+        platform: Platform,
+        known: Option<&Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.entity().downgrade();
-        let public = platform.public_host();
+        let public = platform.public_host().map(|host| format!("https://{host}"));
+        let base = known.map(|account| account.base.clone()).or(public);
+        let title = match known {
+            Some(account) => t!("import.sign_in_as", login = account.login, name = platform.name()),
+            None => t!("hosting.account.sign_in_title", name = platform.name()),
+        };
         let address = Field::new(t!("hosting.account.address"))
-            .value(public.map_or_else(String::new, |host| format!("https://{host}")))
+            .value(base.unwrap_or_default())
             .placeholder("https://git.example.com");
         prompt(
             Prompt {
-                title: t!("hosting.account.sign_in_title", name = platform.name()),
+                title,
                 note: Some(match platform {
                     Platform::GitHub => t!("hosting.account.scope_github"),
                     Platform::GitLab => t!("hosting.account.scope_gitlab"),
@@ -517,6 +541,40 @@ impl ConnectionsView {
                     )
             })
             .collect();
+        let suggested: Vec<_> = self
+            .suggested
+            .iter()
+            .filter(|account| !accounts.iter().any(|known| known.is_same(account)))
+            .enumerate()
+            .map(|(ix, account)| {
+                let known = account.clone();
+                row(cx)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().font_medium().child(account.login.clone()))
+                            .child(quiet(
+                                t!(
+                                    "import.needs_token",
+                                    name = account.platform.name(),
+                                    host = account.host()
+                                ),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        Button::new(("account-suggested", ix))
+                            .small()
+                            .primary()
+                            .label(t!("import.enter_token"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.sign_in(known.platform, Some(&known), window, cx);
+                            })),
+                    )
+            })
+            .collect();
         let owner = cx.entity().downgrade();
         v_flex()
             .gap_3()
@@ -530,6 +588,7 @@ impl ConnectionsView {
             ))
             .children(self.accounts.error.as_ref().map(|error| problem(error, cx)))
             .children(rows)
+            .children(suggested)
             .child(
                 h_flex().child(
                     Button::new("account-add")
@@ -545,8 +604,9 @@ impl ConnectionsView {
                                     let owner = owner.clone();
                                     menu.item(PopupMenuItem::new(platform.name()).on_click(
                                         move |_, window, cx| {
-                                            let _ = owner
-                                                .update(cx, |this, cx| this.sign_in(platform, window, cx));
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.sign_in(platform, None, window, cx)
+                                            });
                                         },
                                     ))
                                 })

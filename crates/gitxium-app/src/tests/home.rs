@@ -1,10 +1,10 @@
 //! Arranging, adding and updating repositories on the home page.
 
 use gitxium_core::runner::Git;
-use gpui_kit::ElementId;
+use gpui_kit::{ElementId, component::WindowExt as _};
 
 use super::*;
-use crate::{commands, library::Library, settings::RecentRepo, views::home::Home};
+use crate::{actions::registry, commands, library::Library, settings::RecentRepo, views::home::Home};
 
 fn row(section: &str, repo: &TestRepo) -> String {
     format!("{section}:{}", repo.path().display())
@@ -14,7 +14,7 @@ fn arranged(settings: &mut Settings, group: &str, repos: &[&TestRepo]) {
     let library = &mut settings.desktop.library;
     library.add_group(group);
     for repo in repos {
-        library.place(repo.path(), Some(group), None);
+        library.place(&[repo.path().to_owned()], Some(group), None);
         settings.recent.push(RecentRepo {
             path: repo.path().to_owned(),
             ..RecentRepo::default()
@@ -171,7 +171,7 @@ async fn a_folder_full_of_repositories_is_added_at_once(cx: &mut TestAppContext)
     let ui = Ui::open(cx, Vec::new(), |settings| {
         let library = &mut settings.desktop.library;
         library.add_group("Old");
-        library.place(&projects.join("two"), Some("Old"), None);
+        library.place(&[projects.join("two")], Some("Old"), None);
     })
     .await;
     let home = ui.home(cx);
@@ -216,4 +216,371 @@ async fn states_are_asked_for_a_few_at_a_time(cx: &mut TestAppContext) {
         assert!(overviews.of(&gone).unwrap().is_none());
         assert!(overviews.most_at_once <= 3, "{}", overviews.most_at_once);
     });
+}
+
+/// Four repositories: two in "Work", two in "Home"; the first is a favorite as well, so it is on the page twice.
+async fn four(cx: &mut TestAppContext) -> (Ui, [TestRepo; 4], [String; 5]) {
+    let repos = [committed(), committed(), committed(), committed()];
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        arranged(settings, "Work", &[&repos[0], &repos[1]]);
+        arranged(settings, "Home", &[&repos[2], &repos[3]]);
+        let library = &mut settings.desktop.library;
+        library.set_favorites(&[repos[0].path().to_owned()], true);
+    })
+    .await;
+    let rows = [
+        row("favorite", &repos[0]),
+        row("group:Work", &repos[0]),
+        row("group:Work", &repos[1]),
+        row("group:Home", &repos[2]),
+        row("group:Home", &repos[3]),
+    ];
+    ui.wait_for(cx, &rows[4]).await;
+    (ui, repos, rows)
+}
+
+impl Ui {
+    /// The numbers of the selected rows.
+    fn marked(&self, cx: &mut TestAppContext, rows: &[String; 5]) -> Vec<usize> {
+        let names: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let selected = self.selected(cx, &names);
+        (0..rows.len())
+            .filter(|ix| selected.contains(&rows[*ix]))
+            .collect()
+    }
+}
+
+#[gpui_kit::test]
+async fn one_click_selects_and_two_open(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let tabs = |cx: &mut TestAppContext| ui.act(cx, |_, cx| ui.shell.read(cx).tab_paths());
+    ui.click(cx, &rows[2]);
+    cx.run_until_parked();
+    assert_eq!(ui.marked(cx, &rows), [2]);
+    assert!(tabs(cx).is_empty());
+    ui.act(cx, |window, cx| window.double_click(id(rows[2].clone()), cx));
+    ui.wait_for(cx, "workspace").await;
+    assert_eq!(tabs(cx), [repos[1].path()]);
+
+    // Enter opens everything that is selected
+    ui.click(cx, "new-tab");
+    ui.wait_for(cx, &rows[4]).await;
+    ui.click(cx, &rows[3]);
+    ui.press(cx, "shift-down");
+    ui.press(cx, "enter");
+    ui.wait(cx, |_, cx| ui.shell.read(cx).tab_paths().len() == 3)
+        .await;
+}
+
+#[gpui_kit::test]
+async fn repositories_are_selected_by_mouse_and_keyboard(cx: &mut TestAppContext) {
+    let (ui, _repos, rows) = four(cx).await;
+    let shift = gpui_kit::Modifiers::shift();
+    // Both rows of a favorite are the same repository
+    ui.click(cx, &rows[1]);
+    assert_eq!(ui.marked(cx, &rows), [0, 1]);
+    ui.click_with(cx, &rows[2], shift);
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 2]);
+    let secondary = ui.act(cx, |_, cx| gpui_kit::Modifiers::secondary_key(cx));
+    ui.click_with(cx, &rows[4], secondary);
+    ui.click_with(cx, &rows[0], secondary);
+    assert_eq!(ui.marked(cx, &rows), [2, 4]);
+    ui.press(cx, "escape");
+    assert!(ui.marked(cx, &rows).is_empty());
+
+    ui.click(cx, &rows[2]);
+    ui.press(cx, "down");
+    assert_eq!(ui.marked(cx, &rows), [3]);
+    ui.press(cx, "shift-up");
+    ui.press(cx, "shift-up");
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 2, 3]);
+    ui.press(cx, "shift-down");
+    assert_eq!(ui.marked(cx, &rows), [2, 3]);
+    // Beside the column with the rows
+    ui.act(cx, |window, cx| {
+        window.click_at("home", gpui_kit::point(px(4.), px(400.)), cx);
+    });
+    assert!(ui.marked(cx, &rows).is_empty());
+}
+
+#[gpui_kit::test]
+async fn only_what_is_shown_is_selected(cx: &mut TestAppContext) {
+    let (ui, _repos, rows) = four(cx).await;
+    ui.click(cx, &rows[2]);
+    ui.press(cx, primary!("shift-i"));
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 3, 4]);
+    ui.press(cx, primary!("a"));
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 2, 3, 4]);
+    // Closing a group takes its repositories out
+    ui.click(cx, "head:group:Home");
+    ui.wait_gone(cx, &rows[4]).await;
+    ui.click(cx, "head:group:Home");
+    ui.wait_for(cx, &rows[4]).await;
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 2]);
+
+    // The same keys belong to the text while the filter is typed
+    ui.click(cx, "home-filter");
+    ui.act(cx, |window, cx| window.input("home", cx));
+    ui.wait_gone(cx, &rows[2]).await;
+    assert!(ui.marked(cx, &rows).is_empty());
+    ui.press(cx, primary!("a"));
+    ui.press(cx, primary!("shift-i"));
+    assert!(ui.marked(cx, &rows).is_empty());
+    ui.press(cx, "down");
+    assert_eq!(ui.marked(cx, &rows), [3]);
+    ui.press(cx, primary!("a"));
+    ui.click(cx, "home-filter");
+    ui.press(cx, primary!("a"));
+    ui.press(cx, "backspace");
+    ui.wait_for(cx, &rows[2]).await;
+    assert_eq!(ui.marked(cx, &rows), [3, 4]);
+}
+
+#[gpui_kit::test]
+async fn the_menu_acts_on_the_whole_selection(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let path = |ix: usize| repos[ix].path().to_owned();
+    ui.click(cx, &rows[0]);
+    ui.click_with(cx, &rows[2], gpui_kit::Modifiers::shift());
+    ui.open_menu(cx, &rows[1]);
+    let labels: Vec<String> = ui.menu(cx).into_iter().map(|(label, _)| label).collect();
+    // What takes only one is left out
+    assert!(
+        !labels.iter().any(|label| label.starts_with("Name and note")),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label == "Open 2 repositories"),
+        "{labels:?}"
+    );
+    ui.choose_entry(cx, "Copy 2 paths").await;
+    let text = ui.act(cx, |_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert_eq!(text, format!("{}\n{}", path(0).display(), path(1).display()));
+    ui.open_menu(cx, &rows[2]);
+    ui.choose_entry(cx, "Add to favorites").await;
+    assert!(ui.library(cx).are_favorites(&[path(0), path(1)]));
+    ui.open_menu(cx, &rows[2]);
+    ui.choose_entry(cx, "Remove from favorites").await;
+    assert!(!ui.library(cx).find(&path(0)).unwrap().favorite);
+
+    // Another row takes the selection over first
+    ui.open_menu(cx, &rows[4]);
+    assert_eq!(ui.marked(cx, &rows), [4]);
+    ui.menu_entry(cx, "Name and note");
+    ui.press(cx, "escape");
+    ui.press(cx, "shift-up");
+    ui.open_menu(cx, &rows[4]);
+    ui.choose_entry(cx, "Move to group…").await;
+    ui.wait_for(cx, "choice-cancel").await;
+    ui.act(cx, |window, cx| window.click(("choice", 0usize), cx));
+    ui.wait_gone(cx, "dialog").await;
+    assert_eq!(ui.group(cx, "Work"), [path(0), path(1), path(2), path(3)]);
+
+    // Taking them off the page loses their group, which is asked about
+    ui.press(cx, primary!("a"));
+    ui.perform(cx, &registry::FORGET_PROJECT);
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(ui.library(cx).entries.len(), 4);
+    ui.click(cx, "ok");
+    ui.wait(cx, |_, cx| settings(cx).desktop.library.entries.is_empty())
+        .await;
+    ui.act(cx, |_, cx| assert!(settings(cx).recent.is_empty()));
+    assert!(repos.iter().all(|repo| repo.path().join("a.txt").exists()));
+}
+
+#[gpui_kit::test]
+async fn dragging_a_selected_row_moves_all(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let path = |ix: usize| repos[ix].path().to_owned();
+    ui.click(cx, &rows[1]);
+    ui.click_with(cx, &rows[2], gpui_kit::Modifiers::shift());
+    let (from, to) = (id(rows[2].clone()), id(rows[4].clone()));
+    ui.act(cx, |window, cx| window.drag_to(from, to, cx));
+    assert_eq!(ui.group(cx, "Home"), [path(2), path(0), path(1), path(3)]);
+    // One that is not selected goes alone
+    let (from, to) = (id(rows[3].clone()), id("head:group:Work"));
+    ui.act(cx, |window, cx| window.drag_to(from, to, cx));
+    assert_eq!(ui.group(cx, "Work"), [path(2)]);
+}
+
+#[gpui_kit::test]
+async fn a_favorite_in_a_group_is_updated_once(cx: &mut TestAppContext) {
+    let (ui, _repos, rows) = four(cx).await;
+    ui.click(cx, &rows[0]);
+    ui.click_with(cx, &rows[2], gpui_kit::Modifiers::shift());
+    let home = ui.home(cx);
+    let selected = cx.update(|cx| home.read(cx).selection());
+    assert_eq!(selected.map(|object| object.count()), Some(2));
+    ui.perform(cx, &registry::UPDATE_PROJECT);
+    ui.wait(cx, |_, cx| home.read(cx).at_stake().is_empty()).await;
+    for row in &rows[..3] {
+        assert!(ui.second_line(cx, row).starts_with("Skipped"));
+    }
+    assert!(!ui.second_line(cx, &rows[3]).starts_with("Skipped"));
+    // Pinning needs a tab, which none of them has
+    ui.click(cx, &rows[2]);
+    ui.act(cx, |window, cx| {
+        let shell = ui.shell.read(cx);
+        let object = shell.selection(crate::actions::target::Kind::Project, window, cx);
+        assert!(
+            registry::PIN_TAB
+                .check(&shell.scene(cx), object.as_ref())
+                .is_err()
+        );
+        assert!(
+            registry::COPY_PROJECT_PATH
+                .check(&shell.scene(cx), object.as_ref())
+                .is_ok()
+        );
+    });
+}
+
+/// The files SourceTree has on Windows, which are the shorter ones to write down. All names are made up.
+fn sourcetree_files(app: &TestRepo, tool: &TestRepo) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let node = |name: &str, path: &std::path::Path| {
+        format!(
+            "<TreeViewNode><Name>{name}</Name><Children /><Path>{}</Path></TreeViewNode>",
+            path.display()
+        )
+    };
+    let bookmarks = format!(
+        "<ArrayOfTreeViewNode><TreeViewNode><Name>Team</Name><Children>\
+        <TreeViewNode><Name>Apps</Name><Children>{}</Children></TreeViewNode></Children></TreeViewNode>\
+        {}{}{}</ArrayOfTreeViewNode>",
+        node("The app", app.path()),
+        node("Tool", tool.path()),
+        node("Gone", &folder.path().join("gone")),
+        node("Plain", folder.path()),
+    );
+    std::fs::write(folder.path().join("bookmarks.xml"), bookmarks).unwrap();
+    let account = |id: &str, address: &str, login: &str| {
+        format!(
+            r#"{{"HostInstance":{{"Host":{{"Id":"{id}"}},"BaseUrl":"{address}"}},"Credentials":{{"Username":"{login}"}}}}"#
+        )
+    };
+    let accounts = format!(
+        "[{},{}]",
+        account("gitlab", "https://git.example.com/", "ann"),
+        account("bitbucket", "https://bitbucket.org/", "ben")
+    );
+    std::fs::write(folder.path().join("accounts.json"), accounts).unwrap();
+    folder
+}
+
+#[gpui_kit::test]
+async fn sourcetree_is_taken_over_once(cx: &mut TestAppContext) {
+    let (app, tool) = (committed(), committed());
+    let files = sourcetree_files(&app, &tool);
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let home = ui.home(cx);
+    let import = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            home.update(cx, |home, cx| {
+                home.import_from(files.path().to_owned(), window, cx)
+            });
+        });
+    };
+    import(cx);
+    ui.wait_for(cx, "import-preview").await;
+    // Nothing is added before it is confirmed
+    assert!(ui.library(cx).entries.is_empty());
+    ui.click(cx, "import-add");
+    // The account only lacks a token, which is asked for with everything else filled in
+    ui.wait(cx, |window, _| {
+        window.try_find(("account-suggested", 0usize)).is_some()
+    })
+    .await;
+    let real = |repo: &TestRepo| repo.path().canonicalize().unwrap();
+    assert_eq!(ui.group(cx, "Team / Apps"), [real(&app)]);
+    assert_eq!(ui.group(cx, "SourceTree"), [real(&tool)]);
+    let before = ui.library(cx);
+    assert_eq!(before.alias(&real(&app)), Some("The app"));
+    assert_eq!(before.entries.len(), 2);
+    ui.act(cx, |window, cx| window.click(("account-suggested", 0usize), cx));
+    ui.wait_for(cx, "prompt-submit").await;
+    let address = ui.act(cx, |window, _| {
+        window
+            .find(("prompt-field", 0usize))
+            .value()
+            .map(|value| value.to_string())
+    });
+    assert_eq!(address.as_deref(), Some("https://git.example.com"));
+    ui.click(cx, "prompt-cancel");
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+    // An account without a token is not stored
+    assert!(!ui.config.path().join("accounts.json").exists());
+
+    import(cx);
+    ui.wait_for(cx, "import-preview").await;
+    // What is left is the missing folder, which is not chosen, and the account
+    ui.act(cx, |window, cx| {
+        assert!(window.try_find(("import-item", 2usize)).is_none());
+        window.click(("import-item", 1usize), cx);
+        assert!(window.find("import-add").disabled() == Some(true));
+        window.click(("import-item", 0usize), cx);
+    });
+    ui.click(cx, "import-add");
+    ui.wait_gone(cx, "dialog").await;
+    let after = ui.library(cx);
+    assert_eq!(after.entries.len(), 3);
+    assert_eq!(after.entries[..2], before.entries[..]);
+}
+
+#[gpui_kit::test]
+async fn a_computer_without_sourcetree_is_told_so(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let empty = tempfile::tempdir().unwrap();
+    let home = ui.home(cx);
+    ui.act(cx, |window, cx| {
+        home.update(cx, |home, cx| {
+            home.import_from(empty.path().to_owned(), window, cx)
+        });
+    });
+    ui.wait(cx, |window, cx| !window.notifications(cx).is_empty())
+        .await;
+    assert!(!ui.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn a_long_list_is_laid_out_where_it_is_seen(cx: &mut TestAppContext) {
+    const COUNT: usize = 600;
+    let path = |ix: usize| PathBuf::from(format!("/nowhere/at/all/{ix}"));
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        let entry = |ix| crate::library::Entry {
+            group: Some("Work".into()),
+            ..crate::library::Entry::at(&path(ix))
+        };
+        settings.desktop.library.adopt((0..COUNT).map(entry).collect());
+    })
+    .await;
+    let rows: Vec<SharedString> = (0..COUNT)
+        .map(|ix| id(format!("group:Work:{}", path(ix).display())))
+        .collect();
+    let laid_out = |cx: &mut TestAppContext| -> Vec<usize> {
+        ui.act(cx, |window, _| {
+            let found = (0..COUNT).filter(|ix| window.try_find(rows[*ix].clone()).is_some());
+            found.collect()
+        })
+    };
+    let first = laid_out(cx);
+    assert!(first.contains(&0) && first.len() < 60, "{first:?}");
+    // The keyboard takes the page along
+    for _ in 0..40 {
+        ui.press(cx, "down");
+    }
+    let later = laid_out(cx);
+    assert!(later.contains(&39) && !later.contains(&0), "{later:?}");
+    ui.press(cx, primary!("a"));
+    let home = ui.home(cx);
+    let count =
+        |cx: &mut TestAppContext| cx.update(|cx| home.read(cx).selection().map_or(0, |all| all.count()));
+    assert_eq!(count(cx), COUNT);
+    // What changes below or above leaves the page where it is
+    cx.update(|cx| commands::arrange(cx, |library| library.set_favorites(&[path(COUNT - 1)], true)));
+    assert!(laid_out(cx).contains(&39));
+    assert_eq!(count(cx), COUNT);
+    ui.press(cx, "down");
+    assert_eq!(count(cx), 1);
 }

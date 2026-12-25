@@ -85,6 +85,8 @@ pub enum Need {
     /// The entry is the step that undo takes back next.
     NextEntry,
     OtherTabs,
+    /// The repository is open in a tab.
+    Tab,
     /// The tab is not the first or last of the pinned or of the other ones.
     RoomBefore,
     RoomAfter,
@@ -377,6 +379,9 @@ impl<'a> Scene<'a> {
                     next.is_some_and(|next| next.pinned == tabs[ix].pinned),
                     t!("app.reason.tab_at_end"),
                 )
+            }
+            (Need::Tab, Object::Project(path)) => {
+                require(self.tabs_with(path).is_some(), t!("desktop.reason.no_tab"))
             }
             (Need::Unpinned, Object::Project(path)) => {
                 require(!self.is_pinned(path), t!("app.reason.pinned"))

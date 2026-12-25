@@ -4,9 +4,86 @@ use std::path::Path;
 
 use super::*;
 use crate::{
+    dialogs::ask,
     library::Library,
     settings::{RecentRepo, settings, update_settings},
 };
+
+/// More tabs than this are only opened after a question: each reads its repository.
+const MANY_TABS: usize = 12;
+const MANY_WINDOWS: usize = 4;
+
+/// Opens repositories as tabs of this window.
+pub fn open_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let count = paths.len();
+    let open = move |_: &mut Window, cx: &mut App| {
+        let paths = paths.clone();
+        windows::later(id, cx, move |shell, window, cx| shell.open_all(paths, window, cx));
+    };
+    if count <= MANY_TABS {
+        open(window, cx);
+        return;
+    }
+    ask(
+        t!("desktop.home.many_title", count = count),
+        t!("desktop.home.many_tabs"),
+        t!("desktop.home.open_all"),
+        window,
+        cx,
+        open,
+    );
+}
+
+/// Opens each repository in a window of its own.
+pub fn open_in_windows(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    let count = paths.len();
+    let open = move |_: &mut Window, cx: &mut App| {
+        for path in paths.clone() {
+            windows::open_new(cx, move |shell, window, cx| shell.open(path, window, cx));
+        }
+    };
+    if count <= MANY_WINDOWS {
+        open(window, cx);
+        return;
+    }
+    ask(
+        t!("desktop.home.many_title", count = count),
+        t!("desktop.home.many_windows"),
+        t!("desktop.home.open_all"),
+        window,
+        cx,
+        open,
+    );
+}
+
+/// Takes repositories off the home page. Asks first when a group, a name or the like would be lost with them.
+pub fn forget_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    let arranged = settings(cx).desktop.library.count_arranged(&paths);
+    let count = paths.len();
+    let forget = move |_: &mut Window, cx: &mut App| {
+        update_settings(cx, |settings| {
+            settings.recent.retain(|recent| !paths.contains(&recent.path));
+            settings.desktop.library.forget(&paths);
+        });
+    };
+    if arranged == 0 {
+        forget(window, cx);
+        return;
+    }
+    confirm(
+        Confirmation {
+            title: t!("desktop.home.forget_title"),
+            effect: t!("desktop.home.forget_effect", count = arranged),
+            scope: t!("desktop.home.selected", count = count),
+            undo: t!("desktop.home.forget_undo"),
+            confirm: t!("desktop.home.forget_confirm"),
+        },
+        window,
+        cx,
+        forget,
+    );
+}
 
 pub fn arrange(cx: &mut App, edit: impl FnOnce(&mut Library)) {
     update_settings(cx, |settings| edit(&mut settings.desktop.library));
@@ -29,10 +106,10 @@ pub fn folder_name(path: &Path) -> String {
     recent.name()
 }
 
-pub fn toggle_favorite(path: &Path, cx: &mut App) {
-    let library = &settings(cx).desktop.library;
-    let favorite = library.find(path).is_some_and(|entry| entry.favorite);
-    arrange(cx, |library| library.set_favorite(path, !favorite));
+/// Makes all of them favorites, or none when all are already.
+pub fn toggle_favorites(paths: &[PathBuf], cx: &mut App) {
+    let favorite = !settings(cx).desktop.library.are_favorites(paths);
+    arrange(cx, |library| library.set_favorites(paths, favorite));
 }
 
 pub fn describe_project(path: PathBuf, window: &mut Window, cx: &mut App) {
@@ -64,8 +141,8 @@ pub fn describe_project(path: PathBuf, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Creates a group, and puts a repository into it right away when one is given.
-pub fn create_group(path: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+/// Creates a group and puts the given repositories into it right away.
+pub fn create_group(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     let spec = Prompt {
         title: t!("desktop.home.new_group"),
         note: None,
@@ -75,9 +152,8 @@ pub fn create_group(path: Option<PathBuf>, window: &mut Window, cx: &mut App) {
     };
     prompt(spec, window, cx, move |answers, _, cx| {
         arrange(cx, |library| {
-            let name = library.add_group(answers.text(0));
-            if let (Some(name), Some(path)) = (name, &path) {
-                library.place(path, Some(&name), None);
+            if let Some(name) = library.add_group(answers.text(0)) {
+                library.place(&paths, Some(&name), None);
             }
         });
     });
@@ -105,22 +181,27 @@ pub fn rename_group(name: String, window: &mut Window, cx: &mut App) {
 }
 
 /// Lets the user pick a group, a new one, or none.
-pub fn group_project(path: PathBuf, window: &mut Window, cx: &mut App) {
+pub fn group_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     let library = &settings(cx).desktop.library;
     let mut options: Vec<String> = library.groups.iter().map(|group| group.name.clone()).collect();
     if options.is_empty() {
-        create_group(Some(path), window, cx);
+        create_group(paths, window, cx);
         return;
     }
     let (new, none) = (t!("desktop.home.other_group"), t!("desktop.home.no_group"));
     let named = options.len();
     options.push(new.clone());
-    if library.find(&path).is_some_and(|entry| entry.group.is_some()) {
+    let is_grouped = |path: &PathBuf| library.find(path).is_some_and(|entry| entry.group.is_some());
+    if paths.iter().any(is_grouped) {
         options.push(none.clone());
     }
     let groups: Vec<String> = options[..named].to_vec();
+    let title = match &paths[..] {
+        [path] => t!("desktop.home.move_title", name = project_name(path, cx)),
+        _ => t!("desktop.home.move_many_title", count = paths.len()),
+    };
     choose(
-        t!("desktop.home.move_title", name = project_name(&path, cx)),
+        title,
         t!("desktop.home.move_note"),
         options,
         window,
@@ -128,11 +209,11 @@ pub fn group_project(path: PathBuf, window: &mut Window, cx: &mut App) {
         move |chosen, window, cx| {
             // A group of the user's may be called like one of the other entries
             if groups.iter().any(|group| group == chosen) {
-                arrange(cx, |library| library.place(&path, Some(chosen), None));
+                arrange(cx, |library| library.place(&paths, Some(chosen), None));
             } else if chosen == new {
-                create_group(Some(path.clone()), window, cx);
+                create_group(paths.clone(), window, cx);
             } else {
-                arrange(cx, |library| library.place(&path, None, None));
+                arrange(cx, |library| library.place(&paths, None, None));
             }
         },
     );

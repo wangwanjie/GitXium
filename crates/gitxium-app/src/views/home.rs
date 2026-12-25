@@ -2,6 +2,7 @@
 
 mod list;
 mod scan;
+mod sourcetree;
 mod update;
 
 use std::{path::PathBuf, rc::Rc};
@@ -15,22 +16,22 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
         input::{InputEvent, InputState},
         progress::Progress,
-        scroll::ScrollableElement as _,
+        scroll::Scrollbar,
         v_flex,
     },
-    div, rems,
+    div, px,
 };
 
-use super::clone_form;
+use super::{clone_form, list::RowAnchor, selection::Selection};
 use crate::{
     actions::{perform, registry},
     closing::Work,
@@ -38,10 +39,16 @@ use crate::{
     dialogs,
     icons::IconName,
     overview::{self, Overviews},
+    settings::AppSettings,
 };
+
+/// Laid out beyond the window, so that the row the keyboard goes to next is known.
+const OVERDRAW: f32 = 200.;
 
 pub enum HomeEvent {
     Open(PathBuf),
+    /// Other repositories are selected than before.
+    Selected,
 }
 
 struct Cloning {
@@ -56,6 +63,15 @@ pub struct Home {
     filter: Entity<InputState>,
     overviews: Entity<Overviews>,
     updating: update::Updating,
+    selected: Selection<list::Place>,
+    focus: FocusHandle,
+    anchor: RowAnchor,
+    lines: Rc<[list::Line]>,
+    /// Those of the lines that can be selected.
+    places: Vec<list::Place>,
+    /// The selected repositories, each once, in the order they are shown.
+    selected_paths: Rc<[PathBuf]>,
+    scroll: ListState,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
@@ -63,25 +79,34 @@ impl EventEmitter<HomeEvent> for Home {}
 impl Home {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.home.filter")));
-        cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
+                this.rebuild(cx);
             }
+        })
+        .detach();
+        // Repositories are arranged, taken off the page or hidden in a closed group
+        cx.observe_global::<AppSettings>(|this, cx| {
+            this.rebuild(cx);
         })
         .detach();
         let overviews = overview::shared(cx);
         cx.observe(&overviews, |_, _, cx| cx.notify()).detach();
-        Self {
+        let mut this = Self {
             cloning: None,
             filter,
             overviews,
             updating: update::Updating::default(),
-        }
-    }
-
-    /// Puts the keyboard where a repository is chosen: typing narrows the list down.
-    pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter.update(cx, |filter, cx| filter.focus(window, cx));
+            selected: Selection::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            anchor: RowAnchor::default(),
+            lines: Rc::from([]),
+            places: Vec::new(),
+            selected_paths: Rc::from([]),
+            scroll: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+        };
+        this.rebuild(cx);
+        this
     }
 
     pub fn at_stake(&self) -> Vec<Work> {
@@ -311,17 +336,82 @@ pub fn open_failure(error: GitError) -> Option<GitError> {
     Some(error).filter(|error| error.code != ErrorCode::NotARepository)
 }
 
-impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = self.render_list(cx);
+impl Home {
+    /// What is above the repositories.
+    fn render_top(&self, cx: &mut Context<Self>) -> AnyElement {
         let cloning = self
             .cloning
             .as_ref()
             .map(|cloning| self.render_cloning(cloning, cx));
+        let filter = self.render_filter(cx);
+        v_flex()
+            .gap_6()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_2xl().font_semibold().child(t!("app.home.title")))
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("app.home.subtitle")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .items_stretch()
+                    .gap_3()
+                    .child(card(
+                        "home-open",
+                        IconName::FolderOpen,
+                        t!("app.home.open"),
+                        t!("app.home.open_hint"),
+                        cx,
+                        |window, cx| perform(&registry::OPEN, None, window, cx),
+                    ))
+                    .child(card(
+                        "home-clone",
+                        IconName::CloudDownload,
+                        t!("app.home.clone"),
+                        t!("app.home.clone_hint"),
+                        cx,
+                        |window, cx| perform(&registry::CLONE, None, window, cx),
+                    ))
+                    .child(card(
+                        "home-create",
+                        IconName::FolderPlus,
+                        t!("app.home.create"),
+                        t!("app.home.create_hint"),
+                        cx,
+                        |window, cx| perform(&registry::CREATE, None, window, cx),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        Button::new("home-accounts")
+                            .small()
+                            .label(t!("hosting.home"))
+                            .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
+                    ),
+            )
+            .children(cloning)
+            .child(filter)
+            .into_any_element()
+    }
+}
+
+impl Render for Home {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anchor.clear();
+        let lines = self.render_lines(cx);
         let theme = cx.theme();
         let highlight = theme.primary.opacity(0.08);
         div()
             .id("home")
+            .test_support()
+            .relative()
             .size_full()
             .bg(theme.background)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(highlight))
@@ -330,65 +420,12 @@ impl Render for Home {
                     cx.emit(HomeEvent::Open(path.clone()));
                 }
             }))
-            .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(rems(52.))
-                    .mx_auto()
-                    .px_6()
-                    .py_10()
-                    .gap_6()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_2xl().font_semibold().child(t!("app.home.title")))
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("app.home.subtitle")),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .items_stretch()
-                            .gap_3()
-                            .child(card(
-                                "home-open",
-                                IconName::FolderOpen,
-                                t!("app.home.open"),
-                                t!("app.home.open_hint"),
-                                cx,
-                                |window, cx| perform(&registry::OPEN, None, window, cx),
-                            ))
-                            .child(card(
-                                "home-clone",
-                                IconName::CloudDownload,
-                                t!("app.home.clone"),
-                                t!("app.home.clone_hint"),
-                                cx,
-                                |window, cx| perform(&registry::CLONE, None, window, cx),
-                            ))
-                            .child(card(
-                                "home-create",
-                                IconName::FolderPlus,
-                                t!("app.home.create"),
-                                t!("app.home.create_hint"),
-                                cx,
-                                |window, cx| perform(&registry::CREATE, None, window, cx),
-                            )),
-                    )
-                    .child(
-                        h_flex().child(
-                            Button::new("home-accounts")
-                                .small()
-                                .label(t!("hosting.home"))
-                                .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
-                        ),
-                    )
-                    .children(cloning)
-                    .child(list),
-            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.clear_selection(cx);
+            }))
+            .child(lines)
+            .child(Scrollbar::vertical(&self.scroll))
     }
 }
 

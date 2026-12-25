@@ -64,6 +64,8 @@ gpui_kit::actions!(
         SelectPrevious,
         ExtendNext,
         ExtendPrevious,
+        SelectAllRows,
+        InvertSelection,
         MoveItemUp,
         MoveItemDown,
         ToggleStage,

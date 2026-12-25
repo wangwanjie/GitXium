@@ -35,6 +35,9 @@ tempfile = "3"
 minisign-verify = "0.3"
 semver = { version = "1", features = ["serde"] }
 memchr = "2.8.4"
+# Bookmarks of SourceTree, on macOS and on Windows (`sourcetree`)
+plist = "1.10"
+quick-xml = "0.42"
 notify = "9.0.1"
 reflink-copy = "0.1"
 

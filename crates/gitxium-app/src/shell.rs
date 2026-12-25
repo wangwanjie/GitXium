@@ -162,6 +162,7 @@ impl Shell {
             window,
             |this, _, event: &HomeEvent, window, cx| match event {
                 HomeEvent::Open(path) => this.open(path.clone(), window, cx),
+                HomeEvent::Selected => this.refresh_menus(window, cx),
             },
         )
         .detach();
@@ -223,7 +224,7 @@ impl Shell {
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
             keymap: actions::keymap::revision(cx),
         };
-        this.focus.focus(window, cx);
+        this.focus_content(window, cx);
         this.home.update(cx, |home, cx| home.look(cx));
         this.refresh_menus(window, cx);
         this
@@ -240,7 +241,6 @@ impl Shell {
         .detach();
     }
 
-    #[cfg(test)]
     pub fn home(&self) -> Entity<Home> {
         self.home.clone()
     }
@@ -337,6 +337,10 @@ impl Shell {
     fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_workspace() {
             Some(workspace) => workspace.update(cx, |workspace, cx| workspace.focus(window, cx)),
+            None if self.active.is_none() => {
+                self.home.update(cx, |home, cx| home.focus_list(window, cx));
+            }
+            // The tab is still opening, or could not be opened
             None => self.focus.focus(window, cx),
         }
     }
@@ -599,7 +603,10 @@ impl Shell {
     /// What a command acts on when it is not started from a menu. `None` when nothing is selected.
     pub fn selection(&self, kind: Kind, window: &Window, cx: &App) -> Option<Object> {
         if kind == Kind::Project {
-            return Some(Object::Project(self.tabs.get(self.active?)?.path.clone()));
+            return match self.active {
+                Some(ix) => Some(Object::Project(self.tabs.get(ix)?.path.clone())),
+                None => self.home.read(cx).selection(),
+            };
         }
         self.active_workspace()?.read(cx).selection(kind, window, cx)
     }
@@ -638,8 +645,10 @@ impl Shell {
 
     fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = None;
-        self.home.update(cx, |home, cx| home.look(cx));
-        self.focus.focus(window, cx);
+        self.home.update(cx, |home, cx| {
+            home.look(cx);
+            home.focus_list(window, cx);
+        });
         self.refresh_menus(window, cx);
         cx.notify();
     }
@@ -664,21 +673,16 @@ impl Shell {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let text: SharedString = t!("app.create.offer", name = name).into();
-        window.open_alert_dialog(cx, move |alert, window, _| {
-            let (owner, path) = (owner.clone(), path.clone());
-            alert
-                .confirm()
-                .width(rems(28.).to_pixels(window.rem_size()))
-                .title(t!("app.create.offer_title"))
-                .child(div().text_sm().child(text.clone()))
-                .ok_text(t!("app.create.start"))
-                .cancel_text(t!("app.common.cancel"))
-                .on_ok(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| this.init(path.clone(), window, cx));
-                    true
-                })
-        });
+        dialogs::ask(
+            t!("app.create.offer_title"),
+            t!("app.create.offer", name = name),
+            t!("app.create.start"),
+            window,
+            cx,
+            move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.init(path.clone(), window, cx));
+            },
+        );
     }
 
     fn init(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -706,12 +710,17 @@ impl Shell {
     /// Brings the repositories to choose from to the front, ready for the keyboard.
     pub fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
-        self.home.update(cx, |home, cx| home.focus_list(window, cx));
     }
 
     pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
         self.home.update(cx, |home, cx| home.scan(window, cx));
+    }
+
+    pub fn import_sourcetree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home
+            .update(cx, |home, cx| home.import_sourcetree(window, cx));
     }
 
     /// Moves everything on the home page forward that can be without a decision.

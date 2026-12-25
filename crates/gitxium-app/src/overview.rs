@@ -2,7 +2,7 @@
 //! so that a long list neither starts dozens of git processes nor asks the network.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -54,12 +54,13 @@ impl Overviews {
     pub fn refresh(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         // What is not listed any more need not be asked
         self.waiting.clear();
+        let mut seen = HashSet::new();
         for path in paths {
             let is_fresh = self
                 .known
                 .get(&path)
                 .is_some_and(|known| known.at.elapsed() < FRESH);
-            if !is_fresh && !self.asked.contains(&path) && !self.waiting.contains(&path) {
+            if !is_fresh && !self.asked.contains(&path) && seen.insert(path.clone()) {
                 self.waiting.push_back(path);
             }
         }

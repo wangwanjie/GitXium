@@ -67,6 +67,7 @@ pub mod safety;
 pub mod search;
 pub mod sequence;
 pub mod signing;
+pub mod sourcetree;
 pub mod sparse;
 pub mod ssh;
 pub mod stash;

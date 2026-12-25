@@ -8,7 +8,7 @@ use super::*;
 use crate::actions::registry;
 
 impl Ui {
-    fn click_with(&self, cx: &mut TestAppContext, name: &str, modifiers: Modifiers) {
+    pub(super) fn click_with(&self, cx: &mut TestAppContext, name: &str, modifiers: Modifiers) {
         let name = id(name.to_owned());
         self.act(cx, |window, cx| window.click_with_modifiers(name, modifiers, cx));
     }

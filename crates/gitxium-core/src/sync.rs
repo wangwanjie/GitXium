@@ -1178,7 +1178,6 @@ mod tests {
     }
 
     /// With two push addresses the connection breaks after the first one has everything.
-    #[cfg(unix)]
     /// `origin` fetches from the first and pushes to both.
     fn with_second_address(repo: &TestRepo) -> (PathBuf, PathBuf) {
         let origin = repo.add_origin();
@@ -1315,6 +1314,7 @@ mod tests {
         assert_eq!(at(&origin, &["rev-parse", "main"]), theirs);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_push_to_two_addresses_can_be_finished_after_it_broke_in_between() {
         let repo = TestRepo::new();

@@ -34,7 +34,7 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, item, perform,
+        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, item, perform, plain_item,
         registry::{self, Command},
         target::{Object, Target},
     },
@@ -95,7 +95,21 @@ impl Section {
             Self::Worktrees => &registry::ADD_WORKTREE,
         })
     }
+
+    /// Commands for everything in the section, in groups.
+    fn menu(self) -> &'static [&'static [&'static Command]] {
+        match self {
+            Self::Branches => BRANCHES_MENU,
+            _ => &[],
+        }
+    }
 }
+
+const BRANCHES_MENU: &[&[&Command]] = &[
+    &[&registry::CREATE_BRANCH],
+    &[&registry::PULL_BRANCHES],
+    &[&registry::TIDY_BRANCHES, &registry::DELETE_GONE],
+];
 
 enum Row {
     Page(Page),
@@ -143,7 +157,11 @@ impl Row {
 
     /// Whether a right click on it opens a menu.
     fn has_menu(&self) -> bool {
-        !matches!(self, Self::Page(_) | Self::Section(..))
+        match self {
+            Self::Page(_) => false,
+            Self::Section(section, _) => !section.menu().is_empty(),
+            _ => true,
+        }
     }
 }
 
@@ -560,7 +578,8 @@ impl Sidebar {
 
     fn render_section(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let open = !self.collapsed.contains(&section);
-        h_flex()
+        let repo = self.repo.clone();
+        let header = h_flex()
             .id(SharedString::from(format!("section:{section:?}")))
             .test_support()
             .role(gpui_kit::Role::Button)
@@ -596,7 +615,21 @@ impl Sidebar {
                         perform(command, None, window, cx);
                     })
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(section, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(section, cx)));
+        if section.menu().is_empty() {
+            return header.into_any_element();
+        }
+        header
+            .context_menu(move |menu, _, cx| {
+                let groups = section.menu().iter().enumerate();
+                groups.fold(menu.label(section.title()), |menu, (ix, group)| {
+                    let menu = if ix > 0 { menu.separator() } else { menu };
+                    group
+                        .iter()
+                        .copied()
+                        .fold(menu, |menu, command| menu.item(plain_item(command, &repo, cx)))
+                })
+            })
             .into_any_element()
     }
 
@@ -954,7 +987,12 @@ fn indent(depth: usize) -> gpui_kit::Rems {
 fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Vec<RefInfo>, cx: &App) -> PopupMenu {
     let target = Target::new(repo, Object::Refs(refs));
     let menu = menu.label(target.object.name());
-    let menu = add(menu, &target, &[&registry::REFS_PUSH, &registry::REFS_FETCH], cx);
+    let menu = add(
+        menu,
+        &target,
+        &[&registry::REFS_PULL, &registry::REFS_PUSH, &registry::REFS_FETCH],
+        cx,
+    );
     add(menu.separator(), &target, &[&registry::REFS_DELETE], cx)
 }
 

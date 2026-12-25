@@ -299,6 +299,10 @@ impl<'a> Scene<'a> {
                 info.kind == RefKind::LocalBranch,
                 t!("app.reason.local_branches_only"),
             ),
+            (Need::LocalBranch, Object::Refs(refs)) => require(
+                refs.iter().all(|info| info.kind == RefKind::LocalBranch),
+                t!("app.reason.local_branches_only"),
+            ),
             (Need::Tag, Object::Ref { info, .. }) => {
                 require(info.kind == RefKind::Tag, t!("app.reason.tags_only"))
             }

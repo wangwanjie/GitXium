@@ -53,6 +53,7 @@ mod home;
 mod hosting;
 mod keys;
 mod layout;
+mod many_branches;
 mod menus;
 mod merging;
 mod navigation;

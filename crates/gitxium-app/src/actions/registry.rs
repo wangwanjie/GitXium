@@ -1036,6 +1036,21 @@ commands! {
         "delete merged branches cleanup prune gone",
         Run::Repo(commands::tidy_branches))
         .needs(&[Need::Commits]).professional();
+    DELETE_GONE = command("branch.delete_gone", "repo.gone.command", IconName::Trash,
+        "delete branches upstream gone prune cleanup",
+        Run::Repo(commands::delete_gone_branches))
+        .needs(&[Need::Idle, Need::Commits]).danger().professional();
+    PULL_BRANCHES = command("branch.pull_all", "repo.pull.all", IconName::ArrowDownToLine,
+        "pull all branches fast-forward update",
+        Run::Repo(commands::pull_all_branches))
+        .needs(&[Need::Idle, Need::Commits]).professional();
+    REFS_PULL = command("refs.pull", "repo.refs.pull", IconName::ArrowDownToLine, "pull branches fast-forward",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Refs(refs) = object {
+                commands::pull_refs(repo, refs, cx);
+            }
+        }))
+        .wants(Kind::Refs).needs(&[Need::LocalBranch, Need::Idle]).professional().menu_only();
     REFS_PUSH = command("refs.push", "repo.refs.push", IconName::ArrowUpToLine, "push branches tags",
         Run::Object(|repo, object, window, cx| {
             if let Object::Refs(refs) = object {

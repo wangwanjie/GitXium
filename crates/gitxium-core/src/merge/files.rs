@@ -29,6 +29,8 @@ pub const MAX_LINE_BYTES: usize = 20_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     File(PathBuf),
+    /// A file named by Git, which may be a copy that is gone afterwards, or stand for no file at all.
+    Handed(PathBuf),
     /// For example the file in another revision.
     Data(Arc<[u8]>),
     /// The file does not exist in this version.
@@ -125,6 +127,25 @@ struct Read {
     data: std::result::Result<Vec<u8>, Unfit>,
 }
 
+/// The name by which Git says that there is no file.
+pub fn is_nothing(path: &Path) -> bool {
+    let is = |name: &str| path.as_os_str().eq_ignore_ascii_case(name);
+    is("/dev/null") || cfg!(windows) && (is("nul") || is(r"\\.\nul"))
+}
+
+/// Whether Git made this copy only to hand it over. Such a file goes with the command, and a result saved there with it.
+fn is_copy(path: &Path) -> bool {
+    let folder = path.parent();
+    let name = folder.and_then(Path::file_name).unwrap_or_default();
+    if name.to_string_lossy().starts_with("git-blob-") {
+        return true;
+    }
+    // Older versions of Git put them right into the folder for temporary files, where a repository may be as well
+    let temporary = dunce::canonicalize(std::env::temp_dir());
+    temporary.is_ok_and(|temporary| path.starts_with(temporary))
+        && folder.and_then(|folder| Repository::open(folder).ok()).is_none()
+}
+
 fn read(source: &Source) -> Result<Read> {
     let of = |path: Option<PathBuf>, data: Vec<u8>| Read {
         version: Version {
@@ -136,6 +157,12 @@ fn read(source: &Source) -> Result<Read> {
         data: Ok(data),
     };
     match source {
+        Source::Handed(path) if is_nothing(path) => read(&Source::Nothing),
+        Source::Handed(path) => {
+            let mut read = read(&Source::File(path.clone()))?;
+            read.version.path = read.version.path.filter(|path| !is_copy(path));
+            Ok(read)
+        }
         Source::Nothing => Ok(Read {
             version: Version {
                 path: None,
@@ -264,20 +291,56 @@ impl Version {
     }
 }
 
-impl Target {
-    /// A file that was named for the result, written like `format`. Whatever is there now may be replaced: the user has
-    /// agreed to that by naming it.
-    pub fn at(path: &Path, format: &EditableFile) -> Result<Self> {
+/// A place for a file, and what was there when somebody looked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub path: PathBuf,
+    /// Empty where there was nothing.
+    pub version: String,
+}
+
+impl Slot {
+    /// Looks at a place now. Whoever does this right before writing agrees to replace whatever is there.
+    pub fn at(path: &Path) -> Result<Self> {
         let path = behind_links(path)?;
         Ok(Self {
-            format: EditableFile {
-                version: version_on_disk(&path)?,
-                ..format.clone()
-            },
+            version: version_on_disk(&path)?,
             path,
         })
     }
 
+    /// The same place for a result that is written like `format`.
+    pub fn target(self, format: &EditableFile) -> Target {
+        Target {
+            format: EditableFile {
+                version: self.version,
+                ..format.clone()
+            },
+            path: self.path,
+        }
+    }
+}
+
+impl Repository {
+    /// A file of the worktree for a merge. A link is what Git has of it, the place it leads to: the file behind it may
+    /// belong to somebody else, and nothing here could take back a change of it.
+    pub fn merge_source(&self, path: &str) -> Result<Source> {
+        crate::diff::check_path(path)?;
+        let full = self.root().join(path);
+        self.check_inside(&full, path)?;
+        match full.symlink_metadata() {
+            Ok(known) if known.is_symlink() => {
+                let target = fs::read_link(&full)?.into_os_string().into_encoded_bytes();
+                Ok(Source::Data(target.into()))
+            }
+            Err(error) if missing(&error) => Ok(Source::Nothing),
+            Err(error) => Err(error.into()),
+            Ok(_) => Ok(Source::File(full)),
+        }
+    }
+}
+
+impl Target {
     pub fn is_current(&self) -> Result<bool> {
         Ok(version_on_disk(&self.path)? == self.format.version)
     }
@@ -304,18 +367,18 @@ pub fn save(target: &Target, text: &str) -> Result<Saved> {
     })
 }
 
-/// Puts one whole version at a path that still is as `expected`. For files that are not merged line by line.
-pub fn save_whole(source: &Source, path: &Path, expected: &str) -> Result<bool> {
-    let path = behind_links(path)?;
+/// Puts one whole version into a place that still is as it was. For files that are not merged line by line.
+pub fn save_whole(source: &Source, slot: &Slot) -> Result<bool> {
+    let Slot { path, version } = slot;
     match source {
-        Source::Data(data) => replace(&path, expected, data),
-        Source::File(from) => {
-            let from = dunce::canonicalize(from)?;
-            replace(&path, expected, &fs::read(from)?)
+        Source::Handed(from) if is_nothing(from) => save_whole(&Source::Nothing, slot),
+        Source::Data(data) => replace(path, version, data),
+        Source::File(from) | Source::Handed(from) => {
+            replace(path, version, &fs::read(dunce::canonicalize(from)?)?)
         }
         Source::Nothing => {
-            let check = || check(&path, expected);
-            with_undo(&path, check, || Ok(fs::remove_file(&path)?))
+            let check = || check(path, version);
+            with_undo(path, check, || Ok(fs::remove_file(path)?))
         }
     }
 }
@@ -439,7 +502,7 @@ mod tests {
                     (Choice::Right, &opened.right, right),
                 ] {
                     let format = side.format.as_ref().unwrap();
-                    let target = Target::at(&folder.path().join("out"), format).unwrap();
+                    let target = Slot::at(&folder.path().join("out")).unwrap().target(format);
                     let saved = save(&target, &everything(&opened, choice)).unwrap();
                     assert!(!saved.undoable);
                     assert_eq!(&fs::read(&saved.target.path).unwrap(), bytes, "{ix} {choice:?}");
@@ -463,11 +526,13 @@ mod tests {
         assert_eq!(save(&target, "mine\n").unwrap_err().code, ErrorCode::StalePlan);
         assert!(!a.exists());
         // Named again, whatever is there may go
-        let target = Target::at(&a, &target.format).unwrap();
+        let target = Slot::at(&a).unwrap().target(&target.format);
         save(&target, "mine\n").unwrap();
         assert_eq!(fs::read(&a).unwrap(), b"mine\n");
         // A new file that appeared in the meantime counts as well
-        let target = Target::at(&folder.path().join("new"), &target.format).unwrap();
+        let target = Slot::at(&folder.path().join("new"))
+            .unwrap()
+            .target(&target.format);
         fs::write(&target.path, "x").unwrap();
         assert!(save(&target, "mine\n").is_err());
     }
@@ -514,10 +579,10 @@ mod tests {
         }
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("f");
-        save_whole(&data(b"a\0b"), &path, "").unwrap();
-        assert!(save_whole(&data(b"c"), &path, "").is_err());
-        let now = version_on_disk(&path).unwrap();
-        save_whole(&Source::Nothing, &path, &now).unwrap();
+        let empty = Slot::at(&path).unwrap();
+        save_whole(&data(b"a\0b"), &empty).unwrap();
+        assert!(save_whole(&data(b"c"), &empty).is_err());
+        save_whole(&Source::Nothing, &Slot::at(&path).unwrap()).unwrap();
         assert!(!path.exists());
     }
 
@@ -532,12 +597,68 @@ mod tests {
         let plan = open(&inputs, None).unwrap().plan.unwrap();
         let kinds: Vec<Kind> = plan.sections().iter().map(|section| section.kind).collect();
         assert_eq!(kinds, [Kind::Same, Kind::Conflict]);
-        assert_eq!(Draft::new(plan).0.undecided(), 1);
+        assert_eq!(Draft::new(plan).0.undecided(), Some(1));
         let gone = Inputs {
             left: Source::File("/nowhere/f".into()),
             ..inputs
         };
         assert_eq!(open(&gone, None).unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn copies_made_by_git_are_no_place_for_a_result() {
+        let repo = TestRepo::new();
+        repo.write("f", "real\n");
+        let folder = tempfile::tempdir().unwrap();
+        let blob = folder.path().join("git-blob-x1/f");
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, "copy\n").unwrap();
+        let older = folder.path().join("a1b2c3_f");
+        fs::write(&older, "copy\n").unwrap();
+        let handed = |left: &Path| Inputs {
+            left: Source::Handed(left.to_owned()),
+            right: Source::Handed(repo.path().join("f")),
+            base: None,
+            labels: Default::default(),
+        };
+        for copy in [&blob, &older] {
+            let opened = open(&handed(copy), None).unwrap();
+            assert_eq!(opened.left.size, Some(5));
+            assert!(opened.left.target().is_none());
+            assert!(opened.right.target().is_some());
+        }
+        let opened = open(&handed(Path::new("/dev/null")), None).unwrap();
+        assert_eq!((opened.left.size, opened.left.path), (None, None));
+        // Unlike a file that the user has named
+        assert!(
+            open(&inputs(&blob, &older), None)
+                .unwrap()
+                .left
+                .target()
+                .is_some()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_of_a_repository_never_leads_out_of_it() {
+        use std::os::unix::fs::symlink;
+        let repo = TestRepo::new();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("f"), "outside\n").unwrap();
+        symlink(outside.path().join("f"), repo.path().join("link")).unwrap();
+        symlink(outside.path(), repo.path().join("folder")).unwrap();
+        repo.write("real", "1\n");
+        let source = |path: &str| repo.repo.merge_source(path);
+        let target = outside.path().join("f").into_os_string().into_encoded_bytes();
+        assert_eq!(source("link").unwrap(), data(&target));
+        assert!(source("folder/f").is_err());
+        assert!(source("../f").is_err());
+        assert_eq!(
+            source("real").unwrap(),
+            Source::File(repo.repo.root().join("real"))
+        );
+        assert_eq!(source("gone").unwrap(), Source::Nothing);
     }
 
     #[cfg(unix)]
@@ -555,7 +676,6 @@ mod tests {
         assert_eq!(fs::read(&real).unwrap(), b"two\n");
         assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o755);
         symlink("nowhere", folder.path().join("broken")).unwrap();
-        let format = opened.left.format.unwrap();
-        assert!(Target::at(&folder.path().join("broken"), &format).is_err());
+        assert!(Slot::at(&folder.path().join("broken")).is_err());
     }
 }

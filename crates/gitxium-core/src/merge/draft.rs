@@ -90,9 +90,10 @@ impl Draft {
         Some(self.place(section)?.state)
     }
 
-    pub fn undecided(&self) -> usize {
-        let places = self.places().iter();
-        places.filter(|place| place.state == HunkState::Undecided).count()
+    /// How many sections are still open. `None` when nobody can tell, which does not mean that everything is decided.
+    pub fn undecided(&self) -> Option<usize> {
+        let places = self.places.as_ref()?.iter();
+        Some(places.filter(|place| place.state == HunkState::Undecided).count())
     }
 
     /// The open conflicts that can be decided without a question of content.
@@ -428,6 +429,25 @@ mod tests {
     }
 
     #[test]
+    fn lost_places_do_not_count_as_decided() {
+        let plan = Arc::new(Plan::unrelated(
+            "a\nsame\nb\n",
+            "A\nsame\nB\n",
+            ["l".to_owned(), "r".to_owned()],
+        ));
+        let (mut draft, mut text) = Draft::new(plan.clone());
+        assert_eq!(draft.undecided(), Some(2));
+        let from = text.find("=======").unwrap();
+        let to = text.rfind("=======").unwrap();
+        text.replace_range(from..to, "");
+        assert!(!draft.follow(from..to, 0, |range| text[range].to_owned()));
+        assert_eq!(draft.undecided(), None);
+        assert!(plan.has_conflicts());
+        assert_eq!(plan.leftover_markers(&text), [1, 3, 5]);
+        assert_eq!(Draft::resume(plan, &text).undecided(), None);
+    }
+
+    #[test]
     fn sections_are_found_again_only_without_doubt() {
         let plan = sample();
         let (draft, text) = Draft::new(plan.clone());
@@ -530,7 +550,7 @@ mod tests {
                 for (side, whole) in [(Choice::Left, &left), (Choice::Right, &right)] {
                     let (all, result) = everywhere(&draft, &text, side);
                     assert_eq!(&result, whole, "{base:?} {left:?} {right:?}");
-                    assert_eq!(all.undecided(), 0);
+                    assert_eq!(all.undecided(), Some(0));
                     assert_eq!(Draft::new(plan.clone()).0.places().len(), all.places().len());
                     for place in all.places() {
                         assert_eq!(
@@ -567,7 +587,7 @@ mod tests {
             let merged = |left: &str, right: &str| {
                 let plan = Plan::three_way(base.as_str(), left, right, labels());
                 let (draft, text) = Draft::new(Arc::new(plan));
-                assert_eq!(draft.undecided(), 0);
+                assert_eq!(draft.undecided(), Some(0));
                 text
             };
             assert_eq!(merged(&base, &other), other);

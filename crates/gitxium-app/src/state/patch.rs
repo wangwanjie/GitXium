@@ -12,8 +12,10 @@ use gpui_kit::{
     component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide},
 };
 
-use super::language::{self, MAX_COLORED_LINES};
-use crate::views::overview::Marks;
+use super::{
+    language::{self, MAX_COLORED_LINES},
+    marks::Marks,
+};
 
 /// A diff ready for display. Built in the background because parsing is linear in its size.
 pub struct PreparedDiff {
@@ -476,7 +478,7 @@ mod tests {
             .collect();
         let prepared = PreparedDiff::new(diff("f", lines)).expect("prepare");
         assert_eq!(prepared.changes.len(), 20_000);
-        assert!(prepared.marks.len() <= crate::views::overview::MAX_MARKS);
+        assert!(prepared.marks.len() <= crate::state::marks::MAX_MARKS);
     }
 
     /// Preparing runs in the background, but must still feel instant for large files.

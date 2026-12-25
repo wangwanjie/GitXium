@@ -3,14 +3,15 @@
 //! The text in the editor is the only truth: choosing a side replaces the lines of that section in it, typing changes
 //! it directly, and the draft follows both. So one undo history covers everything.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use gitxium_core::merge::{Choice, Draft, HunkState, Place, Plan, Replacement};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Hsla, SharedString, Subscription, Window,
+    App, AppContext as _, Context, Entity, Hsla, InteractiveElement, SharedString, Subscription, Task,
+    Window,
     component::input::{
-        EditorState, InputEditsEvent, LineDecoration, LineDecorationProvider, Position, Rope, RopeExt as _,
-        TabSize,
+        EditorState, InputEditsEvent, LineDecoration, LineDecorationProvider, Position, Redo, Rope,
+        RopeExt as _, TabSize, Undo,
     },
 };
 
@@ -85,8 +86,43 @@ impl States {
     }
 }
 
+/// The sections of a text are looked for this long after the last key.
+const RESUME_AFTER: Duration = Duration::from_millis(200);
+
+/// A text with what is known about it. Made in the background, as the text may be long.
+#[derive(Clone)]
+pub struct Beginning {
+    draft: Draft,
+    text: SharedString,
+    rope: Rope,
+}
+
+impl Beginning {
+    /// Nothing is decided yet.
+    pub fn new(plan: Arc<Plan>) -> Self {
+        let (draft, text) = Draft::new(plan);
+        Self {
+            draft,
+            rope: Rope::from(text.as_str()),
+            text: text.into(),
+        }
+    }
+
+    /// Goes on with a text for the same plan.
+    pub fn resume(&self, rope: Rope) -> Self {
+        let text = rope.to_string();
+        Self {
+            draft: Draft::resume(self.draft.plan().clone(), &text),
+            text: text.into(),
+            rope,
+        }
+    }
+}
+
 pub struct ResultText {
     draft: Draft,
+    /// What `start_over` goes back to.
+    beginning: Beginning,
     /// Created when first shown, because it needs the window.
     editor: Option<Entity<EditorState>>,
     text: SharedString,
@@ -102,14 +138,41 @@ pub struct ResultText {
     tint: Tint,
     /// The file name, for syntax colors.
     name: Option<String>,
+    /// Looks for sections that were lost.
+    resuming: Option<Task<()>>,
+    /// The step through the history that the next edit belongs to; whether it goes forward.
+    replaying: Option<bool>,
+    /// How many steps can be made again.
+    undone: usize,
     _edits: Option<Subscription>,
 }
 
+/// Lets a result know when its history is gone through, which the editor does not tell. At the end of the history
+/// nothing else is undone instead.
+pub fn watch_history<O: HasResult, E: InteractiveElement>(element: E, owner: &Entity<O>) -> E {
+    let note = |replaying: Option<bool>| {
+        let owner = owner.clone();
+        move |_: &mut Window, cx: &mut App| {
+            owner.update(cx, |owner, _| owner.result_text().replaying = replaying);
+        }
+    };
+    let (undo, redo) = (note(Some(false)), note(Some(true)));
+    // These are only reached when the editor had nothing to do
+    let (no_undo, no_redo) = (note(None), note(None));
+    element
+        .capture_action(move |_: &Undo, window, cx| undo(window, cx))
+        .capture_action(move |_: &Redo, window, cx| redo(window, cx))
+        .on_action(move |_: &Undo, window, cx| no_undo(window, cx))
+        .on_action(move |_: &Redo, window, cx| no_redo(window, cx))
+}
+
 impl ResultText {
-    /// `text` is what `draft` is about.
-    pub fn new(draft: Draft, text: SharedString, tint: Tint) -> Self {
+    /// Shows `begun` where the work was begun already.
+    pub fn new(beginning: Beginning, begun: Option<Beginning>, tint: Tint) -> Self {
+        let Beginning { draft, text, rope } = begun.unwrap_or_else(|| beginning.clone());
         let mut this = Self {
             draft,
+            beginning,
             editor: None,
             text,
             touched: false,
@@ -119,9 +182,12 @@ impl ResultText {
             shown: Rc::default(),
             tint,
             name: None,
+            resuming: None,
+            replaying: None,
+            undone: 0,
             _edits: None,
         };
-        this.mark(Rope::from(this.text.as_ref()));
+        this.mark(rope);
         this
     }
 
@@ -174,7 +240,7 @@ impl ResultText {
             editor
         });
         self._edits = Some(cx.subscribe(&editor, |owner, _, event: &InputEditsEvent, cx| {
-            owner.result_text().on_edits(event);
+            owner.result_text().on_edits(event, cx);
             cx.notify();
         }));
         self.editor = Some(editor.clone());
@@ -194,17 +260,23 @@ impl ResultText {
     pub fn leave_window(&mut self, cx: &App) {
         if let Some(editor) = self.editor.take() {
             self._edits = None;
+            self.undone = 0;
             // Sections are found by their place in the text, which stays the same
             self.text = editor.read(cx).text().to_string().into();
         }
     }
 
-    fn on_edits(&mut self, event: &InputEditsEvent) {
+    fn on_edits<O: HasResult>(&mut self, event: &InputEditsEvent, cx: &mut Context<O>) {
         let Some((_, latest)) = event.edits().last() else {
             return;
         };
         self.touched = true;
         self.revision += 1;
+        self.undone = match self.replaying.take() {
+            Some(true) => self.undone.saturating_sub(1),
+            Some(false) => self.undone + 1,
+            None => 0,
+        };
         self.leftover = None;
         for (edit, text) in event.edits() {
             let read = |range: Range<usize>| text.slice(range).to_string();
@@ -216,15 +288,46 @@ impl ResultText {
                 break;
             }
         }
+        self.resuming = None;
         if !self.draft.is_located() {
-            // Rare: many sections were decided, replaced, restored or deleted at once
-            let known = self.known.iter().find(|(text, _)| text == latest);
-            self.draft = match known {
-                Some((_, draft)) => draft.clone(),
-                None => Draft::resume(self.plan().clone(), &latest.to_string()),
-            };
+            // Many sections were decided, replaced, restored or deleted at once
+            let mut known = self.known.iter();
+            match known.find(|(text, _)| text.len() == latest.len() && text == latest) {
+                Some((_, draft)) => self.draft = draft.clone(),
+                None => self.resume_later(latest.clone(), cx),
+            }
         }
         self.mark(latest.clone());
+    }
+
+    /// Finds the sections again in the background. The next edit begins this anew.
+    fn resume_later<O: HasResult>(&mut self, text: Rope, cx: &mut Context<O>) {
+        let (plan, revision) = (self.plan().clone(), self.revision);
+        self.resuming = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESUME_AFTER).await;
+            let looking = text.clone();
+            let draft = cx
+                .background_spawn(async move { Draft::resume(plan, &looking.to_string()) })
+                .await;
+            let _ = this.update(cx, |owner, cx| {
+                let this = owner.result_text();
+                if this.revision == revision {
+                    this.resuming = None;
+                    this.draft = draft;
+                    this.mark(text);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Whether it is still being found out what is open.
+    pub fn is_resuming(&self) -> bool {
+        self.resuming.is_some()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undone > 0
     }
 
     fn mark(&mut self, text: Rope) {
@@ -259,7 +362,12 @@ impl ResultText {
     }
 
     /// Puts a text in the place of the whole result. Undo brings back the one from before.
-    pub fn replace_all<O: HasResult>(&mut self, text: String, window: &mut Window, cx: &mut Context<O>) {
+    pub fn replace_all<O: HasResult>(
+        &mut self,
+        text: SharedString,
+        window: &mut Window,
+        cx: &mut Context<O>,
+    ) {
         self.remember(cx);
         let editor = self.editor(window, cx);
         editor.update(cx, |editor, cx| editor.replace_all(text, window, cx));
@@ -267,9 +375,9 @@ impl ResultText {
 
     /// Back to nothing decided. Undo brings back the result from before.
     pub fn start_over<O: HasResult>(&mut self, window: &mut Window, cx: &mut Context<O>) {
-        let (draft, text) = Draft::new(self.plan().clone());
-        self.replace_all(text.clone(), window, cx);
-        self.known.push((Rope::from(text.as_str()), draft));
+        let Beginning { draft, text, rope } = self.beginning.clone();
+        self.replace_all(text, window, cx);
+        self.known.push((rope, draft));
     }
 
     /// Decides a section. Choosing the same again takes the choice back.

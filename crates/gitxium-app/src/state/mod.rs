@@ -7,6 +7,7 @@ pub mod history;
 pub mod history_layout;
 pub mod language;
 pub mod load;
+pub mod marks;
 pub mod merging;
 pub mod patch;
 pub mod rebase_draft;

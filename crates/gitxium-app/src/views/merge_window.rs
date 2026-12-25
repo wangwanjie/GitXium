@@ -5,25 +5,26 @@ mod columns;
 mod saving;
 mod whole;
 
-use std::sync::Arc;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gitxium_core::{
     GitError,
     merge::{
         Choice, HunkState,
-        files::{Opened, Unfit},
+        files::{Opened, Slot, Unfit},
     },
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TaskExt as _, TestSupportExt as _, Window,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TaskExt as _, TestSupportExt as _,
+    Window,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, Redo, Undo},
+        input::{Editor, Redo, Rope, Undo},
         menu::{DropdownMenu as _, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         tooltip::Tooltip,
@@ -47,7 +48,7 @@ use crate::{
         Load, RepoState,
         merging::{Goal, MergeDraft, Place, Request},
         repo::SLOW_AFTER,
-        result_text::line_count,
+        result_text::{line_count, watch_history},
     },
     windows,
 };
@@ -61,6 +62,8 @@ pub struct MergeView {
     draft: Option<Entity<MergeDraft>>,
     /// Files that cannot be merged line by line.
     unfit: Option<(Arc<Opened>, Unfit)>,
+    /// Where the goal wants the result, as it was when the versions were read.
+    slot: Option<Slot>,
     columns: Option<Columns>,
     /// The difference that choices are about, counted from 0.
     current: usize,
@@ -74,6 +77,14 @@ pub struct MergeView {
 
 /// Opens the window. `done` is told when the goal was reached, before the window closes by itself.
 pub fn open(request: Request, done: Option<Done>, cx: &mut App) {
+    open_window(request, done, cx).detach_and_log_err(cx);
+}
+
+fn open_window(
+    request: Request,
+    done: Option<Done>,
+    cx: &mut App,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let options = windows::options(None, cx);
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         let view = cx.new(|cx| MergeView::new(request, done, cx));
@@ -94,55 +105,98 @@ pub fn open(request: Request, done: Option<Done>, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let (handle, _) = opening.await?;
-        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))?;
+        Ok(handle)
     })
-    .detach_and_log_err(cx);
 }
 
-/// Merges a conflicted file of a repository. `begun` is a result from the conflict page that is not saved.
-pub fn open_conflict(state: &Entity<RepoState>, path: String, begun: Option<String>, cx: &mut App) {
+/// What was done on the conflict page before the window was opened.
+pub struct Begun {
+    /// The result there, if somebody worked on it.
+    pub text: Option<Rope>,
+    /// Tells later whether more was done there meanwhile.
+    pub revision: u64,
+}
+
+/// The windows of conflicts by worktree and path. Without a window it is just being opened.
+#[derive(Default)]
+struct ConflictWindows(HashMap<(PathBuf, String), Option<AnyWindowHandle>>);
+
+impl Global for ConflictWindows {}
+
+/// Merges a conflicted file of a repository. A conflict has only one window, which comes to the front when it is asked
+/// for again.
+pub fn open_conflict(state: &Entity<RepoState>, path: String, begun: Begun, cx: &mut App) {
     let repo = state.read(cx).repo.clone();
-    let owner = state.downgrade();
+    let key = (repo.root().to_owned(), path.clone());
+    match cx.default_global::<ConflictWindows>().0.get(&key).copied() {
+        Some(None) => return,
+        Some(Some(window)) => {
+            // Fails once it was closed
+            if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                return;
+            }
+        }
+        None => {}
+    }
+    cx.default_global::<ConflictWindows>().0.insert(key.clone(), None);
     let reading = cx.background_spawn({
         let (repo, path) = (repo.clone(), path.clone());
         async move { repo.conflict_inputs(&path) }
     });
     let state = state.clone();
     cx.spawn(async move |cx| {
-        let read = reading.await;
-        cx.update(|cx| {
-            let (inputs, version) = match read {
-                Ok(read) => read,
-                Err(error) => {
+        let opened = match reading.await {
+            Ok((inputs, version)) => {
+                let request = Request {
+                    titles: inputs.labels.clone(),
+                    inputs,
+                    name: path.clone(),
+                    goal: Goal::Conflict {
+                        repo,
+                        path: path.clone(),
+                        version,
+                    },
+                    begun: begun.text,
+                    encoding: None,
+                };
+                let done = resolved(&state, path, begun.revision);
+                cx.update(|cx| open_window(request, Some(done), cx)).await.ok()
+            }
+            Err(error) => {
+                cx.update(|cx| {
                     windows::in_window_of(&state, cx, |window, cx| {
                         crate::dialogs::show_error(error, window, cx);
                     });
-                    return;
-                }
-            };
-            let request = Request {
-                titles: inputs.labels.clone(),
-                inputs,
-                name: path.clone(),
-                goal: Goal::Conflict {
-                    repo,
-                    path: path.clone(),
-                    version,
-                },
-                begun,
-                encoding: None,
-            };
-            let done: Done = Box::new(move |cx| {
-                let _ = owner.update(cx, |state, cx| {
-                    // What was begun on the page is in the saved result
-                    state.conflict_drafts.remove(&path);
-                    state.refresh_all(cx);
                 });
-            });
-            open(request, Some(done), cx);
+                None
+            }
+        };
+        cx.update(|cx| {
+            let known = &mut cx.default_global::<ConflictWindows>().0;
+            match opened {
+                Some(window) => known.insert(key, Some(window)),
+                None => known.remove(&key),
+            };
         });
     })
     .detach();
+}
+
+/// What follows once a conflict was resolved in its window.
+fn resolved(state: &Entity<RepoState>, path: String, revision: u64) -> Done {
+    let owner = state.downgrade();
+    Box::new(move |cx| {
+        let _ = owner.update(cx, |state, cx| {
+            // The window went on with the text of the page. What was typed there afterwards is not in the result, so
+            // it is kept: when the file has a conflict again, the page offers it
+            let draft = state.conflict_drafts.get(&path);
+            if draft.is_some_and(|draft| draft.read(cx).result.revision == revision) {
+                state.conflict_drafts.remove(&path);
+            }
+            state.refresh_all(cx);
+        });
+    })
 }
 
 impl MergeView {
@@ -152,6 +206,7 @@ impl MergeView {
             content: Load::default(),
             draft: None,
             unfit: None,
+            slot: None,
             columns: None,
             current: 0,
             show_base: false,
@@ -183,23 +238,44 @@ impl MergeView {
 
     /// Reads the files. What was decided before is dropped.
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_with(false, cx);
+    }
+
+    /// `renew` asks Git for the versions of a conflict again.
+    fn load_with(&mut self, renew: bool, cx: &mut Context<Self>) {
         let generation = self.content.begin();
-        let request = self.request.clone();
+        let mut request = self.request.clone();
         let is_begun = request.begun.is_some();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { request.prepare() }).await;
+            let result = cx
+                .background_spawn(async move {
+                    if renew {
+                        request.renew()?;
+                    }
+                    let prepared = request.prepare()?;
+                    Ok((request, prepared))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let (finished, prepared) = match result {
                     Ok(prepared) => (Ok(()), Some(prepared)),
-                    Err(error) => (Err(error), None),
+                    Err(error) => {
+                        // Behind what is on show it would go unnoticed
+                        if this.draft.is_some() {
+                            this.explain_text(&error);
+                        }
+                        (Err(error), None)
+                    }
                 };
                 if !this.content.finish(generation, finished) {
                     return;
                 }
                 cx.notify();
-                let Some(prepared) = prepared else {
+                let Some((request, prepared)) = prepared else {
                     return;
                 };
+                this.request = request;
+                this.slot.clone_from(&prepared.slot);
                 this.problem = None;
                 this.columns = None;
                 this.unfit = None;
@@ -233,6 +309,17 @@ impl MergeView {
 
     /// Asks before what was decided is dropped.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.request.goal, Goal::Conflict { .. }) {
+            if !self.saving {
+                let draft = self.draft.as_ref().map(|draft| &draft.read(cx).result);
+                // The result goes along, as far as the differences are still the same
+                self.request.begun = draft
+                    .filter(|result| result.touched)
+                    .map(|result| result.text(cx));
+                self.load_with(true, cx);
+            }
+            return;
+        }
         self.confirm_loss(window, cx, |this, _, cx| {
             this.request.begun = None;
             this.load(cx);
@@ -576,15 +663,15 @@ impl MergeView {
     ) -> AnyElement {
         let editor = draft.update(cx, |draft, cx| draft.result.editor(window, cx));
         // Saving does not end the history
-        let touched = draft.read(cx).result.revision > 0;
+        let (touched, can_redo) = {
+            let result = &draft.read(cx).result;
+            (result.revision > 0, result.can_redo())
+        };
         let lines = line_count(&draft.read(cx).result.text(cx));
-        v_flex()
+        watch_history(v_flex(), draft)
             .id("merge-result")
             .test_support()
             .size_full()
-            // At the end of the history of this text there is nothing else to undo
-            .on_action(|_: &Undo, _, _| {})
-            .on_action(|_: &Redo, _, _| {})
             .child(
                 h_flex()
                     .flex_none()
@@ -612,6 +699,7 @@ impl MergeView {
                     )
                     .child(
                         common::icon_button("merge-redo", IconName::Redo2, t!("app.conflict.redo"))
+                            .disabled(!can_redo)
                             .on_click(cx.listener(|this, _, window, cx| this.edit_history(true, window, cx))),
                     )
                     .child(

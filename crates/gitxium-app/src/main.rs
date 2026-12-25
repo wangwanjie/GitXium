@@ -36,7 +36,7 @@ use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, unbounded},
 };
-use gitxium_core::merge::files::Source;
+use gitxium_core::merge::files::{Source, is_nothing};
 use gpui_kit::{App, AppContext as _, QuitMode};
 
 use crate::{
@@ -177,7 +177,7 @@ async fn serve(
 enum Tool {
     /// `--compare OLD NEW`: the difference between two files or folders.
     Compare(PathBuf, PathBuf),
-    /// `--merge-two LEFT RIGHT`: both files can be saved to.
+    /// `--merge-two LEFT RIGHT`: two files from `git difftool`. Those that Git did not make only for it can be saved to.
     MergeTwo(PathBuf, PathBuf),
     /// `--merge BASE LEFT RIGHT RESULT`: ends successfully only once the result was saved without open conflicts.
     Merge([PathBuf; 4]),
@@ -187,6 +187,10 @@ fn requested_tool(mut arguments: impl Iterator<Item = OsString>) -> Option<Tool>
     let kind = arguments.next()?;
     let mut path = || {
         let path = arguments.next()?;
+        // A name for nothing, not one of a file
+        if is_nothing(path.as_ref()) {
+            return Some(path.into());
+        }
         Some(std::path::absolute(&path).unwrap_or_else(|_| path.into()))
     };
     match kind.to_str()? {
@@ -202,7 +206,17 @@ impl Tool {
         match self {
             Self::Compare(old, new) => views::pair_window::open_paths(old, new, cx),
             Self::MergeTwo(left, right) => {
-                let request = commands::merge_paths(None, left, right, Goal::Choose);
+                let mut request = commands::merge_paths(None, left.clone(), right.clone(), Goal::Choose);
+                for (title, path) in request.titles.iter_mut().zip([&left, &right]) {
+                    if is_nothing(path) {
+                        *title = gitxium_i18n::t!("diff.sides.none");
+                    }
+                }
+                if is_nothing(&right) {
+                    request.name = gitxium_core::pairs::file_name(&left);
+                }
+                request.inputs.left = Source::Handed(left);
+                request.inputs.right = Source::Handed(right);
                 views::merge_window::open(request, None, cx);
             }
             Self::Merge([base, left, right, result]) => {

@@ -82,11 +82,23 @@ fn pick_sides(base: Option<PathBuf>, window: &mut Window, cx: &mut App) {
 
 /// The chosen file is on the right, as the newer one, and the file picked now on the left.
 pub fn merge_file_with(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
-    if let Some(right) = pairs::full_path(repo, files, cx) {
-        pick(false, t!("merging.pick_left"), window, cx, move |left, _, cx| {
-            open_paths(None, left, right, cx);
-        });
-    }
+    let Some(path) = files.single().map(|file| file.path.clone()) else {
+        return;
+    };
+    let repo = repo.clone();
+    pick(
+        false,
+        t!("merging.pick_left"),
+        window,
+        cx,
+        move |left, window, cx| {
+            read_and_open(&repo, window, cx, move |repo, _| {
+                let mut request = merge_paths(None, left, repo.root().join(&path), Goal::Choose);
+                request.inputs.right = repo.merge_source(&path)?;
+                Ok(request)
+            });
+        },
+    );
 }
 
 /// Asks for a revision and puts its version of the file next to the one on disk.
@@ -110,7 +122,7 @@ pub fn merge_file_with_revision(repo: &Entity<RepoState>, files: &Files, window:
             let old = repo.raw_content(&source, &path, MAX_BYTES + 1, cancel)?;
             Ok(request(
                 old.map(|old| old.data),
-                Source::File(repo.root().join(&path)),
+                repo.merge_source(&path)?,
                 [revision, String::new()],
                 &path,
             ))
@@ -154,7 +166,7 @@ pub fn merge_change(
         let (_, new) = repo.content_sides(&source)?;
         let new = match (new, sides.new) {
             (_, None) => Source::Nothing,
-            (ContentSource::Worktree, Some(_)) => Source::File(repo.root().join(&path)),
+            (ContentSource::Worktree, Some(_)) => repo.merge_source(&path)?,
             (_, Some(new)) => Source::Data(new.data.into()),
         };
         let titles = [t!("app.preview.before"), t!("app.preview.after")];

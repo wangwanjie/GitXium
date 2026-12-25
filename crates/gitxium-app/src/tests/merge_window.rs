@@ -87,6 +87,16 @@ impl Merge {
         .await;
     }
 
+    /// Lets everything end that may still write.
+    async fn settle(self, cx: &mut TestAppContext) {
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.act(cx, |_, _| {});
+    }
+
     async fn gone(self, ui: &Ui, cx: &mut TestAppContext) {
         ui.wait(cx, |_, cx| !cx.windows().contains(&self.0)).await;
     }
@@ -309,4 +319,199 @@ async fn files_are_taken_over_from_one_folder_to_the_other(cx: &mut TestAppConte
     window.click(cx, "pair-to-left");
     window.wait_for(cx, "pair-same").await;
     assert_eq!(fs::read_to_string(a.join("only.txt")).unwrap(), "1\n");
+}
+
+/// Two places that both sides added differently, as files without a common ancestor.
+fn unrelated(folder: &Path, out: &Path) -> Request {
+    let left = write(folder, "left", "a left\nsame\nb left\n");
+    let right = write(folder, "right", "a right\nsame\nb right\n");
+    let base = write(folder, "base", "");
+    commands::merge_paths(Some(base), left, right, Goal::File(out.to_owned()))
+}
+
+#[gpui_kit::test]
+async fn markers_are_found_although_the_conflicts_cannot_be_told_apart(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let out = folder.path().join("out");
+    // From the middle of the first conflict to the middle of the second one everything was deleted
+    let mut request = unrelated(folder.path(), &out);
+    request.begun = Some("<<<<<<< left\na left\n=======\nb right\n>>>>>>> right\n".into());
+    let window = ui.merge(cx, request).await;
+    window.wait_for(cx, "merge-save").await;
+    window.click(cx, "merge-save");
+    window.settle(cx).await;
+    assert!(!out.exists());
+    window.wait_label(cx, "merge-state", "Line 1").await;
+
+    // Without markers the user has to say that this is the result
+    let mut request = unrelated(folder.path(), &out);
+    request.begun = Some("all by hand\n".into());
+    window.act(cx, |window, _| window.remove_window());
+    window.gone(&ui, cx).await;
+    let window = ui.merge(cx, request).await;
+    window.wait_for(cx, "merge-save").await;
+    window.click(cx, "merge-save");
+    window.settle(cx).await;
+    assert!(!out.exists());
+    window.click(cx, "ok");
+    window.gone(&ui, cx).await;
+    assert_eq!(fs::read_to_string(&out).unwrap(), "all by hand\n");
+}
+
+#[gpui_kit::test]
+async fn a_result_file_changed_since_the_window_opened_is_not_written_over(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let out = write(folder.path(), "out", "from git\n");
+    let window = ui.merge(cx, unrelated(folder.path(), &out)).await;
+    window.wait_label(cx, "merge-state", "2 of 2").await;
+    fs::write(&out, "somebody else\n").unwrap();
+    for _ in 0..2 {
+        window.click(cx, "merge-take-left");
+        window.click(cx, "merge-next");
+    }
+    window.click(cx, "merge-save");
+    window.wait_for(cx, "merge-problem").await;
+    assert_eq!(fs::read_to_string(&out).unwrap(), "somebody else\n");
+    window.click(cx, "merge-replace");
+    window.gone(&ui, cx).await;
+    assert_eq!(fs::read_to_string(&out).unwrap(), "a left\nsame\nb left\n");
+}
+
+#[gpui_kit::test]
+async fn a_whole_version_does_not_replace_what_nobody_has_seen(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let out = write(folder.path(), "out", "from git\n");
+    let request = commands::merge_paths(
+        None,
+        write(folder.path(), "left", "a\0"),
+        write(folder.path(), "right", "b\0"),
+        Goal::File(out.clone()),
+    );
+    let window = ui.merge(cx, request).await;
+    window.wait_for(cx, "merge-whole").await;
+    fs::write(&out, "somebody else\n").unwrap();
+    window.click(cx, "merge-whole-right");
+    window.settle(cx).await;
+    assert_eq!(fs::read_to_string(&out).unwrap(), "somebody else\n");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn a_link_of_a_repository_is_no_way_to_the_file_behind_it(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let outside = tempfile::tempdir().unwrap();
+    let target = write(outside.path(), "target", "outside\n");
+    std::os::unix::fs::symlink("before", repo.path().join("link")).unwrap();
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Link"]);
+    fs::remove_file(repo.path().join("link")).unwrap();
+    std::os::unix::fs::symlink(&target, repo.path().join("link")).unwrap();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:link").await;
+    ui.click(cx, "unstaged:link");
+    ui.perform(cx, &registry::EXTERNAL_DIFF);
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-place", "1 of 1").await;
+    window.act(cx, |window, _| {
+        assert!(window.try_find("merge-save-right").is_none())
+    });
+    assert_eq!(fs::read_to_string(&target).unwrap(), "outside\n");
+}
+
+/// Opens the window the way `git difftool` does.
+fn difftool(left: &Path, right: &Path) -> crate::Tool {
+    let arguments = ["--merge-two".into(), left.into(), right.into()];
+    crate::requested_tool(arguments.into_iter()).unwrap()
+}
+
+#[gpui_kit::test]
+async fn git_difftool_offers_only_files_that_last(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let blob = write(folder.path(), "git-blob-a1b2c3/one.txt", "1\n2\n3\n");
+    let real = repo.path().join("one.txt");
+    ui.act(cx, |_, cx| difftool(&blob, &real).open(cx));
+    let window = ui.other_window(cx).await;
+    window.wait_for(cx, "merge-save-right").await;
+    window.act(cx, |window, _| {
+        assert!(window.try_find("merge-save-left").is_none());
+        window.remove_window();
+    });
+    window.gone(&ui, cx).await;
+
+    // An added file
+    let nothing = Path::new(if cfg!(windows) { "nul" } else { "/dev/null" });
+    ui.act(cx, |_, cx| difftool(nothing, &real).open(cx));
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-place", "1 of 1").await;
+    window.wait_for(cx, "merge-save-right").await;
+}
+
+#[gpui_kit::test]
+async fn redo_is_offered_only_after_undo(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let window = ui
+        .merge(cx, unrelated(folder.path(), &folder.path().join("out")))
+        .await;
+    window.wait_for(cx, "merge-redo").await;
+    let blocked = |cx: &mut TestAppContext| {
+        window.act(cx, |window, _| window.find("merge-redo").disabled() == Some(true))
+    };
+    assert!(blocked(cx));
+    window.click(cx, "merge-take-left");
+    assert!(blocked(cx));
+    window.click(cx, "merge-undo");
+    assert!(!blocked(cx));
+    window.click(cx, "merge-redo");
+    assert!(blocked(cx));
+    window.click(cx, "merge-undo");
+    window.click(cx, "merge-take-right");
+    assert!(blocked(cx));
+}
+
+#[gpui_kit::test]
+async fn text_typed_on_the_page_meanwhile_is_kept(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "merge-window").await;
+    ui.click(cx, "merge-window");
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-state", "1 of 1").await;
+    ui.perform(cx, &registry::TAKE_LEFT);
+    // The same conflict has one window
+    ui.click(cx, "merge-window");
+    window.settle(cx).await;
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    window.click(cx, "merge-take-right");
+    window.click(cx, "merge-save");
+    window.gone(&ui, cx).await;
+    assert_eq!(repo.read("note.txt"), "theirs\n");
+    assert_eq!(ui.result(cx, "note.txt"), "ours\n");
+}
+
+#[gpui_kit::test]
+async fn a_conflict_is_read_again_and_the_result_goes_along(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "merge-window").await;
+    ui.click(cx, "merge-window");
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-state", "1 of 1").await;
+    window.click(cx, "merge-take-right");
+    repo.write("note.txt", "somebody else\n");
+    window.click(cx, "merge-save");
+    window.wait_for(cx, "merge-problem").await;
+    window.click(cx, "merge-reload");
+    window
+        .wait(cx, |window, _| window.try_find("merge-problem").is_none())
+        .await;
+    window.wait_label(cx, "merge-state", "ready").await;
+    window.click(cx, "merge-save");
+    window.gone(&ui, cx).await;
+    assert_eq!(repo.read("note.txt"), "theirs\n");
 }

@@ -32,11 +32,14 @@ use gpui_kit::{
 };
 
 use self::panes::Panes;
-use super::common;
+use super::{common, merge_window::Begun};
 use crate::{
     icons::IconName,
     settings::{settings, update_settings},
-    state::{ConflictDraft, Load, Op, RepoState, repo::SLOW_AFTER, resolution::is_textual},
+    state::{
+        ConflictDraft, Load, Op, RepoState, repo::SLOW_AFTER, resolution::is_textual,
+        result_text::watch_history,
+    },
 };
 
 /// Longer sections are shortened on screen; the result always contains every line.
@@ -343,8 +346,7 @@ impl ConflictView {
 
     fn choose(&mut self, part: usize, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft {
-            let conflict = (0..draft.read(cx).count()).find(|ix| draft.read(cx).part_of(*ix) == Some(part));
-            self.current = conflict.unwrap_or(0);
+            self.current = draft.read(cx).conflict_of(part).unwrap_or(0);
             draft.update(cx, |draft, cx| draft.choose(part, choice, window, cx));
         }
     }
@@ -374,7 +376,10 @@ impl ConflictView {
         if self.busy || !is_textual(&draft.details) {
             return false;
         }
-        let begun = draft.result.touched.then(|| draft.result(cx).to_string());
+        let begun = Begun {
+            text: draft.result.touched.then(|| draft.result(cx)),
+            revision: draft.result.revision,
+        };
         let path = draft.details.file.path.clone();
         super::merge_window::open_conflict(&self.repo, path, begun, cx);
         true
@@ -663,14 +668,15 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
-        let touched = draft.read(cx).result.touched;
-        v_flex()
+        let (touched, can_redo) = {
+            let result = &draft.read(cx).result;
+            (result.touched, result.can_redo())
+        };
+        // At the end of the history of this text, undo must not go on with the repository
+        watch_history(v_flex(), draft)
             .id("conflict-result")
             .test_support()
             .size_full()
-            // At the end of the history of this text, undo must not go on with the repository
-            .on_action(|_: &Undo, _, _| {})
-            .on_action(|_: &Redo, _, _| {})
             .child(
                 h_flex()
                     .flex_none()
@@ -697,7 +703,7 @@ impl ConflictView {
                     )
                     .child(
                         common::icon_button("result-redo", IconName::Redo2, t!("app.conflict.redo"))
-                            .disabled(!touched)
+                            .disabled(!can_redo)
                             .on_click(cx.listener(|this, _, window, cx| this.edit_history(true, window, cx))),
                     )
                     .child(
@@ -730,12 +736,12 @@ impl ConflictView {
             t!("app.conflict.outside_first")
         } else if let Some(line) = draft.result.leftover {
             t!("app.conflict.marker_line", line = line)
-        } else if undecided > 0 {
-            t!("app.conflict.remaining", count = undecided, total = count)
-        } else if draft.is_located() {
-            t!("app.conflict.ready")
         } else {
-            t!("app.conflict.unlocated")
+            match undecided {
+                Some(0) => t!("app.conflict.ready"),
+                Some(open) => t!("app.conflict.remaining", count = open, total = count),
+                None => t!("app.conflict.unlocated"),
+            }
         };
         let taken = draft.sides.sides.taken();
         let elsewhere = self.unsaved_elsewhere(cx);
@@ -1047,8 +1053,11 @@ impl ConflictView {
     }
 }
 
+/// Where the conflicts cannot be told apart, the text was written as a whole. Saving looks for markers in any case, and
+/// nothing that is still open is without them.
 fn can_save(draft: &ConflictDraft) -> bool {
-    draft.outside.is_none() && draft.undecided() == 0
+    let is_open = draft.undecided().is_some_and(|open| open > 0);
+    draft.outside.is_none() && !is_open
 }
 
 /// Unchanged text, reduced to the lines next to a conflict.

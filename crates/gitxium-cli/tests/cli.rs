@@ -868,4 +868,13 @@ fn git_uses_it_as_its_merge_tool_and_believes_its_status() {
     );
     let seen = std::fs::read_to_string(folder.path().join("seen")).unwrap();
     assert!(seen.starts_with("--merge-two\n"), "{seen}");
+    // An added file has no old side, which Git names like this
+    t.commit("added.txt", "1\n", "added");
+    assert!(
+        git(&saves, &["difftool", "--no-prompt", "HEAD~", "HEAD"])
+            .status
+            .success()
+    );
+    let seen = std::fs::read_to_string(folder.path().join("seen")).unwrap();
+    assert!(seen.starts_with("--merge-two\n/dev/null\n"), "{seen}");
 }

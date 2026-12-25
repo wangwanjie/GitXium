@@ -4,7 +4,7 @@ use std::{ops::Range, sync::Arc};
 
 use gitxium_core::{
     conflict::{ConflictDetails, ConflictKind, ConflictSides, OnDisk, changed_words},
-    merge::{Choice, Draft, HunkState, Plan},
+    merge::{Choice, HunkState, Plan},
     model::{ConflictFile, ConflictPart},
 };
 use gpui_kit::{
@@ -15,7 +15,7 @@ use gpui_kit::{
     },
 };
 
-use super::result_text::{HasResult, ResultText};
+use super::result_text::{Beginning, HasResult, ResultText};
 
 /// Another version of the file on disk than the one the result was started from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +50,10 @@ impl ConflictDraft {
         } else {
             Plan::default()
         };
-        let (draft, text) = Draft::new(Arc::new(plan));
         Prepared {
             sides: Arc::new(ShownSides::new(&details.file, sides)),
             details: Arc::new(details),
-            text: text.into(),
-            draft,
+            beginning: Beginning::new(Arc::new(plan)),
         }
     }
 
@@ -63,8 +61,7 @@ impl ConflictDraft {
         let Prepared {
             details,
             sides,
-            text,
-            draft,
+            beginning,
         } = prepared;
         // Only what is still open stands out
         let tint =
@@ -74,7 +71,7 @@ impl ConflictDraft {
             outside: None,
             details,
             sides,
-            result: ResultText::new(draft, text, tint),
+            result: ResultText::new(beginning, None, tint),
             earlier,
         };
         this.look_outside(true);
@@ -145,7 +142,7 @@ impl ConflictDraft {
             _ => return,
         };
         self.keep_mine(cx);
-        self.result.replace_all(text, window, cx);
+        self.result.replace_all(text.into(), window, cx);
     }
 
     pub fn editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
@@ -162,17 +159,13 @@ impl ConflictDraft {
         self.result.text(cx)
     }
 
-    /// Whether the conflicts can still be told apart, which choosing a side needs.
-    pub fn is_located(&self) -> bool {
-        self.result.draft().is_located()
-    }
-
     /// How many conflicts the file has.
     pub fn count(&self) -> usize {
         conflicts(&self.details.file).count()
     }
 
-    pub fn undecided(&self) -> usize {
+    /// `None` when the conflicts can no longer be told apart.
+    pub fn undecided(&self) -> Option<usize> {
         self.result.draft().undecided()
     }
 
@@ -183,6 +176,11 @@ impl ConflictDraft {
     /// The part that holds the given conflict, counted from 0.
     pub fn part_of(&self, conflict: usize) -> Option<usize> {
         conflicts(&self.details.file).nth(conflict)
+    }
+
+    /// The conflict that a part holds, counted from 0.
+    pub fn conflict_of(&self, part: usize) -> Option<usize> {
+        conflicts(&self.details.file).position(|known| known == part)
     }
 
     /// Takes a side for one conflict. Choosing the same side again takes the choice back.
@@ -251,8 +249,7 @@ impl ShownSides {
 pub struct Prepared {
     pub details: Arc<ConflictDetails>,
     sides: Arc<ShownSides>,
-    text: SharedString,
-    draft: Draft,
+    beginning: Beginning,
 }
 
 fn conflicts(file: &ConflictFile) -> impl Iterator<Item = usize> + '_ {

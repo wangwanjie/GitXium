@@ -29,6 +29,7 @@ use crate::{
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
     state::RepoState,
+    terminal::layout::{Axis, Toward},
     views::{
         annotations,
         connections::{self, Section},
@@ -593,10 +594,69 @@ commands! {
         "terminal new shell tab",
         Run::Workspace(Workspace::new_terminal))
         .on(|| Box::new(NewTerminal)).keys(&["ctrl-~"]).reads();
-    OPEN_TERMINAL = command("repository.open_terminal", "desktop.tools.open_terminal", IconName::ExternalLink,
-        "external terminal shell",
-        Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Terminal, repo.read(cx).path(), window, cx)))
+    FILL_TERMINAL = command("terminal.fill", "desktop.terminal.fill", IconName::Maximize2,
+        "terminal full tab switch repository",
+        Run::Workspace(Workspace::toggle_full_terminal))
+        .on(|| Box::new(FillTerminal)).keys(&["secondary-5"]).reads();
+    SPLIT_TERMINAL_RIGHT = command("terminal.split_right", "desktop.terminal.split_right", IconName::Columns2,
+        "terminal split pane right vertical",
+        Run::Workspace(|view, window, cx| view.split_terminal(Axis::Row, window, cx)))
+        .on(|| Box::new(SplitTerminalRight)).keys_by_system(&["cmd-\\"], &["ctrl-shift-d"]).reads();
+    SPLIT_TERMINAL_DOWN = command("terminal.split_down", "desktop.terminal.split_down", IconName::Rows2,
+        "terminal split pane down horizontal",
+        Run::Workspace(|view, window, cx| view.split_terminal(Axis::Column, window, cx)))
+        .on(|| Box::new(SplitTerminalDown)).keys_by_system(&["cmd-|"], &["ctrl-shift-j"]).reads();
+    FOCUS_TERMINAL_LEFT = command("terminal.focus_left", "desktop.terminal.focus_left", IconName::ArrowLeft,
+        "terminal pane focus left",
+        Run::Workspace(|view, window, cx| view.focus_terminal(Toward::Left, window, cx)))
+        .on(|| Box::new(FocusTerminalLeft)).keys_by_system(&["cmd-alt-left"], &["ctrl-shift-left"]).reads();
+    FOCUS_TERMINAL_RIGHT = command("terminal.focus_right", "desktop.terminal.focus_right", IconName::ArrowRight,
+        "terminal pane focus right",
+        Run::Workspace(|view, window, cx| view.focus_terminal(Toward::Right, window, cx)))
+        .on(|| Box::new(FocusTerminalRight)).keys_by_system(&["cmd-alt-right"], &["ctrl-shift-right"]).reads();
+    FOCUS_TERMINAL_UP = command("terminal.focus_up", "desktop.terminal.focus_up", IconName::ArrowUp,
+        "terminal pane focus up",
+        Run::Workspace(|view, window, cx| view.focus_terminal(Toward::Up, window, cx)))
+        .on(|| Box::new(FocusTerminalUp)).keys_by_system(&["cmd-alt-up"], &["ctrl-shift-up"]).reads();
+    FOCUS_TERMINAL_DOWN = command("terminal.focus_down", "desktop.terminal.focus_down", IconName::ArrowDown,
+        "terminal pane focus down",
+        Run::Workspace(|view, window, cx| view.focus_terminal(Toward::Down, window, cx)))
+        .on(|| Box::new(FocusTerminalDown)).keys_by_system(&["cmd-alt-down"], &["ctrl-shift-down"]).reads();
+    NEXT_TERMINAL = command("terminal.next", "desktop.terminal.next", IconName::ArrowRight, "terminal next tab",
+        Run::Workspace(|view, window, cx| view.step_terminal(true, window, cx)))
+        .on(|| Box::new(NextTerminal)).keys(&["secondary-}"]).reads();
+    PREVIOUS_TERMINAL = command("terminal.previous", "desktop.terminal.previous", IconName::ArrowLeft,
+        "terminal previous tab",
+        Run::Workspace(|view, window, cx| view.step_terminal(false, window, cx)))
+        .on(|| Box::new(PreviousTerminal)).keys(&["secondary-{"]).reads();
+    CLOSE_TERMINAL = command("terminal.close", "desktop.terminal.close_pane", IconName::Close,
+        "terminal close pane kill shell",
+        Run::Workspace(Workspace::close_terminal))
+        .on(|| Box::new(CloseTerminal)).keys_by_system(&["cmd-alt-w"], &[]).reads();
+    CLEAR_TERMINAL = command("terminal.clear", "desktop.terminal.clear_all", IconName::Trash,
+        "terminal clear scrollback",
+        Run::Workspace(Workspace::clear_terminal))
         .reads();
+    ENLARGE_TERMINAL_TEXT = command("terminal.enlarge", "desktop.terminal.enlarge", IconName::Plus,
+        "terminal font size bigger zoom in",
+        Run::Workspace(|view, window, cx| view.scale_terminal(true, window, cx)))
+        .on(|| Box::new(EnlargeTerminalText)).keys(&["secondary-=", "secondary-+"]).reads();
+    REDUCE_TERMINAL_TEXT = command("terminal.reduce", "desktop.terminal.reduce", IconName::Minus,
+        "terminal font size smaller zoom out",
+        Run::Workspace(|view, window, cx| view.scale_terminal(false, window, cx)))
+        .on(|| Box::new(ReduceTerminalText)).keys(&["secondary--"]).reads();
+    BRANCH_TERMINAL = command("branch.terminal", "desktop.terminal.at_branch", IconName::SquareTerminal,
+        "terminal branch worktree",
+        Run::Page(Workspace::terminal_for))
+        .wants(Kind::Ref).needs(&[Need::CheckedOut]).reads();
+    COMMIT_TERMINAL = command("commit.terminal", "desktop.terminal.at_commit", IconName::SquareTerminal,
+        "terminal commit worktree",
+        Run::Page(Workspace::terminal_for))
+        .wants(Kind::Commit).reads();
+    WORKTREE_TERMINAL = command("worktree.terminal", "desktop.terminal.at_worktree", IconName::SquareTerminal,
+        "terminal worktree",
+        Run::Page(Workspace::terminal_for))
+        .wants(Kind::Worktree).reads().professional();
     OPEN_EDITOR = command("repository.open_editor", "desktop.tools.open_editor", IconName::ExternalLink,
         "external editor ide code",
         Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Editor, repo.read(cx).path(), window, cx)))
@@ -1376,6 +1436,17 @@ commands! {
     OPEN_PROJECT = command("project.open", "app.project.open", IconName::FolderOpen, "open recent",
         Run::Tabs(|_, object, window, cx| commands::open_projects(object.projects().to_vec(), window, cx)))
         .many("desktop.home.open_many").reads().menu_only();
+    PROJECT_TERMINAL = command("project.terminal", "desktop.terminal.open_project", IconName::SquareTerminal,
+        "open terminal shell project",
+        Run::Tabs(|_, object, window, cx| commands::open_as_terminals(object.projects().to_vec(), window, cx)))
+        .many("desktop.terminal.open_projects").reads();
+    OPEN_TERMINAL = command("repository.open_terminal", "desktop.tools.open_terminal", IconName::ExternalLink,
+        "external system terminal shell iterm warp ghostty",
+        Run::Tabs(|_, object, window, cx| {
+            commands::open_terminal_program(object.projects().to_vec(), window, cx);
+        }))
+        .many("desktop.tools.open_terminals")
+        .on(|| Box::new(OpenTerminal)).keys(&["secondary-shift-e"]).reads();
     REVEAL_PROJECT = command("project.reveal", "app.project.reveal", IconName::FolderOpen, "reveal finder explorer",
         Run::Tabs(|_, object, _, cx| {
             if let Object::Project(path) = object {

@@ -187,6 +187,8 @@ pub struct RepoState {
     pub status_revision: u64,
     /// The first side of a comparison, chosen from a menu.
     pub compare_base: Option<crate::commands::CompareEnd>,
+    /// Somebody looks at the repository, not only at its terminals. Until then the history is not read.
+    history_wanted: bool,
     history_cancel: Cancel,
     /// What the shown history starts from; see `tips`.
     history_tips: Option<u64>,
@@ -203,7 +205,7 @@ impl EventEmitter<RepoEvent> for RepoState {}
 
 impl RepoState {
     pub fn new(repo: Repository, cx: &mut Context<Self>) -> Self {
-        let terminals = cx.new(|_| Terminals::new(repo.root().to_path_buf()));
+        let terminals = cx.new(|cx| Terminals::new(repo.root().to_path_buf(), cx));
         let mut this = Self {
             repo,
             terminals,
@@ -232,6 +234,7 @@ impl RepoState {
             scope: HistoryScope::default(),
             status_revision: 0,
             compare_base: None,
+            history_wanted: false,
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,
@@ -241,8 +244,6 @@ impl RepoState {
             _watch_task: Task::ready(()),
             _auto_fetch: super::auto_fetch::start(cx),
         };
-        // History starts right away instead of waiting for refs, so the first screen appears sooner
-        this.load_history(cx);
         this.refresh_all(cx);
         this.watch(cx);
         this.load_annotations(cx);
@@ -636,9 +637,21 @@ impl RepoState {
         cx.notify();
     }
 
+    /// Reads the history from now on. Called as soon as the repository is shown instead of waiting for refs, so the
+    /// first screen appears sooner.
+    pub fn want_history(&mut self, cx: &mut Context<Self>) {
+        if !self.history_wanted {
+            self.history_wanted = true;
+            self.load_history(cx);
+        }
+    }
+
     /// Streams history. The first load shows rows as they arrive; a refresh replaces the shown list
     /// only once it covers what is on screen, so scrolling and selection stay put.
     fn load_history(&mut self, cx: &mut Context<Self>) {
+        if !self.history_wanted {
+            return;
+        }
         // A newer load makes the running one pointless: refs have moved since it started
         self.history_cancel.cancel();
         self.history_cancel = Cancel::new();

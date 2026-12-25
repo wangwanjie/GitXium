@@ -6,6 +6,7 @@ use gitxium_core::{
     custom::Action,
     tools::{Tool, ToolKind},
 };
+use gitxium_terminal::{CursorShape, Preferences};
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
@@ -57,6 +58,60 @@ impl Tools {
     }
 }
 
+/// What the cursor of a terminal looks like while the program in it does not choose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorLook {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// The built-in terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Terminal {
+    /// In pixels; `None` is the size of code.
+    pub text_size: Option<f32>,
+    /// Lines that can be scrolled back to.
+    pub history: usize,
+    pub cursor: CursorLook,
+    /// Path of the shell; `None` is the one the system starts for the user.
+    pub shell: Option<String>,
+    /// Programs may put text into the clipboard.
+    pub may_copy: bool,
+    /// Asks before pasting lines that would run right away.
+    pub ask_before_paste: bool,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self {
+            text_size: None,
+            history: 10_000,
+            cursor: CursorLook::default(),
+            shell: None,
+            may_copy: false,
+            ask_before_paste: true,
+        }
+    }
+}
+
+impl Terminal {
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            history: self.history,
+            cursor: match self.cursor {
+                CursorLook::Block => CursorShape::Block,
+                CursorLook::Bar => CursorShape::Beam,
+                CursorLook::Underline => CursorShape::Underline,
+            },
+            may_copy: self.may_copy,
+        }
+    }
+}
+
 /// An action of the user's own with its key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnAction {
@@ -80,6 +135,7 @@ pub struct Desktop {
     /// Pressing Shift twice opens the command palette.
     pub double_shift: bool,
     pub terminal_height: f32,
+    pub terminal: Terminal,
     pub tools: Tools,
     pub actions: Vec<OwnAction>,
     /// What the user agreed to run, by repository: the fingerprint of its shared actions.
@@ -101,6 +157,7 @@ impl Default for Desktop {
             motion: Motion::System,
             double_shift: true,
             terminal_height: 260.,
+            terminal: Terminal::default(),
             tools: Tools::default(),
             actions: Vec::new(),
             trusted: BTreeMap::new(),

@@ -474,7 +474,11 @@ impl TimelineView {
                         );
                         items(
                             menu.separator(),
-                            &[&registry::COPY_SHORT_COMMIT, &registry::COPY_COMMIT],
+                            &[
+                                &registry::COPY_SHORT_COMMIT,
+                                &registry::COPY_COMMIT,
+                                &registry::COMMIT_TERMINAL,
+                            ],
                             &menu_target,
                             cx,
                         )

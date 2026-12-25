@@ -2589,6 +2589,7 @@ version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
+ "polling",
  "tempfile",
  "windows-sys 0.59.0",
 ]

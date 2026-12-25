@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
+# The version alacritty_terminal uses; its types appear in the trait a pseudoterminal implements
+polling = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -22,3 +24,7 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = "3"
+
+[[bench]]
+name = "flood"
+harness = false

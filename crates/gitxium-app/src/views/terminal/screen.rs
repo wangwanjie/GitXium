@@ -1,20 +1,36 @@
-//! Paints the screen of a terminal cell by cell and tells the shell how many cells there are.
+//! Paints a screen cell by cell and tells the shell how many cells there are. The frame is a copy, so nothing is
+//! locked while it is laid out and painted.
+
+use std::rc::Rc;
 
 use gitxium_terminal::{Color, Cursor, CursorShape, Frame, Named, Palette, Rgb, Run, Size as Cells};
 use gpui_kit::{
-    App, BorderStyle, Bounds, ElementInputHandler, Entity, Font, FontStyle, FontWeight, Hsla, IntoElement,
-    PaintQuad, Pixels, Point, ShapedLine, SharedString, Size, StrikethroughStyle, Styled as _, TextAlign,
-    TextRun, UnderlineStyle, Window, canvas,
+    App, AppContext as _, BorderStyle, Bounds, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
+    Hsla, IntoElement, PaintQuad, Pixels, Point, ShapedLine, SharedString, Size, StrikethroughStyle,
+    Styled as _, TextAlign, TextRun, UnderlineStyle, Window, canvas,
     component::{ActiveTheme as _, Theme},
     fill, outline, point, px, size,
 };
 
-use super::TerminalPanel;
+use super::PaneView;
+use crate::settings::settings;
 
 /// Height of a line in relation to its text.
 const LINE_HEIGHT: f32 = 1.35;
 /// Text of programs that ask for a faint color.
 const DIM: f32 = 0.6;
+/// Width of the mark that tells how far the user has scrolled back, and its least height.
+const THUMB: (f32, f32) = (4., 24.);
+/// Text of a terminal stays between these sizes, in pixels.
+pub const TEXT_SIZES: std::ops::RangeInclusive<f32> = 8. ..=40.;
+
+/// Size of the text in terminals, which is that of code unless the user has chosen another.
+pub fn text_size(cx: &App) -> Pixels {
+    match settings(cx).desktop.terminal.text_size {
+        Some(size) if size.is_finite() => px(size.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end())),
+        _ => cx.theme().mono_font_size,
+    }
+}
 
 fn exact(color: Rgb) -> Hsla {
     gpui_kit::rgb(u32::from_be_bytes([0, color.r, color.g, color.b])).into()
@@ -88,7 +104,7 @@ struct Painted {
     line_height: Pixels,
 }
 
-pub(super) fn screen(panel: Entity<TerminalPanel>) -> impl IntoElement {
+pub(super) fn screen(panel: Entity<PaneView>) -> impl IntoElement {
     let owner = panel.clone();
     canvas(
         move |bounds, window, cx| lay_out(&panel, bounds, window, cx),
@@ -173,7 +189,7 @@ impl Pen<'_> {
 }
 
 fn lay_out(
-    panel: &Entity<TerminalPanel>,
+    panel: &Entity<PaneView>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -181,7 +197,7 @@ fn lay_out(
     let theme = cx.theme().clone();
     let pen = Pen {
         font: gpui_kit::font(theme.mono_font_family.clone()),
-        size: theme.mono_font_size,
+        size: text_size(cx),
         window,
     };
     let sample = pen.shape("0".repeat(10), theme.foreground, Look::default(), None);
@@ -197,12 +213,30 @@ fn lay_out(
     });
     let session = panel.read(cx).session(cx)?;
     let count = |length: Pixels, cell: Pixels| (length / cell).floor().clamp(1., 1000.) as u16;
-    session.resize(Cells {
+    let has_to_be_fitted = session.resize(Cells {
         columns: count(bounds.size.width, cell.width),
         rows: count(bounds.size.height, cell.height),
         cell: (f32::from(cell.width) as u16, f32::from(cell.height) as u16),
     });
-    let frame = session.frame();
+    if has_to_be_fitted {
+        let background = session.background();
+        let fitted = cx.background_spawn(async move { background.fit() });
+        let panel = panel.downgrade();
+        cx.spawn(async move |cx| {
+            fitted.await;
+            let _ = panel.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+    let frame = match session.frame_now() {
+        Some(frame) => {
+            let frame = Rc::new(frame);
+            panel.update(cx, |panel, _| panel.last = frame.clone());
+            frame
+        }
+        None => panel.read(cx).last.clone(),
+    };
+    let link = panel.read(cx).link().cloned();
     let focused = panel.read(cx).is_focused(window);
     let composing = panel.read(cx).composing().map(str::to_owned);
 
@@ -226,6 +260,8 @@ fn lay_out(
             );
             if run.selected {
                 painted.quads.push(fill(area, theme.selection));
+            } else if run.found {
+                painted.quads.push(fill(area, theme.warning.opacity(0.3)));
             } else if run.background != Color::Named(Named::Background) {
                 painted.quads.push(fill(area, color(run.background, &theme)));
             }
@@ -242,6 +278,12 @@ fn lay_out(
             painted.texts.push((area.origin, text));
         }
     }
+    for (row, columns) in link.iter().flat_map(|link| &link.cells) {
+        let start = place(columns.start, *row) + point(px(0.), cell.height - px(1.));
+        let line = Bounds::new(start, size(cell.width * columns.len() as f32, px(1.)));
+        painted.quads.push(fill(line, theme.link));
+    }
+    painted.quads.extend(thumb(&frame, bounds, theme.scrollbar_thumb));
     let cursor = frame.cursor.map(|cursor| cursor_area(cursor, cell, &place));
     if let Some((area, cursor)) = cursor.zip(frame.cursor) {
         panel.update(cx, |panel, _| panel.cursor = area);
@@ -283,6 +325,25 @@ fn lay_out(
         }
     }
     Some(painted)
+}
+
+/// Where the lines on the screen are among all of them, while the user looks at older ones.
+fn thumb(frame: &Frame, bounds: Bounds<Pixels>, color: Hsla) -> Option<PaintQuad> {
+    if frame.offset == 0 {
+        return None;
+    }
+    let shown = frame.lines.len() as f32;
+    let all = shown + frame.history as f32;
+    let height = (bounds.size.height * (shown / all))
+        .max(px(THUMB.1))
+        .min(bounds.size.height);
+    let above = (frame.history - frame.offset.min(frame.history)) as f32 / frame.history as f32;
+    let top = bounds.top() + (bounds.size.height - height) * above;
+    let area = Bounds::new(
+        point(bounds.right() - px(THUMB.0), top),
+        size(px(THUMB.0), height),
+    );
+    Some(fill(area, color))
 }
 
 fn cursor_area(

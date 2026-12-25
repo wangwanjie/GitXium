@@ -27,6 +27,8 @@ pub struct TabView {
     pub scope: HistoryScope,
     pub conditions: FilterForm,
     pub widths: Widths,
+    /// The terminals are shown instead of the repository.
+    pub terminal: bool,
 }
 
 /// Work of the simple view of changes that is not saved anywhere.

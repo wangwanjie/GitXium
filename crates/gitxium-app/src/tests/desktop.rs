@@ -96,7 +96,7 @@ async fn motion_follows_the_choice(cx: &mut TestAppContext) {
 async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, Vec::new(), |_| {}).await;
     ui.perform(cx, &registry::SETTINGS);
-    let sections: [(Section, &[&str]); 7] = [
+    let sections: [(Section, &[&str]); 8] = [
         (
             Section::General,
             &[
@@ -124,6 +124,18 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-light-code",
                 "setting-dark-code",
                 "enter-font",
+            ],
+        ),
+        (
+            Section::Terminal,
+            &[
+                "setting-terminal-shell",
+                "setting-terminal-size",
+                "setting-terminal-cursor",
+                "setting-terminal-history",
+                "setting-terminal-paste",
+                "setting-terminal-copy",
+                "enter-shell",
             ],
         ),
         (Section::Keyboard, &["setting-double-shift", "open-shortcuts"]),

@@ -118,8 +118,10 @@ static SOURCETREE: Scheme = Scheme {
         ),
         (
             &registry::OPEN_TERMINAL,
-            Keys::by_system(&["secondary-ctrl-t"], &[]),
+            Keys::by_system(&["secondary-ctrl-t"], &["secondary-shift-e"]),
         ),
+        // Only "=" enlarges here, as "+" stages
+        (&registry::ENLARGE_TERMINAL_TEXT, Keys::same(&["secondary-="])),
         // Not in SourceTree. Their base keys belong to searching, committing and tagging now
         (&registry::SHOW_JOURNAL, Keys::same(&["secondary-4"])),
         (&registry::COPY_COMMIT, Keys::same(&["secondary-shift-y"])),
@@ -201,6 +203,9 @@ static JETBRAINS: Scheme = Scheme {
                 &["alt-left", "ctrl-shift-tab"],
             ),
         ),
+        // Their base keys switch between the tabs of the window
+        (&registry::NEXT_TERMINAL, Keys::NONE),
+        (&registry::PREVIOUS_TERMINAL, Keys::NONE),
         (
             &registry::CLOSE_TAB,
             Keys::by_system(&["secondary-w"], &["secondary-f4", "secondary-w"]),
@@ -263,6 +268,10 @@ mod tests {
         for (settings, os, situation) in situations() {
             for command in registry::ALL {
                 for keys in keymap::default_keys_on(os, command, &settings) {
+                    if *command == registry::LIST_SELECT_ALL && keys == "secondary-a" {
+                        // Reserved for exactly this meaning
+                        continue;
+                    }
                     let key = Keystroke::parse_with_os(&keys, os).unwrap();
                     if let Some(problem) = keymap::unusable(&key, os, command.has_list_keys()) {
                         problems.push(format!("{situation}: {} has {keys}: {problem}", command.id));

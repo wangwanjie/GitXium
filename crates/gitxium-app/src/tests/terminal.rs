@@ -5,10 +5,14 @@ use gitxium_terminal::Session;
 use gpui_kit::{ClipboardItem, EntityInputHandler as _};
 
 use super::*;
-use crate::{actions::registry, terminal::Terminals, views::terminal::TerminalPanel};
+use crate::{
+    actions::registry,
+    terminal::Terminals,
+    views::terminal::{PaneView, TerminalPanel},
+};
 
 impl Ui {
-    fn terminals(&self, cx: &mut TestAppContext) -> Entity<Terminals> {
+    pub(super) fn terminals(&self, cx: &mut TestAppContext) -> Entity<Terminals> {
         self.act(cx, |_, cx| {
             let workspace = self.shell.read(cx).workspace().unwrap();
             let state = workspace.read(cx).state.clone();
@@ -23,26 +27,46 @@ impl Ui {
         })
     }
 
-    fn session(&self, cx: &mut TestAppContext) -> Option<std::rc::Rc<Session>> {
+    pub(super) fn session(&self, cx: &mut TestAppContext) -> Option<std::rc::Rc<Session>> {
         let terminals = self.terminals(cx);
-        cx.update(|cx| terminals.read(cx).active()?.session().cloned())
+        cx.update(|cx| terminals.read(cx).active_pane()?.session().cloned())
     }
 
     /// Opens the terminal with its key and waits for the shell.
-    async fn open_terminal(&self, cx: &mut TestAppContext) -> std::rc::Rc<Session> {
+    pub(super) async fn open_terminal(&self, cx: &mut TestAppContext) -> std::rc::Rc<Session> {
         self.press(cx, "ctrl-`");
         self.wait_for(cx, "terminal-screen").await;
+        self.shell_in_front(cx).await
+    }
+
+    /// Waits until the shell of the pane in front has started.
+    pub(super) async fn shell_in_front(&self, cx: &mut TestAppContext) -> std::rc::Rc<Session> {
         let terminals = self.terminals(cx);
         self.wait(cx, |_, cx| {
-            let terminals = terminals.read(cx);
-            terminals.active().is_some_and(|tab| tab.session().is_some())
+            let pane = terminals.read(cx).active_pane();
+            pane.is_some_and(|pane| pane.session().is_some())
         })
         .await;
         self.session(cx).unwrap()
     }
 
+    /// The screen of the shell in front.
+    pub(super) fn pane(&self, cx: &mut TestAppContext) -> Entity<PaneView> {
+        let panel = self.panel(cx);
+        cx.update(|cx| panel.read(cx).front(cx).unwrap())
+    }
+
+    /// Copying may take long, so it happens in the background.
+    async fn wait_copied(&self, cx: &mut TestAppContext, wanted: &str) {
+        self.wait(cx, |_, cx| {
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            copied.is_some_and(|text| text.trim() == wanted)
+        })
+        .await;
+    }
+
     /// Lets the shell work in real time while the test's clock stands still.
-    async fn until(&self, cx: &mut TestAppContext, what: &str, mut ready: impl FnMut() -> bool) {
+    pub(super) async fn until(&self, cx: &mut TestAppContext, what: &str, mut ready: impl FnMut() -> bool) {
         let start = Instant::now();
         while !ready() {
             assert!(start.elapsed() < Duration::from_secs(10), "timed out: {what}");
@@ -51,13 +75,13 @@ impl Ui {
         }
     }
 
-    fn type_line(&self, cx: &mut TestAppContext, line: &str) {
+    pub(super) fn type_line(&self, cx: &mut TestAppContext, line: &str) {
         self.act(cx, |window, cx| window.input(line, cx));
         self.press(cx, "enter");
     }
 }
 
-fn shows(session: &Session, line: &str) -> bool {
+pub(super) fn shows(session: &Session, line: &str) -> bool {
     session.frame().screen().lines().any(|shown| shown.trim() == line)
 }
 
@@ -141,14 +165,14 @@ async fn a_terminal_never_opens_behind_something_else(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "full-diff").await;
     assert!(cx.update(|cx| !diff.read(cx).is_full()));
     let panel = ui.panel(cx);
-    assert!(ui.act(cx, |window, cx| panel.read(cx).is_focused(window)));
+    assert!(ui.act(cx, |window, cx| panel.read(cx).has_focus(window, cx)));
 
     ui.click(cx, "unstaged:one.txt");
     ui.toggle_preview(cx);
     ui.wait_for(cx, "quick-preview").await;
     ui.press(cx, "ctrl-`");
     ui.wait_gone(cx, "quick-preview").await;
-    assert!(ui.act(cx, |window, cx| panel.read(cx).is_focused(window)));
+    assert!(ui.act(cx, |window, cx| panel.read(cx).has_focus(window, cx)));
 }
 
 #[gpui_kit::test]
@@ -156,7 +180,7 @@ async fn composed_text_reaches_the_shell_only_when_it_is_done(cx: &mut TestAppCo
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;
     let session = ui.open_terminal(cx).await;
-    let panel = ui.panel(cx);
+    let panel = ui.pane(cx);
     ui.act(cx, |window, cx| {
         panel.update(cx, |panel, cx| {
             panel.replace_and_mark_text_in_range(None, "zhong wen", None, window, cx);
@@ -192,15 +216,15 @@ async fn text_is_selected_copied_and_pasted(cx: &mut TestAppContext) {
     ui.act(cx, |window, cx| {
         window.drag(line, line + point(px(400.), px(0.)), cx)
     });
-    assert_eq!(session.selected_text().as_deref().map(str::trim), Some("copy-me"));
+    let selected = session.background().selected_text();
+    assert_eq!(selected.as_deref().map(str::trim), Some("copy-me"));
     let (copy, paste) = if cfg!(target_os = "macos") {
         ("cmd-c", "cmd-v")
     } else {
         ("ctrl-shift-c", "ctrl-shift-v")
     };
     ui.press(cx, copy);
-    let copied = cx.update(|cx| cx.read_from_clipboard()).unwrap();
-    assert_eq!(copied.text().unwrap().trim(), "copy-me");
+    ui.wait_copied(cx, "copy-me").await;
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("echo pasted".into())));
     ui.press(cx, paste);
     ui.press(cx, "enter");
@@ -217,12 +241,8 @@ async fn closing_asks_only_while_something_runs_and_leaves_no_process(cx: &mut T
         crate::actions::perform(&registry::NEW_TERMINAL, None, window, cx)
     });
     let terminals = ui.terminals(cx);
-    ui.wait(cx, |_, cx| {
-        let terminals = terminals.read(cx);
-        terminals.tabs().len() == 2 && terminals.active().is_some_and(|tab| tab.session().is_some())
-    })
-    .await;
-    let second = ui.session(cx).unwrap();
+    ui.wait(cx, |_, cx| terminals.read(cx).tabs().len() == 2).await;
+    let second = ui.shell_in_front(cx).await;
     ui.type_line(cx, "sleep 303");
     ui.until(cx, "sleep", || second.job().is_some()).await;
     let ids: Vec<u64> = cx.update(|cx| terminals.read(cx).tabs().iter().map(|tab| tab.id).collect());

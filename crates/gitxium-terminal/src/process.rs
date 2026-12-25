@@ -14,6 +14,7 @@ mod unix {
         fs::File,
         io,
         os::fd::AsRawFd as _,
+        path::PathBuf,
         sync::{Mutex, PoisonError},
     };
 
@@ -57,6 +58,11 @@ mod unix {
             let mut alive = first.filter(|id| group_of(*id) == Some(group));
             let id = alive.next()?;
             Some(name(id).unwrap_or_else(|| id.to_string()))
+        }
+
+        /// The current folder of the shell itself, which commands leave unchanged.
+        pub fn folder(&self) -> Option<PathBuf> {
+            folder(self.shell)
         }
 
         /// Tells everything in the terminal that it is gone, as closing any terminal does. What was started to
@@ -136,6 +142,30 @@ mod unix {
         (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
     }
 
+    #[cfg(target_os = "macos")]
+    fn folder(id: libc::pid_t) -> Option<PathBuf> {
+        use std::{ffi::CStr, os::unix::ffi::OsStrExt as _};
+        // SAFETY: plain numbers and bytes, for which zero is a value
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as libc::c_int;
+        let place = (&raw mut info).cast();
+        // SAFETY: the size given is that of the buffer
+        let length = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDVNODEPATHINFO, 0, place, size) };
+        if length != size {
+            return None;
+        }
+        let path = info.pvi_cdir.vip_path.as_flattened();
+        // SAFETY: only another view of the same bytes
+        let bytes = unsafe { std::slice::from_raw_parts(path.as_ptr().cast::<u8>(), path.len()) };
+        let path = CStr::from_bytes_until_nul(bytes).ok()?.to_bytes();
+        (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn folder(id: libc::pid_t) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{id}/cwd")).ok()
+    }
+
     #[cfg(not(target_os = "macos"))]
     fn name(id: libc::pid_t) -> Option<Name> {
         let name = std::fs::read_to_string(format!("/proc/{id}/comm")).ok()?;
@@ -147,6 +177,7 @@ mod unix {
 mod windows {
     use std::{
         io,
+        path::PathBuf,
         sync::atomic::{AtomicPtr, Ordering},
     };
 
@@ -190,6 +221,11 @@ mod windows {
                 .into_iter()
                 .map(|(_, name)| name)
                 .find(|name| !hosts.contains(&name.to_lowercase().as_str()))
+        }
+
+        /// Windows only tells the folder of a process by way of its memory.
+        pub fn folder(&self) -> Option<PathBuf> {
+            None
         }
 
         /// Closing the pseudoconsole is what tells the programs, and that needs the shell to be gone.

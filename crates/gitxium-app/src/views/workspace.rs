@@ -144,6 +144,8 @@ pub struct Workspace {
     full: Option<Entity<DiffPane>>,
     /// Made when the terminals are first shown in this window.
     terminal: Option<Entity<TerminalPanel>>,
+    /// They were shown instead of the repository when last looked at.
+    terminal_full: bool,
     /// The mode on screen; the preview belongs to a list of that mode.
     simple_shown: bool,
     /// What this tab brought from another window and what the views of a mode have not taken yet.
@@ -226,6 +228,7 @@ impl Workspace {
             preview: None,
             full: None,
             terminal: None,
+            terminal_full: false,
             simple_shown: settings(cx).simple,
             luggage,
         };
@@ -252,6 +255,7 @@ impl Workspace {
     pub fn view(&self, cx: &App) -> TabView {
         let mut view = self.luggage.view.clone();
         view.page = self.page;
+        view.terminal = self.is_terminal(cx);
         view.widths = self.state.read(cx).widths;
         view.scope = self.state.read(cx).scope().clone();
         if let Some(views) = &self.professional {
@@ -432,6 +436,7 @@ impl Workspace {
     }
 
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.show_repository(cx);
         self.page = page;
         self.file = None;
         self.preview = None;
@@ -467,7 +472,9 @@ impl Workspace {
 
     /// Gives the current page the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(preview) = &self.preview {
+        if let Some(terminal) = self.full_terminal(cx) {
+            terminal.update(cx, |terminal, cx| terminal.focus(window, cx));
+        } else if let Some(preview) = &self.preview {
             preview.view.update(cx, |preview, cx| preview.focus(window, cx));
         } else if let Some(full) = &self.full {
             full.update(cx, |diff, cx| diff.focus(window, cx));
@@ -556,6 +563,7 @@ impl Workspace {
     fn open_file(&mut self, path: String, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.build_file(Rc::new(FileSpec { path, subject }), window, cx);
         self.leave(cx);
+        self.show_repository(cx);
         self.preview = None;
         self.leave_full(cx);
         self.file = Some(file);
@@ -783,6 +791,7 @@ impl Workspace {
     }
 
     fn open_preview(&mut self, list: PreviewList, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_repository(cx);
         let previous = match self.preview.take() {
             Some(open) => open.previous,
             None => window.focused(cx),
@@ -818,6 +827,10 @@ impl Workspace {
 
     /// Closes the page of a file by returning to where it was opened.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_terminal(cx) {
+            // The page below it is not what the user means
+            return;
+        }
         if self.full.is_some() {
             self.toggle_full_diff(window, cx);
         } else if self.file.is_some() {
@@ -833,6 +846,9 @@ impl Workspace {
 
     /// Finds within the page on show; it never leads to another one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_terminal(window, cx) {
+            return;
+        }
         let simple = self.simple.as_ref().filter(|_| settings(cx).simple);
         let professional = self.professional.as_ref().filter(|_| !settings(cx).simple);
         if let Some(preview) = &self.preview {
@@ -880,7 +896,7 @@ impl Workspace {
 
     /// The diff on screen, whatever page it belongs to.
     pub fn shown_diff(&self, cx: &App) -> Option<Entity<DiffPane>> {
-        if self.preview.is_some() {
+        if self.preview.is_some() || self.is_terminal(cx) {
             return None;
         }
         if let Some(full) = &self.full {
@@ -979,7 +995,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let covered = self.preview.is_some() || self.full.is_some();
+        let covered = self.preview.is_some() || self.full.is_some() || self.is_terminal(cx);
         let elsewhere = self.page != Page::Changes || self.file.is_some() || covered;
         if elsewhere {
             self.show(Page::Changes, window, cx);
@@ -1222,6 +1238,9 @@ impl Render for Workspace {
         // A file that left the list takes its page along
         if let Some(full) = self.full.take_if(|full| !full.read(cx).is_open()) {
             cx.defer(move |cx| full.update(cx, |diff, cx| diff.set_full(false, cx)));
+        }
+        if let Some(terminal) = self.full_terminal(cx).cloned() {
+            return self.render_full_terminal(terminal, cx);
         }
         let simple = settings(cx).simple;
         let nav = simple.then(|| self.render_simple_nav(cx));

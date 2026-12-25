@@ -16,6 +16,16 @@ use std::{
 
 use crate::error::{ErrorCode, GitError, Result, was_repacked};
 
+/// Where Git tells hooks and aliases which repository they are for. Whoever is started from one of them inherits
+/// these, and any Git command would then work on that repository instead of its own.
+pub const PLACE_VARIABLES: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_OBJECT_DIRECTORY",
+];
+
 /// Cancellation flag shared across threads.
 #[derive(Debug, Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);
@@ -166,13 +176,7 @@ impl Git {
             command.current_dir(dir);
         }
         // Inheriting these would target the wrong repository, for example when launched from a git hook
-        for key in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_PREFIX",
-            "GIT_OBJECT_DIRECTORY",
-        ] {
+        for key in PLACE_VARIABLES {
             command.env_remove(key);
         }
         if let Some(path) = search_path() {

@@ -245,6 +245,7 @@ pub fn commit_menu(
         &registry::COMMIT_BRANCH,
         &registry::COMMIT_TAG,
         &registry::BISECT_FROM,
+        &registry::COMMIT_TERMINAL,
     ]
     .into_iter()
     .fold(menu, |menu, command| menu.item(item(command, &target, cx)))

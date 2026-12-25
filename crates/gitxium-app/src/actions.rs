@@ -93,7 +93,20 @@ gpui_kit::actions!(
         SaveFile,
         Quit,
         ToggleTerminal,
+        FillTerminal,
         NewTerminal,
+        SplitTerminalRight,
+        SplitTerminalDown,
+        CloseTerminal,
+        NextTerminal,
+        PreviousTerminal,
+        FocusTerminalLeft,
+        FocusTerminalRight,
+        FocusTerminalUp,
+        FocusTerminalDown,
+        EnlargeTerminalText,
+        ReduceTerminalText,
+        OpenTerminal,
     ]
 );
 
@@ -240,6 +253,11 @@ pub fn plain_item(command: &'static Command, repo: &Entity<RepoState>, cx: &App)
     let scene = Scene::of(Some(repo.read(cx)), cx);
     let check = command.check(&scene, None);
     entry(command, command.label(), &check).on_click(move |_, window, cx| perform(command, None, window, cx))
+}
+
+/// The same where it is certain that the command can run.
+pub fn sure_item(command: &'static Command) -> PopupMenuItem {
+    entry(command, command.label(), &Ok(())).on_click(move |_, window, cx| perform(command, None, window, cx))
 }
 
 fn entry(command: &'static Command, label: String, check: &Result<(), String>) -> PopupMenuItem {

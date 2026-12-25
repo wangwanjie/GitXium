@@ -49,6 +49,7 @@ use crate::{
 const MENU: [&[&registry::Command]; 4] = [
     &[
         &registry::OPEN_PROJECT,
+        &registry::PROJECT_TERMINAL,
         &registry::OPEN_IN_NEW_WINDOW,
         &registry::UPDATE_PROJECT,
     ],
@@ -59,7 +60,11 @@ const MENU: [&[&registry::Command]; 4] = [
         &registry::RAISE_PROJECT,
         &registry::LOWER_PROJECT,
     ],
-    &[&registry::REVEAL_PROJECT, &registry::COPY_PROJECT_PATH],
+    &[
+        &registry::OPEN_TERMINAL,
+        &registry::REVEAL_PROJECT,
+        &registry::COPY_PROJECT_PATH,
+    ],
     &[&registry::FORGET_PROJECT],
 ];
 

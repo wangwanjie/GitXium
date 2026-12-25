@@ -49,6 +49,7 @@ pub mod selection;
 pub mod sequence;
 pub mod settings_desktop;
 pub mod settings_dialog;
+pub mod settings_terminal;
 pub mod sheet;
 pub mod shortcuts;
 pub mod sidebar;

@@ -858,6 +858,7 @@ impl Sidebar {
                     &target,
                     &[
                         &registry::OPEN_WORKTREE,
+                        &registry::WORKTREE_TERMINAL,
                         &registry::REVEAL_WORKTREE,
                         &registry::COPY_WORKTREE_PATH,
                     ],
@@ -961,7 +962,11 @@ fn ref_menu(
         RefKind::LocalBranch => add(
             menu,
             &target,
-            &[&registry::RENAME_BRANCH, &registry::SET_UPSTREAM],
+            &[
+                &registry::RENAME_BRANCH,
+                &registry::SET_UPSTREAM,
+                &registry::BRANCH_TERMINAL,
+            ],
             cx,
         )
         .when(is_flow_branch(repo, info, cx), |menu| {

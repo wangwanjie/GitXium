@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gitxium_terminal::{Color, Event, Grab, Named, Options, Session, Size, Spot};
+use gitxium_terminal::{
+    Color, CursorShape, Event, Found, Grab, Named, Options, Preferences, Session, Size, Spot, Step, Target,
+};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -93,7 +95,7 @@ fn a_shell_starts_in_the_folder_and_answers() {
 #[test]
 fn a_new_size_reaches_the_programs() {
     let shell = start();
-    shell.session.resize(Size {
+    let _ = shell.session.resize(Size {
         columns: 100,
         rows: 30,
         cell: (8, 16),
@@ -102,12 +104,12 @@ fn a_new_size_reaches_the_programs() {
     shell.wait_for("30 100");
     assert_eq!(shell.session.frame().lines.len(), 30);
     // Nonsense while a window is being laid out must not reach the system
-    shell.session.resize(Size {
+    let _ = shell.session.resize(Size {
         columns: 0,
         rows: 0,
         cell: (0, 0),
     });
-    shell.session.resize(Size {
+    let _ = shell.session.resize(Size {
         columns: u16::MAX,
         rows: u16::MAX,
         cell: (u16::MAX, u16::MAX),
@@ -158,15 +160,18 @@ fn old_lines_can_be_scrolled_to_and_copied() {
     };
     shell.session.select(spot(0, false), Grab::Characters);
     shell.session.extend_selection(spot(3, true));
-    assert_eq!(shell.session.selected_text().unwrap(), "line");
+    assert_eq!(shell.session.background().selected_text().unwrap(), "line");
     assert!(shell.session.frame().lines[row].iter().any(|run| run.selected));
     shell.session.select(spot(1, false), Grab::Lines);
-    assert_eq!(shell.session.selected_text().unwrap().trim_end(), back.text(row));
+    assert_eq!(
+        shell.session.background().selected_text().unwrap().trim_end(),
+        back.text(row)
+    );
     // Typing returns to the prompt
     shell.run("echo again");
     shell.wait_for("again");
     assert_eq!(shell.session.frame().offset, 0);
-    assert!(shell.session.selected_text().is_none());
+    assert!(shell.session.background().selected_text().is_none());
 }
 
 #[test]
@@ -235,7 +240,7 @@ fn an_exit_is_reported_and_collected_right_away() {
     assert!(!exists(&own));
     assert!(shell.session.has_exited() && shell.session.job().is_none());
     shell.session.type_in(&b"nobody listens"[..]);
-    shell.session.resize(Size::default());
+    let _ = shell.session.resize(Size::default());
 }
 
 #[test]
@@ -263,18 +268,255 @@ fn a_missing_folder_or_program_is_an_error() {
     assert!(Session::open(options, |_| {}).is_err());
 }
 
+/// Sends control sequences and returns what the terminal typed into the shell in return.
+fn answers(shell: &Running, sequences: &str) -> String {
+    let folder = shell._folder.path();
+    std::fs::write(folder.join("evil"), sequences).unwrap();
+    shell.run("stty raw -echo min 0 time 10; cat evil; cat > answer; stty sane; mv answer answers");
+    let file = folder.join("answers");
+    wait("the answers", || file.exists());
+    std::fs::read_to_string(file).unwrap()
+}
+
 #[test]
 fn output_cannot_reach_the_clipboard_and_colors_are_answered() {
     let shell = start_with(&["-i"], |options| {
         options.palette.background = gitxium_terminal::Rgb { r: 1, g: 2, b: 3 };
     });
-    shell.run(concat!(
-        r#"stty raw -echo min 0 time 20; printf '\033]52;c;aGk=\007'; printf '\033]11;?\007'; "#,
-        r#"answer=$(dd bs=64 count=1 2>/dev/null); stty sane; "#,
-        r#"printf '%s\n' "$answer" | tr -d '\033\007'; echo done"#
+    let answers = answers(&shell, "\x1b]52;c;aGk=\x07\x1b]52;c;?\x07\x1b]11;?\x07");
+    assert_eq!(answers, "\x1b]11;rgb:0101/0202/0303\x07");
+    assert_eq!(shell.session.news().copied, None);
+}
+
+#[test]
+fn text_is_copied_only_when_allowed_and_never_read() {
+    let shell = start_with(&["-i"], |options| options.preferences.may_copy = true);
+    let long = "eHh4".repeat(300_000);
+    let sequences = format!("\x1b]52;c;aGk=\x07\x1b]52;c;?\x07\x1b]52;c;{long}\x07");
+    assert_eq!(answers(&shell, &sequences), "");
+    // What was too long to pass in one piece does not take the place of the other text
+    assert_eq!(shell.session.news().copied.as_deref(), Some("hi"));
+    assert_eq!(shell.session.news().copied, None);
+}
+
+#[test]
+fn no_answer_contains_text_of_the_output() {
+    let shell = start();
+    let word = "touch pwned";
+    let sequences = [
+        // Titles, and the ways to ask for them
+        format!("\x1b]0;{word}\x07\x1b]2;{word}\x1b\\\x1b[21t\x1b[20t\x1b[22t\x1b[23t"),
+        // Colors with something else around the question
+        format!("\x1b]10;?;{word}\x07\x1b]4;1;?;{word};?\x07\x1b]11;{word}\x07\x1b]4;{word};?\x07"),
+        // Status, version, attributes, modes and settings
+        format!(
+            "\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[>q\x1b[?25$p\x1b[4$p\x1b[14t\x1b[18t\x1bP$q{word}\x1b\\\x1bP+q{word}\x1b\\"
+        ),
+        format!(
+            "\x1bZ\x05\x1b]8;;http://{word}\x07x\x1b]8;;\x07\x1b]7;{word}\x07\x1b]1337;{word}\x07\x1b_{word}\x1b\\"
+        ),
+    ];
+    let answers = answers(&shell, &sequences.concat());
+    assert!(answers.contains("\x1b[0n"), "{answers:?}");
+    assert!(
+        !answers.contains("touch") && !answers.contains("pwned"),
+        "{answers:?}"
+    );
+    assert!(!answers.contains(['\r', '\n']), "{answers:?}");
+}
+
+#[test]
+fn a_flood_of_titles_and_questions_stays_small() {
+    let shell = start();
+    let events = || {
+        shell
+            .events
+            .try_iter()
+            .filter(|event| *event == Event::News)
+            .count()
+    };
+    shell.session.news();
+    events();
+    let title = format!("\x1b]0;{}\u{202e}\x07\x07\x1b[5n", "t".repeat(3000));
+    let start = Instant::now();
+    let answers = answers(&shell, &title.repeat(10_000));
+    let seconds = start.elapsed().as_secs() as usize + 2;
+    let count = answers.len() / 4;
+    assert!(count <= 2000 * seconds, "{count} in {seconds} seconds");
+    assert_eq!(events(), 1);
+    let news = shell.session.news();
+    assert!(news.bell && news.title.unwrap().len() <= 120);
+}
+
+#[test]
+fn everything_scrolled_away_can_be_found_and_shown() {
+    let shell = start();
+    shell.run("i=0; while [ $i -lt 3000 ]; do echo row-$i-end; i=$((i+1)); done; echo Fin");
+    shell.wait_for("Fin");
+    let search = shell.session.background();
+    let shown = || (search.selected_text().unwrap_or_default(), shell.session.frame());
+    let at_selection = |frame: &gitxium_terminal::Frame| {
+        let row = frame
+            .lines
+            .iter()
+            .position(|runs| runs.iter().any(|run| run.selected));
+        frame.text(row.expect("the match is in view"))
+    };
+    assert_eq!(search.find("ROW-1234-", Step::Stay), Found::Nothing);
+    assert_eq!(search.find("row-1234-", Step::Stay), Found::Shown);
+    let (text, frame) = shown();
+    assert_eq!(
+        (text.as_str(), at_selection(&frame).as_str()),
+        ("row-1234-", "row-1234-end")
+    );
+
+    // From there up and down, and around the ends
+    for (step, wanted) in [
+        (Step::Older, "row-1233-end"),
+        (Step::Newer, "row-1234-end"),
+        (Step::Newer, "row-1235-end"),
+    ] {
+        assert_eq!(search.find("-end", step), Found::Shown);
+        assert_eq!(at_selection(&shown().1), wanted);
+    }
+    assert_eq!(search.find("fin", Step::Newer), Found::Shown);
+    assert_eq!(search.find("row-0-", Step::Newer), Found::Shown);
+    assert_eq!(at_selection(&shown().1), "row-0-end");
+    // The only one is found again
+    for step in [Step::Older, Step::Newer, Step::Stay] {
+        assert_eq!(search.find("row-0-", step), Found::Shown);
+    }
+    assert_eq!(search.find("", Step::Stay), Found::Nothing);
+
+    shell.session.mark("end");
+    let marked = shown().1.lines.iter().flatten().filter(|run| run.found).count();
+    assert!(marked > 10, "{marked}");
+    shell.session.mark("");
+    assert!(shell.session.frame().lines.iter().flatten().all(|run| !run.found));
+}
+
+#[test]
+fn a_line_without_an_end_is_searched_as_well() {
+    let shell = start();
+    let mut text = "x".repeat(80 * 700);
+    text.insert_str(80 * 350 - 3, "needle");
+    std::fs::write(shell._folder.path().join("long"), text).unwrap();
+    shell.run("clear; cat long; echo; echo Fin");
+    shell.wait_for("Fin");
+    let search = shell.session.background();
+    for step in [Step::Older, Step::Older, Step::Newer, Step::Newer] {
+        assert_eq!(search.find("needle", step), Found::Shown);
+        // Across the edge of the screen
+        assert_eq!(search.selected_text().as_deref(), Some("needle"));
+    }
+    assert_eq!(search.find("needles", Step::Older), Found::Nothing);
+}
+
+#[test]
+fn links_are_found_where_they_are_shown() {
+    let shell = start();
+    let long = format!("https://a.example/{}", "y".repeat(100));
+    shell.run(&format!(
+        r"clear; printf 'see {long} now\n\033]8;;https://b.example/\033\\safe\033]8;;file:///x\033\\bad\033]8;;\033\\\nsrc/a.rs:3\n'; echo Fin"
     ));
-    shell.wait_for("done");
-    let events: Vec<Event> = shell.events.try_iter().collect();
-    assert!(events.iter().all(|event| !matches!(event, Event::Title(_))));
-    assert!(shell.session.frame().screen().contains("rgb:0101/0202/0303"));
+    shell.wait_for("Fin");
+    let frame = shell.session.frame();
+    let link = |text: &str| {
+        let (row, column) = (0..24)
+            .find_map(|row| Some((row, frame.text(row).find(text)?)))
+            .unwrap();
+        shell.session.link_at(Spot {
+            column,
+            row,
+            right_half: false,
+        })
+    };
+    let web = link("a.example").unwrap();
+    assert_eq!(web.target, Target::Web(long));
+    assert_eq!(web.cells, [(0, 4..80), (1, 0..42)]);
+    // The address counts, whatever the text says
+    let hidden = link("safe").unwrap();
+    assert_eq!(hidden.target, Target::Web("https://b.example/".into()));
+    assert_eq!(hidden.cells, [(2, 0..4)]);
+    assert_eq!(link("bad"), None);
+    let file = link("src/a.rs").unwrap();
+    assert_eq!(
+        file.target,
+        Target::File(vec!["src/a.rs:3".into(), "src/a.rs".into()])
+    );
+}
+
+#[test]
+fn the_folder_of_the_shell_is_known() {
+    let shell = start();
+    let folder = shell._folder.path().canonicalize().unwrap();
+    assert_eq!(shell.session.background().folder().unwrap(), folder);
+    shell.run("mkdir 'a 中'; cd 'a 中'; echo there");
+    shell.wait_for("there");
+    assert_eq!(shell.session.background().folder().unwrap(), folder.join("a 中"));
+    shell.run("exit");
+    wait("the end", || shell.session.has_exited());
+    assert_eq!(shell.session.background().folder(), None);
+}
+
+#[test]
+fn the_history_never_exceeds_its_limit() {
+    let shell = start_with(&["-i"], |options| options.preferences.history = 500);
+    shell.run("i=0; while [ $i -lt 2000 ]; do echo $i; i=$((i+1)); done; echo Fin");
+    shell.wait_for("Fin");
+    assert_eq!(shell.session.frame().history, 500);
+    shell.session.set_preferences(&Preferences {
+        history: 100,
+        cursor: CursorShape::Beam,
+        may_copy: false,
+    });
+    let frame = shell.session.frame();
+    assert_eq!(
+        (frame.history, frame.cursor.unwrap().shape),
+        (100, CursorShape::Beam)
+    );
+    shell.session.clear();
+    let frame = shell.session.frame();
+    assert_eq!((frame.history, frame.cursor.unwrap().row), (0, 0));
+    assert!(!frame.screen().contains("Fin"));
+    // The shell goes on in the line it is in
+    shell.run("echo on; seq 30");
+    shell.wait_for("30");
+    assert!(shell.session.frame().history > 0);
+}
+
+#[test]
+fn many_lines_are_fitted_to_a_new_width_elsewhere() {
+    let shell = start();
+    shell.run("i=0; while [ $i -lt 2000 ]; do echo $i; i=$((i+1)); done; echo Fin");
+    shell.wait_for("Fin");
+    let size = |columns| Size {
+        columns,
+        rows: 30,
+        cell: (8, 16),
+    };
+    assert!(shell.session.resize(size(60)));
+    assert!(shell.session.resize(size(50)));
+    assert_eq!(shell.session.frame_now(), None);
+    let (one, other) = (shell.session.background(), shell.session.background());
+    std::thread::spawn(move || one.fit()).join().unwrap();
+    assert_eq!(shell.session.frame_now(), None);
+    other.fit();
+    let frame = shell.session.frame_now().unwrap();
+    assert_eq!((frame.columns, frame.lines.len()), (50, 30));
+    assert!(!shell.session.resize(size(50)));
+}
+
+#[test]
+fn a_tower_of_marks_is_cut_down() {
+    let shell = start();
+    std::fs::write(
+        shell._folder.path().join("marks"),
+        format!("a{}", "\u{301}".repeat(50_000)),
+    )
+    .unwrap();
+    shell.run("clear; cat marks; echo; echo Fin");
+    shell.wait_for("Fin");
+    let frame = shell.session.frame();
+    assert!(frame.lines.iter().flatten().all(|run| run.text.len() < 200));
 }

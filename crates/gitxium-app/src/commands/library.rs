@@ -2,11 +2,15 @@
 
 use std::path::Path;
 
+use gitxium_core::tools::ToolKind;
+use gpui_kit::Context;
+
 use super::*;
 use crate::{
     dialogs::ask,
     library::Library,
     settings::{RecentRepo, settings, update_settings},
+    shell::Shell,
 };
 
 /// More tabs than this are only opened after a question: each reads its repository.
@@ -15,45 +19,87 @@ const MANY_WINDOWS: usize = 4;
 
 /// Opens repositories as tabs of this window.
 pub fn open_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    open_tabs(paths, Shell::open_all, window, cx);
+}
+
+/// Opens repositories as tabs of this window that show a terminal.
+pub fn open_as_terminals(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    open_tabs(paths, Shell::open_terminals, window, cx);
+}
+
+fn open_tabs(
+    paths: Vec<PathBuf>,
+    open: fn(&mut Shell, Vec<PathBuf>, &mut Window, &mut Context<Shell>),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let id = window.window_handle().window_id();
-    let count = paths.len();
-    let open = move |_: &mut Window, cx: &mut App| {
-        let paths = paths.clone();
-        windows::later(id, cx, move |shell, window, cx| shell.open_all(paths, window, cx));
-    };
-    if count <= MANY_TABS {
-        open(window, cx);
-        return;
-    }
-    ask(
-        t!("desktop.home.many_title", count = count),
+    ask_if_many(
+        paths,
+        MANY_TABS,
         t!("desktop.home.many_tabs"),
-        t!("desktop.home.open_all"),
+        window,
+        cx,
+        move |paths, _, cx| {
+            windows::later(id, cx, move |shell, window, cx| open(shell, paths, window, cx));
+        },
+    );
+}
+
+/// Opens each repository in a window of its own.
+pub fn open_in_windows(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    open_windows(paths, window, cx, |paths, _, cx| {
+        for path in paths {
+            windows::open_new(cx, move |shell, window, cx| shell.open(path, window, cx));
+        }
+    });
+}
+
+/// Opens folders in the terminal program of the system or the one the user has chosen.
+pub fn open_terminal_program(folders: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    open_windows(folders, window, cx, |folders, window, cx| {
+        for folder in folders {
+            open_with(ToolKind::Terminal, folder, window, cx);
+        }
+    });
+}
+
+fn open_windows(
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+    open: impl Fn(Vec<PathBuf>, &mut Window, &mut App) + 'static,
+) {
+    ask_if_many(
+        paths,
+        MANY_WINDOWS,
+        t!("desktop.home.many_windows"),
         window,
         cx,
         open,
     );
 }
 
-/// Opens each repository in a window of its own.
-pub fn open_in_windows(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    let count = paths.len();
-    let open = move |_: &mut Window, cx: &mut App| {
-        for path in paths.clone() {
-            windows::open_new(cx, move |shell, window, cx| shell.open(path, window, cx));
-        }
-    };
-    if count <= MANY_WINDOWS {
-        open(window, cx);
+/// Goes ahead with a few repositories, and with more than `limit` only after a question.
+fn ask_if_many(
+    paths: Vec<PathBuf>,
+    limit: usize,
+    effect: String,
+    window: &mut Window,
+    cx: &mut App,
+    open: impl Fn(Vec<PathBuf>, &mut Window, &mut App) + 'static,
+) {
+    if paths.len() <= limit {
+        open(paths, window, cx);
         return;
     }
     ask(
-        t!("desktop.home.many_title", count = count),
-        t!("desktop.home.many_windows"),
+        t!("desktop.home.many_title", count = paths.len()),
+        effect,
         t!("desktop.home.open_all"),
         window,
         cx,
-        open,
+        move |window, cx| open(paths.clone(), window, cx),
     );
 }
 

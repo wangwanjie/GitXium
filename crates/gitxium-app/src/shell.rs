@@ -374,6 +374,17 @@ impl Shell {
         self.open_at(path, TabView::default(), window, cx);
     }
 
+    /// Opens projects as terminals: each gets a tab that is filled by a shell, and its history is only read once
+    /// somebody looks at it. A project that is open already keeps its tab and its shells.
+    pub fn open_terminals(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = TabView {
+            terminal: true,
+            ..TabView::default()
+        };
+        let tabs = paths.into_iter().map(|path| (path, view.clone()));
+        self.open_in_order(tabs.collect(), window, cx);
+    }
+
     fn open_at(&mut self, path: PathBuf, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
         self.open_in_order(vec![(path, view)], window, cx);
     }
@@ -414,14 +425,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let path = repo.root().to_path_buf();
-        if let Some((window, tab)) = windows::elsewhere(&key, &path, self.window, cx) {
-            windows::bring_forward(window, Some(tab), cx);
+        if let Some((id, tab)) = windows::elsewhere(&key, &path, self.window, cx) {
+            windows::later(id, cx, move |shell, window, cx| {
+                window.activate_window();
+                shell.ask_for_terminal(&tab, view.terminal, window, cx);
+                shell.show_key(&tab, window, cx);
+            });
             return;
         }
         let known = self
             .tabs
             .iter()
             .position(|tab| tab.key == key || tab.path == path);
+        if let Some(ix) = known {
+            let key = self.tabs[ix].key.clone();
+            self.ask_for_terminal(&key, view.terminal, window, cx);
+        }
         let ix = known.unwrap_or_else(|| {
             self.tabs.push(Tab {
                 view,
@@ -439,6 +458,19 @@ impl Shell {
             // A question about the repository in front came up in the meantime
             self.refresh_menus(window, cx);
             cx.notify();
+        }
+    }
+
+    /// Lets a tab that is there already show its terminals, now or once it is opened.
+    fn ask_for_terminal(&mut self, key: &Path, wanted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.iter_mut().find(|tab| tab.key == key);
+        if let Some(tab) = tab.filter(|_| wanted) {
+            match &tab.content {
+                Content::Ready(workspace) => {
+                    workspace.update(cx, |workspace, cx| workspace.fill_with_terminal(window, cx));
+                }
+                _ => tab.view.terminal = true,
+            }
         }
     }
 
@@ -803,9 +835,15 @@ impl Shell {
             pinned: tab.pinned,
         };
         let tooltip: SharedString = tab.path.display().to_string().into();
-        let dirty = match &tab.content {
-            Content::Ready(workspace) => workspace.read(cx).state.read(cx).change_count() > 0,
-            _ => false,
+        let (dirty, terminal) = match &tab.content {
+            Content::Ready(workspace) => {
+                let workspace = workspace.read(cx);
+                (
+                    workspace.state.read(cx).change_count() > 0,
+                    workspace.is_terminal(cx),
+                )
+            }
+            _ => (false, tab.view.terminal),
         };
         h_flex()
             .id(("tab", ix))
@@ -845,6 +883,9 @@ impl Shell {
                         .text_color(theme.warning),
                 )
             })
+            .when(terminal, |this| {
+                this.child(Icon::new(IconName::SquareTerminal).xsmall().flex_none())
+            })
             .when(tab.pinned, |this| {
                 this.child(Icon::new(IconName::Pin).xsmall().flex_none())
             })
@@ -883,6 +924,8 @@ impl Shell {
                     ..Scene::of(None, cx)
                 };
                 [
+                    &registry::PROJECT_TERMINAL,
+                    &registry::OPEN_TERMINAL,
                     &registry::REVEAL_PROJECT,
                     &registry::COPY_PROJECT_PATH,
                     &registry::PIN_TAB,

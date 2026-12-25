@@ -138,7 +138,11 @@ fn enter_tool(kind: ToolKind, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn sizes(current: Option<f32>, offered: &[f32], apply: fn(&mut Settings, Option<f32>)) -> Vec<Choice> {
+pub(super) fn sizes(
+    current: Option<f32>,
+    offered: &[f32],
+    apply: fn(&mut Settings, Option<f32>),
+) -> Vec<Choice> {
     let standard = Choice {
         label: t!("desktop.settings.standard").into(),
         selected: current.is_none(),
@@ -198,7 +202,7 @@ fn motions(current: Motion) -> Vec<Choice> {
     .collect()
 }
 
-fn switch(on: bool, apply: fn(&mut Settings, bool)) -> Vec<Choice> {
+pub(super) fn switch(on: bool, apply: fn(&mut Settings, bool)) -> Vec<Choice> {
     [
         (true, t!("desktop.settings.on")),
         (false, t!("desktop.settings.off")),

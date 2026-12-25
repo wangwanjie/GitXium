@@ -307,14 +307,6 @@ impl Session {
         self.0.process.job()
     }
 
-    /// Where the shell is now, for opening another one there. `None` where the system does not tell.
-    pub fn folder(&self) -> Option<PathBuf> {
-        if self.has_exited() {
-            return None;
-        }
-        self.0.process.folder().filter(|folder| folder.is_dir())
-    }
-
     /// What happened since the last time.
     pub fn news(&self) -> News {
         self.0.shared.take_news()
@@ -397,6 +389,14 @@ impl Drop for Session {
 }
 
 impl Background {
+    /// Where the shell is now, for opening another one there. `None` where the system does not tell. Reads the disk.
+    pub fn folder(&self) -> Option<PathBuf> {
+        if self.0.shared.exited.load(Ordering::Acquire) {
+            return None;
+        }
+        self.0.process.folder().filter(|folder| folder.is_dir())
+    }
+
     /// Completes [`Session::resize`]. Of several sizes in a row only the latest counts.
     pub fn fit(&self) {
         self.0.fit();

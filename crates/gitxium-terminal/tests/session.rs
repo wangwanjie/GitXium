@@ -450,13 +450,13 @@ fn links_are_found_where_they_are_shown() {
 fn the_folder_of_the_shell_is_known() {
     let shell = start();
     let folder = shell._folder.path().canonicalize().unwrap();
-    assert_eq!(shell.session.folder().unwrap(), folder);
+    assert_eq!(shell.session.background().folder().unwrap(), folder);
     shell.run("mkdir 'a 中'; cd 'a 中'; echo there");
     shell.wait_for("there");
-    assert_eq!(shell.session.folder().unwrap(), folder.join("a 中"));
+    assert_eq!(shell.session.background().folder().unwrap(), folder.join("a 中"));
     shell.run("exit");
     wait("the end", || shell.session.has_exited());
-    assert_eq!(shell.session.folder(), None);
+    assert_eq!(shell.session.background().folder(), None);
 }
 
 #[test]
@@ -476,7 +476,13 @@ fn the_history_never_exceeds_its_limit() {
         (100, CursorShape::Beam)
     );
     shell.session.clear();
-    assert_eq!(shell.session.frame().history, 0);
+    let frame = shell.session.frame();
+    assert_eq!((frame.history, frame.cursor.unwrap().row), (0, 0));
+    assert!(!frame.screen().contains("Fin"));
+    // The shell goes on in the line it is in
+    shell.run("echo on; seq 30");
+    shell.wait_for("30");
+    assert!(shell.session.frame().history > 0);
 }
 
 #[test]

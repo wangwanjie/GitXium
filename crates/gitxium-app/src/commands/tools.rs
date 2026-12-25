@@ -61,6 +61,31 @@ pub fn open_with(kind: ToolKind, path: PathBuf, window: &mut Window, cx: &mut Ap
         .detach();
 }
 
+/// Opens folders in the terminal program of the system or the one the user has chosen.
+pub fn open_terminal_program(folders: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    for folder in folders {
+        open_with(ToolKind::Terminal, folder, window, cx);
+    }
+}
+
+/// Shows something that was named in the output of a program: files in the editor, folders in the file manager. It is
+/// never left to the system, which would run a program.
+pub fn show_path(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let looked = cx.background_spawn(async move { (path.is_dir(), path) });
+    window
+        .spawn(cx, async move |cx| {
+            let (is_folder, path) = looked.await;
+            let _ = cx.update(|window, cx| {
+                if is_folder {
+                    cx.reveal_path(&path);
+                } else {
+                    open_with(ToolKind::Editor, path, window, cx);
+                }
+            });
+        })
+        .detach();
+}
+
 pub fn open_files_with(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
     let root = repo.read(cx).path();
     if let Some(file) = files.single() {

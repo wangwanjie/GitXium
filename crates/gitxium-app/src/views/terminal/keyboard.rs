@@ -8,7 +8,7 @@ use gpui_kit::{
     Window,
 };
 
-use super::TerminalPanel;
+use super::{FindRequested, PaneView};
 use crate::{
     actions::{keymap, registry},
     settings::{Settings, settings},
@@ -31,20 +31,39 @@ enum Meaning {
     SelectAll,
     PageUp,
     PageDown,
+    Find,
     /// Encoded for the shell.
     Send,
     /// A shortcut of the application, or text that the input method delivers.
     Leave,
 }
 
+/// Commands whose keys work from inside. All of them are about the terminal or lead out of it.
+const OWN: &[&registry::Command] = &[
+    &registry::TOGGLE_TERMINAL,
+    &registry::FILL_TERMINAL,
+    &registry::NEW_TERMINAL,
+    &registry::SPLIT_TERMINAL_RIGHT,
+    &registry::SPLIT_TERMINAL_DOWN,
+    &registry::CLOSE_TERMINAL,
+    &registry::CLEAR_TERMINAL,
+    &registry::NEXT_TERMINAL,
+    &registry::PREVIOUS_TERMINAL,
+    &registry::FOCUS_TERMINAL_LEFT,
+    &registry::FOCUS_TERMINAL_RIGHT,
+    &registry::FOCUS_TERMINAL_UP,
+    &registry::FOCUS_TERMINAL_DOWN,
+    &registry::ENLARGE_TERMINAL_TEXT,
+    &registry::REDUCE_TERMINAL_TEXT,
+    &registry::OPEN_TERMINAL,
+];
+
 /// Elsewhere Ctrl belongs to both the shell and the application. As in other terminals, the shell gets the plain
 /// combinations and the application those with Shift.
 fn meaning(stroke: &Keystroke, mac: bool, settings: &Settings) -> Meaning {
     let modifiers = stroke.modifiers;
     let name = stroke.key.as_str();
-    // The way out has to work from inside as well
-    let own = [&registry::TOGGLE_TERMINAL, &registry::NEW_TERMINAL];
-    let is_own = own.into_iter().any(|command| {
+    let is_own = OWN.iter().any(|command| {
         let keys = keymap::keys(command, settings);
         keys.iter()
             .filter_map(|keys| keymap::parse(keys))
@@ -56,6 +75,7 @@ fn meaning(stroke: &Keystroke, mac: bool, settings: &Settings) -> Meaning {
     let editing = match name {
         "c" => Some(Meaning::Copy),
         "v" => Some(Meaning::Paste),
+        "f" => Some(Meaning::Find),
         "a" if mac => Some(Meaning::SelectAll),
         _ => None,
     };
@@ -81,12 +101,12 @@ fn meaning(stroke: &Keystroke, mac: bool, settings: &Settings) -> Meaning {
 }
 
 /// Runs before key bindings, because tab, escape and the arrow keys have a meaning of their own elsewhere.
-pub(super) fn intercept(cx: &mut Context<TerminalPanel>) -> Subscription {
+pub(super) fn intercept(cx: &mut Context<PaneView>) -> Subscription {
     let owner = cx.entity().downgrade();
     cx.intercept_keystrokes(move |event, window, cx| {
         let taken = owner.update(cx, |this, cx| {
             // While characters are being composed, every key belongs to the input method
-            this.is_focused(window) && this.composing.is_none() && this.on_key(&event.keystroke, cx)
+            this.is_focused(window) && this.composing.is_none() && this.on_key(&event.keystroke, window, cx)
         });
         if matches!(taken, Ok(true)) {
             cx.stop_propagation();
@@ -94,8 +114,8 @@ pub(super) fn intercept(cx: &mut Context<TerminalPanel>) -> Subscription {
     })
 }
 
-impl TerminalPanel {
-    fn on_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+impl PaneView {
+    fn on_key(&mut self, stroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mac = cfg!(target_os = "macos");
         let meaning = meaning(stroke, mac, settings(cx));
         let Some(session) = self.session(cx) else {
@@ -104,7 +124,8 @@ impl TerminalPanel {
         match meaning {
             Meaning::Leave => return false,
             Meaning::Copy => self.copy(cx),
-            Meaning::Paste => self.paste(cx),
+            Meaning::Paste => self.paste(window, cx),
+            Meaning::Find => cx.emit(FindRequested),
             Meaning::SelectAll => self.select_all(cx),
             Meaning::PageUp | Meaning::PageDown => {
                 session.scroll_page(meaning == Meaning::PageUp);
@@ -137,7 +158,7 @@ impl TerminalPanel {
 }
 
 /// The terminal cannot be edited in place, so the input method only ever sees the text it is composing itself.
-impl EntityInputHandler for TerminalPanel {
+impl EntityInputHandler for PaneView {
     fn text_for_range(
         &mut self,
         _: Range<usize>,
@@ -234,6 +255,8 @@ mod tests {
         let mac = |keys| meaning(&stroke(keys), true, &settings);
         assert_eq!(mac("cmd-c"), Meaning::Copy);
         assert_eq!(mac("cmd-k"), Meaning::Leave);
+        assert_eq!(mac("cmd-f"), Meaning::Find);
+        assert_eq!(mac("ctrl-f"), Meaning::Send);
         assert_eq!(mac("cmd-shift-v"), Meaning::Leave);
         assert_eq!(mac("ctrl-c"), Meaning::Send);
         assert_eq!(mac("escape"), Meaning::Send);
@@ -248,11 +271,41 @@ mod tests {
         assert_eq!(other("ctrl-shift-c"), Meaning::Copy);
         assert_eq!(other("ctrl-shift-v"), Meaning::Paste);
         assert_eq!(other("ctrl-shift-t"), Meaning::Leave);
+        assert_eq!(other("ctrl-shift-f"), Meaning::Find);
+        for editing in [
+            "ctrl-a", "ctrl-d", "ctrl-e", "ctrl-f", "ctrl-k", "ctrl-l", "ctrl-w", "ctrl-z", "alt-b",
+        ] {
+            assert_eq!(other(editing), Meaning::Send, "{editing}");
+        }
         let at = Keystroke {
             key_char: Some("@".into()),
             ..stroke("ctrl-alt-q")
         };
         assert_eq!(meaning(&at, false, &settings), Meaning::Leave);
+    }
+
+    /// Whatever is bound, a shell cannot do without these.
+    #[test]
+    fn no_default_key_takes_one_of_the_shell() {
+        let settings = Settings::default();
+        let letters = ('a'..='z').map(|letter| format!("ctrl-{letter}"));
+        let others = [
+            "ctrl-\\",
+            "ctrl-]",
+            "ctrl-_",
+            "ctrl-space",
+            "ctrl-left",
+            "ctrl-right",
+            "ctrl-up",
+            "alt-left",
+        ];
+        for keys in letters.chain(others.map(str::to_owned)) {
+            assert_eq!(
+                meaning(&stroke(&keys), cfg!(target_os = "macos"), &settings),
+                Meaning::Send,
+                "{keys}"
+            );
+        }
     }
 
     #[test]

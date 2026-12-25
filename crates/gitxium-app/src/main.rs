@@ -179,7 +179,23 @@ fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
     Some((path()?, path()?))
 }
 
+/// Logins that the command line tool takes from its environment, from which this application may have been started.
+const LOGIN_VARIABLES: [&str; 2] = ["GITXIUM_HOSTING_TOKEN", "GITXIUM_HOSTING_URL"];
+
+/// Drops what this process inherited and must not pass on to the shells, editors and other programs it starts. What
+/// GitXium gives to its own Git commands only ever goes to those.
+fn forget_inherited() {
+    for name in gitxium_core::runner::PLACE_VARIABLES
+        .into_iter()
+        .chain(LOGIN_VARIABLES)
+    {
+        // SAFETY: called first of all, while there is no other thread that could read the environment
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
 fn main() {
+    forget_inherited();
     let comparison = requested_comparison();
     let request = requested(std::env::args_os().skip(1));
     let config = settings::config_dir();

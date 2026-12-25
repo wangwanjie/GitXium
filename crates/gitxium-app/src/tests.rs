@@ -69,6 +69,7 @@ mod split;
 mod sync;
 mod tabs;
 mod terminal;
+mod terminals;
 mod tidy;
 mod updates;
 mod windows;

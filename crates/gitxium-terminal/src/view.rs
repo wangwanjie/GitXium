@@ -70,14 +70,23 @@ impl Session {
         self.0.term.lock().scroll_display(scroll);
     }
 
-    /// Forgets the lines above the screen and moves the prompt to the top.
+    /// Forgets everything but the line with the prompt, which moves to the top. A program that fills the screen is
+    /// asked to draw it again instead.
     pub fn clear(&self) {
         {
             let mut term = self.0.term.lock();
             term.selection = None;
-            term.grid_mut().clear_history();
+            if !term.mode().contains(TermMode::ALT_SCREEN) {
+                let grid = term.grid_mut();
+                let above = grid.cursor.point.line;
+                let all = Line(0)..Line(grid.screen_lines() as i32);
+                // Clearing by the shell would put the screen into the history
+                grid.scroll_up(&all, above.0.max(0) as usize);
+                grid.cursor.point.line = Line(0);
+                grid.clear_history();
+                return;
+            }
         }
-        // The shell draws its prompt again
         self.write(&b"\x0c"[..]);
     }
 

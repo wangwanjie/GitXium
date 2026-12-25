@@ -514,13 +514,21 @@ impl Home {
             })
             .context_menu(move |menu, _, cx| {
                 let groups: [&[&'static registry::Command]; 3] = [
-                    &[&registry::OPEN_PROJECT, &registry::OPEN_IN_NEW_WINDOW],
+                    &[
+                        &registry::OPEN_PROJECT,
+                        &registry::PROJECT_TERMINAL,
+                        &registry::OPEN_IN_NEW_WINDOW,
+                    ],
                     &[
                         &registry::FAVORITE_PROJECT,
                         &registry::DESCRIBE_PROJECT,
                         &registry::GROUP_PROJECT,
                     ],
-                    &[&registry::REVEAL_PROJECT, &registry::COPY_PROJECT_PATH],
+                    &[
+                        &registry::OPEN_TERMINAL,
+                        &registry::REVEAL_PROJECT,
+                        &registry::COPY_PROJECT_PATH,
+                    ],
                 ];
                 let mut menu = menu;
                 for (ix, commands) in groups.into_iter().enumerate() {

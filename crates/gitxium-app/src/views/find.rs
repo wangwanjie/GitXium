@@ -26,6 +26,14 @@ pub enum FindEvent {
     Close,
 }
 
+/// What a bar asks for besides when its view does not count the matches.
+pub enum FindStep {
+    /// Show the next match, or the one before.
+    Go(bool),
+    /// Nothing is searched for any more.
+    Cleared,
+}
+
 pub struct FindBar {
     input: Entity<InputState>,
     open: bool,
@@ -34,9 +42,12 @@ pub struct FindBar {
     generation: u64,
     /// The shown content changed, which must not move the user anywhere.
     refreshing: bool,
+    /// The view finds one match after the other, as there may be too many to count. Holds whether there was one.
+    uncounted: Option<bool>,
 }
 
 impl EventEmitter<FindEvent> for FindBar {}
+impl EventEmitter<FindStep> for FindBar {}
 
 /// The search field of a view, with what the view does about its events.
 pub type Finder = Option<(Entity<FindBar>, Subscription)>;
@@ -73,7 +84,8 @@ impl FindBar {
         let input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.ask(false, cx),
-            InputEvent::PressEnter { shift, .. } => this.step(!*shift, cx),
+            // Without counting the search begins at the latest match, and the others are above it
+            InputEvent::PressEnter { shift, .. } => this.step(*shift == this.uncounted.is_some(), cx),
             _ => {}
         })
         .detach();
@@ -84,7 +96,26 @@ impl FindBar {
             at: None,
             generation: 0,
             refreshing: false,
+            uncounted: None,
         }
+    }
+
+    /// The view answers `FindEvent::Query` and `FindStep` with `set_found`.
+    pub fn leave_counting(&mut self, cx: &mut Context<Self>) {
+        if self.uncounted.is_none() {
+            self.uncounted = Some(true);
+            cx.notify();
+        }
+    }
+
+    pub fn set_found(&mut self, found: bool, cx: &mut Context<Self>) {
+        self.uncounted = Some(found);
+        cx.notify();
+    }
+
+    /// As it was typed.
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,6 +147,9 @@ impl FindBar {
         if query.is_empty() {
             self.matches = Arc::default();
             self.at = None;
+            if self.uncounted.is_some() {
+                cx.emit(FindStep::Cleared);
+            }
         } else {
             cx.emit(FindEvent::Query(query));
         }
@@ -155,6 +189,12 @@ impl FindBar {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.uncounted.is_some() {
+            if !self.query(cx).is_empty() {
+                cx.emit(FindStep::Go(forward));
+            }
+            return;
+        }
         let count = self.matches.len();
         if count == 0 {
             return;
@@ -181,8 +221,12 @@ impl Render for FindBar {
         if !self.open {
             return div().into_any_element();
         }
-        let count = self.matches.len();
-        let text: SharedString = if self.input.read(cx).value().is_empty() {
+        let empty = self.input.read(cx).value().is_empty();
+        let count = match self.uncounted {
+            Some(found) => usize::from(found && !empty),
+            None => self.matches.len(),
+        };
+        let text: SharedString = if empty || self.uncounted == Some(true) {
             SharedString::default()
         } else if count == 0 {
             t!("app.find.none").into()

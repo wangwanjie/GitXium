@@ -27,7 +27,10 @@ use crate::{
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Settings, SpaceKey, settings, update_settings},
     themes,
-    views::{connections, settings_desktop::DesktopSettings, shortcuts, updates},
+    views::{
+        connections, settings_desktop::DesktopSettings, settings_terminal::TerminalSettings, shortcuts,
+        updates,
+    },
 };
 
 /// What the settings are sorted into. Each shows only its own rows.
@@ -36,6 +39,7 @@ pub enum Section {
     General,
     Appearance,
     Code,
+    Terminal,
     Keyboard,
     Sync,
     Ai,
@@ -43,10 +47,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Code,
+        Self::Terminal,
         Self::Keyboard,
         Self::Sync,
         Self::Ai,
@@ -58,6 +63,7 @@ impl Section {
             Self::General => t!("app.settings.section.general"),
             Self::Appearance => t!("app.settings.section.appearance"),
             Self::Code => t!("app.settings.section.code"),
+            Self::Terminal => t!("desktop.terminal.toggle"),
             Self::Keyboard => t!("app.settings.section.keyboard"),
             Self::Sync => t!("app.settings.section.sync"),
             Self::Ai => t!("app.ai.title"),
@@ -71,6 +77,7 @@ impl Section {
             Self::General => "settings-general",
             Self::Appearance => "settings-appearance",
             Self::Code => "settings-code",
+            Self::Terminal => "settings-terminal",
             Self::Keyboard => "settings-keyboard",
             Self::Sync => "settings-sync",
             Self::Ai => "settings-ai",
@@ -82,6 +89,7 @@ impl Section {
 struct SettingsForm {
     section: Section,
     desktop: Entity<DesktopSettings>,
+    terminal: Entity<TerminalSettings>,
 }
 
 /// One option of a setting: text, whether it is chosen, and how to choose it.
@@ -106,7 +114,13 @@ pub fn open(section: Section, window: &mut Window, cx: &mut App) {
         let desktop = cx.new(DesktopSettings::new);
         // The installed programs arrive later
         cx.observe(&desktop, |_, _, cx| cx.notify()).detach();
-        SettingsForm { section, desktop }
+        let terminal = cx.new(TerminalSettings::new);
+        cx.observe(&terminal, |_, _, cx| cx.notify()).detach();
+        SettingsForm {
+            section,
+            desktop,
+            terminal,
+        }
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
@@ -433,6 +447,14 @@ impl SettingsForm {
                 buttons: desktop.code_buttons(),
                 note: None,
             },
+            Section::Terminal => {
+                let terminal = self.terminal.read(cx);
+                Page {
+                    rows: terminal.rows(current, cx),
+                    buttons: terminal.buttons(),
+                    note: None,
+                }
+            }
             Section::Keyboard => {
                 let mut rows = desktop.keyboard_rows(current, cx);
                 if keymap::has_space_choice() {

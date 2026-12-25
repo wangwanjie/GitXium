@@ -5,7 +5,7 @@ use std::{ops::Range, sync::atomic::Ordering};
 
 use alacritty_terminal::{
     event::EventListener,
-    grid::Dimensions as _,
+    grid::{Dimensions as _, Scroll},
     index::{Line, Point, Side},
     selection::{Selection, SelectionType},
     term::Term,
@@ -187,8 +187,13 @@ fn show<T: EventListener>(term: &mut Term<T>, start: Point, end: Point) {
     let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
     selection.update(end, Side::Right);
     term.selection = Some(selection);
-    term.scroll_to_point(end);
-    term.scroll_to_point(start);
+    let rows = term.grid().screen_lines() as i32;
+    let offset = term.grid().display_offset() as i32;
+    let row = start.line.0 + offset;
+    if row < 0 || end.line.0 + offset >= rows {
+        // In the middle, so that the lines around it can be read as well
+        term.scroll_display(Scroll::Delta(rows / 2 - row));
+    }
 }
 
 /// The cells of all matches that are in view, in order.

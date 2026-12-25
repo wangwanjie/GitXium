@@ -420,14 +420,14 @@ mod tests {
     #[test]
     fn own_actions_and_commands_do_not_share_a_key() {
         let mut settings = Settings::default();
-        let key = parse("secondary-shift-e").unwrap();
+        let key = parse("secondary-shift-u").unwrap();
         assert_eq!(check_own("a", &key, &settings), Ok(()));
         settings.desktop.actions.push(crate::desktop::OwnAction {
             action: gitxium_core::custom::Action {
                 id: "a".into(),
                 ..Default::default()
             },
-            key: Some("secondary-shift-e".into()),
+            key: Some("secondary-shift-u".into()),
         });
         assert_eq!(check_own("a", &key, &settings), Ok(()));
         assert_eq!(check_own("b", &key, &settings), Err(Problem::TakenByOwn));

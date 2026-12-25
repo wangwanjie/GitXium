@@ -56,6 +56,8 @@ pub enum Need {
     HasLater,
     /// No other worktree has the branch checked out.
     FreeBranch,
+    /// The branch is checked out here or in another worktree.
+    CheckedOut,
     Branch,
     LocalBranch,
     Tag,
@@ -292,6 +294,10 @@ impl<'a> Scene<'a> {
                 Some(path) => Some(Err(t!("app.reason.other_worktree", path = path.display()))),
                 None => Some(Ok(())),
             },
+            (Need::CheckedOut, Object::Ref { info, .. }) => require(
+                info.is_head || info.worktree.is_some(),
+                t!("desktop.reason.not_checked_out"),
+            ),
             (Need::Branch, Object::Ref { info, .. }) => {
                 require(info.kind != RefKind::Tag, t!("app.reason.branches_only"))
             }

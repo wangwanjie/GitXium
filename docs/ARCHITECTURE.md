@@ -26,6 +26,8 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
   引用与贮藏逐项比较，索引比较长度和末尾校验和，都不看时间；并且先确认那份快照的引用还在，它的对象才算存在。
   拿不准（reftable、关闭了索引校验和、数量过多、格式不认识）就照常问 git。工作区每次都重新扫描，不沿用。
 - `journal::files` 直接读索引（第 2–4 版）、松散与打包引用和贮藏日志。分离索引、稀疏索引、reftable 一律交给 git。
+- 快照提交的父提交里，远端分支和标签的那些集中在一个共享提交（`known::Tips`）之下，否则 `fast-import` 每次都要逐个读取成千上万个提交。
+  只有它的父提交全部仍被当前引用需要时才沿用，因此不会替旧记录多留对象；它的编号记在 `journal.jsonl` 的 `tips`，清理时不当作用户的提交。
 - 只在一把锁之内有效的值（如过滤器选项）不写入文件，也不带到下一次操作。
 
 **D3b 读取可以重来一次**：Git 在后台整理时，正在读取的对象可能刚好换了位置（`Could not read <id>`、`Failed to traverse parents`）。`runner` 对未标记 `writes()` 的命令重试一次，
@@ -100,6 +102,14 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 ## 线程模型
 
 core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务接收 `Cancel` 与进度回调。界面在后台执行器调用。
+
+界面线程不做与引用或提交总数成正比的工作：
+
+- `RepoState::load` 读到与原来相同的内容时保留原来的 `Arc`，视图用指针判断有没有变化，没变就不重算。
+- `state/ref_index`：引用按完整名排序，用 `find`、`contains`、`of_kind` 查，不要遍历全部引用。
+- `views/sidebar/listing`：侧栏的行在后台生成；新的请求替换旧任务，过期的结果不会显示。
+- 历史从哪些提交开始（`RepoState::tips`）没有变化时不重读。大块的旧数据用 `state::discard` 在后台释放。
+- `foreground`（仅 `driver` 功能）：记录界面线程被占用的时间，用法见 [PERFORMANCE.md](PERFORMANCE.md)。
 
 ## 托管平台
 

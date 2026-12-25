@@ -7,6 +7,8 @@ mod commands;
 mod crash;
 mod desktop;
 mod dialogs;
+#[cfg(feature = "driver")]
+mod foreground;
 mod format;
 mod hosting;
 mod icons;
@@ -49,6 +51,8 @@ fn init(config: PathBuf, cx: &mut App) {
         loaded.values.open_tabs.clear();
     }
     prepare(loaded, session, cx);
+    #[cfg(feature = "driver")]
+    foreground::log(cx);
     updates::init(cx);
 }
 

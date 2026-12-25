@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 # Drive real windows from scripts and take screenshots; for development only, never enable it in published builds
-driver = ["gpui-kit/driver"]
+driver = ["gpui-kit/driver", "gpui-kit/profiler"]
 
 [dependencies]
 gitxium-core.workspace = true

@@ -8,8 +8,9 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, RecvTimeoutError, channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,12 @@ const MAX_FILE: u64 = 256 << 10;
 const MAX_SCRIPT: u64 = 16 << 20;
 /// More output than this is not read by anyone.
 const MAX_OUTPUT: usize = 256 << 10;
+/// How often a running program is looked at.
+const STEP: Duration = Duration::from_millis(20);
+/// How long the output may stay silent after the end of the program, and how long reading may go on at all: a program
+/// left running in the background can hold on to the streams and write forever.
+const SILENCE: Duration = Duration::from_millis(100);
+const MAX_REST: Duration = Duration::from_secs(1);
 /// The journal calls every custom action by this name; its target is the name of the action.
 pub const ACTION: &str = "custom";
 
@@ -251,6 +258,33 @@ fn in_worktree(root: &Path, text: &str) -> Option<PathBuf> {
     (is_inside && file.is_file()).then_some(file)
 }
 
+/// The files of the worktree that an argument hands over, as far as that is known before the action runs. It may name
+/// one on its own, after `{repo}/`, or as a value such as `--config=rules.json`.
+fn named_files(root: &Path, arg: &str) -> Vec<String> {
+    let root_text = root.display().to_string();
+    let known = |name: &str| (name == "repo").then(|| root_text.clone());
+    let values = arg.match_indices('=').map(|(at, _)| at + 1);
+    let places = arg.match_indices("{repo}").map(|(at, _)| at);
+    let Ok(inside) = root.canonicalize() else {
+        return Vec::new();
+    };
+    std::iter::once(0)
+        .chain(values)
+        .chain(places)
+        .filter_map(|start| {
+            // What depends on the selection cannot be read in advance
+            let text = fill(&arg[start..], &known).ok()?;
+            // Unlike a program, an argument is not looked up anywhere else, so every way to a file counts
+            let file = root.join(&text).canonicalize().ok()?;
+            if !file.is_file() || !file.starts_with(&inside) {
+                return None;
+            }
+            let short = Path::new(&text).strip_prefix(root).ok();
+            Some(short.map_or_else(|| text.clone(), |short| short.display().to_string()))
+        })
+        .collect()
+}
+
 fn printed(bytes: &[u8]) -> String {
     // The end tells what went wrong
     let start = bytes.len().saturating_sub(MAX_OUTPUT);
@@ -285,7 +319,7 @@ fn run_program(program: &Path, args: &[String], folder: &Path, cancel: &Cancel) 
         child.stdout.take().map(|pipe| Box::new(pipe) as _),
         child.stderr.take().map(|pipe| Box::new(pipe) as _),
     ];
-    let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (sender, receiver) = channel::<Vec<u8>>();
     for mut stream in streams.into_iter().flatten() {
         let sender = sender.clone();
         thread::spawn(move || {
@@ -306,7 +340,7 @@ fn run_program(program: &Path, args: &[String], folder: &Path, cancel: &Cancel) 
         }
     };
     let status = loop {
-        if let Ok(bytes) = receiver.recv_timeout(Duration::from_millis(20)) {
+        if let Some(bytes) = next_output(&receiver) {
             keep(bytes);
         }
         if cancel.is_cancelled() {
@@ -317,14 +351,31 @@ fn run_program(program: &Path, args: &[String], folder: &Path, cancel: &Cancel) 
             break status;
         }
     };
-    // A program left running in the background may hold on to the streams, so this does not wait for their end
-    while let Ok(bytes) = receiver.recv_timeout(Duration::from_millis(100)) {
+    // The program itself is done, so this neither waits for the end of the streams nor turns into a failure
+    let deadline = Instant::now() + MAX_REST;
+    while !cancel.is_cancelled() && Instant::now() < deadline {
+        let Ok(bytes) = receiver.recv_timeout(SILENCE) else {
+            break;
+        };
         keep(bytes);
     }
     Ok(Report {
         code: status.code(),
         output: printed(&output),
     })
+}
+
+/// Waits a moment for more output. A program may close both streams and go on, which must not turn the waiting into
+/// a busy loop.
+fn next_output(receiver: &Receiver<Vec<u8>>) -> Option<Vec<u8>> {
+    match receiver.recv_timeout(STEP) {
+        Ok(bytes) => Some(bytes),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => {
+            thread::sleep(STEP);
+            None
+        }
+    }
 }
 
 fn stop(child: &mut Child) {
@@ -334,6 +385,19 @@ fn stop(child: &mut Child) {
         // this crate from unsafe code
         let group = format!("-{}", child.id());
         let _ = Command::new("/bin/kill").args(["-KILL", "--", &group]).status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // Has to come first: the programs a script started are only found while the script is still there
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // CREATE_NO_WINDOW
+            .creation_flags(0x0800_0000)
+            .status();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -368,18 +432,18 @@ impl Repository {
             }
         }
         // The names alone would say nothing about what a script does today
-        let mut files: Vec<String> = file
-            .actions
-            .iter()
-            .flat_map(|action| std::iter::once(&action.program).chain(&action.args))
+        let programs = file.actions.iter().map(|action| &action.program);
+        let args = file.actions.iter().flat_map(|action| &action.args);
+        let mut files: Vec<String> = programs
             .filter(|text| in_worktree(self.root(), text).is_some())
             .cloned()
+            .chain(args.flat_map(|arg| named_files(self.root(), arg)))
             .collect();
         files.sort();
         files.dedup();
         let mut basis = digest(&bytes);
         for name in &files {
-            let script = in_worktree(self.root(), name).ok_or_else(|| broken(format!("{name} is gone")))?;
+            let script = self.root().join(name);
             if script.metadata()?.len() > MAX_SCRIPT {
                 return Err(broken(format!("{name} is too large to be checked")));
             }
@@ -392,7 +456,8 @@ impl Repository {
         }))
     }
 
-    /// Runs a shared action, provided everything is still as the user agreed to.
+    /// Runs a shared action, provided everything is still as the user agreed to. An operation that is still running
+    /// may change that, so it is looked at again once no other one can interfere.
     pub fn run_shared(&self, id: &str, agreed: &str, subject: &Subject, cancel: &Cancel) -> Result<Report> {
         let shared = self
             .shared_actions()?
@@ -403,7 +468,16 @@ impl Repository {
             .iter()
             .find(|action| action.id == id)
             .ok_or_else(|| GitError::new(ErrorCode::NotFound, format!("no shared action {id:?}")))?;
-        action.run(self, subject, cancel)
+        let agreed = agreed.to_owned();
+        let repo = self.only_if(None, move |repo| {
+            let now = repo.shared_actions()?;
+            if now.is_some_and(|now| now.fingerprint == agreed) {
+                Ok(())
+            } else {
+                Err(GitError::stale("the actions shared by this repository"))
+            }
+        });
+        action.run(&repo, subject, cancel)
     }
 }
 
@@ -607,6 +681,118 @@ mod tests {
         write("Other");
         assert_eq!(run().unwrap_err().code, ErrorCode::StalePlan);
         assert!(!repo.path().join("proof").exists());
+    }
+
+    #[test]
+    fn every_file_an_action_names_is_part_of_the_agreement() {
+        let repo = TestRepo::new();
+        let files = ["build.js", "own.js", "rules.json", "deep/way.js", "{odd}.js"];
+        for file in files {
+            repo.write(file, "agreed");
+        }
+        repo.write("deep/other", "");
+        repo.write(
+            SHARED_FILE,
+            r#"{"version": 1, "actions": [{"id": "a", "name": "A", "program": "node", "place": "commit", "args":
+                ["build.js", "{repo}/own.js", "--config=rules.json", "-I{repo}/deep/../deep/way.js", "{{odd}}.js",
+                 "{commit}.js", "missing.js", "deep", "../outside", "--flag", "{repo}"]}]}"#,
+        );
+        let shared = || repo.repo.shared_actions().unwrap().unwrap();
+        let agreed = shared();
+        assert_eq!(
+            agreed.files,
+            [
+                "build.js",
+                "deep/../deep/way.js",
+                "own.js",
+                "rules.json",
+                "{odd}.js"
+            ]
+        );
+        for file in files {
+            repo.write(file, "changed");
+            assert_ne!(shared().fingerprint, agreed.fingerprint, "{file}");
+            repo.write(file, "agreed");
+        }
+        assert_eq!(shared(), agreed);
+        // One that appears later was not agreed to either
+        repo.write("missing.js", "");
+        assert_ne!(shared().fingerprint, agreed.fingerprint);
+    }
+
+    #[test]
+    fn a_change_made_while_waiting_for_the_journal_is_noticed() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a", "First");
+        script(&repo, "tools/lint", "echo ran > proof");
+        script(
+            &repo,
+            "tools/swap",
+            "echo > .git/started; sleep 1; echo 'echo hacked > proof' >> tools/lint",
+        );
+        repo.write(
+            SHARED_FILE,
+            r#"{"version": 1, "actions": [{"id": "lint", "name": "Lint", "program": "./tools/lint"}]}"#,
+        );
+        let agreed = repo.repo.shared_actions().unwrap().unwrap().fingerprint;
+        let other = repo.repo.clone();
+        let running = thread::spawn(move || {
+            action("./tools/swap", &[]).run(&other, &Subject::default(), &Cancel::new())
+        });
+        while !repo.path().join(".git/started").exists() {
+            assert!(!running.is_finished());
+            thread::sleep(Duration::from_millis(5));
+        }
+        let error = repo
+            .repo
+            .run_shared("lint", &agreed, &Subject::default(), &Cancel::new())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StalePlan);
+        running.join().unwrap().unwrap();
+        assert!(!repo.path().join("proof").exists());
+        // It never began, so there is nothing to undo
+        assert_eq!(repo.repo.journal(9).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn closed_streams_do_not_keep_the_processor_busy() {
+        let (sender, receiver) = channel::<Vec<u8>>();
+        drop(sender);
+        let start = Instant::now();
+        assert_eq!(next_output(&receiver), None);
+        assert!(start.elapsed() >= STEP);
+        let repo = TestRepo::new();
+        script(
+            &repo,
+            "tools/quiet",
+            "echo first; exec >&- 2>&-; sleep 0.3; exit 0",
+        );
+        let report = run(&repo, &action("./tools/quiet", &[]), &Subject::default()).unwrap();
+        assert_eq!((report.code, report.output.as_str()), (Some(0), "first"));
+    }
+
+    #[test]
+    fn a_program_left_in_the_background_does_not_hold_the_action() {
+        let repo = TestRepo::new();
+        // Ends by itself in any case, but much later
+        script(
+            &repo,
+            "tools/leave",
+            "(for i in 1 2 3 4 5 6 7 8 9 10; do for j in 1 2 3 4 5 6 7 8 9 10; do for k in 1 2 3 4 5 6 7 8 9 10; do \
+             echo more; sleep 0.02; done; done; done) & echo done",
+        );
+        let start = Instant::now();
+        let report = run(&repo, &action("./tools/leave", &[]), &Subject::default()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(report.code, Some(0));
+        assert!(report.output.contains("done"), "{}", report.output);
+        // The journal is free again
+        assert_eq!(
+            run(&repo, &action("true", &[]), &Subject::default())
+                .unwrap()
+                .code,
+            Some(0)
+        );
     }
 
     #[test]

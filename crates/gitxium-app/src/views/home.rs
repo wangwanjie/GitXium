@@ -79,6 +79,11 @@ impl Home {
         }
     }
 
+    /// Puts the keyboard where a repository is chosen: typing narrows the list down.
+    pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| filter.focus(window, cx));
+    }
+
     pub fn at_stake(&self) -> Vec<Work> {
         let cloning = self.cloning.as_ref().map(|cloning| {
             let cancel = cloning.cancel.clone();

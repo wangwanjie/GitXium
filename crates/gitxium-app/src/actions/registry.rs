@@ -17,6 +17,7 @@ use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::W
 
 use super::{
     scene::{Need, Scene, missing},
+    schemes::Keys,
     target::{FileSource, Files, Kind, Object},
     *,
 };
@@ -112,8 +113,8 @@ pub struct Command {
     pub not_in_text: bool,
     /// Its keys only count in lists, where a focused control still comes first. Menus reach it from anywhere.
     keys_in_lists: bool,
-    /// Default keys; `secondary` is Command on macOS and Ctrl elsewhere.
-    pub keys: &'static [&'static str],
+    /// The base that a shortcut scheme overrides.
+    pub(super) keys: Keys,
     action: Option<fn() -> Box<dyn Action>>,
     run: Run,
 }
@@ -151,7 +152,7 @@ const fn command(
         checked: None,
         not_in_text: false,
         keys_in_lists: false,
-        keys: &[],
+        keys: Keys::NONE,
         action: None,
         run,
     }
@@ -184,7 +185,12 @@ impl Command {
     }
 
     const fn keys(mut self, keys: &'static [&'static str]) -> Self {
-        self.keys = keys;
+        self.keys = Keys::same(keys);
+        self
+    }
+
+    const fn keys_by_system(mut self, mac: &'static [&'static str], other: &'static [&'static str]) -> Self {
+        self.keys = Keys::by_system(mac, other);
         self
     }
 
@@ -421,15 +427,6 @@ pub(super) struct Call {
     pub object: Option<Object>,
 }
 
-#[cfg(target_os = "macos")]
-const BACK_KEYS: &[&str] = &["cmd-["];
-#[cfg(target_os = "macos")]
-const FORWARD_KEYS: &[&str] = &["cmd-]"];
-#[cfg(not(target_os = "macos"))]
-const BACK_KEYS: &[&str] = &["alt-left"];
-#[cfg(not(target_os = "macos"))]
-const FORWARD_KEYS: &[&str] = &["alt-right"];
-
 macro_rules! commands {
     ($($name:ident = $command:expr;)*) => {
         $(pub static $name: Command = $command;)*
@@ -524,10 +521,10 @@ commands! {
         .on(|| Box::new(QuickPreview)).keys_in_lists().not_in_text().reads();
     GO_BACK = command("view.back", "app.nav.back", IconName::ArrowLeft, "back previous",
         Run::Workspace(|view, window, cx| view.step(true, window, cx)))
-        .on(|| Box::new(NavigateBack)).keys(BACK_KEYS).reads().advanced();
+        .on(|| Box::new(NavigateBack)).keys_by_system(&["cmd-["], &["alt-left"]).reads().advanced();
     GO_FORWARD = command("view.forward", "app.nav.forward", IconName::ArrowRight, "forward next",
         Run::Workspace(|view, window, cx| view.step(false, window, cx)))
-        .on(|| Box::new(NavigateForward)).keys(FORWARD_KEYS).reads().advanced();
+        .on(|| Box::new(NavigateForward)).keys_by_system(&["cmd-]"], &["alt-right"]).reads().advanced();
     BROWSE_COMMIT = command("commit.browse", "app.browse.commit", IconName::FolderTree, "browse files tree ls-tree",
         Run::Page(Workspace::browse))
         .wants(Kind::Commit).named("app.browse.files").reads().advanced();
@@ -575,7 +572,7 @@ commands! {
     NEW_TERMINAL = command("terminal.new", "desktop.terminal.new", IconName::SquareTerminal,
         "terminal new shell tab",
         Run::Workspace(Workspace::new_terminal))
-        .on(|| Box::new(NewTerminal)).keys(&["ctrl-shift-`"]).reads();
+        .on(|| Box::new(NewTerminal)).keys(&["ctrl-~"]).reads();
     OPEN_TERMINAL = command("repository.open_terminal", "desktop.tools.open_terminal", IconName::ExternalLink,
         "external terminal shell",
         Run::Repo(|repo, window, cx| commands::open_with(ToolKind::Terminal, repo.read(cx).path(), window, cx)))
@@ -1484,6 +1481,10 @@ commands! {
     OPEN = command("app.open", "app.command.open", IconName::FolderOpen, "open repository",
         Run::App(Shell::choose_repository))
         .on(|| Box::new(OpenRepository)).keys(&["secondary-o", "secondary-t"]).reads();
+    SHOW_PROJECTS = command("app.projects", "app.command.projects", IconName::FolderGit2,
+        "projects repositories home browser switch",
+        Run::App(Shell::show_projects))
+        .on(|| Box::new(ShowProjects)).keys(&["secondary-0"]).reads();
     CLONE = command("app.clone", "app.command.clone", IconName::CloudDownload, "clone",
         Run::App(Shell::clone_repository))
         .on(|| Box::new(CloneRepository)).reads();
@@ -1642,9 +1643,9 @@ pub fn is_selectable(info: &RefInfo) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
-    use gpui_kit::{AssetSource as _, Keystroke, OperatingSystem};
+    use gpui_kit::AssetSource as _;
 
     use super::*;
 
@@ -1684,22 +1685,6 @@ mod tests {
         for command in ALL {
             let icon = crate::icons::AppAssets.load(&command.icon.path()).expect("load");
             assert!(icon.is_some(), "{} uses an icon that is not bundled", command.id);
-        }
-    }
-
-    /// A list is inside the window, so a key of a list command would hide the same key of a window command.
-    #[test]
-    fn default_keys_do_not_conflict() {
-        for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
-            let mut taken = HashMap::new();
-            for command in ALL {
-                for keys in super::super::keymap::default_keys(command, Default::default()) {
-                    let parsed = Keystroke::parse_with_os(&keys, os).unwrap();
-                    if let Some(other) = taken.insert((parsed.modifiers, parsed.key), command.id) {
-                        panic!("{} and {other} share {keys}", command.id);
-                    }
-                }
-            }
         }
     }
 

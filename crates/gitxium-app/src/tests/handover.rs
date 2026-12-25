@@ -278,7 +278,7 @@ async fn mixed_work_offers_nothing_to_take(cx: &mut TestAppContext) {
     });
     // Back to the list of operations
     ui.press(cx, primary!("1"));
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "handover-view").await;
 }
 
@@ -311,7 +311,7 @@ async fn operations_are_filtered_by_who_did_them(cx: &mut TestAppContext) {
     let entries = repo.repo.journal(10).unwrap();
     let row = |ix: usize| format!("journal:{}", entries[ix].id);
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, &row(1)).await;
     ui.act(cx, |_, cx| {
         let workspace = ui.shell.read(cx).workspace().unwrap();
@@ -374,7 +374,7 @@ async fn a_task_is_compared_with_its_base_and_returned_to(cx: &mut TestAppContex
 async fn the_tabs_are_places_to_go_back_to(cx: &mut TestAppContext) {
     let scene = scene();
     let ui = Ui::repo(cx, &scene.repo, false).await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "journal-list").await;
     show_tasks(&ui, cx).await;
     ui.press(
@@ -474,7 +474,7 @@ async fn operations_are_filtered_by_time_and_name_their_plan(cx: &mut TestAppCon
     let entries = repo.repo.journal(10).unwrap();
     let row = |ix: usize| format!("journal:{}", entries[ix].id);
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, &row(1)).await;
     let planned = format!("planned:{}", entries[0].id);
     ui.act(cx, |window, _| {

@@ -176,7 +176,7 @@ async fn an_action_is_written_in_the_form(cx: &mut TestAppContext) {
     ui.press(cx, primary!("k"));
     ui.wait_for(cx, "command-problem").await;
     ui.click(cx, "command-key");
-    ui.press(cx, primary!("shift-b"));
+    ui.press(cx, primary!("shift-g"));
     ui.click(cx, "command-save");
     ui.wait_gone(cx, "command-form").await;
     let saved = cx.update(|cx| settings(cx).desktop.actions.clone());
@@ -185,7 +185,7 @@ async fn an_action_is_written_in_the_form(cx: &mut TestAppContext) {
         (saved[0].action.name.as_str(), saved[0].action.program.as_str()),
         ("Build", "make")
     );
-    assert_eq!(saved[0].key.as_deref(), Some("secondary-shift-b"));
+    assert_eq!(saved[0].key.as_deref(), Some("secondary-shift-g"));
     assert!(saved[0].action.changes);
     ui.wait_for(cx, "action:Build").await;
 }

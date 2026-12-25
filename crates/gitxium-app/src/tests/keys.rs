@@ -392,7 +392,7 @@ async fn the_timeline_and_the_journal_work_without_a_mouse(cx: &mut TestAppConte
     assert_eq!(selected(cx), Some(0));
 
     repo.repo.checkpoint("Before lunch").unwrap();
-    ui.press(cx, primary!("3"));
+    ui.press(cx, primary!("4"));
     ui.wait_for(cx, "journal-view").await;
     let entry = repo.repo.journal(1).unwrap().remove(0);
     let row = format!("journal:{}", entry.id);
@@ -523,10 +523,10 @@ async fn closed_tabs_come_back_and_the_last_one_leads_home(cx: &mut TestAppConte
     ui.press(cx, primary!("w"));
     ui.wait_for(cx, "home-open").await;
     assert_eq!(open(cx), None);
-    ui.press(cx, primary!("shift-t"));
+    ui.press(cx, primary!("shift-x"));
     ui.wait_for(cx, "workspace").await;
     assert_ne!(open(cx).unwrap(), shown);
-    ui.press(cx, primary!("shift-t"));
+    ui.press(cx, primary!("shift-x"));
     ui.wait(cx, |_, cx| {
         let workspace = ui.shell.read(cx).workspace().unwrap().read(cx);
         workspace.state.read(cx).path() == shown
@@ -661,4 +661,105 @@ async fn space_looks_in_every_list_but_not_from_a_control(cx: &mut TestAppContex
     assert!(!ui.shows(cx, "find-bar") && ui.shows(cx, "quick-preview"));
     ui.press(cx, "escape");
     assert!(!ui.shows(cx, "quick-preview"));
+}
+
+/// The key of a command as the palette shows it.
+fn shown_key(cx: &mut TestAppContext, ui: &Ui, command: &'static registry::Command) -> Option<String> {
+    ui.act(cx, |window, _| {
+        let context = gpui_kit::KeyContext::parse(crate::actions::APP_CONTEXT).unwrap();
+        let binding = window.highest_precedence_binding_for_action_in_context(&*command.action(), context)?;
+        Some(keymap::written(binding.keystrokes().first()?.inner()))
+    })
+}
+
+#[gpui_kit::test]
+async fn the_project_chooser_opens_from_a_repository(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("0"));
+    ui.wait_for(cx, "home-filter").await;
+    assert!(ui.is_focused(cx, "home-filter"));
+    ui.act(cx, |window, cx| window.input("no such project", cx));
+    ui.wait(cx, |window, _| window.try_find(("recent", 0usize)).is_none())
+        .await;
+}
+
+#[gpui_kit::test]
+async fn a_scheme_is_chosen_in_the_settings_and_counts_at_once(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    let commit = "secondary-shift-c";
+    assert_eq!(shown_key(cx, &ui, &registry::COMMIT).as_deref(), Some(commit));
+    let before = ui.act(cx, |_, cx| keymap::revision(cx));
+    ui.act(cx, |window, cx| {
+        crate::views::settings_dialog::open(crate::views::settings_dialog::Section::Keyboard, window, cx);
+    });
+    ui.wait_for(cx, "setting-key-scheme").await;
+    ui.click(cx, "setting-key-scheme");
+    ui.choose(cx, "JetBrains");
+    ui.act(cx, |_, cx| {
+        assert_eq!(settings(cx).key_scheme.as_deref(), Some("jetbrains"));
+        // What makes the system menu copy the keys again
+        assert!(keymap::revision(cx) > before);
+    });
+    assert_eq!(
+        shown_key(cx, &ui, &registry::COMMIT).as_deref(),
+        Some("secondary-k")
+    );
+    assert_eq!(
+        shown_key(cx, &ui, &registry::PALETTE).as_deref(),
+        Some("secondary-shift-a")
+    );
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+    ui.press(cx, primary!("shift-a"));
+    assert!(ui.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn a_key_of_the_user_beats_the_scheme_and_the_overview_says_so(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.key_scheme = Some("gitxium".into());
+        settings
+            .keymap
+            .insert(registry::SHOW_HISTORY.id.into(), vec!["secondary-shift-p".into()]);
+    })
+    .await;
+    ui.wait_for(cx, "workspace").await;
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.key_scheme = Some("sourcetree".into()));
+    });
+    ui.press(cx, primary!("shift-p"));
+    assert_eq!(ui.page(cx), Page::History);
+    assert_eq!(shown_key(cx, &ui, &registry::PUSH), None);
+    ui.perform(cx, &registry::SHORTCUTS);
+    ui.wait_for(cx, "shortcut-filter").await;
+    ui.act(cx, |window, cx| window.input("publish", cx));
+    ui.wait_visible(cx, "key-lost:secondary-shift-p").await;
+}
+
+/// Whoever knew the old keys hears of the new ones once and can go back with one click.
+#[gpui_kit::test]
+async fn the_new_scheme_is_explained_once_with_a_way_back(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.scheme_explained = false;
+        settings.space = SpaceKey::Classic;
+    })
+    .await;
+    ui.wait_visible(cx, "keep-keys").await;
+    // The other explanation waits for its turn
+    assert!(!ui.shows(cx, "space-preview"));
+    ui.click(cx, "keep-keys");
+    ui.wait_gone(cx, "keep-keys").await;
+    ui.act(cx, |window, cx| {
+        assert_eq!(settings(cx).key_scheme.as_deref(), Some("gitxium"));
+        assert!(settings(cx).scheme_explained && !settings(cx).space_explained);
+        assert!(keymap::keys(&registry::PUSH, settings(cx)).is_empty());
+        crate::views::shortcuts::explain_changes(window, cx);
+    });
+    ui.wait_visible(cx, "space-preview").await;
+    assert!(!ui.shows(cx, "keep-keys"));
 }

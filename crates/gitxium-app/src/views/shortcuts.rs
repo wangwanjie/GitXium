@@ -24,8 +24,9 @@ use crate::{
     actions::{
         keymap::{self, Problem},
         registry::{self, Command, Scope},
+        schemes::{self, Scheme},
     },
-    settings::{AppSettings, SpaceKey, settings, update_settings},
+    settings::{AppSettings, Settings, SpaceKey, settings, update_settings},
 };
 
 struct Shortcuts {
@@ -117,13 +118,7 @@ impl Shortcuts {
                 });
             }
             Err(problem) => {
-                let text = match problem {
-                    Problem::Reserved => t!("app.shortcuts.reserved"),
-                    Problem::NeedsModifier => t!("app.shortcuts.needs_modifier"),
-                    Problem::Taken(other) => t!("app.shortcuts.taken", name = name(other)),
-                    Problem::TakenByOwn => t!("desktop.custom.key_taken"),
-                };
-                self.problem = Some((command, text));
+                self.problem = Some((command, problem.text()));
             }
         }
         cx.notify();
@@ -134,6 +129,7 @@ impl Shortcuts {
         let theme = cx.theme();
         let current = settings(cx);
         let keys = keymap::keys(command, current);
+        let displaced = keymap::displaced(command, current);
         let changed = current.keymap.contains_key(command.id);
         let recording = self
             .recording
@@ -158,6 +154,19 @@ impl Shortcuts {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(name(command)))
+                    .children(displaced.into_iter().filter_map(|(keys, holder)| {
+                        let key = Kbd::format(&keymap::parse(&keys)?);
+                        let text = format!("{key}: {}", holder.text());
+                        Some(
+                            div()
+                                .id(SharedString::from(format!("key-lost:{keys}")))
+                                .test_support()
+                                .aria_label(text.clone())
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child(text),
+                        )
+                    }))
                     .when_some(problem, |this, (_, problem)| {
                         this.child(
                             div()
@@ -218,15 +227,13 @@ impl Shortcuts {
     /// Back to the default, unless another command has got that key in the meantime.
     fn reset(&mut self, command: &'static Command, cx: &mut Context<Self>) {
         let current = settings(cx);
-        let taken = keymap::default_keys(command, current.space)
+        let taken = keymap::default_keys(command, current)
             .iter()
             .filter_map(|keys| keymap::parse(keys))
-            .find_map(|key| match keymap::check(command, &key, current) {
-                Err(Problem::Taken(other)) => Some(other),
-                _ => None,
-            });
-        if let Some(other) = taken {
-            self.problem = Some((command, t!("app.shortcuts.taken", name = name(other))));
+            .filter_map(|key| keymap::check(command, &key, current).err())
+            .find(|problem| matches!(problem, Problem::Taken(_) | Problem::TakenByOwn));
+        if let Some(problem) = taken {
+            self.problem = Some((command, problem.text()));
         } else {
             self.problem = None;
             update_settings(cx, |settings| {
@@ -234,6 +241,17 @@ impl Shortcuts {
             });
         }
         cx.notify();
+    }
+}
+
+impl Problem {
+    pub fn text(self) -> String {
+        match self {
+            Self::Reserved => t!("app.shortcuts.reserved"),
+            Self::NeedsModifier => t!("app.shortcuts.needs_modifier"),
+            Self::Taken(other) => t!("app.shortcuts.taken", name = name(other)),
+            Self::TakenByOwn => t!("desktop.custom.key_taken"),
+        }
     }
 }
 
@@ -320,25 +338,61 @@ impl Render for Shortcuts {
     }
 }
 
-/// Tells users of an earlier version once that Space can open the preview instead.
-pub fn explain_space(window: &mut Window, cx: &mut App) {
+/// Tells users of an earlier version once what is different about their keys. One thing at a time: what waits is told
+/// at the next start.
+pub fn explain_changes(window: &mut Window, cx: &mut App) {
     let current = settings(cx);
-    if !keymap::has_space_choice() || current.space != SpaceKey::Classic || current.space_explained {
-        return;
+    if !current.scheme_explained {
+        let is_new = current.key_scheme.is_none();
+        update_settings(cx, |settings| settings.scheme_explained = true);
+        if is_new {
+            struct SchemeNotice;
+            explain::<SchemeNotice>(
+                t!("app.scheme.explain", name = Scheme::of(settings(cx)).name),
+                "keep-keys",
+                t!("app.scheme.keep"),
+                |settings| settings.key_scheme = Some(schemes::GITXIUM.id.into()),
+                window,
+                cx,
+            );
+            return;
+        }
     }
-    update_settings(cx, |settings| settings.space_explained = true);
-    window.defer(cx, |window, cx| {
+    let current = settings(cx);
+    if keymap::has_space_choice() && current.space == SpaceKey::Classic && !current.space_explained {
         struct SpaceNotice;
+        update_settings(cx, |settings| settings.space_explained = true);
+        explain::<SpaceNotice>(
+            t!("app.space.explain"),
+            "space-preview",
+            t!("app.space.use_preview"),
+            |settings| settings.space = SpaceKey::Preview,
+            window,
+            cx,
+        );
+    }
+}
+
+/// A notice that stays until it is closed or its one button has changed a setting.
+fn explain<Notice: 'static>(
+    text: String,
+    button: &'static str,
+    label: String,
+    change: fn(&mut Settings),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.defer(cx, move |window, cx| {
         window.push_notification(
-            Notification::info(t!("app.space.explain"))
-                .id::<SpaceNotice>()
+            Notification::info(text)
+                .id::<Notice>()
                 .autohide(false)
-                .action(|_, _, cx| {
-                    Button::new("space-preview")
+                .action(move |_, _, cx| {
+                    Button::new(button)
                         .small()
-                        .label(t!("app.space.use_preview"))
-                        .on_click(cx.listener(|notice, _, window, cx| {
-                            update_settings(cx, |settings| settings.space = SpaceKey::Preview);
+                        .label(label.clone())
+                        .on_click(cx.listener(move |notice, _, window, cx| {
+                            update_settings(cx, change);
                             notice.dismiss(window, cx);
                         }))
                 }),

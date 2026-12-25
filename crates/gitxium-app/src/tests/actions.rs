@@ -91,7 +91,7 @@ async fn every_entry_copies_the_same_commit(cx: &mut TestAppContext) {
     assert_eq!(ui.copied(cx).as_deref(), Some(&*first), "row menu");
 
     ui.forget_copy(cx);
-    ui.press(cx, primary!("shift-c"));
+    ui.press(cx, primary!("shift-y"));
     assert_eq!(ui.copied(cx).as_deref(), Some(&*first), "key");
 
     ui.forget_copy(cx);

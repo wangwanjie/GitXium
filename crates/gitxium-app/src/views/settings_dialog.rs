@@ -21,7 +21,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::keymap,
+    actions::{
+        keymap,
+        schemes::{self, Scheme},
+    },
     ai,
     desktop::Updates,
     dialogs::{self, Field, Prompt, prompt},
@@ -169,6 +172,18 @@ fn appearances(current: Appearance) -> Vec<Choice> {
         apply: Box::new(move |settings| settings.appearance = value),
     })
     .collect()
+}
+
+fn scheme_choices(current: &Settings) -> Vec<Choice> {
+    let chosen = Scheme::of(current).id;
+    schemes::ALL
+        .iter()
+        .map(|scheme| Choice {
+            label: scheme.name.into(),
+            selected: scheme.id == chosen,
+            apply: Box::new(|settings| settings.key_scheme = Some(scheme.id.into())),
+        })
+        .collect()
 }
 
 fn space_choices(current: SpaceKey) -> Vec<Choice> {
@@ -434,7 +449,14 @@ impl SettingsForm {
                 note: None,
             },
             Section::Keyboard => {
-                let mut rows = desktop.keyboard_rows(current, cx);
+                let mut rows = vec![row(
+                    "setting-key-scheme",
+                    t!("app.scheme.title"),
+                    t!("app.scheme.hint"),
+                    scheme_choices(current),
+                    cx,
+                )];
+                rows.extend(desktop.keyboard_rows(current, cx));
                 if keymap::has_space_choice() {
                     rows.push(row(
                         "setting-space",

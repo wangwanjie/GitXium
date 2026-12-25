@@ -5,6 +5,7 @@ pub mod keymap;
 pub mod menus;
 pub mod registry;
 pub mod scene;
+pub mod schemes;
 pub mod target;
 
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ gpui_kit::actions!(
     gitxium,
     [
         OpenRepository,
+        ShowProjects,
         CloneRepository,
         CreateRepository,
         CloseTab,
@@ -321,6 +323,7 @@ fn listen_without_window(cx: &mut App) {
         let path = action.0.clone();
         open_first(cx, move |shell, window, cx| shell.open(path, window, cx));
     });
+    cx.on_action(|_: &ShowProjects, cx| open_first(cx, Shell::show_projects));
     cx.on_action(|_: &OpenRepository, cx| open_first(cx, Shell::choose_repository));
     cx.on_action(|_: &CloneRepository, cx| open_first(cx, Shell::clone_repository));
     cx.on_action(|_: &CreateRepository, cx| open_first(cx, Shell::create));

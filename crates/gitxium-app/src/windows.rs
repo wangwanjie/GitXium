@@ -370,7 +370,7 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
             cx.update(|cx| {
                 later(front.window_id(), cx, move |shell, window, cx| {
                     window.activate_window();
-                    shortcuts::explain_space(window, cx);
+                    shortcuts::explain_changes(window, cx);
                     shell.check_git(window, cx);
                     shell.open_all(paths, window, cx);
                 });

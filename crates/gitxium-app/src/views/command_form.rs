@@ -23,11 +23,7 @@ use gpui_kit::{
     rems,
 };
 
-use crate::{
-    actions::keymap::{self, Problem},
-    format,
-    settings::settings,
-};
+use crate::{actions::keymap, format, settings::settings};
 
 /// What the form edits. Parts that make no sense for a kind of command are left out.
 #[derive(Debug, Clone, Default)]
@@ -167,13 +163,7 @@ impl CommandForm {
                     self.values.key = Some(keymap::written(key));
                     None
                 }
-                Err(Problem::Reserved) => Some(t!("app.shortcuts.reserved")),
-                Err(Problem::NeedsModifier) => Some(t!("app.shortcuts.needs_modifier")),
-                Err(Problem::Taken(other)) => Some(t!(
-                    "app.shortcuts.taken",
-                    name = other.label().trim_end_matches('…')
-                )),
-                Err(Problem::TakenByOwn) => Some(t!("desktop.custom.key_taken")),
+                Err(problem) => Some(problem.text()),
             };
         }
         cx.notify();

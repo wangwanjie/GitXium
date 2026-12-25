@@ -122,6 +122,11 @@ pub struct Settings {
     pub space: SpaceKey,
     /// Told once that Space can be changed.
     pub space_explained: bool,
+    /// The shortcut scheme by its ID in `actions::schemes`; `None` until the user chooses one.
+    pub key_scheme: Option<String>,
+    /// Told once that the default keys have changed. Only whoever knew the old ones needs to hear it.
+    #[serde(default)]
+    pub scheme_explained: bool,
     /// The user's own keys by command id; an empty list means none.
     pub keymap: BTreeMap<String, Vec<String>>,
     pub sidebar_width: f32,
@@ -162,6 +167,8 @@ impl Default for Settings {
             encodings: Vec::new(),
             space: SpaceKey::default(),
             space_explained: false,
+            key_scheme: None,
+            scheme_explained: true,
             keymap: BTreeMap::new(),
             sidebar_width: 220.,
             detail_width: 380.,
@@ -251,6 +258,7 @@ impl AppSettings {
                 Settings {
                     // Whoever has a settings file has used the application before
                     space: SpaceKey::before(),
+                    scheme_explained: false,
                     ..Settings::default()
                 }
             }),
@@ -372,6 +380,20 @@ mod tests {
         let chosen = Settings::default();
         std::fs::write(&file, serde_json::to_vec(&chosen).expect("write")).expect("write");
         assert_eq!(AppSettings::load(dir.path().into()).values, chosen);
+    }
+
+    #[test]
+    fn own_keys_survive_and_only_old_files_need_the_new_scheme_explained() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let load = || AppSettings::load(dir.path().into()).values;
+        assert!(load().scheme_explained);
+        let old = r#"{"keymap": {"repository.sync": ["secondary-u"], "repository.fetch": []}}"#;
+        std::fs::write(dir.path().join("settings.json"), old).expect("write");
+        let settings = load();
+        assert_eq!(settings.key_scheme, None);
+        assert!(!settings.scheme_explained);
+        assert_eq!(settings.keymap["repository.sync"], ["secondary-u"]);
+        assert!(settings.keymap["repository.fetch"].is_empty());
     }
 
     #[test]

@@ -101,6 +101,7 @@ const APPLICATION: &[Node] = &[
 
 const FILE: &[Node] = &[
     C(&all::NEW_WINDOW),
+    C(&all::SHOW_PROJECTS),
     C(&all::OPEN),
     Node::Group(
         Title::Plain("app.menu.recent"),

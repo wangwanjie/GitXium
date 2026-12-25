@@ -13,6 +13,7 @@ mod handover;
 mod history;
 mod hosting;
 mod mcp;
+mod merging;
 mod ops;
 mod output;
 mod page;
@@ -95,6 +96,9 @@ fn run() -> ExitCode {
             // Standard output belongs to the protocol, so failures are always reported on stderr
             Err(error) => fail(false, &error.into()),
         };
+    }
+    if let Some(ended) = merging::run(&cli) {
+        return ended.unwrap_or_else(|error| fail(cli.json, &error.into()));
     }
     match commands::run(&cli) {
         Ok(reply) => {

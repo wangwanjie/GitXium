@@ -56,7 +56,7 @@ pub fn reply<T: Serialize>(data: &T, text: String) -> Outcome {
     })
 }
 
-fn directory(cli: &Cli) -> PathBuf {
+pub fn directory(cli: &Cli) -> PathBuf {
     cli.directory.clone().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -196,6 +196,9 @@ pub fn run(cli: &Cli) -> Outcome {
     }
     if let Command::CompareFiles(args) = &cli.command {
         return pairs::run(&directory(cli), args, cli.dry_run);
+    }
+    if let Command::ToolSetup = &cli.command {
+        return crate::merging::set_up(cli);
     }
     if let Command::Capabilities = &cli.command {
         return paged(capabilities::command_line(&directory(cli)));
@@ -827,6 +830,9 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::Mcp(_)
         | Command::Open { .. }
         | Command::CompareFiles(_)
+        | Command::Mergetool { .. }
+        | Command::Difftool { .. }
+        | Command::ToolSetup
         | Command::Capabilities
         | Command::Account { .. }
         | Command::Ssh { .. } => Err(GitError::invalid("handled before opening a repository").into()),
@@ -960,7 +966,7 @@ fn worktree(cli: &Cli, repo: &Repository, command: Option<&WorktreeCommand>) -> 
 }
 
 /// How to start the desktop app: an explicit override, the binary shipped with this one, then the installed app.
-fn app_command(target: Vec<OsString>) -> (OsString, Vec<OsString>) {
+pub fn app_command(target: Vec<OsString>) -> (OsString, Vec<OsString>) {
     if let Some(custom) = std::env::var_os("GITXIUM_APP") {
         return (custom, target);
     }

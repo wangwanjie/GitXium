@@ -11,6 +11,12 @@ use alacritty_terminal::{
     vte::ansi::{self, CursorShape, NamedColor, Rgb},
 };
 
+use crate::search::{Needle, visible};
+
+/// Marks put on one character that are shown. More would only make a tower of ink, and output made of nothing else
+/// would keep whoever paints it busy.
+const MAX_MARKS: usize = 8;
+
 /// The colors a program can name; the theme decides what they look like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Named {
@@ -41,6 +47,8 @@ pub struct Run {
     pub underline: bool,
     pub strikeout: bool,
     pub selected: bool,
+    /// Part of a match of the search.
+    pub found: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,7 +138,8 @@ fn color(color: ansi::Color, bright: bool) -> Color {
     }
 }
 
-pub(crate) fn frame<T: EventListener>(term: &Term<T>) -> Frame {
+pub(crate) fn frame<T: EventListener>(term: &Term<T>, needle: Option<&Needle>) -> Frame {
+    let found = needle.map(|needle| visible(term, needle)).unwrap_or_default();
     let content = term.renderable_content();
     let grid = term.grid();
     let (columns, rows) = (grid.columns(), grid.screen_lines());
@@ -145,7 +154,7 @@ pub(crate) fn frame<T: EventListener>(term: &Term<T>) -> Frame {
     let mut lines = Vec::with_capacity(rows);
     for row in 0..rows {
         let line = Line(row as i32 - offset as i32);
-        lines.push(runs(term, line, columns, selection));
+        lines.push(runs(term, line, selection, &found));
     }
     let cursor = (content.cursor.shape != CursorShape::Hidden)
         .then_some(content.cursor)
@@ -169,10 +178,11 @@ pub(crate) fn frame<T: EventListener>(term: &Term<T>) -> Frame {
 fn runs<T: EventListener>(
     term: &Term<T>,
     line: Line,
-    columns: usize,
     selection: Option<SelectionRange>,
+    found: &[Point],
 ) -> Vec<Run> {
     let row = &term.grid()[line];
+    let columns = term.grid().columns();
     let mut runs: Vec<Run> = Vec::new();
     // Whether the last run may grow: runs of a single unusual character may not
     let mut open = false;
@@ -202,9 +212,10 @@ fn runs<T: EventListener>(
             underline: flags.intersects(Flags::ALL_UNDERLINES),
             strikeout: flags.contains(Flags::STRIKEOUT),
             selected,
+            found: found.binary_search(&Point::new(line, Column(column))).is_ok(),
         };
         let marks = cell.zerowidth().filter(|_| !hidden);
-        run.text.extend(marks.into_iter().flatten());
+        run.text.extend(marks.into_iter().flatten().take(MAX_MARKS));
         let plain = !wide && marks.is_none() && shown.is_ascii();
         match runs.last_mut() {
             Some(last)
@@ -213,8 +224,8 @@ fn runs<T: EventListener>(
                     && last.columns.end == column
                     && (last.color, last.background) == (run.color, run.background)
                     && (last.bold, last.italic, last.dim) == (run.bold, run.italic, run.dim)
-                    && (last.underline, last.strikeout, last.selected)
-                        == (run.underline, run.strikeout, run.selected) =>
+                    && (last.underline, last.strikeout) == (run.underline, run.strikeout)
+                    && (last.selected, last.found) == (run.selected, run.found) =>
             {
                 last.columns.end = run.columns.end;
                 last.text.push_str(&run.text);
@@ -226,7 +237,7 @@ fn runs<T: EventListener>(
     // Most of a screen is empty, and nothing has to be painted there
     let blank = |run: &Run| {
         run.background == Color::Named(Named::Background)
-            && !(run.selected || run.underline || run.strikeout)
+            && !(run.selected || run.found || run.underline || run.strikeout)
             && run.text.bytes().all(|byte| byte == b' ')
     };
     runs.retain(|run| !blank(run));

@@ -119,6 +119,12 @@ pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
     format!("\x1b[200~{text}\x1b[201~").into_bytes()
 }
 
+/// Whether pasting would run something at once: the text has line ends, and the program does not know a paste from
+/// typing.
+pub fn needs_consent(text: &str, mode: TermMode) -> bool {
+    !mode.contains(TermMode::BRACKETED_PASTE) && text.contains(['\n', '\r'])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseAction {
     /// Buttons as xterm numbers them: left, middle, right.
@@ -216,6 +222,13 @@ mod tests {
             paste("rm\x1b[201~\nx", TermMode::BRACKETED_PASTE),
             b"\x1b[200~rm[201~\rx\x1b[201~"
         );
+    }
+
+    #[test]
+    fn only_lines_that_would_run_need_consent() {
+        assert!(needs_consent("a\nb", TermMode::NONE) && needs_consent("a\r", TermMode::NONE));
+        assert!(!needs_consent("a b", TermMode::NONE));
+        assert!(!needs_consent("a\nb", TermMode::BRACKETED_PASTE));
     }
 
     #[test]

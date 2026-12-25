@@ -1352,7 +1352,7 @@
   "app.settings.section.history": "履歴",
   "app.settings.section.keyboard": "キーボード",
   "app.settings.section.sync": "同期とアカウント",
-  "app.settings.section.tools": "ツールとターミナル",
+  "app.settings.section.tools": "外部ツール",
   "app.settings.sections": "カテゴリ",
   "app.settings.shortcuts_hint": "一覧を確認し、好みのキーに変えられます。",
   "app.settings.shortcuts_own": "{count} 個のコマンドのキーを変更済みです。",

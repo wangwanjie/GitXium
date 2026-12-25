@@ -1352,7 +1352,7 @@
   "app.settings.section.history": "提交歷史",
   "app.settings.section.keyboard": "鍵盤",
   "app.settings.section.sync": "同步與帳號",
-  "app.settings.section.tools": "工具與終端機",
+  "app.settings.section.tools": "外部工具",
   "app.settings.sections": "分類",
   "app.settings.shortcuts_hint": "檢視全部快速鍵，或改成自己習慣的。",
   "app.settings.shortcuts_own": "已自訂 {count} 個命令的快速鍵。",

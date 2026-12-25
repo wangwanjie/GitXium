@@ -1352,7 +1352,7 @@
   "app.settings.section.history": "提交历史",
   "app.settings.section.keyboard": "键盘",
   "app.settings.section.sync": "同步与账号",
-  "app.settings.section.tools": "工具与终端",
+  "app.settings.section.tools": "外部工具",
   "app.settings.sections": "分类",
   "app.settings.shortcuts_hint": "查看全部快捷键，或改成自己习惯的。",
   "app.settings.shortcuts_own": "已自定义 {count} 个命令的快捷键。",

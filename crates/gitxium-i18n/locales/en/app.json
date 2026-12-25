@@ -1352,7 +1352,7 @@
   "app.settings.section.history": "History",
   "app.settings.section.keyboard": "Keyboard",
   "app.settings.section.sync": "Sync and accounts",
-  "app.settings.section.tools": "Tools and terminal",
+  "app.settings.section.tools": "External tools",
   "app.settings.sections": "Categories",
   "app.settings.shortcuts_hint": "See all of them, or change them to your liking.",
   "app.settings.shortcuts_own": "You have changed the keys of {count} commands.",

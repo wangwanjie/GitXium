@@ -15,9 +15,12 @@ fn is_checkpoint(record: &Record) -> bool {
     record.entry.action == "checkpoint"
 }
 
-/// The snapshot commits of an entry.
+/// The commits GitXium made for an entry.
 fn commits(record: &Record) -> impl Iterator<Item = &Oid> {
-    [&record.before].into_iter().chain(&record.after)
+    [&record.before]
+        .into_iter()
+        .chain(&record.after)
+        .chain(&record.tips)
 }
 
 pub(crate) fn usage(repo: &Repository, cancel: &Cancel) -> Result<SnapshotStorage> {

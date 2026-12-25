@@ -94,6 +94,9 @@ enum Line {
         target: String,
         worktree: String,
         before: Oid,
+        /// The commit this snapshot shares with others, which belongs to GitXium as well.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tips: Option<Oid>,
         config: String,
         /// Identifies the request of an agent, to find out later what became of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +115,8 @@ enum Line {
         undoable: bool,
         reason: Option<String>,
         after: Option<Oid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tips: Option<Oid>,
         config: Option<String>,
     },
     Undone {
@@ -127,6 +132,8 @@ struct Record {
     worktree: String,
     before: Oid,
     after: Option<Oid>,
+    /// What the snapshots share with others.
+    tips: Vec<Oid>,
     /// Why undo is impossible.
     reason: Option<String>,
     configs: Vec<String>,
@@ -274,6 +281,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 target,
                 worktree,
                 before,
+                tips,
                 config,
                 request,
                 plan_id,
@@ -295,6 +303,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 worktree,
                 before,
                 after: None,
+                tips: tips.into_iter().collect(),
                 reason: Some("the operation was interrupted".into()),
                 configs: vec![config],
                 request,
@@ -307,6 +316,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                 undoable,
                 reason,
                 after,
+                tips,
                 config,
             }) => {
                 if let Some(record) = find(&mut records, &id) {
@@ -316,6 +326,7 @@ fn read(repo: &Repository) -> Result<Vec<Record>> {
                     record.finished = true;
                     record.reason = reason;
                     record.after = after;
+                    record.tips.extend(tips);
                     record.configs.extend(config);
                 }
             }
@@ -370,6 +381,7 @@ fn record(
             target: target.to_owned(),
             worktree: worktree_key(repo)?,
             before: before.commit.clone(),
+            tips: before.tips.clone(),
             config: before.state.config.clone(),
             request: repo
                 .execution()
@@ -412,6 +424,7 @@ pub(crate) fn finish(repo: &Repository, pending: Pending, success: bool) -> Resu
                 undoable: changed && reason.is_none() && !skipped,
                 reason,
                 after: Some(after.commit),
+                tips: after.tips,
                 config: Some(after.state.config),
             }
         }
@@ -423,6 +436,7 @@ pub(crate) fn finish(repo: &Repository, pending: Pending, success: bool) -> Resu
             undoable: false,
             reason: Some(format!("the state afterwards could not be recorded: {error}")),
             after: None,
+            tips: None,
             config: None,
         },
     };
@@ -654,6 +668,7 @@ impl Repository {
                 undoable: false,
                 reason: None,
                 after: Some(pending.before.commit.clone()),
+                tips: None,
                 config: None,
             },
         )?;

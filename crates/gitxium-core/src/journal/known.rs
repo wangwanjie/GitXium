@@ -4,7 +4,7 @@
 //! again, compared as a whole and never by time: the refs with their values, the index with its checksum. The objects
 //! it names exist as long as the snapshot does, whose ref is looked up first.
 
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,11 @@ use super::{
 use crate::{model::Oid, repo::Repository};
 
 /// Raised whenever the meaning of a field changes, so that another version of GitXium starts over.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// When this many more commits are beside it than before, a new commit for the tips pays off. There may always be many:
+/// those of local branches.
+const MANY_BESIDE: usize = 1000;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Known {
@@ -26,10 +30,20 @@ pub(super) struct Known {
     commit: Oid,
     config: String,
     refs: Refs,
+    tips: Option<Tips>,
     /// The user's index and what a snapshot says about it.
     index: Option<(IndexKey, IndexState)>,
     /// The shadow index and its tree.
     shadow: Option<(IndexKey, Oid)>,
+}
+
+/// A commit whose parents are the tips of remote branches and tags, for all snapshots that have the same ones. Git looks
+/// at every parent of a commit it writes, which takes most of the time of a snapshot when there are thousands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Tips {
+    pub commit: Oid,
+    /// Commits in `Refs` that are not among its parents.
+    pub beside: BTreeSet<Oid>,
 }
 
 /// Lies next to the shadow, because it is about one worktree. Only used while the journal lock is held.
@@ -51,6 +65,7 @@ impl Known {
         commit: &Oid,
         state: &State,
         refs: Refs,
+        tips: Option<Tips>,
         keys: (Option<IndexKey>, Option<IndexKey>),
     ) {
         let known = Self {
@@ -59,6 +74,7 @@ impl Known {
             commit: commit.clone(),
             config: state.config.clone(),
             refs,
+            tips,
             index: keys.0.zip(state.index.clone()),
             shadow: keys.1.zip(state.worktree.clone()),
         };
@@ -104,6 +120,22 @@ impl Known {
             None => vec![],
         };
         (now == self.refs.map && stashes == self.refs.stashes).then(|| self.refs.clone())
+    }
+
+    /// The shared tips for a snapshot with these commits. None of their parents may be missing there: a snapshot would
+    /// otherwise keep alive what neither it nor anything else needs, for as long as the tips are passed on.
+    pub fn tips(&self, commits: &BTreeSet<Oid>) -> Option<Tips> {
+        let tips = self.tips.as_ref()?;
+        let is_parent = |id: &Oid| self.refs.commits.contains(id) && !tips.beside.contains(id);
+        let mut gone = self.refs.commits.difference(commits);
+        if gone.any(is_parent) {
+            return None;
+        }
+        let beside: BTreeSet<Oid> = commits.iter().filter(|id| !is_parent(id)).cloned().collect();
+        (beside.len() <= tips.beside.len() + MANY_BESIDE).then(|| Tips {
+            commit: tips.commit.clone(),
+            beside,
+        })
     }
 
     /// The content of an annotated tag; an object never changes, and the next snapshot saves this text again.

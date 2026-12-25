@@ -12,7 +12,7 @@ use super::{
     REFS,
     files::{self, Index, IndexKey, index_key, uses_reftable},
     joined,
-    known::Known,
+    known::{Known, Tips},
     raw::{Raw, nul_split, pairs},
     shadow::Shadow,
 };
@@ -34,6 +34,9 @@ pub(super) const NAMESPACES: [&str; 9] = [
     "refs/rewritten",
     "refs/worktree",
 ];
+
+/// From this many tips on, snapshots share a commit that has them as parents.
+const MANY_TIPS: usize = if cfg!(test) { 4 } else { 500 };
 
 /// Files and directories in the git directory that describe an unfinished merge, rebase, cherry-pick or similar.
 const ONGOING: [&str; 20] = [
@@ -128,6 +131,8 @@ pub(super) struct State {
 pub(super) struct Snapshot {
     pub commit: Oid,
     pub state: State,
+    /// The commit it shares with others, see `Tips`. Only known when the snapshot was just made.
+    pub tips: Option<Oid>,
 }
 
 /// A state whose objects nothing refers to yet.
@@ -135,6 +140,8 @@ pub(super) struct Captured {
     pub state: State,
     /// The refs alone, for the next snapshot.
     refs: Refs,
+    /// What the last snapshot shares with this one.
+    tips: Option<Tips>,
     /// Objects named elsewhere, as in `Refs`.
     commits: BTreeSet<Oid>,
     others: BTreeMap<Oid, String>,
@@ -207,6 +214,24 @@ pub(super) struct Refs {
     pub others: BTreeMap<Oid, String>,
 }
 
+impl Refs {
+    /// The commits only branches here or stashes lead to directly. They move with every commit, unlike those of remote
+    /// branches and tags.
+    fn restless(&self) -> BTreeSet<Oid> {
+        let (settled, own): (Vec<_>, Vec<_>) = self
+            .map
+            .iter()
+            .partition(|(name, _)| name.starts_with("refs/remotes/") || name.starts_with("refs/tags/"));
+        let settled: HashSet<&Oid> = settled.into_iter().map(|(_, id)| id).collect();
+        own.into_iter()
+            .map(|(_, id)| id)
+            .chain(self.stashes.iter().map(|stash| &stash.id))
+            .filter(|id| self.commits.contains(*id) && !settled.contains(id))
+            .cloned()
+            .collect()
+    }
+}
+
 /// Reads the current state. Its files and index are in the object store then, but only `save` keeps them there. The
 /// journal lock must be held.
 pub(super) fn capture(repo: &Repository) -> Result<Captured> {
@@ -228,6 +253,9 @@ pub(super) fn capture(repo: &Repository) -> Result<Captured> {
     if known.is_some() && !alive && !repo.is_bare() {
         files = Some(read_files(repo, None)?);
     }
+    let tips = known
+        .filter(|_| alive)
+        .and_then(|known| known.tips(&refs.commits));
     let mut captured = Captured {
         state: State {
             head,
@@ -240,6 +268,7 @@ pub(super) fn capture(repo: &Repository) -> Result<Captured> {
             ..State::default()
         },
         refs,
+        tips,
         commits: BTreeSet::new(),
         others: BTreeMap::new(),
         keys: (None, None),
@@ -283,11 +312,21 @@ pub(super) fn save(
     previous: Option<&Oid>,
     captured: Captured,
 ) -> Result<Snapshot> {
-    let commit = store(repo, id, previous, &captured).inspect_err(|_| Known::forget(repo))?;
-    Known::store(repo, id, &commit, &captured.state, captured.refs, captured.keys);
+    let (commit, tips) = store(repo, id, previous, &captured).inspect_err(|_| Known::forget(repo))?;
+    let shared = tips.as_ref().map(|tips| tips.commit.clone());
+    Known::store(
+        repo,
+        id,
+        &commit,
+        &captured.state,
+        captured.refs,
+        tips,
+        captured.keys,
+    );
     Ok(Snapshot {
         commit,
         state: captured.state,
+        tips: shared,
     })
 }
 
@@ -730,24 +769,52 @@ pub(super) fn linked_worktrees(repo: &Repository) -> BTreeMap<String, String> {
     linked
 }
 
-/// Writes the snapshot commit and its ref. The parents and the tree reference every object, so one ref keeps all of
-/// them alive. `fast-import` does all of it at once, and refuses objects that do not exist.
-fn store(repo: &Repository, id: &str, previous: Option<&Oid>, captured: &Captured) -> Result<Oid> {
+/// Writes the snapshot commit and its ref. The parents, theirs in the case of the shared tips, and the tree reference
+/// every object, so one ref keeps all of them alive. `fast-import` does all of it at once, and refuses objects that do
+/// not exist.
+fn store(
+    repo: &Repository,
+    id: &str,
+    previous: Option<&Oid>,
+    captured: &Captured,
+) -> Result<(Oid, Option<Tips>)> {
     let json =
         |value: serde_json::Result<Vec<u8>>| value.map_err(|error| GitError::invalid(error.to_string()));
     let (state, refs) = (&captured.state, &captured.refs);
-    let message = format!("GitXium snapshot {id}\n");
     // A fixed identity: snapshots must work before the user has configured one
     let who = format!("GitXium <gitxium@localhost> {} +0000", super::now().as_secs());
-    let mut input = format!(
-        "commit {REFS}/{id}\nmark :1\nauthor {who}\ncommitter {who}\ndata {}\n{message}\n",
-        message.len()
-    )
-    .into_bytes();
-    let commits: BTreeSet<&Oid> = refs.commits.iter().chain(&captured.commits).collect();
-    for parent in previous.into_iter().chain(commits) {
-        input.extend_from_slice(format!("merge {parent}\n").as_bytes());
+    let commit = |mark: u8, message: String, parents: &[&Oid]| {
+        let mut text = format!(
+            "commit {REFS}/{id}\nmark :{mark}\nauthor {who}\ncommitter {who}\ndata {}\n{message}\n",
+            message.len()
+        );
+        for parent in parents {
+            text.push_str(&format!("merge {parent}\n"));
+        }
+        text
+    };
+    let fresh = match captured.tips {
+        Some(_) => None,
+        None => Some(refs.restless()).filter(|beside| refs.commits.len() - beside.len() >= MANY_TIPS),
+    };
+    let reused = captured.tips.as_ref();
+    let beside = reused.map(|tips| &tips.beside).or(fresh.as_ref());
+    let own: BTreeSet<&Oid> = beside
+        .unwrap_or(&refs.commits)
+        .iter()
+        .chain(&captured.commits)
+        .collect();
+    let mut input = String::new();
+    if let Some(beside) = &fresh {
+        let shared: Vec<&Oid> = refs.commits.difference(beside).collect();
+        input.push_str(&commit(2, "GitXium shared tips\n".into(), &shared));
+        // On the same ref, so the snapshot that follows continues it and has it as a parent
+        input.push('\n');
     }
+    let shared = reused.map(|tips| &tips.commit);
+    let parents: Vec<&Oid> = previous.into_iter().chain(shared).chain(own).collect();
+    input.push_str(&commit(1, format!("GitXium snapshot {id}\n"), &parents));
+    let mut input = input.into_bytes();
     let mut blob = |name: &str, data: Vec<u8>| {
         input.extend_from_slice(format!("M 100644 inline {name}\ndata {}\n", data.len()).as_bytes());
         input.extend_from_slice(&data);
@@ -769,8 +836,12 @@ fn store(repo: &Repository, id: &str, previous: Option<&Oid>, captured: &Capture
         let mode = if kind == "tree" { "040000" } else { "100644" };
         input.extend_from_slice(format!("M {mode} {oid} objects/{oid}\n").as_bytes());
     }
-    input.extend_from_slice(b"get-mark :1\ndone\n");
-    let commit = repo
+    input.extend_from_slice(b"get-mark :1\n");
+    if fresh.is_some() {
+        input.extend_from_slice(b"get-mark :2\n");
+    }
+    input.extend_from_slice(b"done\n");
+    let written = repo
         .git()
         .writes()
         // So few objects belong next to the others instead of in a pack of their own, whatever the user has set
@@ -780,11 +851,18 @@ fn store(repo: &Repository, id: &str, previous: Option<&Oid>, captured: &Capture
         .stdin(input)
         .run()
         .inspect_err(|error| remove_report(repo, &error.message))?
-        .line();
-    if commit.len() < 40 {
-        return Err(GitError::invalid("git did not name the snapshot it wrote"));
-    }
-    Ok(commit)
+        .text();
+    let unnamed = || GitError::invalid("git did not name the snapshot it wrote");
+    let mut names = written.lines().filter(|line| line.len() >= 40).map(str::to_owned);
+    let commit = names.next().ok_or_else(unnamed)?;
+    let tips = match fresh {
+        Some(beside) => Some(Tips {
+            commit: names.next().ok_or_else(unnamed)?,
+            beside,
+        }),
+        None => captured.tips.clone(),
+    };
+    Ok((commit, tips))
 }
 
 pub(super) fn load(repo: &Repository, commit: &Oid) -> Result<Snapshot> {
@@ -833,6 +911,7 @@ pub(super) fn load_all<'a>(
             Ok(Snapshot {
                 commit: commit.clone(),
                 state,
+                tips: None,
             })
         })
         .collect()

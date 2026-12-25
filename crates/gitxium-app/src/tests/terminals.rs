@@ -661,3 +661,36 @@ async fn dragging_a_divider_gives_one_side_more_room(cx: &mut TestAppContext) {
         assert!(terminals.read(cx).is_visible() && !terminals.read(cx).is_full());
     });
 }
+
+#[gpui_kit::test]
+async fn output_without_an_end_does_not_hold_up_the_window(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    let session = ui.open_terminal(cx).await;
+    ui.perform(cx, &registry::SPLIT_TERMINAL_RIGHT);
+    let other = ui.shell_in_front(cx).await;
+    for (command, shell) in [("yes", &other), ("yes no", &session)] {
+        ui.type_line(cx, command);
+        ui.until(cx, command, || shell.job().is_some()).await;
+        ui.perform(cx, &registry::FOCUS_TERMINAL_LEFT);
+    }
+    let mut frames: Vec<Duration> = (0..40)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            let start = Instant::now();
+            ui.act(cx, |_, _| {});
+            start.elapsed()
+        })
+        .collect();
+    frames.sort();
+    println!("two frames: median {:?}, worst {:?}", frames[20], frames[39]);
+    // Far more than it takes, as tests run unoptimized and next to others
+    assert!(frames[20] < Duration::from_millis(500), "{frames:?}");
+    // Keys still get through
+    ui.press(cx, "ctrl-c");
+    ui.until(cx, "the interrupt", || session.job().is_none()).await;
+    assert!(other.job().is_some());
+    // The test would wait for as long as there is news
+    other.end();
+    assert!(other.wait_gone(Duration::from_secs(5)));
+}

@@ -9,9 +9,9 @@ use std::{
 use gitxium_core::projects::Glance;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ListOffset, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
@@ -22,10 +22,10 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
-use super::{Home, HomeEvent, home_relative};
+use super::{Home, HomeEvent, home_relative, sourcetree};
 use crate::{
     actions::{
         Activate, Dismiss, ExtendNext, ExtendPrevious, InvertSelection, LIST_CONTEXT, SelectAllRows,
@@ -62,6 +62,9 @@ const MENU: [&[&registry::Command]; 4] = [
     &[&registry::REVEAL_PROJECT, &registry::COPY_PROJECT_PATH],
     &[&registry::FORGET_PROJECT],
 ];
+
+/// About as high as a row, for the scroll bar.
+const ROW_HEIGHT: f32 = 56.;
 
 /// What is being dragged: all selected repositories, or the one under the pointer.
 #[derive(Clone)]
@@ -132,17 +135,42 @@ impl selection::Row for Place {
     }
 }
 
-/// A section as it is shown.
-struct Shown {
-    section: Section,
-    /// Those that match the filter.
-    rows: Vec<Row>,
-    total: usize,
-    /// Only the heading is shown.
-    collapsed: bool,
+/// A line of the page. Only those on screen are laid out, so a long list costs no more than a short one.
+pub(super) enum Line {
+    /// Everything above the repositories.
+    Top,
+    Head {
+        section: Section,
+        /// Those that match the filter.
+        paths: Vec<PathBuf>,
+        total: usize,
+        /// Its rows are not listed.
+        collapsed: bool,
+    },
+    Row {
+        place: Place,
+        /// Position in its section.
+        ix: usize,
+        row: Row,
+    },
+    /// Instead of rows.
+    Empty { section: Section, filtered: bool },
 }
 
-struct Row {
+impl Line {
+    /// Whether the other line is the same one before something changed.
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Top, Self::Top) => true,
+            (Self::Head { section, .. }, Self::Head { section: other, .. })
+            | (Self::Empty { section, .. }, Self::Empty { section: other, .. }) => section == other,
+            (Self::Row { place, .. }, Self::Row { place: other, .. }) => place == other,
+            _ => false,
+        }
+    }
+}
+
+pub(super) struct Row {
     entry: Entry,
     /// From the last time it was open, until something newer is known.
     branch: Option<String>,
@@ -206,15 +234,13 @@ fn sections(library: &Library, recent: &[RecentRepo]) -> Vec<(Section, Vec<Row>)
 impl Home {
     fn paths(&self, cx: &App) -> Vec<PathBuf> {
         let settings = settings(cx);
-        let mut paths = Vec::new();
-        for (_, rows) in sections(&settings.desktop.library, &settings.recent) {
-            for row in rows {
-                if !paths.contains(&row.entry.path) {
-                    paths.push(row.entry.path);
-                }
-            }
-        }
-        paths
+        let mut seen = HashSet::new();
+        sections(&settings.desktop.library, &settings.recent)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|row| row.entry.path)
+            .filter(|path| seen.insert(path.clone()))
+            .collect()
     }
 
     /// Asks how the listed repositories stand. For when the page comes into view.
@@ -229,64 +255,84 @@ impl Home {
         query.split_whitespace().map(str::to_owned).collect()
     }
 
-    /// The sections with what the filter leaves of them.
-    fn shown(&self, cx: &App) -> Vec<Shown> {
+    /// Works out the lines again after the filter or the settings changed, and lets go of selected repositories that are
+    /// not on the page any more.
+    pub(super) fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let words = self.words(cx);
+        let filtered = !words.is_empty();
         let settings = settings(cx);
         let library = &settings.desktop.library;
-        let words = self.words(cx);
         let all = sections(library, &settings.recent);
-        let is_empty = all.iter().all(|(_, rows)| rows.is_empty());
-        all.into_iter()
-            .filter_map(|(section, mut rows)| {
-                let total = rows.len();
-                rows.retain(|row| row.matches(&words));
-                let hidden = match section {
-                    // An empty group is still a place to drop something on
-                    Section::Group(_) => !words.is_empty() && rows.is_empty(),
-                    Section::Favorites => rows.is_empty(),
-                    Section::Recent => rows.is_empty() && !is_empty,
-                };
-                let collapsed = words.is_empty()
-                    && matches!(&section, Section::Group(name) if library.is_collapsed(name));
-                (!hidden).then_some(Shown {
-                    section,
-                    rows,
-                    total,
-                    collapsed,
-                })
-            })
-            .collect()
-    }
-
-    /// The rows on the page from top to bottom.
-    fn places(&self, cx: &App) -> Vec<Place> {
-        let shown = self.shown(cx).into_iter().filter(|shown| !shown.collapsed);
-        shown
-            .flat_map(|Shown { section, rows, .. }| {
-                rows.into_iter().map(move |row| Place {
+        let nothing = all.iter().all(|(_, rows)| rows.is_empty());
+        let mut lines = vec![Line::Top];
+        for (section, mut rows) in all {
+            let total = rows.len();
+            rows.retain(|row| row.matches(&words));
+            let hidden = match section {
+                // An empty group is still a place to drop something on
+                Section::Group(_) => filtered && rows.is_empty(),
+                Section::Favorites => rows.is_empty(),
+                Section::Recent => rows.is_empty() && !nothing,
+            };
+            if hidden {
+                continue;
+            }
+            let collapsed =
+                !filtered && matches!(&section, Section::Group(name) if library.is_collapsed(name));
+            lines.push(Line::Head {
+                section: section.clone(),
+                paths: rows.iter().map(|row| row.entry.path.clone()).collect(),
+                total,
+                collapsed,
+            });
+            if collapsed {
+                continue;
+            }
+            if rows.is_empty() {
+                lines.push(Line::Empty { section, filtered });
+                continue;
+            }
+            lines.extend(rows.into_iter().enumerate().map(|(ix, row)| Line::Row {
+                place: Place {
                     section: section.clone(),
-                    path: row.entry.path,
-                })
+                    path: row.entry.path.clone(),
+                },
+                ix,
+                row,
+            }));
+        }
+        self.places = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Row { place, .. } => Some(place.clone()),
+                _ => None,
             })
-            .collect()
+            .collect();
+        self.show_lines(lines, cx);
+        self.selected.prune(&self.places);
+        self.selection_changed(cx);
     }
 
-    /// The selected repositories, each once, in the order they are shown.
-    fn selected_paths(&self, cx: &App) -> Vec<PathBuf> {
-        if self.selected.is_empty() {
-            return Vec::new();
+    /// Exchanges the lines. The one at the top of the window stays there if it is still on the page.
+    fn show_lines(&mut self, lines: Vec<Line>, cx: &App) {
+        let mut top = self.scroll.logical_scroll_top();
+        if let Some(line) = self.lines.get(top.item_ix)
+            && let Some(ix) = lines.iter().position(|new| new.is_same(line))
+        {
+            top.item_ix = ix;
         }
-        let mut seen = HashSet::new();
-        self.places(cx)
-            .into_iter()
-            .map(|place| place.path)
-            .filter(|path| self.selected.contains(path) && seen.insert(path.clone()))
-            .collect()
+        // Keeps the scroll bar steady until each line has been measured
+        self.scroll.reset_with_uniform_height(lines.len(), px(ROW_HEIGHT));
+        // Stays in place while somebody types, even if it is scrolled away
+        let filter = self.filter.read(cx).focus_handle(cx);
+        self.scroll.splice_focusable(0..1, [Some(filter)]);
+        self.scroll.scroll_to(top);
+        self.lines = lines.into();
     }
 
     /// What a command acts on that is not started from a menu.
-    pub fn selection(&self, cx: &App) -> Option<Object> {
-        Object::of_projects(self.selected_paths(cx))
+    pub fn selection(&self) -> Option<Object> {
+        Object::of_projects(self.selected_paths.to_vec())
     }
 
     /// Gives the keyboard to the list.
@@ -296,25 +342,24 @@ impl Home {
 
     /// Changes the selection with the rows on the page at hand.
     fn select(&mut self, edit: impl FnOnce(&mut Selection<Place>, &[Place]), cx: &mut Context<Self>) {
-        let places = self.places(cx);
-        edit(&mut self.selected, &places);
+        edit(&mut self.selected, &self.places);
         self.selection_changed(cx);
     }
 
-    fn selection_changed(&self, cx: &mut Context<Self>) {
-        cx.emit(HomeEvent::Selected);
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let mut seen = HashSet::new();
+        let paths = self.places.iter().map(|place| &place.path);
+        let paths = paths.filter(|path| self.selected.contains(path) && seen.insert(*path));
+        let paths: Rc<[PathBuf]> = paths.cloned().collect();
+        if self.selected_paths != paths {
+            self.selected_paths = paths;
+            cx.emit(HomeEvent::Selected);
+        }
         cx.notify();
     }
 
     pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected.clear() {
-            self.selection_changed(cx);
-        }
-    }
-
-    /// Lets go of what is not on the page any more.
-    pub(super) fn prune(&mut self, cx: &mut Context<Self>) {
-        if self.selected.prune(&self.places(cx)) {
             self.selection_changed(cx);
         }
     }
@@ -326,8 +371,8 @@ impl Home {
         let modifiers = event.modifiers();
         let opens = event.click_count() == 2 && !modifiers.modified();
         let path = place.path.clone();
-        let places = self.places(cx);
-        self.selected.click(place, modifiers, || places, cx);
+        let places = &self.places;
+        self.selected.click(place, modifiers, || places.clone(), cx);
         self.selection_changed(cx);
         if opens {
             cx.emit(HomeEvent::Open(path));
@@ -338,12 +383,29 @@ impl Home {
         // Away from a button in some row, which would keep Enter
         self.focus.focus(window, cx);
         self.select(|selected, places| selected.step(forward, extend, places), cx);
-        self.anchor.reveal(&self.scroll);
+        self.reveal_cursor();
+    }
+
+    fn reveal_cursor(&self) {
+        let cursor = self.selected.cursor();
+        let is_cursor = |line: &Line| matches!(line, Line::Row { place, .. } if Some(place) == cursor);
+        let Some(ix) = self.lines.iter().position(is_cursor) else {
+            return;
+        };
+        if self.scroll.bounds_for_item(ix).is_some() {
+            self.scroll.scroll_to_reveal_item(ix);
+        } else {
+            // Too far away to be measured already
+            self.scroll.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     /// Commands for all selected repositories.
     fn menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
-        let Some(object) = self.selection(cx) else {
+        let Some(object) = self.selection() else {
             return menu;
         };
         let several = object.is_several();
@@ -366,78 +428,76 @@ impl Home {
         })
     }
 
-    pub(super) fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let filtered = !self.words(cx).is_empty();
-        let selected: Rc<[PathBuf]> = self.selected_paths(cx).into();
-        let parts: Vec<_> = self
-            .shown(cx)
-            .into_iter()
-            .map(|shown| self.render_section(shown, filtered, &selected, cx))
-            .collect();
+    pub(super) fn render_filter(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_running = self.updating.is_running();
-        v_flex()
-            // The rows carry their own padding for the hover color
-            .mx(rems(-0.75))
-            .gap_4()
+        h_flex()
+            // Only the empty space of the page clears the selection
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .gap_2()
             .child(
-                h_flex()
-                    // Only the empty space of the page clears the selection
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .px_3()
-                    .gap_2()
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // One line has no other use for the key, and the rows are right below
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "down" && !key.modifiers.modified() {
+                            cx.stop_propagation();
+                            this.step(true, false, window, cx);
+                        }
+                    }))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            // One line has no other use for the key, and the rows are right below
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                let key = &event.keystroke;
-                                if key.key == "down" && !key.modifiers.modified() {
-                                    cx.stop_propagation();
-                                    this.step(true, false, window, cx);
-                                }
-                            }))
-                            .child(
-                                Input::new(&self.filter)
-                                    .id("home-filter")
-                                    .aria_label(t!("desktop.home.filter"))
-                                    .small()
-                                    .cleanable(true),
-                            ),
-                    )
-                    .child(
-                        Button::new("home-scan")
+                        Input::new(&self.filter)
+                            .id("home-filter")
+                            .aria_label(t!("desktop.home.filter"))
                             .small()
-                            .icon(Icon::new(IconName::FolderSearch))
-                            .label(t!("desktop.home.scan_short"))
-                            .on_click(|_, window, cx| perform(&registry::SCAN_FOLDER, None, window, cx)),
-                    )
-                    .child(
-                        Button::new("home-new-group")
-                            .small()
-                            .icon(Icon::new(IconName::FolderPlus))
-                            .label(t!("desktop.home.new_group_short"))
-                            .on_click(|_, window, cx| perform(&registry::NEW_GROUP, None, window, cx)),
-                    )
-                    .when(is_running, |this| {
-                        this.child(
-                            Button::new("stop-updating")
-                                .small()
-                                .label(t!("desktop.update.stop"))
-                                .on_click(cx.listener(|this, _, _, cx| this.stop_updating(cx))),
-                        )
-                    }),
+                            .cleanable(true),
+                    ),
             )
-            .child(self.render_rows(parts, cx))
+            .child(
+                Button::new("home-scan")
+                    .small()
+                    .icon(Icon::new(IconName::FolderSearch))
+                    .label(t!("desktop.home.scan_short"))
+                    .on_click(|_, window, cx| perform(&registry::SCAN_FOLDER, None, window, cx)),
+            )
+            .when(sourcetree::is_offered(), |this| {
+                this.child(
+                    Button::new("home-import")
+                        .small()
+                        .icon(Icon::new(IconName::FolderTree))
+                        .label(t!("import.short"))
+                        .on_click(|_, window, cx| perform(&registry::IMPORT_SOURCETREE, None, window, cx)),
+                )
+            })
+            .child(
+                Button::new("home-new-group")
+                    .small()
+                    .icon(Icon::new(IconName::FolderPlus))
+                    .label(t!("desktop.home.new_group_short"))
+                    .on_click(|_, window, cx| perform(&registry::NEW_GROUP, None, window, cx)),
+            )
+            .when(is_running, |this| {
+                this.child(
+                    Button::new("stop-updating")
+                        .small()
+                        .label(t!("desktop.update.stop"))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_updating(cx))),
+                )
+            })
             .into_any_element()
     }
 
-    /// What has the keyboard. The filter is outside, so that letters stay text there.
-    fn render_rows(&self, parts: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    /// The whole page, which has the keyboard. Text typed into the filter is left alone by the keys of lists.
+    pub(super) fn render_lines(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let lines = gpui_kit::list(self.scroll.clone(), move |ix, _, cx| {
+            view.update(cx, |this, cx| this.render_line(ix, cx))
+        });
+        div()
             .id("home-list")
             .test_support()
-            .gap_4()
+            .size_full()
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
             .role(gpui_kit::Role::List)
@@ -462,7 +522,7 @@ impl Home {
             }))
             .on_action(cx.listener(|this, _: &Activate, window, cx| {
                 if list::owns_key(&this.focus, window, cx)
-                    && let Some(object) = this.selection(cx)
+                    && let Some(object) = this.selection()
                 {
                     perform(&registry::OPEN_PROJECT, Some(Target::outside(object)), window, cx);
                 }
@@ -477,63 +537,54 @@ impl Home {
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                 let current = this.selected.cursor();
                 if current.is_some_and(|place| this.selected.contains(&place.path)) {
-                    this.anchor.reveal(&this.scroll);
+                    this.reveal_cursor();
                     this.anchor.open_menu(window, cx);
                 }
             }))
-            .children(parts)
+            .child(lines.size_full())
             .into_any_element()
     }
 
-    fn render_section(
-        &self,
-        shown: Shown,
-        filtered: bool,
-        selected: &Rc<[PathBuf]>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Shown {
-            section,
-            rows,
-            total,
-            collapsed,
-        } = shown;
-        let head = self.render_head(&section, &rows, total, collapsed, cx);
-        let is_empty = rows.is_empty();
-        let rows: Vec<AnyElement> = if collapsed {
-            Vec::new()
-        } else {
-            rows.iter()
-                .enumerate()
-                .map(|(ix, row)| self.render_row(&section, ix, row, selected, cx))
-                .collect()
+    fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let lines = self.lines.clone();
+        let content = match lines.get(ix) {
+            Some(Line::Top) => {
+                return centered(div().px_6().pt_10().child(self.render_top(cx)));
+            }
+            Some(Line::Head {
+                section,
+                paths,
+                total,
+                collapsed,
+            }) => {
+                let head = self.render_head(section, paths, *total, *collapsed, cx);
+                div().pt_4().child(head)
+            }
+            Some(Line::Row { place, ix, row }) => div().pt_1().child(self.render_row(place, *ix, row, cx)),
+            Some(Line::Empty { section, filtered }) => {
+                let hint = match section {
+                    Section::Group(_) => t!("desktop.home.empty_group"),
+                    _ if *filtered => t!("desktop.home.nothing_found"),
+                    _ => t!("app.home.no_recent"),
+                };
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint)
+            }
+            None => return div().into_any_element(),
         };
-        let hint = match &section {
-            Section::Group(_) => t!("desktop.home.empty_group"),
-            _ if filtered => t!("desktop.home.nothing_found"),
-            _ => t!("app.home.no_recent"),
-        };
-        v_flex()
-            .gap_1()
-            .child(head)
-            .when(is_empty && !collapsed, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(hint),
-                )
-            })
-            .children(rows)
-            .into_any_element()
+        let is_last = ix + 1 == lines.len();
+        // The rows carry their own padding for the hover color
+        centered(div().px_3().when(is_last, |this| this.pb_10()).child(content))
     }
 
     fn render_head(
         &self,
         section: &Section,
-        rows: &[Row],
+        paths: &[PathBuf],
         total: usize,
         collapsed: bool,
         cx: &mut Context<Self>,
@@ -557,8 +608,8 @@ impl Home {
             .text_sm()
             .font_semibold()
             .text_color(theme.muted_foreground);
-        let update = (*section != Section::Recent && !rows.is_empty()).then(|| {
-            let paths: Vec<PathBuf> = rows.iter().map(|row| row.entry.path.clone()).collect();
+        let update = (*section != Section::Recent && !paths.is_empty()).then(|| {
+            let paths = paths.to_vec();
             common::icon_button(
                 "update-group",
                 IconName::ArrowDownToLine,
@@ -625,16 +676,9 @@ impl Home {
             .into_any_element()
     }
 
-    fn render_row(
-        &self,
-        section: &Section,
-        ix: usize,
-        row: &Row,
-        selected: &Rc<[PathBuf]>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_row(&self, place: &Place, ix: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let path = row.entry.path.clone();
+        let Place { section, path } = place.clone();
         let target = Target::outside(Object::Project(path.clone()));
         let known = self.overviews.read(cx).of(&path);
         let glance = known.flatten();
@@ -654,21 +698,17 @@ impl Home {
             (None, None) => home_relative(&path),
         };
         let attention = outcome.is_some_and(|(_, attention)| attention);
-        let (favorite, arranged) = (row.entry.favorite, *section != Section::Recent);
+        let (favorite, arranged) = (row.entry.favorite, section != Section::Recent);
         let (star, forget) = (target.clone(), target);
-        let place = Place {
-            section: section.clone(),
-            path: path.clone(),
-        };
         let is_selected = self.selected.contains(&path);
-        let is_current = self.selected.cursor() == Some(&place);
-        let (dragged, shadow) = if is_selected && selected.len() > 1 {
-            let count = t!("desktop.home.selected", count = selected.len());
-            (selected.clone(), count.into())
+        let is_current = self.selected.cursor() == Some(place);
+        let (dragged, shadow) = if is_selected && self.selected_paths.len() > 1 {
+            let count = t!("desktop.home.selected", count = self.selected_paths.len());
+            (self.selected_paths.clone(), count.into())
         } else {
             (Rc::from([path.clone()]), name.clone())
         };
-        let (clicked, pressed) = (place.clone(), place);
+        let (clicked, pressed) = (place.clone(), place.clone());
         let owner = cx.entity().downgrade();
         let highlight = theme.drop_target;
         let (into, before) = (section.clone(), path.clone());
@@ -829,6 +869,15 @@ impl Home {
         }
         badges
     }
+}
+
+/// Puts a line into the middle of the page, where everything is.
+fn centered(content: gpui_kit::Div) -> AnyElement {
+    h_flex()
+        .w_full()
+        .justify_center()
+        .child(content.w_full().max_w(rems(52.)))
+        .into_any_element()
 }
 
 fn badge(text: String, color: gpui_kit::Hsla) -> AnyElement {

@@ -1,7 +1,7 @@
 //! Arranging, adding and updating repositories on the home page.
 
 use gitxium_core::runner::Git;
-use gpui_kit::ElementId;
+use gpui_kit::{ElementId, component::WindowExt as _};
 
 use super::*;
 use crate::{actions::registry, commands, library::Library, settings::RecentRepo, views::home::Home};
@@ -409,7 +409,7 @@ async fn a_favorite_in_a_group_is_updated_once(cx: &mut TestAppContext) {
     ui.click(cx, &rows[0]);
     ui.click_with(cx, &rows[2], gpui_kit::Modifiers::shift());
     let home = ui.home(cx);
-    let selected = cx.update(|cx| home.read(cx).selection(cx));
+    let selected = cx.update(|cx| home.read(cx).selection());
     assert_eq!(selected.map(|object| object.count()), Some(2));
     ui.perform(cx, &registry::UPDATE_PROJECT);
     ui.wait(cx, |_, cx| home.read(cx).at_stake().is_empty()).await;
@@ -433,4 +433,154 @@ async fn a_favorite_in_a_group_is_updated_once(cx: &mut TestAppContext) {
                 .is_ok()
         );
     });
+}
+
+/// The files SourceTree has on Windows, which are the shorter ones to write down. All names are made up.
+fn sourcetree_files(app: &TestRepo, tool: &TestRepo) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    let node = |name: &str, path: &std::path::Path| {
+        format!(
+            "<TreeViewNode><Name>{name}</Name><Children /><Path>{}</Path></TreeViewNode>",
+            path.display()
+        )
+    };
+    let bookmarks = format!(
+        "<ArrayOfTreeViewNode><TreeViewNode><Name>Team</Name><Children>\
+        <TreeViewNode><Name>Apps</Name><Children>{}</Children></TreeViewNode></Children></TreeViewNode>\
+        {}{}{}</ArrayOfTreeViewNode>",
+        node("The app", app.path()),
+        node("Tool", tool.path()),
+        node("Gone", &folder.path().join("gone")),
+        node("Plain", folder.path()),
+    );
+    std::fs::write(folder.path().join("bookmarks.xml"), bookmarks).unwrap();
+    let account = |id: &str, address: &str, login: &str| {
+        format!(
+            r#"{{"HostInstance":{{"Host":{{"Id":"{id}"}},"BaseUrl":"{address}"}},"Credentials":{{"Username":"{login}"}}}}"#
+        )
+    };
+    let accounts = format!(
+        "[{},{}]",
+        account("gitlab", "https://git.example.com/", "ann"),
+        account("bitbucket", "https://bitbucket.org/", "ben")
+    );
+    std::fs::write(folder.path().join("accounts.json"), accounts).unwrap();
+    folder
+}
+
+#[gpui_kit::test]
+async fn sourcetree_is_taken_over_once(cx: &mut TestAppContext) {
+    let (app, tool) = (committed(), committed());
+    let files = sourcetree_files(&app, &tool);
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let home = ui.home(cx);
+    let import = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            home.update(cx, |home, cx| {
+                home.import_from(files.path().to_owned(), window, cx)
+            });
+        });
+    };
+    import(cx);
+    ui.wait_for(cx, "import-preview").await;
+    // Nothing is added before it is confirmed
+    assert!(ui.library(cx).entries.is_empty());
+    ui.click(cx, "import-add");
+    // The account only lacks a token, which is asked for with everything else filled in
+    ui.wait(cx, |window, _| {
+        window.try_find(("account-suggested", 0usize)).is_some()
+    })
+    .await;
+    let real = |repo: &TestRepo| repo.path().canonicalize().unwrap();
+    assert_eq!(ui.group(cx, "Team / Apps"), [real(&app)]);
+    assert_eq!(ui.group(cx, "SourceTree"), [real(&tool)]);
+    let before = ui.library(cx);
+    assert_eq!(before.alias(&real(&app)), Some("The app"));
+    assert_eq!(before.entries.len(), 2);
+    ui.act(cx, |window, cx| window.click(("account-suggested", 0usize), cx));
+    ui.wait_for(cx, "prompt-submit").await;
+    let address = ui.act(cx, |window, _| {
+        window
+            .find(("prompt-field", 0usize))
+            .value()
+            .map(|value| value.to_string())
+    });
+    assert_eq!(address.as_deref(), Some("https://git.example.com"));
+    ui.click(cx, "prompt-cancel");
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+    // An account without a token is not stored
+    assert!(!ui.config.path().join("accounts.json").exists());
+
+    import(cx);
+    ui.wait_for(cx, "import-preview").await;
+    // What is left is the missing folder, which is not chosen, and the account
+    ui.act(cx, |window, cx| {
+        assert!(window.try_find(("import-item", 2usize)).is_none());
+        window.click(("import-item", 1usize), cx);
+        assert!(window.find("import-add").disabled() == Some(true));
+        window.click(("import-item", 0usize), cx);
+    });
+    ui.click(cx, "import-add");
+    ui.wait_gone(cx, "dialog").await;
+    let after = ui.library(cx);
+    assert_eq!(after.entries.len(), 3);
+    assert_eq!(after.entries[..2], before.entries[..]);
+}
+
+#[gpui_kit::test]
+async fn a_computer_without_sourcetree_is_told_so(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    let empty = tempfile::tempdir().unwrap();
+    let home = ui.home(cx);
+    ui.act(cx, |window, cx| {
+        home.update(cx, |home, cx| {
+            home.import_from(empty.path().to_owned(), window, cx)
+        });
+    });
+    ui.wait(cx, |window, cx| !window.notifications(cx).is_empty())
+        .await;
+    assert!(!ui.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn a_long_list_is_laid_out_where_it_is_seen(cx: &mut TestAppContext) {
+    const COUNT: usize = 600;
+    let path = |ix: usize| PathBuf::from(format!("/nowhere/at/all/{ix}"));
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        let entry = |ix| crate::library::Entry {
+            group: Some("Work".into()),
+            ..crate::library::Entry::at(&path(ix))
+        };
+        settings.desktop.library.adopt((0..COUNT).map(entry).collect());
+    })
+    .await;
+    let rows: Vec<SharedString> = (0..COUNT)
+        .map(|ix| id(format!("group:Work:{}", path(ix).display())))
+        .collect();
+    let laid_out = |cx: &mut TestAppContext| -> Vec<usize> {
+        ui.act(cx, |window, _| {
+            let found = (0..COUNT).filter(|ix| window.try_find(rows[*ix].clone()).is_some());
+            found.collect()
+        })
+    };
+    let first = laid_out(cx);
+    assert!(first.contains(&0) && first.len() < 60, "{first:?}");
+    // The keyboard takes the page along
+    for _ in 0..40 {
+        ui.press(cx, "down");
+    }
+    let later = laid_out(cx);
+    assert!(later.contains(&39) && !later.contains(&0), "{later:?}");
+    ui.press(cx, primary!("a"));
+    let home = ui.home(cx);
+    let count =
+        |cx: &mut TestAppContext| cx.update(|cx| home.read(cx).selection().map_or(0, |all| all.count()));
+    assert_eq!(count(cx), COUNT);
+    // What changes below or above leaves the page where it is
+    cx.update(|cx| commands::arrange(cx, |library| library.set_favorites(&[path(COUNT - 1)], true)));
+    assert!(laid_out(cx).contains(&39));
+    assert_eq!(count(cx), COUNT);
+    ui.press(cx, "down");
+    assert_eq!(count(cx), 1);
 }

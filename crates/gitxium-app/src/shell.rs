@@ -223,7 +223,7 @@ impl Shell {
             labels: (gitxium_i18n::current_language(), settings(cx).simple),
             keymap: (settings(cx).keymap.clone(), settings(cx).space),
         };
-        this.focus.focus(window, cx);
+        this.focus_content(window, cx);
         this.home.update(cx, |home, cx| home.look(cx));
         this.refresh_menus(window, cx);
         this
@@ -603,7 +603,7 @@ impl Shell {
         if kind == Kind::Project {
             return match self.active {
                 Some(ix) => Some(Object::Project(self.tabs.get(ix)?.path.clone())),
-                None => self.home.read(cx).selection(cx),
+                None => self.home.read(cx).selection(),
             };
         }
         self.active_workspace()?.read(cx).selection(kind, window, cx)
@@ -708,6 +708,12 @@ impl Shell {
     pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
         self.home.update(cx, |home, cx| home.scan(window, cx));
+    }
+
+    pub fn import_sourcetree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home
+            .update(cx, |home, cx| home.import_sourcetree(window, cx));
     }
 
     /// Moves everything on the home page forward that can be without a decision.

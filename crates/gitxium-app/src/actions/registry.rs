@@ -1480,6 +1480,10 @@ commands! {
     SCAN_FOLDER = command("app.scan", "desktop.home.scan", IconName::FolderSearch, "scan find repositories folder",
         Run::App(Shell::scan_folder))
         .reads();
+    IMPORT_SOURCETREE = command("app.import_sourcetree", "import.command", IconName::FolderTree,
+        "sourcetree import bookmarks accounts migrate atlassian",
+        Run::App(Shell::import_sourcetree))
+        .reads();
     NEW_GROUP = command("app.new_group", "desktop.home.new_group", IconName::FolderPlus, "group new",
         Run::App(|_, window, cx| commands::create_group(Vec::new(), window, cx)))
         .reads();

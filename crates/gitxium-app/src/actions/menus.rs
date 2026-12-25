@@ -109,6 +109,7 @@ const FILE: &[Node] = &[
     C(&all::CLONE),
     C(&all::CREATE),
     C(&all::SCAN_FOLDER),
+    C(&all::IMPORT_SOURCETREE),
     C(&all::UPDATE_PROJECTS),
     Separator,
     C(&all::REVEAL_PROJECT),

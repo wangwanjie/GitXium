@@ -33,6 +33,13 @@ impl Account {
         self.base.split_once("://").map_or(&self.base, |(_, host)| host)
     }
 
+    /// Logins are the same however they are capitalized.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.platform == other.platform
+            && self.base == other.base
+            && self.login.eq_ignore_ascii_case(&other.login)
+    }
+
     fn key(&self) -> String {
         format!("{}@{}@{}", self.platform.id(), self.base, self.login)
     }

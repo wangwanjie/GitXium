@@ -200,6 +200,25 @@ impl Library {
         );
     }
 
+    /// Adds repositories that are arranged already, each at the end of its group. Those that are known stay as they
+    /// are, so that nothing changes when the same ones are added again. Returns how many are new.
+    pub fn adopt(&mut self, entries: Vec<Entry>) -> usize {
+        let before = self.entries.len();
+        let mut known: HashSet<PathBuf> = self.entries.iter().map(|entry| entry.path.clone()).collect();
+        for mut entry in entries {
+            entry.group = entry.group.as_deref().and_then(line);
+            entry.alias = entry.alias.as_deref().and_then(line);
+            if entry.is_plain() || !known.insert(entry.path.clone()) {
+                continue;
+            }
+            if let Some(group) = &entry.group {
+                self.add_group(group);
+            }
+            self.entries.push(entry);
+        }
+        self.entries.len() - before
+    }
+
     /// Makes repositories favorites and puts them in front of another one. They stay in their groups.
     pub fn place_favorites(&mut self, paths: &[PathBuf], before: Option<&Path>) {
         self.shift(
@@ -371,6 +390,35 @@ mod tests {
         assert_eq!(library.entries.len(), 3);
         library.place(&[], Some("Work"), None);
         assert_eq!(work(&library), ["/a", "/d", "/c"]);
+    }
+
+    #[test]
+    fn adopting_twice_changes_nothing() {
+        let mut library = library();
+        let entry = |path: &str, group: Option<&str>, alias: Option<&str>| Entry {
+            group: group.map(str::to_owned),
+            alias: alias.map(str::to_owned),
+            ..Entry::at(Path::new(path))
+        };
+        let entries = vec![
+            entry("/a", Some("New"), Some("Other")),
+            entry("/n", Some(" New  group "), Some("N")),
+            entry("/m", Some("Work"), None),
+            entry("/n", Some("Work"), None),
+            entry("/plain", None, Some(" ")),
+        ];
+        assert_eq!(library.adopt(entries.clone()), 2);
+        // What was arranged by the user stays
+        assert_eq!(work(&library), ["/a", "/b", "/c", "/m"]);
+        assert_eq!(library.alias(Path::new("/a")), None);
+        assert_eq!(
+            library.find(Path::new("/n")).unwrap().group.as_deref(),
+            Some("New group")
+        );
+        assert_eq!(library.groups.len(), 3);
+        let after = library.clone();
+        assert_eq!(library.adopt(entries), 0);
+        assert_eq!(library, after);
     }
 
     #[test]

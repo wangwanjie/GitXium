@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
     App, Bounds, FocusHandle, InputEvent as _, IntoElement, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, ScrollHandle, Styled as _, Window, canvas, point, px,
+    MouseUpEvent, Pixels, Styled as _, Window, canvas, point, px,
 };
 
 use crate::actions::{
@@ -43,45 +43,30 @@ pub fn preview(
 
 /// Where the current row is on screen, so that the keyboard can open its menu.
 #[derive(Clone, Default)]
-pub struct RowAnchor {
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Where the row has to be scrolled into view.
-    wanted: Rc<Cell<Option<ScrollHandle>>>,
-}
+pub struct RowAnchor(Rc<Cell<Option<Bounds<Pixels>>>>);
 
 impl RowAnchor {
     /// Call before the rows are laid out: a row that is scrolled away does not report itself.
     pub fn clear(&self) {
-        self.bounds.set(None);
+        self.0.set(None);
     }
 
     /// A child for the current row, which must be positioned.
     pub fn mark(&self) -> impl IntoElement + use<> {
-        let (bounds, wanted) = (self.bounds.clone(), self.wanted.clone());
-        let place = move |area: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            bounds.set(Some(area));
-            if let Some(scroll) = wanted.take() {
-                show(area, &scroll, window);
-            }
-        };
-        canvas(place, |_, _, _, _| {})
+        let bounds = self.0.clone();
+        canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
             .absolute()
             .size_full()
             .top_0()
             .left_0()
     }
 
-    /// Scrolls the current row into view once it is laid out, for lists that lay out all their rows.
-    pub fn reveal(&self, scroll: &ScrollHandle) {
-        self.wanted.set(Some(scroll.clone()));
-    }
-
     /// Opens the menu a right click on the row opens. The caller has scrolled to the row.
     pub fn open_menu(&self, window: &mut Window, cx: &mut App) {
-        if let Some(area) = self.bounds.get() {
+        if let Some(area) = self.0.get() {
             window.defer(cx, move |window, cx| right_click(area, window, cx));
         } else {
-            let bounds = self.bounds.clone();
+            let bounds = self.0.clone();
             window.on_next_frame(move |window, cx| {
                 if let Some(area) = bounds.get() {
                     right_click(area, window, cx);
@@ -89,18 +74,6 @@ impl RowAnchor {
             });
             window.refresh();
         }
-    }
-}
-
-/// Moves the content just as far as needed. Called while the row is laid out, so it is drawn in the next frame.
-fn show(row: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window) {
-    let area = scroll.bounds();
-    let above = (area.top() - row.top()).max(px(0.));
-    let below = (row.bottom() - area.bottom()).max(px(0.));
-    if above > px(0.) || below > px(0.) {
-        let offset = scroll.offset();
-        scroll.set_offset(point(offset.x, offset.y + above - below));
-        window.on_next_frame(|window, _| window.refresh());
     }
 }
 

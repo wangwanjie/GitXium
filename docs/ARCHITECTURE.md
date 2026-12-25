@@ -125,6 +125,8 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `views/pair_window`：任意对比的独立窗口，不在窗口表里，不进会话文件，也没有要在关闭前询问的内容。
 - `views/selection`：列表的多选（点选、切换、范围、键盘、全选和反选），按对象标识记录，同一对象出现在两处也只算一次；看不见的行自动取消。首页和改动列表共用，新列表也用它。
 - `views/home/list` 的 `MENU` 是首页仓库菜单的命令列表；命令用 `object.projects()` 取得一个或多个仓库，加上 `.many(…)` 才会出现在多选菜单里。
+- `views/home/list`：整页是一个只排版可见行的列表；`rebuild` 只在筛选或设置变化时重新整理行，绘制时不再遍历全部仓库。
+- `views/home/sourcetree`：预览并导入 `core::sourcetree` 读到的内容，由 `Library::adopt` 一次写入，已有的条目不动；账号交给 `connections::suggest`，填好地址等待令牌，登录成功才保存。
 - `overview`：首页各仓库的状态，最多同时询问 3 个；`library`：分组、收藏、别名、备注和顺序，存在设置里。
 - `crash`：崩溃报告只写到配置目录的 `crashes/`，消息里引用的内容、登录信息和用户目录都会去掉；原生崩溃（段错误等）不在记录范围内。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

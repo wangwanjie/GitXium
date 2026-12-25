@@ -11,7 +11,7 @@
   <a href="README.md">简体中文</a>
 </p>
 
-> **0.1.0 is out**, download it from [Releases](https://github.com/wangwanjie/GitXium/releases/latest). It is the first version; features and known issues are in [CHANGELOG.md](CHANGELOG.md) (in Chinese).
+> **0.2.0 is out**, download it from [Releases](https://github.com/wangwanjie/GitXium/releases/latest). What is new and the known issues are in [CHANGELOG.md](CHANGELOG.md) (in Chinese).
 
 ## What it is for
 

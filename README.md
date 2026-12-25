@@ -11,7 +11,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-> **0.1.0 已发布**，在 [Releases](https://github.com/wangwanjie/GitXium/releases/latest) 下载。这是首个版本，功能与已知问题见 [CHANGELOG.md](CHANGELOG.md)。
+> **0.2.0 已发布**，在 [Releases](https://github.com/wangwanjie/GitXium/releases/latest) 下载。新功能与已知问题见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 定位
 

@@ -231,7 +231,11 @@ impl Repository {
                         &config.develop,
                         &shared.full_name,
                     ]),
-                    None => git.args(["branch", "-q", "--no-track", "--", &config.develop, &config.main]),
+                    None => {
+                        // The short name could mean a tag
+                        let main = format!("refs/heads/{}", config.main);
+                        git.args(["branch", "-q", "--no-track", "--", &config.develop, &main])
+                    }
                 };
                 git.run()?;
             }
@@ -987,6 +991,19 @@ mod tests {
         let merge = repo.git(&["rev-parse", "develop"]);
         refused();
         assert_eq!(repo.git(&["rev-parse", "develop"]), merge);
+    }
+
+    #[test]
+    fn development_begins_at_the_main_branch_and_not_at_a_tag() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        repo.git(&["tag", "main"]);
+        repo.commit("a", "2", "two");
+        repo.repo.flow_init(&FlowConfig::default()).unwrap();
+        assert_eq!(
+            repo.git(&["rev-parse", "refs/heads/develop"]),
+            repo.git(&["rev-parse", "refs/heads/main"])
+        );
     }
 
     #[test]

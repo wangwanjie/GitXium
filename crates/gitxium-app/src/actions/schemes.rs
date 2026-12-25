@@ -192,6 +192,15 @@ static JETBRAINS: Scheme = Scheme {
             &registry::GO_FORWARD,
             Keys::by_system(&["secondary-]"], &["alt-shift-right"]),
         ),
+        // Their base keys go back and forward outside macOS
+        (
+            &registry::TAKE_LEFT,
+            Keys::by_system(&["ctrl-cmd-left"], &["ctrl-f7"]),
+        ),
+        (
+            &registry::TAKE_RIGHT,
+            Keys::by_system(&["ctrl-cmd-right"], &["ctrl-f8"]),
+        ),
         (
             &registry::NEXT_TAB,
             Keys::by_system(&["secondary-}", "ctrl-tab"], &["alt-right", "ctrl-tab"]),
@@ -268,7 +277,7 @@ mod tests {
         for (settings, os, situation) in situations() {
             for command in registry::ALL {
                 for keys in keymap::default_keys_on(os, command, &settings) {
-                    if *command == registry::LIST_SELECT_ALL && keys == "secondary-a" {
+                    if **command == registry::LIST_SELECT_ALL && keys == "secondary-a" {
                         // Reserved for exactly this meaning
                         continue;
                     }

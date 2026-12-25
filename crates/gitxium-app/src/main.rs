@@ -30,17 +30,19 @@ mod updates;
 mod views;
 mod windows;
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{cell::Cell, ffi::OsString, path::PathBuf, rc::Rc};
 
 use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, unbounded},
 };
+use gitxium_core::merge::files::Source;
 use gpui_kit::{App, AppContext as _, QuitMode};
 
 use crate::{
     instance::{Instance, Request, Start},
     settings::AppSettings,
+    state::merging::Goal,
 };
 
 /// Prepares everything a window needs. Tests pass their own configuration folder.
@@ -56,9 +58,9 @@ fn init(config: PathBuf, cx: &mut App) {
     updates::init(cx);
 }
 
-/// The same for a process that only shows a comparison. The application may run next to it, so the files of its
+/// The same for a process that only shows a comparison or a merge. The application may run next to it, so the files of its
 /// settings and its windows are left alone, and nothing remains once the window is closed.
-fn init_comparison(config: PathBuf, cx: &mut App) {
+fn init_tool(config: PathBuf, cx: &mut App) {
     let session = session::apart(&config);
     prepare(AppSettings::borrow(config), session, cx);
     cx.set_quit_mode(QuitMode::LastWindowClosed);
@@ -170,17 +172,59 @@ async fn serve(
     }
 }
 
-/// `--compare OLD NEW` only shows the difference between two files or folders.
-fn requested_comparison() -> Option<(PathBuf, PathBuf)> {
-    let mut arguments = std::env::args_os().skip(1);
-    if arguments.next()? != "--compare" {
-        return None;
-    }
+/// A process that shows one window of its own and ends with it.
+#[derive(Debug, PartialEq)]
+enum Tool {
+    /// `--compare OLD NEW`: the difference between two files or folders.
+    Compare(PathBuf, PathBuf),
+    /// `--merge-two LEFT RIGHT`: both files can be saved to.
+    MergeTwo(PathBuf, PathBuf),
+    /// `--merge BASE LEFT RIGHT RESULT`: ends successfully only once the result was saved without open conflicts.
+    Merge([PathBuf; 4]),
+}
+
+fn requested_tool(mut arguments: impl Iterator<Item = OsString>) -> Option<Tool> {
+    let kind = arguments.next()?;
     let mut path = || {
         let path = arguments.next()?;
         Some(std::path::absolute(&path).unwrap_or_else(|_| path.into()))
     };
-    Some((path()?, path()?))
+    match kind.to_str()? {
+        "--compare" => Some(Tool::Compare(path()?, path()?)),
+        "--merge-two" => Some(Tool::MergeTwo(path()?, path()?)),
+        "--merge" => Some(Tool::Merge([path()?, path()?, path()?, path()?])),
+        _ => None,
+    }
+}
+
+impl Tool {
+    fn open(self, cx: &mut App) {
+        match self {
+            Self::Compare(old, new) => views::pair_window::open_paths(old, new, cx),
+            Self::MergeTwo(left, right) => {
+                let request = commands::merge_paths(None, left, right, Goal::Choose);
+                views::merge_window::open(request, None, cx);
+            }
+            Self::Merge([base, left, right, result]) => {
+                let reached = Rc::new(Cell::new(false));
+                // The status is all that Git learns, and an application on macOS would always end with 0
+                let status = reached.clone();
+                cx.on_app_quit(move |_| {
+                    let status = i32::from(!status.get());
+                    async move { std::process::exit(status) }
+                })
+                .detach();
+                let mut request = commands::merge_paths(Some(base), left, right, Goal::File(result));
+                // Git leaves the file out when there is no common ancestor
+                if let Some(Source::File(path)) = &request.inputs.base
+                    && !path.exists()
+                {
+                    request.inputs.base = Some(Source::Nothing);
+                }
+                views::merge_window::open(request, Some(Box::new(move |_| reached.set(true))), cx);
+            }
+        }
+    }
 }
 
 /// Logins that the command line tool takes from its environment, from which this application may have been started.
@@ -200,12 +244,12 @@ fn forget_inherited() {
 
 fn main() {
     forget_inherited();
-    let comparison = requested_comparison();
+    let tool = requested_tool(std::env::args_os().skip(1));
     let request = requested(std::env::args_os().skip(1));
     let config = settings::config_dir();
     crash::install(&config);
-    // A comparison is a window of its own, which the running application knows nothing about
-    let mut instance = if comparison.is_some() {
+    // Such a window is one of its own, which the running application knows nothing about
+    let mut instance = if tool.is_some() {
         None
     } else {
         match instance::start(&config, &request) {
@@ -218,7 +262,7 @@ fn main() {
     let application = gpui_kit::application().with_assets(icons::AppAssets);
     // macOS keeps the application after the last window; clicking its icon brings a window back.
     // Elsewhere closing the last window quits, which is the default
-    if comparison.is_none() {
+    if tool.is_none() {
         application.on_reopen(|cx| {
             if windows::all(cx).is_empty() {
                 windows::restore(Vec::new(), cx).detach();
@@ -236,10 +280,10 @@ fn main() {
         instance.listen(move || caller.unbounded_send(Call::Requests).is_ok());
     }
     application.run(move |cx| {
-        if let Some((old, new)) = comparison {
-            init_comparison(config, cx);
+        if let Some(tool) = tool {
+            init_tool(config, cx);
             cx.activate(true);
-            views::pair_window::open_paths(old, new, cx);
+            tool.open(cx);
         } else {
             init(config, cx);
             cx.activate(true);

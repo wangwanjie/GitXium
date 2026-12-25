@@ -100,16 +100,18 @@ fn change_of(files: &Files) -> DiffSource {
     }
 }
 
-/// Shows a change in the chosen diff program.
-pub fn compare_with_tool(repo: &Entity<RepoState>, files: &Files, _: &mut Window, cx: &mut App) {
+/// Shows a change in the chosen program, or in a merge window of our own as long as none was chosen.
+pub fn compare_with_tool(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
     let Some(file) = files.single().cloned() else {
         return;
     };
     let source = change_of(files);
-    let chosen = settings(cx).desktop.tools.chosen(ToolKind::Diff).cloned();
+    let Some(tool) = settings(cx).desktop.tools.chosen(ToolKind::Diff).cloned() else {
+        merge_change(repo, source, file.path, file.old_path, window, cx);
+        return;
+    };
     let work = repo.update(cx, |state, cx| {
         state.run(Op::quiet(COMPARING), cx, move |repo, cancel, _| {
-            let tool = chosen.map_or_else(|| Tool::default_for(ToolKind::Diff), Ok)?;
             let pair = repo.diff_pair(&source, &file.path, file.old_path.as_deref(), cancel)?;
             tool.compare(repo.root(), &pair)?;
             Ok(pair)

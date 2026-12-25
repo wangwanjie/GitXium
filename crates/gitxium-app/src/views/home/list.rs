@@ -340,6 +340,21 @@ impl Home {
         Object::of_projects(self.selected_paths.to_vec())
     }
 
+    /// Gives the keyboard to the filter, from which the arrow leads to the rows and Enter opens what was found.
+    pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| filter.focus(window, cx));
+    }
+
+    /// Opens the first repository that was searched for. Without a search nothing is meant yet.
+    pub(super) fn open_found(&self, cx: &mut Context<Self>) {
+        if self.filter.read(cx).value().trim().is_empty() {
+            return;
+        }
+        if let Some(first) = self.places.first() {
+            cx.emit(HomeEvent::Open(first.path.clone()));
+        }
+    }
+
     /// Gives the keyboard to the list.
     pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);

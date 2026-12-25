@@ -38,6 +38,8 @@ memchr = "2.8.4"
 # Bookmarks of SourceTree, on macOS and on Windows (`sourcetree`)
 plist = "1.10"
 quick-xml = "0.42"
+# Compares long texts line by line without ever taking quadratic time (`merge`)
+imara-diff = { version = "0.2", default-features = false }
 notify = "9.0.1"
 reflink-copy = "0.1"
 

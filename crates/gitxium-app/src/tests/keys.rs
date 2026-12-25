@@ -682,6 +682,16 @@ async fn the_project_chooser_opens_from_a_repository(cx: &mut TestAppContext) {
     ui.act(cx, |window, cx| window.input("no such project", cx));
     ui.wait(cx, |window, _| window.try_find(("recent", 0usize)).is_none())
         .await;
+    // Nothing was found, so there is nothing to open
+    ui.press(cx, "enter");
+    assert!(cx.update(|cx| ui.shell.read(cx).tab_paths().len()) == 1);
+    let name = repo.path().file_name().unwrap().to_string_lossy().into_owned();
+    ui.press(cx, primary!("a"));
+    ui.act(cx, |window, cx| window.input(&name, cx));
+    ui.wait(cx, |window, _| window.try_find(("recent", 0usize)).is_some())
+        .await;
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "workspace").await;
 }
 
 #[gpui_kit::test]

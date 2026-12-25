@@ -79,10 +79,10 @@ impl EventEmitter<HomeEvent> for Home {}
 impl Home {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.home.filter")));
-        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.rebuild(cx);
-            }
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.rebuild(cx),
+            InputEvent::PressEnter { .. } => this.open_found(cx),
+            _ => {}
         })
         .detach();
         // Repositories are arranged, taken off the page or hidden in a closed group

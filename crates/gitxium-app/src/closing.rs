@@ -5,8 +5,8 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    App, AppContext as _, Context, FocusHandle, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestSupportExt as _, WeakEntity, Window, WindowId,
+    AnyWindowHandle, App, AppContext as _, Context, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, TestSupportExt as _, WeakEntity, Window, WindowId,
     component::{
         ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -81,6 +81,12 @@ impl Global for Agreed {}
 
 /// Everything that is at stake. No shell may be in use while this runs.
 fn at_stake(what: &What, cx: &App) -> Vec<Work> {
+    let apart = windows::apart(cx).iter().filter(|window| match what {
+        What::Tabs(..) => false,
+        What::Window(id) => *id == window.handle.window_id(),
+        What::App | What::Update | What::Restart(_) => true,
+    });
+    let apart = apart.flat_map(|window| (window.at_stake)(cx));
     windows::all(cx)
         .iter()
         .flat_map(|window| {
@@ -93,6 +99,7 @@ fn at_stake(what: &What, cx: &App) -> Vec<Work> {
             let shell = windows::shell_of(window.id(), cx);
             shell.map_or_else(Vec::new, |shell| shell.read(cx).at_stake(tabs, cx))
         })
+        .chain(apart)
         .collect()
 }
 
@@ -151,13 +158,19 @@ fn carry_out(what: &What, cx: &mut App) {
     }
 }
 
+fn handle_of(id: WindowId, cx: &App) -> Option<AnyWindowHandle> {
+    let shown = windows::all(cx).iter().map(|window| window.handle);
+    let apart = windows::apart(cx).iter().map(|window| window.handle);
+    shown.chain(apart).find(|handle| handle.window_id() == id)
+}
+
 fn ask(what: What, cx: &mut App) {
     let open = cx.default_global::<Asking>().0.clone();
     let open = open.and_then(|(id, open)| Some((id, open.upgrade()?)));
     if let Some((id, _)) = open.filter(|(_, open)| !open.read(cx).answered) {
         // It may be in a window behind this one, and then nothing would seem to happen
-        if let Some(window) = windows::all(cx).iter().find(|window| window.id() == id) {
-            let _ = window.handle.update(cx, |_, window, _| window.activate_window());
+        if let Some(handle) = handle_of(id, cx) {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
         }
         return;
     }
@@ -165,13 +178,18 @@ fn ask(what: What, cx: &mut App) {
     let id = match &what {
         What::Tabs(id, _) | What::Window(id) => Some(*id),
         What::App | What::Update | What::Restart(_) => {
-            front.or_else(|| windows::all(cx).first().map(windows::OpenWindow::id))
+            // It is about work, so a window that has some will do when no other is there
+            let apart = || windows::apart(cx).first().map(|window| window.handle.window_id());
+            let known = front.filter(|id| handle_of(*id, cx).is_some());
+            known
+                .or_else(|| windows::all(cx).first().map(windows::OpenWindow::id))
+                .or_else(apart)
         }
     };
-    let Some(window) = windows::all(cx).iter().find(|window| Some(window.id()) == id) else {
+    let Some(handle) = id.and_then(|id| handle_of(id, cx)) else {
         return;
     };
-    let _ = window.handle.update(cx, |_, window, cx| {
+    let _ = handle.update(cx, |_, window, cx| {
         window.activate_window();
         let view = cx.new(|cx| Closing::new(what, window, cx));
         cx.default_global::<Asking>().0 = Some((window.window_handle().window_id(), view.downgrade()));

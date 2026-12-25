@@ -742,6 +742,7 @@ impl Shell {
     /// Brings the repositories to choose from to the front, ready for the keyboard.
     pub fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.focus_filter(window, cx));
     }
 
     pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

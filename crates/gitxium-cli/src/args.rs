@@ -185,6 +185,20 @@ pub enum Command {
     },
     /// Compare any two files or folders, also outside of a repository.
     CompareFiles(CompareArgs),
+    /// Merge in the desktop app and wait for it, as `git mergetool` expects. Fails unless the result was saved without
+    /// open conflicts.
+    Mergetool {
+        /// The common ancestor; may be missing when both sides added the file.
+        base: PathBuf,
+        local: PathBuf,
+        remote: PathBuf,
+        /// The file that gets the result.
+        merged: PathBuf,
+    },
+    /// Compare in the desktop app and wait for it, as `git difftool` expects.
+    Difftool { local: PathBuf, remote: PathBuf },
+    /// Show the settings that make Git use both commands above; writes them only with --yes.
+    ToolSetup,
     /// Who last changed each line.
     Blame {
         path: String,

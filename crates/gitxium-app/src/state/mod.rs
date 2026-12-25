@@ -5,12 +5,15 @@ pub mod file_draft;
 pub mod filter;
 pub mod history;
 pub mod history_layout;
+pub mod language;
 pub mod load;
+pub mod merging;
 pub mod patch;
 pub mod rebase_draft;
 pub mod ref_index;
 pub mod repo;
 pub mod resolution;
+pub mod result_text;
 pub mod scope;
 pub mod split_draft;
 

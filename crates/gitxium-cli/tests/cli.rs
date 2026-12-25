@@ -777,3 +777,95 @@ fn a_plan_to_delete_branches_is_bound_to_what_was_shown() {
     let plan = preview["plan_id"].as_str().unwrap();
     ok(t.path(), &[&call[..], &["--plan", plan]].concat());
 }
+
+/// Stands in for the desktop app: notes how it was started and ends the way a window would.
+#[cfg(unix)]
+fn window_that(folder: &std::path::Path, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let app = folder.join("app.sh");
+    let text = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}/seen\"\n{script}\n",
+        folder.display()
+    );
+    std::fs::write(&app, text).unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app
+}
+
+#[cfg(unix)]
+#[test]
+fn git_uses_it_as_its_merge_tool_and_believes_its_status() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("gitconfig");
+    let setup = |args: &[&str]| {
+        let output = command(folder.path())
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // Showing writes nothing
+    let shown = setup(&["tool-setup"]);
+    assert!(
+        shown.contains("git config --global merge.tool 'gitxium'"),
+        "{shown}"
+    );
+    assert!(!config.exists());
+    setup(&["--yes", "--dry-run", "tool-setup"]);
+    assert!(!config.exists());
+    std::fs::write(&config, "[merge]\n\ttool = other\n").unwrap();
+    assert!(setup(&["tool-setup"]).contains("# now: other"));
+    setup(&["--yes", "tool-setup"]);
+    assert!(setup(&["tool-setup"]).contains("already"));
+
+    let t = TestRepo::new();
+    t.commit("a b.txt", "base\n", "base");
+    t.git(&["switch", "-qc", "topic"]);
+    t.commit("a b.txt", "theirs\n", "theirs");
+    t.git(&["switch", "-q", "main"]);
+    t.commit("a b.txt", "ours\n", "ours");
+    let git = |app: &std::path::Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(t.path())
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GITXIUM_APP", app)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let gives_up = window_that(folder.path(), "exit 1");
+    git(
+        &gives_up,
+        &["-c", "user.name=a", "-c", "user.email=a@b", "merge", "topic"],
+    );
+    assert!(!git(&gives_up, &["mergetool", "--no-prompt"]).status.success());
+    assert_ne!(t.git(&["ls-files", "-u"]), "");
+    let seen = std::fs::read_to_string(folder.path().join("seen")).unwrap();
+    let seen: Vec<&str> = seen.lines().collect();
+    assert_eq!((seen.len(), seen[0]), (5, "--merge"));
+    assert!(seen[1..].iter().all(|path| path.starts_with('/')), "{seen:?}");
+    assert!(seen[4].ends_with("a b.txt"));
+    // Closed without saving, or killed
+    let killed = window_that(folder.path(), "kill -9 $$");
+    assert!(!git(&killed, &["mergetool", "--no-prompt"]).status.success());
+    let saves = window_that(folder.path(), "echo merged > \"$5\"");
+    let output = git(&saves, &["mergetool", "--no-prompt"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(t.git(&["ls-files", "-u"]), "");
+    assert_eq!(t.read("a b.txt"), "merged\n");
+    assert!(
+        git(&saves, &["difftool", "--no-prompt", "HEAD~"])
+            .status
+            .success()
+    );
+    let seen = std::fs::read_to_string(folder.path().join("seen")).unwrap();
+    assert!(seen.starts_with("--merge-two\n"), "{seen}");
+}

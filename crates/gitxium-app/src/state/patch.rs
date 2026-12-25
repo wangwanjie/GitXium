@@ -12,6 +12,9 @@ use gpui_kit::{
     component::diff::{DiffFile, DiffLinePosition, DiffLineRange, DiffSide},
 };
 
+use super::language::{self, MAX_COLORED_LINES};
+use crate::views::overview::Marks;
+
 /// A diff ready for display. Built in the background because parsing is linear in its size.
 pub struct PreparedDiff {
     pub read: FileView,
@@ -44,9 +47,6 @@ pub struct Mark {
     pub removed: bool,
 }
 
-/// More stretches than this could not be told apart on screen.
-const MAX_MARKS: usize = 500;
-
 impl PreparedDiff {
     /// The diff with the default options, which is what `index` works with.
     pub fn file(&self) -> &FileDiff {
@@ -66,7 +66,14 @@ impl PreparedDiff {
         } else {
             let parsed = DiffFile::parse(&patch(read.hunks(), &name))
                 .map_err(|error| GitError::invalid(error.to_string()))?;
-            parsed.into_iter().next()
+            let is_long = read.hunks().iter().map(|hunk| hunk.lines.len()).sum::<usize>() > MAX_COLORED_LINES;
+            parsed.into_iter().next().map(|view| {
+                if is_long {
+                    view.with_language(language::PLAIN)
+                } else {
+                    view
+                }
+            })
         };
         let path = view.as_ref().map(|view| view.path().clone()).unwrap_or_default();
         let anchors = file
@@ -96,7 +103,7 @@ impl PreparedDiff {
 fn overview(hunks: &[Hunk], path: &SharedString) -> (Vec<Change>, Vec<Mark>) {
     let total = hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>().max(1);
     let place = |row: usize| row as f32 / total as f32;
-    let (mut changes, mut marks): (Vec<Change>, Vec<Mark>) = (vec![], vec![]);
+    let (mut changes, mut marks): (Vec<Change>, _) = (vec![], Marks::new(total));
     let mut next_new = 1;
     let mut row = 0;
     for hunk in hunks {
@@ -124,28 +131,22 @@ fn overview(hunks: &[Hunk], path: &SharedString) -> (Vec<Change>, Vec<Mark>) {
                         first,
                     });
                 }
-                // Rounded outwards to what can be told apart, so that a single line stays visible
-                let step = (row * MAX_MARKS / total) as f32 / MAX_MARKS as f32;
-                let end = place(row + 1).max(step + 1. / MAX_MARKS as f32);
-                match marks.last_mut().filter(|last| last.to >= step) {
-                    Some(last) => {
-                        last.to = last.to.max(end);
-                        last.added |= added;
-                        last.removed |= removed;
-                    }
-                    None => marks.push(Mark {
-                        from: step,
-                        to: end,
-                        added,
-                        removed,
-                    }),
-                }
+                marks.add(row..row + 1, (added, removed), |all, one| {
+                    all.0 |= one.0;
+                    all.1 |= one.1;
+                });
             }
             inside = changed;
             row += 1;
         }
     }
-    (changes, marks)
+    let marks = marks.all.into_iter().map(|(place, (added, removed))| Mark {
+        from: place.start,
+        to: place.end,
+        added,
+        removed,
+    });
+    (changes, marks.collect())
 }
 
 /// The viewer only uses the name to detect the language, so unusual characters are dropped
@@ -475,7 +476,7 @@ mod tests {
             .collect();
         let prepared = PreparedDiff::new(diff("f", lines)).expect("prepare");
         assert_eq!(prepared.changes.len(), 20_000);
-        assert!(prepared.marks.len() <= MAX_MARKS);
+        assert!(prepared.marks.len() <= crate::views::overview::MAX_MARKS);
     }
 
     /// Preparing runs in the background, but must still feel instant for large files.

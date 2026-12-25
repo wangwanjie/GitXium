@@ -1,7 +1,10 @@
 //! The open windows and which repository each of them shows. A worktree has one tab in the whole application, so that
 //! there is one place where its draft, its questions and its running work belong.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Task, TaskExt as _, WeakEntity, Window,
@@ -11,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    closing::Work,
     session::{self, Place, WindowSession},
     shell::Shell,
     state::RepoState,
@@ -63,6 +67,21 @@ impl OpenWindow {
     }
 }
 
+/// What would be lost with a window.
+type AtStake = Rc<dyn Fn(&App) -> Vec<Work>>;
+
+/// A window that shows no repository but may hold work.
+#[derive(Clone)]
+pub struct ApartWindow {
+    pub handle: AnyWindowHandle,
+    pub at_stake: AtStake,
+}
+
+#[derive(Default)]
+struct ApartWindows(Vec<ApartWindow>);
+
+impl Global for ApartWindows {}
+
 #[derive(Default)]
 pub struct Windows(Vec<OpenWindow>);
 
@@ -72,6 +91,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(Windows::default());
     cx.on_window_closed(|cx, id| {
         cx.global_mut::<Windows>().0.retain(|window| window.id() != id);
+        let apart = &mut cx.default_global::<ApartWindows>().0;
+        apart.retain(|window| window.handle.window_id() != id);
         if all(cx).is_empty() {
             crate::actions::menus::install_empty(cx);
         }
@@ -94,6 +115,18 @@ pub fn register(shell: WeakEntity<Shell>, window: &Window, cx: &mut App) {
         turn: 0,
         shell,
     });
+}
+
+/// Has a window of its own kind asked about before it is closed.
+pub fn register_apart(window: &Window, at_stake: impl Fn(&App) -> Vec<Work> + 'static, cx: &mut App) {
+    cx.default_global::<ApartWindows>().0.push(ApartWindow {
+        handle: window.window_handle(),
+        at_stake: Rc::new(at_stake),
+    });
+}
+
+pub fn apart(cx: &App) -> &[ApartWindow] {
+    cx.try_global::<ApartWindows>().map_or(&[], |windows| &windows.0)
 }
 
 pub fn shell_of(id: WindowId, cx: &App) -> Option<Entity<Shell>> {
@@ -465,6 +498,16 @@ pub fn drop_tabs(id: WindowId, keys: Vec<PathBuf>, cx: &mut App) {
 }
 
 pub fn close(id: WindowId, cx: &mut App) {
+    if let Some(window) = apart(cx)
+        .iter()
+        .find(|window| window.handle.window_id() == id)
+        .cloned()
+    {
+        cx.defer(move |cx| {
+            let _ = window.handle.update(cx, |_, window, _| window.remove_window());
+        });
+        return;
+    }
     later(id, cx, |shell, window, cx| {
         shell.stop_looking(None, cx);
         window.remove_window();

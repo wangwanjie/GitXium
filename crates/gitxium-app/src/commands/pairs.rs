@@ -7,7 +7,7 @@ use super::*;
 use crate::{actions::target::Files, views::pair_window};
 
 /// Asks for one file or folder; `None` when nothing was chosen.
-fn pick(
+pub(super) fn pick(
     folders: bool,
     title: String,
     window: &mut Window,
@@ -67,7 +67,7 @@ pub fn compare_any_folders(window: &mut Window, cx: &mut App) {
     pick_two(true, window, cx);
 }
 
-fn full_path(repo: &Entity<RepoState>, files: &Files, cx: &App) -> Option<PathBuf> {
+pub(super) fn full_path(repo: &Entity<RepoState>, files: &Files, cx: &App) -> Option<PathBuf> {
     Some(repo.read(cx).path().join(&files.single()?.path))
 }
 

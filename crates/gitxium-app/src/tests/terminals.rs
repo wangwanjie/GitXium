@@ -574,7 +574,14 @@ async fn a_project_opens_in_the_program_of_the_system_from_home(cx: &mut TestApp
         ui.shell.update(cx, |shell, cx| shell.open(path, window, cx));
     });
     ui.wait_for(cx, "workspace").await;
-    ui.press(cx, primary!("shift-e"));
+    ui.press(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-ctrl-t"
+        } else {
+            "ctrl-shift-e"
+        },
+    );
     ui.wait(cx, |_, _| out.exists()).await;
 }
 

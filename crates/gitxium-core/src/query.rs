@@ -480,10 +480,11 @@ impl Repository {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::Command;
 
     use super::*;
-    use crate::{ErrorCode, testing::TestRepo};
+    use crate::testing::TestRepo;
 
     fn now() -> ZonedDateTime {
         "2026-12-24T15:00:00+00:00[UTC]".parse().unwrap()
@@ -729,6 +730,6 @@ mod tests {
             .repo
             .search_command(&words, &["--output=x".into()])
             .unwrap_err();
-        assert_eq!(wrong.code, ErrorCode::InvalidArgument);
+        assert_eq!(wrong.code, crate::ErrorCode::InvalidArgument);
     }
 }

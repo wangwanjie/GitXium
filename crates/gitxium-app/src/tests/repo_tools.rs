@@ -67,7 +67,7 @@ async fn branches_fold_filter_and_are_deleted_together(cx: &mut TestAppContext) 
     ui.click(cx, "ok");
     ui.wait_git(cx, &repo, &NAMES, "feature/ui/a\nfeature/ui/b\nmain")
         .await;
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "undo");
     ui.wait_git(
         cx,

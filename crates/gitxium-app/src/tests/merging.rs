@@ -183,7 +183,7 @@ async fn a_message_is_changed_from_the_history(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "rework-view").await;
     assert_eq!(subjects(&repo), "base,one,Second,three");
     assert_eq!(repo.read("three"), "edited");
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     repo.repo.undo().unwrap();
     assert_eq!(subjects(&repo), "base,one,two,three");
 }

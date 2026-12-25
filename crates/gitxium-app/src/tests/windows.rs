@@ -320,7 +320,7 @@ async fn a_moved_tab_keeps_its_draft_and_choices(cx: &mut TestAppContext) {
     ui.press(cx, primary!("enter"));
     ui.wait_subject(cx, &b, "Half a thought").await;
     assert_eq!(b.git(&["show", "--format=", "--name-only"]), "new.txt\none.txt");
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     ui.look_at(cx, 0);
     assert!(ui.act(cx, |window, _| window.try_find("notice-undo").is_none()));
     assert_eq!(subjects(&a), "Second\nFirst");
@@ -379,7 +379,7 @@ async fn running_work_reports_where_its_tab_is_now(cx: &mut TestAppContext) {
     ui.look_at(cx, 1);
     assert_eq!(ui.act(cx, |_, cx| state.read(cx).running.len()), 2);
     ui.wait_for(cx, "ok").await;
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     assert_eq!(ui.state(cx), state);
     ui.look_at(cx, 0);
     assert!(!ui.has_dialog(cx));

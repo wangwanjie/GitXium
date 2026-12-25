@@ -50,7 +50,7 @@ async fn an_own_action_runs_from_its_key_and_can_be_undone(cx: &mut TestAppConte
     ui.wait_for(cx, "workspace").await;
     ui.press(cx, primary!("shift-m"));
     ui.wait(cx, |_, _| repo.git(&["tag"]) == "marked").await;
-    ui.wait_for(cx, "notice-undo").await;
+    ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "notice-undo");
     ui.wait(cx, |_, _| repo.git(&["tag"]).is_empty()).await;
 }

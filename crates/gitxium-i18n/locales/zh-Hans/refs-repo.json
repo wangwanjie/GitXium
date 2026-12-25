@@ -196,7 +196,7 @@
   "repo.sparse.command": "选择检出的文件夹…",
   "repo.sparse.folders": "文件夹",
   "repo.sparse.more": "更深的文件夹（用逗号分隔）",
-  "repo.sparse.note": "磁盘上只保留勾选的文件夹和最上层的文件，其余仍在仓库里，随时可以取回。有改动的文件不会被移走。",
+  "repo.sparse.note": "磁盘上只保留勾选的文件夹和最上层的文件，其余仍在仓库里，随时可以取回。有改动的文件不会被移走。要移走的文件夹里若有被忽略的文件（如 .env、node_modules），则不做任何改动并列出它们，因为 Git 会把它们永久删除。",
   "repo.sparse.off": "检出全部文件",
   "repo.sparse.patterns": "目前使用手写规则，保存后会被文件夹列表取代：{list}",
   "repo.sparse.title": "稀疏检出",

@@ -196,7 +196,7 @@
   "repo.sparse.command": "Choose folders to check out…",
   "repo.sparse.folders": "Folders",
   "repo.sparse.more": "Deeper folders, separated by commas",
-  "repo.sparse.note": "Only ticked folders and the topmost files stay on disk. The rest remains in the repository and can come back at any time. Files with changes are not removed.",
+  "repo.sparse.note": "Only ticked folders and the topmost files stay on disk. The rest remains in the repository and can come back at any time. Files with changes are not removed. If a folder to be removed holds ignored files, such as .env or node_modules, nothing is changed and the files are listed, because Git would delete them for good.",
   "repo.sparse.off": "Check out all files",
   "repo.sparse.patterns": "Hand-written patterns are in use and will be replaced by folders: {list}",
   "repo.sparse.title": "Sparse checkout",

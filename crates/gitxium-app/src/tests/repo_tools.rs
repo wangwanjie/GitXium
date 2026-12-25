@@ -383,6 +383,24 @@ async fn folders_are_chosen_and_brought_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_folder_with_ignored_files_is_not_taken_away_silently(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit(".gitignore", ".env\n", "rules");
+    repo.commit("docs/a", "a", "one");
+    repo.commit("app/b", "b", "two");
+    repo.write("app/.env", "secret");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "refs/heads/main").await;
+    ui.perform(cx, &registry::SPARSE);
+    ui.wait_for(cx, "sheet-check:docs").await;
+    ui.click(cx, "sheet-check:docs");
+    ui.click(cx, "sheet-submit");
+    ui.wait_for(cx, "error-details").await;
+    assert_eq!(repo.read("app/.env"), "secret");
+    assert!(repo.path().join("app/b").exists());
+}
+
+#[gpui_kit::test]
 async fn maintenance_packs_and_keeps_undo(cx: &mut TestAppContext) {
     let repo = changed_repo();
     repo.repo.stage(&[]).unwrap();

@@ -196,7 +196,7 @@
   "repo.sparse.command": "選擇檢出的資料夾…",
   "repo.sparse.folders": "資料夾",
   "repo.sparse.more": "更深的資料夾（用逗號分隔）",
-  "repo.sparse.note": "磁碟上只保留勾選的資料夾和最上層的檔案，其餘仍在儲存庫裡，隨時可以取回。有變更的檔案不會被移走。",
+  "repo.sparse.note": "磁碟上只保留勾選的資料夾和最上層的檔案，其餘仍在儲存庫裡，隨時可以取回。有變更的檔案不會被移走。要移走的資料夾裡若有被忽略的檔案（如 .env、node_modules），則不做任何變更並列出它們，因為 Git 會將其永久刪除。",
   "repo.sparse.off": "檢出全部檔案",
   "repo.sparse.patterns": "目前使用手寫規則，儲存後會被資料夾清單取代：{list}",
   "repo.sparse.title": "稀疏檢出",

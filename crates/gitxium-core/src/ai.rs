@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::explain::{Question, Subject};
 use crate::{
+    blame::unquote,
     error::{ErrorCode, GitError, Result, redact},
     model::{ConflictFile, ConflictPart, DiffSource},
     repo::Repository,
@@ -526,46 +527,124 @@ fn is_binary(line: &str) -> bool {
             > 8
 }
 
-/// The path a `diff --git a/x b/y` line refers to.
-fn diff_path(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("diff --git ")?;
-    rest.rsplit_once(" b/")
-        .map(|(_, path)| path.trim_end_matches('"'))
+/// The part of a diff that starts with this line is about another file.
+fn is_file_header(line: &str) -> bool {
+    ["diff --git ", "diff --cc ", "diff --combined "]
+        .iter()
+        .any(|start| line.starts_with(start))
 }
 
-/// The name before a rename in such a line.
-fn old_path(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("diff --git ")?;
-    let (old, _) = rest.rsplit_once(" b/")?;
-    Some(old.trim_matches('"'))
+/// The names before and after in the first line about a file. Git quotes names with unusual characters. `None` when
+/// they cannot be told for sure.
+fn header_paths(line: &str) -> Option<(String, String)> {
+    let combined = line
+        .strip_prefix("diff --cc ")
+        .or_else(|| line.strip_prefix("diff --combined "));
+    if let Some(name) = combined {
+        let whole = !name.starts_with('"') || end_of_quoted(name)? == name.len();
+        let name = unquote(name);
+        return (whole && !name.is_empty()).then(|| (name.clone(), name));
+    }
+    let names = line.strip_prefix("diff --git ")?;
+    let (old, new) = if names.starts_with('"') {
+        let (old, new) = names.split_at(end_of_quoted(names)?);
+        (old, new.strip_prefix(' ')?)
+    } else if let Some(at) = names.find(" \"") {
+        // A name with a quote in it would be quoted itself
+        (&names[..at], &names[at + 1..])
+    } else {
+        // Spaces are not quoted. Both names are the same unless the file was renamed
+        let half = names.len() / 2;
+        let same = names.is_char_boundary(half)
+            && names[half..].starts_with(" b/")
+            && names[..half].strip_prefix("a/") == names[half..].strip_prefix(" b/");
+        if same {
+            (&names[..half], &names[half + 1..])
+        } else {
+            let mut splits = names.match_indices(" b/");
+            let (at, _) = splits.next()?;
+            if splits.next().is_some() {
+                return None;
+            }
+            (&names[..at], &names[at + 1..])
+        }
+    };
+    if new.starts_with('"') && end_of_quoted(new)? != new.len() {
+        return None;
+    }
+    let (old, new) = (unquote(old), unquote(new));
+    Some((
+        old.strip_prefix("a/")?.to_owned(),
+        new.strip_prefix("b/")?.to_owned(),
+    ))
+}
+
+/// Where the name in quotes at the beginning ends, behind its last quote.
+fn end_of_quoted(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate().skip(1) {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+const KEY_OMITTED: &str = "[private key omitted]";
+
+/// What to write instead of a line of a private key; nothing for all lines but the first.
+fn key_line(line: &str, in_key: &mut bool) -> Option<&'static str> {
+    let begins = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
+    if !begins && !*in_key {
+        return None;
+    }
+    *in_key = !(line.contains("-----END") && line.contains("PRIVATE KEY"));
+    Some(if begins { KEY_OMITTED } else { "" })
 }
 
 /// Removes secrets, sensitive files and binary data, and caps the size at a line boundary.
 pub fn sanitize(text: &str, max_bytes: usize) -> String {
+    sanitize_diff(text, max_bytes).0
+}
+
+/// The same, with the names of the files in a diff whose content was kept.
+fn sanitize_diff(text: &str, max_bytes: usize) -> (String, HashSet<String>) {
     let mut out = String::new();
+    let mut kept = HashSet::new();
     let mut skipping = false;
     let mut in_key = false;
     for line in text.lines() {
         let mut replacement = None;
-        if let Some(path) = diff_path(line) {
+        let mut file = None;
+        if is_file_header(line) {
             in_key = false;
-            skipping = is_sensitive_file(path) || old_path(line).is_some_and(is_sensitive_file);
-            if skipping {
-                replacement = Some(format!("{line}\n[content of a sensitive file omitted]"));
+            match header_paths(line) {
+                Some((old, new)) => {
+                    skipping = is_sensitive_file(&old) || is_sensitive_file(&new);
+                    if skipping {
+                        replacement = Some(format!("{line}\n[content of a sensitive file omitted]"));
+                    } else {
+                        file = Some(new);
+                    }
+                }
+                None => {
+                    // It may be a sensitive one
+                    skipping = true;
+                    replacement = Some("[file with an unclear name omitted]".to_owned());
+                }
             }
         } else if skipping {
             continue;
         }
         if replacement.is_none() {
-            let begins = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
-            if begins || in_key {
-                in_key = !(line.contains("-----END") && line.contains("PRIVATE KEY"));
-                if !begins {
-                    continue;
-                }
-                replacement = Some("[private key omitted]".to_owned());
-            } else if is_binary(line) {
-                replacement = Some("[binary content omitted]".to_owned());
+            match key_line(line, &mut in_key) {
+                Some("") => continue,
+                Some(instead) => replacement = Some(instead.to_owned()),
+                None if is_binary(line) => replacement = Some("[binary content omitted]".to_owned()),
+                None => {}
             }
         }
         let mut line = replacement.unwrap_or_else(|| redact(&redact_assignment(&redact_tokens(line))));
@@ -579,8 +658,9 @@ pub fn sanitize(text: &str, max_bytes: usize) -> String {
         }
         out.push_str(&line);
         out.push('\n');
+        kept.extend(file);
     }
-    out
+    (out, kept)
 }
 
 fn language_name(code: &str) -> &str {
@@ -654,16 +734,15 @@ impl<'a> Assistant<'a> {
             .filter(|output| output.code == 0)
             .map_or_else(String::new, |output| output.text());
         let long = patch.len() > limit;
-        let patch = sanitize(&patch, limit);
-        let present: HashSet<&str> = patch.lines().filter_map(diff_path).collect();
+        let (patch, present) = sanitize_diff(&patch, limit);
         let (mut sent, mut withheld) = (vec![], vec![]);
         for file in repo.changed_files(&DiffSource::Staged)? {
             if is_sensitive_file(&file.path) {
                 withheld.push(file.path);
-            } else if present.contains(file.path.as_str()) {
+            } else if present.contains(&file.path) {
                 sent.push(file.path);
             } else {
-                // Beyond the size limit
+                // Beyond the size limit, renamed from a sensitive file or with an unclear name
                 withheld.push(file.path);
             }
         }
@@ -1396,5 +1475,56 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
         let renamed = "diff --git a/.env b/settings.txt\n+PLAIN=hello-there\n";
         assert!(!sanitize(renamed, 1000).contains("hello-there"));
         assert!(is_sensitive_file("keys/id_ecdsa"));
+    }
+
+    #[test]
+    fn names_in_diffs_are_read_the_way_git_writes_them() {
+        let is = |old: &str, new: &str| Some((old.to_owned(), new.to_owned()));
+        for (line, expected) in [
+            ("diff --git a/x y b/x y", is("x y", "x y")),
+            ("diff --git a/x b/y b/x b/y", is("x b/y", "x b/y")),
+            ("diff --git a/old b/new name", is("old", "new name")),
+            (
+                r#"diff --git "a/q\"/.env" "b/q\"/.env""#,
+                is("q\"/.env", "q\"/.env"),
+            ),
+            (r#"diff --git a/.env "b/\346\227\245\t""#, is(".env", "日\t")),
+            (r#"diff --git "a/\\" b/plain"#, is("\\", "plain")),
+            (r#"diff --cc "q\"/.env""#, is("q\"/.env", "q\"/.env")),
+            ("diff --cc a b", is("a b", "a b")),
+            // Where the first name ends cannot be told
+            ("diff --git a/.env b/x b/y", None),
+            (r#"diff --git "a/x b/y"#, None),
+            (r#"diff --git "a/x" "b/y"z"#, None),
+            ("diff --git x y", None),
+        ] {
+            assert_eq!(header_paths(line), expected, "{line}");
+        }
+        for header in [
+            r#"diff --git "a/q\"/.env" "b/q\"/.env""#,
+            r#"diff --git "a/\t.pem" b/plain"#,
+            "diff --git a/.env b/x b/y",
+            "diff --git x y",
+            "diff --cc .env",
+        ] {
+            let clean = sanitize(&format!("{header}\n+PLAIN=hello-there\n"), 1000);
+            assert!(!clean.contains("hello-there"), "{clean}");
+        }
+    }
+
+    // Windows has no such names
+    #[cfg(unix)]
+    #[test]
+    fn sensitive_files_in_quoted_folders_are_not_drafted_from() {
+        let t = crate::testing::TestRepo::new();
+        t.write("we\"ird/.env", "PLAIN=hello-there\n");
+        t.write("we\"ird/日\t.txt", "fine\n");
+        t.git(&["add", "-A"]);
+        let (settings, keys) = (settings(Provider::Anthropic, ""), MemoryKeys::default());
+        let input = Assistant::new(&settings, &keys).draft_input(&t.repo).unwrap();
+        assert!(!input.patch.contains("hello-there"), "{}", input.patch);
+        assert!(input.patch.contains("+fine"));
+        assert_eq!(input.sent, ["we\"ird/日\t.txt"]);
+        assert_eq!(input.withheld, ["we\"ird/.env"]);
     }
 }

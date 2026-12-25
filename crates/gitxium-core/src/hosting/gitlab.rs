@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
-    address::encode,
+    address::{Platform, encode},
     forge::{Call, Forge, joined, query},
     model::{
         Check, Filter, Issue, MergeMethod, Page, Pull, PullCommit, PullDetail, PullFile, PullState, Remark,
@@ -183,13 +183,8 @@ impl Forge for GitLab {
         let path = &call.path;
         match write {
             Write::CreatePull(new) => {
-                let title = if new.draft {
-                    format!("Draft: {}", new.title)
-                } else {
-                    new.title.clone()
-                };
                 let mut body = json!({
-                    "title": title,
+                    "title": new.full_title(Platform::GitLab),
                     "description": new.body,
                     "source_branch": new.source_branch,
                     "target_branch": new.target_branch,

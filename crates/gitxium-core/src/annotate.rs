@@ -21,6 +21,16 @@ const TEXT: usize = 4_000;
 const QUOTED: usize = 60;
 const QUOTED_LINE: usize = 400;
 
+/// The state of a pull request on a platform.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// Address of the platform.
+    pub base: String,
+    pub project: String,
+    /// The commit that was looked at.
+    pub head: String,
+}
+
 /// What to remember about some lines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remark {
@@ -34,6 +44,9 @@ pub struct Remark {
     /// The lines with their marker (`+`, `-` or a space).
     pub code: Vec<String>,
     pub text: String,
+    /// Where the diff came from when a platform sent it. Remarks of earlier versions do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +206,33 @@ mod tests {
             end: 4,
             code: vec!["+a\r".into(), "-```b".into()],
             text: text.into(),
+            origin: None,
         }
+    }
+
+    #[test]
+    fn remarks_of_earlier_versions_are_still_there() {
+        let t = TestRepo::new();
+        let dir = t.repo.annotation_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            r#"[{"id":4,"time":1,"source":"pull request #3","path":"a","old":false,"start":1,"end":1,"code":["+a"],"text":"x"}]"#,
+        )
+        .unwrap();
+        assert_eq!(t.repo.annotations().unwrap()[0].remark.origin, None);
+        let origin = Some(Origin {
+            base: "https://h".into(),
+            project: "o/app".into(),
+            head: "1a".into(),
+        });
+        let new = Remark {
+            origin: origin.clone(),
+            ..remark("y")
+        };
+        assert_eq!(t.repo.annotate(new).unwrap().id, 5);
+        let all = t.repo.annotations().unwrap();
+        assert_eq!((all.len(), &all[1].remark.origin), (2, &origin));
     }
 
     #[test]

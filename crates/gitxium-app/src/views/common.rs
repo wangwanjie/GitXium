@@ -46,6 +46,17 @@ pub fn empty(
     hint: impl Into<SharedString>,
     cx: &App,
 ) -> AnyElement {
+    empty_with(icon, title, hint, None, cx)
+}
+
+/// The same with a button for what to do next, right below the hint.
+pub fn empty_with(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    action: Option<Button>,
+    cx: &App,
+) -> AnyElement {
     let hint: SharedString = hint.into();
     v_flex()
         .size_full()
@@ -65,6 +76,7 @@ pub fn empty(
                     .child(hint),
             )
         })
+        .children(action.map(|action| div().pt_2().child(action)))
         .into_any_element()
 }
 

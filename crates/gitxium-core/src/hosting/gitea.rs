@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
-    address::encode,
+    address::{Platform, encode},
     forge::{Call, Forge, detail, joined, methods, query},
     model::{
         Check, Filter, Issue, MergeMethod, Page, Pull, PullCommit, PullDetail, PullFile, PullState, Remark,
@@ -220,12 +220,7 @@ impl Forge for Gitea {
                     Some((owner, _)) => format!("{owner}:{}", new.source_branch),
                     None => new.source_branch.clone(),
                 };
-                // There is no field for drafts; the title says it
-                let title = if new.draft {
-                    format!("WIP: {}", new.title)
-                } else {
-                    new.title.clone()
-                };
+                let title = new.full_title(Platform::Gitea);
                 let body =
                     json!({ "title": title, "body": new.body, "head": head, "base": new.target_branch });
                 call.write(Method::POST, &format!("{path}/pulls"), &body)

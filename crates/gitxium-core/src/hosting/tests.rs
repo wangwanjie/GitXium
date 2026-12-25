@@ -736,7 +736,12 @@ fn reviews_with_comments_on_lines() {
             assert_eq!(preview.unwrap_err().code, ErrorCode::InvalidArgument);
             continue;
         }
-        client.perform(&write, &preview.unwrap().state, &go()).unwrap();
+        let preview = preview.unwrap();
+        assert_eq!(
+            (preview.verdict, preview.draft),
+            (Some(Verdict::RequestChanges), None)
+        );
+        client.perform(&write, &preview.state, &go()).unwrap();
         let body: Value = serde_json::from_str(&server.asked().pop().unwrap().body).unwrap();
         assert_eq!(
             (&body["event"], &body["commit_id"]),
@@ -835,9 +840,12 @@ fn a_fork_is_named_when_a_pull_request_is_made() {
         });
         let preview = client.preview(&write, &go()).unwrap();
         assert_eq!(preview.target, "ann/app:topic → main");
+        assert_eq!((preview.draft, preview.verdict), (Some(true), None));
         client.perform(&write, &preview.state, &go()).unwrap();
         let asked = server.asked().pop().unwrap();
         let body: Value = serde_json::from_str(&asked.body).unwrap();
+        // The preview has the very title that is sent, including the word for a draft
+        assert_eq!(preview.content.lines().next(), body["title"].as_str());
         if platform == Platform::GitLab {
             assert!(
                 asked.path.contains("/projects/ann%2Fapp/merge_requests"),
@@ -893,6 +901,40 @@ fn accounts_are_kept_without_their_tokens() {
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidArgument);
     assert!(Client::sign_in(Platform::Bitbucket, "", &token(), Proxy::Inherit, &go()).is_err());
     assert!(Token::new("two words").is_err() && Token::new("").is_err() && Token::new("日").is_err());
+}
+
+#[test]
+fn a_server_on_this_computer_is_asked_without_a_proxy() {
+    let server = platform_server(Platform::Gitea);
+    let proxy = TestServer::start(|_| Answer::new(200, json!([])));
+    let t = TestRepo::new();
+    t.commit("a", "1\n", "First");
+    t.git(&[
+        "remote",
+        "add",
+        "origin",
+        &format!("{}/owner/app.git", server.url),
+    ]);
+    let (dir, keys) = (tempfile::tempdir().unwrap(), MemoryKeys::default());
+    let account = Account {
+        platform: Platform::Gitea,
+        base: server.url.clone(),
+        login: "me".into(),
+    };
+    Accounts::add(dir.path(), &keys, account, &token()).unwrap();
+    let hosted = t
+        .repo
+        .hosted(&Accounts::load(dir.path()).unwrap())
+        .unwrap()
+        .remove(0);
+    // Both the general setting and that of the remote
+    for key in ["http.proxy", "remote.origin.proxy"] {
+        t.git(&["config", key, &proxy.url]);
+        let client = Client::for_remote(&t.repo, &hosted, dir.path(), &keys).unwrap();
+        client.pull(3, &go()).unwrap();
+    }
+    assert!(proxy.asked().is_empty(), "the proxy must not see the token");
+    assert!(!server.asked().is_empty());
 }
 
 #[test]

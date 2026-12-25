@@ -168,10 +168,10 @@ impl Http {
             .connect_timeout(CONNECT_TIMEOUT)
             // Followed by hand, because the token must not reach another host
             .redirect(reqwest::redirect::Policy::none());
-        if crate::ai::is_loopback(&self.base) && self.proxy == Proxy::Inherit {
-            builder = builder.no_proxy();
-        }
         match &self.proxy {
+            // A server on this computer may use plain HTTP, and a proxy would then see the token. It could not reach
+            // the server anyway
+            _ if crate::ai::is_loopback(&self.base) => builder = builder.no_proxy(),
             Proxy::Inherit => {}
             Proxy::Direct => builder = builder.no_proxy(),
             Proxy::Custom(url) => {

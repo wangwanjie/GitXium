@@ -15,7 +15,23 @@ use super::{
     compose::{Compose, Composed},
     *,
 };
-use crate::{dialogs::git_output, windows};
+use crate::{dialogs::git_output, views::annotations, windows};
+
+/// Something to send, with the remarks that go along and are done with afterwards.
+#[derive(Clone)]
+struct Outgoing {
+    write: Write,
+    remarks: Vec<u64>,
+}
+
+impl From<Write> for Outgoing {
+    fn from(write: Write) -> Self {
+        Self {
+            write,
+            remarks: vec![],
+        }
+    }
+}
 
 impl HostingView {
     /// Where a text is kept until it was really sent.
@@ -30,7 +46,7 @@ impl HostingView {
         spec: Compose,
         window: &mut Window,
         cx: &mut Context<Self>,
-        build: impl Fn(&Composed) -> Write + 'static,
+        build: impl Fn(&Composed) -> Outgoing + 'static,
     ) {
         let key = self.draft_key(about);
         let draft = self
@@ -61,8 +77,8 @@ impl HostingView {
                 });
             },
             move |composed, _, cx| {
-                let write = build(&composed);
-                let _ = owner.update(cx, |this, cx| this.prepare(write, key.clone(), cx));
+                let outgoing = build(&composed);
+                let _ = owner.update(cx, |this, cx| this.prepare(outgoing, key.clone(), cx));
             },
         );
     }
@@ -91,6 +107,7 @@ impl HostingView {
                 },
                 Chosen::Issue(id) => Write::CommentIssue { id: id.clone(), body },
             }
+            .into()
         });
     }
 
@@ -104,20 +121,29 @@ impl HostingView {
             place.project.platform,
         );
         let source = patch::source(number);
-        let remarks: Vec<LineComment> = self
+        // The same number exists in every project, and lines move with every push
+        let origin = self.origin(open);
+        let (ids, remarks): (Vec<u64>, Vec<LineComment>) = self
             .repo
             .read(cx)
             .annotations
             .iter()
-            .map(|annotation| &annotation.remark)
-            .filter(|remark| remark.source == source)
-            .map(|remark| LineComment {
-                path: remark.path.clone(),
-                line: remark.end,
-                old: remark.old,
-                body: remark.text.clone(),
+            .filter(|known| {
+                known.remark.source == source
+                    && known.remark.origin.is_some()
+                    && known.remark.origin == origin
             })
-            .collect();
+            .map(|known| {
+                let remark = &known.remark;
+                let comment = LineComment {
+                    path: remark.path.clone(),
+                    line: remark.end,
+                    old: remark.old,
+                    body: remark.text.clone(),
+                };
+                (known.id, comment)
+            })
+            .unzip();
         let verdicts = verdicts(platform);
         let own = takes_line_comments(platform);
         let spec = Compose {
@@ -154,12 +180,15 @@ impl HostingView {
                 }
                 vec![]
             };
-            Write::Review {
-                number,
-                verdict,
-                body: body.trim().to_owned(),
-                head: head.clone(),
-                lines,
+            Outgoing {
+                write: Write::Review {
+                    number,
+                    verdict,
+                    body: body.trim().to_owned(),
+                    head: head.clone(),
+                    lines,
+                },
+                remarks: if composed.toggle { ids.clone() } else { vec![] },
             }
         });
     }
@@ -186,6 +215,7 @@ impl HostingView {
                     .unwrap_or(MergeMethod::Merge),
                 head: head.clone(),
             }
+            .into()
         });
     }
 
@@ -242,16 +272,17 @@ impl HostingView {
                 target_branch: line(1),
                 draft: composed.toggle,
             })
+            .into()
         });
     }
 
     /// Asks the platform what this would affect and shows it.
-    fn prepare(&mut self, write: Write, draft: String, cx: &mut Context<Self>) {
+    fn prepare(&mut self, outgoing: Outgoing, draft: String, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
         self.sending = true;
-        let asked = write.clone();
+        let asked = outgoing.write.clone();
         self.request(
             Cancel::new(),
             move |client, cancel| client.preview(&asked, cancel),
@@ -263,7 +294,7 @@ impl HostingView {
                 windows::present(&this.repo, cx, move |window, cx| match result {
                     Ok(preview) => confirm(preview, window, cx, move |preview, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
-                            this.send(write.clone(), preview.state.clone(), draft.clone(), cx);
+                            this.send(outgoing.clone(), preview.state.clone(), draft.clone(), cx);
                         });
                     }),
                     Err(error) => crate::dialogs::show_error(error, window, cx),
@@ -273,12 +304,13 @@ impl HostingView {
         cx.notify();
     }
 
-    fn send(&mut self, write: Write, shown: String, draft: String, cx: &mut Context<Self>) {
+    fn send(&mut self, outgoing: Outgoing, shown: String, draft: String, cx: &mut Context<Self>) {
         // A double click on the button of the preview must not send it twice
         if self.sending {
             return;
         }
         self.sending = true;
+        let Outgoing { write, remarks } = outgoing;
         self.request(
             Cancel::new(),
             move |client, cancel| client.perform(&write, &shown, cancel),
@@ -288,8 +320,16 @@ impl HostingView {
                 cx.notify();
                 match result {
                     Ok(done) => {
-                        this.repo
-                            .update(cx, |state, _| state.hosting_drafts.remove(&draft));
+                        this.repo.update(cx, |state, _| {
+                            state.hosting_drafts.remove(&draft);
+                            // At once, so that the next review cannot take them along again
+                            state.annotations.retain(|known| !remarks.contains(&known.id));
+                        });
+                        if !remarks.is_empty() {
+                            annotations::change(&this.repo, cx, move |repo| {
+                                repo.remove_annotations(&remarks)
+                            });
+                        }
                         let page = done.page.clone();
                         let notice = Notification::success(t!("hosting.sent"));
                         let notice = match page {
@@ -384,6 +424,17 @@ fn confirm(
             (t!("hosting.confirm.as"), preview.login.clone()),
             (t!("hosting.confirm.target"), preview.target.clone()),
         ];
+        let verdict = preview
+            .verdict
+            .map(|verdict| (t!("hosting.confirm.verdict"), verdict_name(verdict)));
+        let draft = preview.draft.map(|draft| {
+            let state = if draft {
+                t!("hosting.draft")
+            } else {
+                t!("hosting.confirm.ready")
+            };
+            (t!("hosting.confirm.state"), state)
+        });
         let muted = cx.theme().muted_foreground;
         let (preview, agreed) = (preview.clone(), agreed.clone());
         alert
@@ -394,7 +445,7 @@ fn confirm(
                 v_flex()
                     .gap_3()
                     .text_sm()
-                    .children(rows.map(|(label, text)| {
+                    .children(rows.into_iter().chain(verdict).chain(draft).map(|(label, text)| {
                         h_flex()
                             .items_start()
                             .gap_3()

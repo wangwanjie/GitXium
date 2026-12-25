@@ -31,7 +31,7 @@ use super::common;
 use crate::{
     commands,
     dialogs::{self, Confirmation, Field, Prompt, confirm, prompt},
-    hosting,
+    hosting::{self, Connections},
     icons::IconName,
     shell::Shell,
     state::{Load, Op, RepoState},
@@ -202,6 +202,28 @@ impl ConnectionsView {
         work: impl FnOnce() -> Result<T> + Send + 'static,
         done: impl FnOnce(T, &mut Window, &mut App) + 'static,
     ) {
+        self.act_then(window, cx, work, |_| {}, done);
+    }
+
+    /// The same for accounts: connections with the old ones end, even if this dialog is closed by then.
+    fn act_on_accounts<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        done: impl FnOnce(T, &mut Window, &mut App) + 'static,
+    ) {
+        self.act_then(window, cx, work, Connections::changed, done);
+    }
+
+    fn act_then<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        always: impl FnOnce(&mut App) + 'static,
+        done: impl FnOnce(T, &mut Window, &mut App) + 'static,
+    ) {
         if self.busy {
             return;
         }
@@ -210,6 +232,8 @@ impl ConnectionsView {
         let work = cx.background_spawn(async move { work() });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
+            // Even after a failure, because half of it may have happened
+            let _ = cx.update(|_, cx| always(cx));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.reload(cx);
@@ -248,7 +272,7 @@ impl ConnectionsView {
                 let (address, token) = (answers.text(0).to_owned(), answers.text(1).to_owned());
                 let dir = hosting::config_dir(cx);
                 let _ = owner.update(cx, |this, cx| {
-                    this.act(
+                    this.act_on_accounts(
                         window,
                         cx,
                         move || hosting::sign_in(&dir, platform, &address, &token),
@@ -282,7 +306,7 @@ impl ConnectionsView {
                 let (dir, account) = (hosting::config_dir(cx), account.clone());
                 let _ = owner.update(cx, |this, cx| {
                     this.listing.clear();
-                    this.act(
+                    this.act_on_accounts(
                         window,
                         cx,
                         move || Accounts::remove(&dir, hosting::keys(), &account),
@@ -354,16 +378,26 @@ impl ConnectionsView {
             cx,
             move |answers, _, cx| {
                 let address = answers.text(0).to_owned();
-                let _ = owner.update(cx, |this, cx| this.test(address, false, cx));
+                let _ = owner.update(cx, |this, cx| this.test(address, cx));
             },
         );
     }
 
-    fn test(&mut self, address: String, trust_new: bool, cx: &mut Context<Self>) {
+    fn test(&mut self, address: String, cx: &mut Context<Self>) {
         self.tested.clear();
         self.load(
             |this| &mut this.tested,
-            move || ssh()?.test(&address, trust_new, &Cancel::new()),
+            move || ssh()?.test(&address, false, &Cancel::new()),
+            cx,
+        );
+    }
+
+    /// Stores the key of the server that was tested, if it still shows the one on screen.
+    fn trust(&mut self, seen: SshTest, cx: &mut Context<Self>) {
+        self.tested.clear();
+        self.load(
+            |this| &mut this.tested,
+            move || ssh()?.trust(&seen, &Cancel::new()),
             cx,
         );
     }
@@ -379,6 +413,7 @@ impl ConnectionsView {
         });
         cx.spawn(async move |this, cx| {
             let _ = done.await;
+            cx.update(Connections::changed);
             let _ = this.update(cx, |this, cx| this.reload(cx));
         })
         .detach();
@@ -392,17 +427,19 @@ impl ConnectionsView {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
-        let value = match current {
-            Proxy::Custom(url) => url.clone(),
-            _ => String::new(),
+        let current = current.clone();
+        let note = if current.has_login() {
+            t!("hosting.proxy.login_note")
+        } else {
+            t!("hosting.proxy.custom_note")
         };
         prompt(
             Prompt {
                 title: t!("hosting.proxy.custom_title", name = remote),
-                note: Some(t!("hosting.proxy.custom_note")),
+                note: Some(note),
                 fields: vec![
                     Field::new(t!("hosting.account.address"))
-                        .value(value)
+                        .value(current.without_login().unwrap_or_default())
                         .placeholder("http://127.0.0.1:7890"),
                 ],
                 toggles: Vec::new(),
@@ -410,8 +447,9 @@ impl ConnectionsView {
             },
             window,
             cx,
-            move |answers, window, cx| match Proxy::parse(answers.text(0)) {
-                Ok(proxy) => {
+            move |answers, window, cx| match entered(&current, answers.text(0)) {
+                Ok(None) => {}
+                Ok(Some(proxy)) => {
                     let remote = remote.clone();
                     let _ = owner.update(cx, |this, cx| this.set_proxy(remote, proxy, cx));
                 }
@@ -708,7 +746,7 @@ impl ConnectionsView {
             )
         };
         let unknown = test.cause == Some(gitxium_core::diagnose::Cause::HostKeyUnknown);
-        let host = test.host.clone();
+        let seen = test.clone();
         Some(
             v_flex()
                 .gap_1()
@@ -725,7 +763,7 @@ impl ConnectionsView {
                                     .small()
                                     .label(t!("hosting.ssh.trust"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.test(format!("git@{host}"), true, cx);
+                                        this.trust(seen.clone(), cx);
                                     })),
                             ),
                         )
@@ -807,6 +845,18 @@ impl ConnectionsView {
     }
 }
 
+/// The proxy to store. `None` when the address is the one that was offered: its login was left out there and must not
+/// get lost by that.
+fn entered(current: &Proxy, text: &str) -> Result<Option<Proxy>> {
+    if current
+        .without_login()
+        .is_some_and(|offered| offered == text.trim())
+    {
+        return Ok(None);
+    }
+    Proxy::parse(text).map(Some)
+}
+
 fn row(cx: &App) -> gpui_kit::Div {
     h_flex()
         .py_2()
@@ -865,5 +915,26 @@ impl Render for ConnectionsView {
                 ),
             )
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_of_a_proxy_survives_when_nothing_was_changed() {
+        let current = Proxy::Custom("http://me:pw@h:1".into());
+        assert_eq!(current.without_login().as_deref(), Some("http://h:1"));
+        assert_eq!(entered(&current, " http://h:1 ").unwrap(), None);
+        assert_eq!(
+            entered(&current, "http://h:2").unwrap(),
+            Some(Proxy::Custom("http://h:2".into()))
+        );
+        assert_eq!(
+            entered(&Proxy::Inherit, "h:1").unwrap(),
+            Some(Proxy::Custom("http://h:1".into()))
+        );
+        assert!(entered(&Proxy::Inherit, "").is_err());
     }
 }

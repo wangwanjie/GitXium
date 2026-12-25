@@ -42,6 +42,8 @@ pub struct SshKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SshTest {
     pub host: String,
+    /// Login, host and port that were tested, to connect to the very same server again.
+    pub address: String,
     /// The server accepted one of the keys.
     pub accepted: bool,
     pub cause: Option<Cause>,
@@ -245,21 +247,134 @@ impl Ssh {
     /// Connects to a server the way Git does, without running anything there. An unknown server is only trusted with
     /// `trust_new`, which stores its key.
     pub fn test(&self, address: &str, trust_new: bool, cancel: &Cancel) -> Result<SshTest> {
+        let checking = if trust_new {
+            "StrictHostKeyChecking=accept-new"
+        } else {
+            "StrictHostKeyChecking=yes"
+        };
+        self.connect(address, &[checking.to_owned()], cancel)
+    }
+
+    /// Stores the key of a server that was tested, then tests it again. The server has to show the very key the user
+    /// compared; with any other key nothing is stored.
+    pub fn trust(&self, seen: &SshTest, cancel: &Cancel) -> Result<SshTest> {
+        let agreed = seen.host_key.as_deref().and_then(fingerprint).ok_or_else(|| {
+            GitError::invalid("the key of the server is not known").with_hint("Test it again.")
+        })?;
+        // SSH writes the key aside, in the form its own settings ask for. Nobody signs in before it was compared
+        let aside = tempfile::tempdir()?;
+        let fresh = aside.path().join("known_hosts");
+        let options = [
+            "StrictHostKeyChecking=accept-new".to_owned(),
+            format!("UserKnownHostsFile=\"{}\"", fresh.display()),
+            format!("GlobalKnownHostsFile=\"{}\"", aside.path().join("none").display()),
+            "UpdateHostKeys=no".to_owned(),
+            // A connection that is open already would show no key
+            "ControlPath=none".to_owned(),
+            "PreferredAuthentications=none".to_owned(),
+        ];
+        let found = self.connect(&seen.address, &options, cancel)?;
+        if found.host_key.is_none() {
+            // It was not reached at all; the message says why
+            return Ok(found);
+        }
+        let entry = fs::read_to_string(&fresh).unwrap_or_default();
+        let mut command = Command::new(&self.keygen);
+        command.arg("-l").arg("-f").arg(&fresh);
+        let (_, listed, _) = self.run(command, GENERATE_TIMEOUT, cancel)?;
+        let mut keys = listed.lines().map(fingerprint).peekable();
+        if entry.trim().is_empty() || keys.peek().is_none() || !keys.all(|key| key == Some(agreed)) {
+            return Err(GitError::new(
+                ErrorCode::StalePlan,
+                format!("{} shows another key than the one you compared", seen.host),
+            )
+            .with_hint(
+                "Nothing was stored. Test the connection again and compare the key; this can be an attack.",
+            ));
+        }
+        self.remember(&seen.address, &entry, cancel)?;
+        self.test(&seen.address, false, cancel)
+    }
+
+    /// Adds lines to the file SSH itself would add them to.
+    fn remember(&self, address: &str, entry: &str, cancel: &Cancel) -> Result<()> {
+        let (mut command, target) = self.command(address)?;
+        command.arg("-G").arg("--").arg(target);
+        let (_, settings, _) = self.run(command, TEST_TIMEOUT, cancel)?;
+        let file = self.known_hosts(&settings);
+        if file.starts_with(&self.dir) {
+            self.create_dir()?;
+        }
+        let ends_open = match fs::read(&file) {
+            Ok(data) => data.last().is_some_and(|byte| *byte != b'\n'),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let mut options = fs::OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let gap = if ends_open { "\n" } else { "" };
+        // In one piece, because other programs may add to it as well
+        std::io::Write::write_all(
+            &mut options.open(file)?,
+            format!("{gap}{}\n", entry.trim_end()).as_bytes(),
+        )?;
+        Ok(())
+    }
+
+    /// The first file for known servers in the output of `ssh -G`.
+    fn known_hosts(&self, settings: &str) -> PathBuf {
+        let usual = self.dir.join("known_hosts");
+        let files = settings
+            .lines()
+            .find_map(|line| line.strip_prefix("userknownhostsfile "))
+            .unwrap_or_default();
+        // Names are not quoted there, so a home folder with a space in it has to be recognized as a whole
+        if files.starts_with(&*usual.to_string_lossy()) {
+            return usual;
+        }
+        match files.split_whitespace().next() {
+            None => usual,
+            Some(first) => match (first.strip_prefix("~/"), self.dir.parent()) {
+                (Some(rest), Some(home)) => home.join(rest),
+                _ => first.into(),
+            },
+        }
+    }
+
+    /// The program with the port, and the destination that has to follow last.
+    fn command(&self, address: &str) -> Result<(Command, String)> {
         let (user, host, port) = destination(address)?;
         let mut command = Command::new(&self.ssh);
-        command
-            .args(["-T", "-v", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o"])
-            .arg(if trust_new {
-                "StrictHostKeyChecking=accept-new"
-            } else {
-                "StrictHostKeyChecking=yes"
-            });
         if let Some(port) = &port {
             command.args(["-p", port]);
         }
-        command.arg("--").arg(format!("{user}@{host}"));
         command.env("LC_ALL", "C");
-        let (_, out, log) = self.run(command, TEST_TIMEOUT, cancel)?;
+        Ok((command, format!("{user}@{host}")))
+    }
+
+    fn connect(&self, address: &str, options: &[String], cancel: &Cancel) -> Result<SshTest> {
+        let (user, host, port) = destination(address)?;
+        let (mut command, target) = self.command(address)?;
+        // The log of this very connection. A jump host in between is a process of its own that writes to the error
+        // output, so neither its key nor its login can be taken for those of the server
+        let aside = tempfile::tempdir()?;
+        let log = aside.path().join("log");
+        command
+            .args(["-T", "-v", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
+            .args(["-o", "FingerprintHash=sha256"])
+            .arg("-E")
+            .arg(&log);
+        for option in options {
+            command.args(["-o", option]);
+        }
+        command.arg("--").arg(target);
+        let (_, out, errors) = self.run(command, TEST_TIMEOUT, cancel)?;
+        let log = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).into_owned();
         let accepted = log.contains("Authenticated to ") || log.contains("Authentication succeeded");
         let host_key = log
             .lines()
@@ -267,12 +382,17 @@ impl Ssh {
             .map(|(_, key)| key.trim().to_owned());
         let said: Vec<&str> = log
             .lines()
+            .chain(errors.lines())
             .chain(out.lines())
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with("debug1:") && !is_noise(line))
             .collect();
         let message = redact(&crate::handover::plain(&said.join("\n")));
         Ok(SshTest {
+            address: match port {
+                Some(port) => format!("ssh://{user}@{host}:{port}"),
+                None => format!("{user}@{host}"),
+            },
             host,
             accepted,
             cause: if accepted { None } else { from_text(&message) },
@@ -280,6 +400,11 @@ impl Ssh {
             host_key,
         })
     }
+}
+
+/// The `SHA256:…` in `ssh-ed25519 SHA256:…` or `256 SHA256:… host (ED25519)`.
+fn fingerprint(key: &str) -> Option<&str> {
+    key.split_whitespace().find(|word| word.starts_with("SHA256:"))
 }
 
 fn is_noise(line: &str) -> bool {
@@ -420,7 +545,10 @@ mod tests {
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\nprintf '%s ' \"$@\" > {}/args\n{script}\n",
+                "#!/bin/sh\nprintf '%s ' \"$@\" > {0}/args\nprintf '%s ' \"$@\" >> {0}/all\n\
+for arg; do case \"${{previous}}\" in -E) log=\"${{arg}}\";; esac; case \"${{arg}}\" in \
+UserKnownHostsFile=*) known=$(printf %s \"${{arg#*=}}\" | tr -d '\"');; esac; previous=\"${{arg}}\"; done\n\
+exec 3>&2; [ -z \"${{log}}\" ] || exec 2>>\"${{log}}\"\n{script}\n",
                 dir.display()
             ),
         )
@@ -472,6 +600,102 @@ mod tests {
         };
         let error = missing.test("h", false, &Cancel::new()).unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    /// A server that shows this public key, and what `ssh -v` says about it.
+    #[cfg(unix)]
+    fn showing(key: &SshKey) -> String {
+        format!(
+            "echo 'debug1: Server host key: ssh-ed25519 {}' >&2\n\
+if [ -n \"${{known}}\" ]; then echo '[example.com]:2222 {}' > \"${{known}}\"; fi\n\
+echo 'Host key verification failed.' >&2; exit 255",
+            key.fingerprint, key.public
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_key_and_the_server_that_were_shown_are_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = at(dir.path());
+        let shown = ssh.generate("server", "", "").unwrap();
+        let other = ssh.generate("other", "", "").unwrap();
+        let known = ssh.dir.join("known_hosts");
+        fs::write(&known, "older ssh-ed25519 AAAA").unwrap();
+
+        let seen = answering(dir.path(), &showing(&shown))
+            .test("ssh://me@example.com:2222/a/b", false, &Cancel::new())
+            .unwrap();
+        assert_eq!(seen.address, "ssh://me@example.com:2222");
+        assert_eq!(seen.cause, Some(Cause::HostKeyUnknown));
+        assert!(!fs::read_to_string(&known).unwrap().contains("example.com"));
+
+        // Somebody else answers by now
+        let error = answering(dir.path(), &showing(&other))
+            .trust(&seen, &Cancel::new())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StalePlan);
+        assert_eq!(fs::read_to_string(&known).unwrap(), "older ssh-ed25519 AAAA");
+
+        fs::remove_file(dir.path().join("all")).unwrap();
+        answering(dir.path(), &showing(&shown))
+            .trust(&seen, &Cancel::new())
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&known).unwrap(),
+            format!("older ssh-ed25519 AAAA\n[example.com]:2222 {}\n", shown.public)
+        );
+        // Every connection went to the same login, host and port
+        let calls = fs::read_to_string(dir.path().join("all")).unwrap();
+        assert_eq!(calls.matches("-- me@example.com ").count(), 3, "{calls}");
+        assert_eq!(calls.matches("-p 2222 ").count(), 3, "{calls}");
+
+        // Without a key there is nothing that could have been compared
+        let blind = SshTest {
+            host_key: None,
+            ..seen
+        };
+        assert!(ssh.trust(&blind, &Cancel::new()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_jump_host_is_not_taken_for_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        // The jump host is another process and writes to the error output
+        let run = |script: &str| {
+            answering(dir.path(), script)
+                .test("git@example.com", false, &Cancel::new())
+                .unwrap()
+        };
+        let jump = "echo 'debug1: Server host key: ssh-ed25519 SHA256:jump' >&3; ";
+        let behind = run(&format!(
+            "{jump} echo 'Authenticated to jump ([1.2.3.4]:22).' >&3; \
+echo 'debug1: Server host key: ssh-ed25519 SHA256:target' >&2; echo 'Host key verification failed.' >&2; exit 255"
+        ));
+        assert_eq!(behind.host_key.as_deref(), Some("ssh-ed25519 SHA256:target"));
+        assert!(!behind.accepted);
+        let stuck = run(&format!(
+            "{jump} echo 'Host key verification failed.' >&3; exit 255"
+        ));
+        assert_eq!((stuck.cause, stuck.host_key), (Some(Cause::HostKeyUnknown), None));
+    }
+
+    #[test]
+    fn the_file_for_known_servers_follows_the_settings() {
+        let ssh = at(Path::new("/home/a b"));
+        let usual = ssh.dir.join("known_hosts");
+        let first = |settings: &str| ssh.known_hosts(settings);
+        assert_eq!(first(""), usual);
+        assert_eq!(
+            first(&format!(
+                "port 22\nuserknownhostsfile {0} {0}2\n",
+                usual.display()
+            )),
+            usual
+        );
+        assert_eq!(first("userknownhostsfile /x/hosts /y"), Path::new("/x/hosts"));
+        assert_eq!(first("userknownhostsfile ~/k"), Path::new("/home/a b/k"));
     }
 
     #[test]

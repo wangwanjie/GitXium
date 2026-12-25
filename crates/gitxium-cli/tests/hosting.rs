@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const SECRET: &str = "s3cr3t-T0ken-value";
+/// Clears the screen, sets the title of the window, returns to the start of the line and turns the text around.
+const ODD: &str = "a\u{1b}[2J\u{1b}]0;x\u{7}b\rc\u{9b}1m\u{202e}\td";
 
 fn server() -> TestServer {
     TestServer::start(|asked| {
@@ -21,6 +23,21 @@ fn server() -> TestServer {
             ("GET", "/repos/o/app/pulls/3") => Answer::new(200, pull),
             ("GET", "/repos/o/app") => Answer::new(200, json!({})),
             ("GET", _) if path.ends_with("/status") => Answer::new(200, json!({ "statuses": [] })),
+            ("GET", "/repos/o/app/pulls/3/files") => {
+                Answer::new(200, json!([{ "filename": "a.txt", "status": "modified" }]))
+            }
+            ("GET", "/repos/o/app/pulls/3.diff") => Answer::new(
+                200,
+                format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-1\n+{ODD}\n"),
+            ),
+            ("GET", "/repos/o/app/issues/8") => Answer::new(
+                200,
+                json!({ "number": 8, "title": ODD, "state": "open", "user": { "login": ODD }, "body": ODD }),
+            ),
+            ("GET", "/repos/o/app/issues/8/comments") => Answer::new(
+                200,
+                json!([{ "id": 1, "user": { "login": "x" }, "body": ODD, "created_at": "2026-01-02T03:04:06Z" }]),
+            ),
             ("GET", "/repos/o/app/issues/7") => Answer::new(
                 200,
                 json!({ "number": 7, "title": "Broken login", "state": "open" }),
@@ -49,8 +66,12 @@ fn setup() -> Setup {
 
 impl Setup {
     fn run(&self, args: &[&str], input: &str) -> (i32, Value) {
+        let (code, text, _) = self.output(&[&["--json"], args].concat(), input);
+        (code, serde_json::from_str(&text).unwrap())
+    }
+
+    fn output(&self, args: &[&str], input: &str) -> (i32, String, String) {
         let mut child = common::command(self.repo.path())
-            .arg("--json")
             .args(args)
             .env("GITXIUM_CONFIG_DIR", self.config.path())
             .env("GITXIUM_HOSTING_URL", &self.server.url)
@@ -64,15 +85,12 @@ impl Setup {
         child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         let output = child.wait_with_output().unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        let errors = String::from_utf8_lossy(&output.stderr);
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(
             !text.contains(SECRET) && !errors.contains(SECRET),
             "{text}{errors}"
         );
-        (
-            output.status.code().unwrap(),
-            serde_json::from_str(&text).unwrap(),
-        )
+        (output.status.code().unwrap(), text, errors)
     }
 
     fn sent(&self) -> usize {
@@ -124,6 +142,70 @@ fn comments_come_from_standard_input_and_errors_hide_the_token() {
     assert!(t.server.asked().pop().unwrap().body.contains("From a file"));
     let (code, error) = t.run(&["pr", "show", "99"], "");
     assert_eq!((code, &error["error"]["code"]), (4, &json!("not_found")));
+}
+
+#[test]
+fn text_from_a_platform_cannot_steer_the_terminal() {
+    let t = setup();
+    let calm = |text: &str| {
+        let bad = |c: char| (c.is_control() && !matches!(c, '\n' | '\t')) || c == '\u{202e}';
+        assert!(!text.contains(bad), "{text:?}");
+        assert!(text.contains("a[2J]0;xbc1m\td"), "{text:?}");
+    };
+    // A patch is kept as it came, because every character of it counts
+    let (code, shown, _) = t.output(&["pr", "diff", "3"], "");
+    assert_eq!(code, 0);
+    calm(&shown);
+    let (_, shown) = t.run(&["pr", "diff", "3"], "");
+    let patch = shown["data"]["files"][0]["patch"].as_str().unwrap();
+    assert!(patch.contains(ODD), "{patch:?}");
+    let (_, shown, _) = t.output(&["issue", "show", "8"], "");
+    calm(&shown);
+    // The preview goes to the error output when it was not agreed to
+    let (code, _, errors) = t.output(&["issue", "comment", "8", "--body", "x"], "");
+    assert_eq!(code, 17);
+    calm(&errors);
+}
+
+#[test]
+fn a_preview_names_the_verdict_and_the_final_title() {
+    let t = setup();
+    let (_, text, _) = t.output(
+        &[
+            "--dry-run",
+            "pr",
+            "review",
+            "3",
+            "--verdict",
+            "request-changes",
+            "--body",
+            "No",
+        ],
+        "",
+    );
+    assert!(text.contains("verdict: request changes\n"), "{text}");
+    let create = [
+        "--dry-run",
+        "pr",
+        "create",
+        "--title",
+        "Add it",
+        "--base",
+        "main",
+        "--head",
+        "topic",
+    ];
+    let (_, text, _) = t.output(&[&create[..], &["--draft"]].concat(), "");
+    assert!(
+        text.contains("draft: yes\n") && text.contains("| WIP: Add it\n"),
+        "{text}"
+    );
+    let (_, text, _) = t.output(&create, "");
+    assert!(
+        text.contains("draft: no\n") && text.contains("| Add it\n"),
+        "{text}"
+    );
+    assert_eq!(t.sent(), 0);
 }
 
 #[test]
@@ -229,6 +311,7 @@ fn annotations_are_readable_for_agents() {
             end: 1,
             code: vec!["+2".into()],
             text: "Use a name".into(),
+            origin: None,
         })
         .unwrap();
     let (_, all) = t.run(&["annotations"], "");

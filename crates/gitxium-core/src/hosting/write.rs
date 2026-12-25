@@ -109,8 +109,12 @@ pub struct WritePreview {
     pub login: String,
     /// The pull request or issue: its number and title, or the branches of a new one.
     pub target: String,
-    /// Exactly the text that is published.
+    /// Exactly the text that is published; for a new pull request its title comes first.
     pub content: String,
+    /// What a review decides.
+    pub verdict: Option<Verdict>,
+    /// Whether a new pull request is a draft.
+    pub draft: Option<bool>,
     pub lines: Vec<LineComment>,
     pub cautions: Vec<Caution>,
     /// Changes with anything the preview was based on.
@@ -141,6 +145,17 @@ pub fn verdicts(platform: Platform) -> &'static [Verdict] {
 /// Whether a review may carry comments on lines.
 pub fn takes_line_comments(platform: Platform) -> bool {
     matches!(platform, Platform::GitHub | Platform::Gitea)
+}
+
+impl NewPull {
+    /// The title as it is published. Some platforms have no field for drafts; there the title says it.
+    pub(super) fn full_title(&self, platform: Platform) -> String {
+        match platform {
+            Platform::GitLab if self.draft => format!("Draft: {}", self.title),
+            Platform::Gitea if self.draft => format!("WIP: {}", self.title),
+            _ => self.title.clone(),
+        }
+    }
 }
 
 impl Write {
@@ -236,10 +251,10 @@ impl Write {
         }
     }
 
-    pub(super) fn content(&self) -> String {
+    pub(super) fn content(&self, platform: Platform) -> String {
         match self {
-            Self::CreatePull(new) if new.body.trim().is_empty() => new.title.clone(),
-            Self::CreatePull(new) => format!("{}\n\n{}", new.title, new.body),
+            Self::CreatePull(new) if new.body.trim().is_empty() => new.full_title(platform),
+            Self::CreatePull(new) => format!("{}\n\n{}", new.full_title(platform), new.body),
             Self::CommentPull { body, .. } | Self::CommentIssue { body, .. } | Self::Review { body, .. } => {
                 body.clone()
             }

@@ -6,6 +6,9 @@ use gpui_kit::component::{Icon, notification::Notification};
 use super::*;
 use crate::{commands, state::Op, windows};
 
+/// Characters of one description or comment that are laid out. The window would stand still for much more.
+const MAX_SHOWN: usize = 100_000;
+
 impl HostingView {
     pub(super) fn render_open(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.open.value {
@@ -330,10 +333,11 @@ impl HostingView {
     fn render_files(&self, open: &OpenPull, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.patch.read(cx).path().map(str::to_owned);
         let number = open.detail.pull.number;
+        let origin = self.origin(open);
         let rows = open.files.iter().map(|file| {
             let path = file.change.path.clone();
             let selected = shown.as_ref() == Some(&path);
-            let picked = file.clone();
+            let (picked, origin) = (file.clone(), origin.clone());
             h_flex()
                 .id(SharedString::from(format!("pull-file:{path}")))
                 .test_support()
@@ -351,9 +355,8 @@ impl HostingView {
                 .child(common::path_label(&path, cx))
                 .child(common::line_counts(&file.change, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let file = picked.clone();
-                    this.patch
-                        .update(cx, |patch, cx| patch.show(Some((file, number)), cx));
+                    let file = origin.clone().map(|origin| (picked.clone(), number, origin));
+                    this.patch.update(cx, |patch, cx| patch.show(file, cx));
                     cx.notify();
                 }))
         });
@@ -539,7 +542,27 @@ fn render_text(text: &str, none: &str, cx: &App) -> AnyElement {
     if text.trim().is_empty() {
         return quiet(none.to_owned(), cx).into_any_element();
     }
-    div().text_sm().child(text.trim().to_owned()).into_any_element()
+    render_clipped(text, cx)
+}
+
+/// The beginning of a text that may be shown, and whether that is not all of it.
+fn clip(text: &str) -> (&str, bool) {
+    let text = text.trim();
+    match text.char_indices().nth(MAX_SHOWN) {
+        Some((end, _)) => (&text[..end], true),
+        None => (text, false),
+    }
+}
+
+fn render_clipped(text: &str, cx: &App) -> AnyElement {
+    let (shown, cut) = clip(text);
+    v_flex()
+        .gap_1()
+        .child(div().text_sm().child(shown.to_owned()))
+        .when(cut, |this| {
+            this.child(quiet(t!("hosting.text_cut", count = MAX_SHOWN), cx))
+        })
+        .into_any_element()
 }
 
 fn render_remark(remark: &Remark, cx: &App) -> AnyElement {
@@ -570,7 +593,7 @@ fn render_remark(remark: &Remark, cx: &App) -> AnyElement {
                 .children(place.map(|place| quiet(place, cx).truncate())),
         )
         .when(!remark.body.trim().is_empty(), |this| {
-            this.child(div().text_sm().child(remark.body.trim().to_owned()))
+            this.child(render_clipped(&remark.body, cx))
         })
         .into_any_element()
 }
@@ -604,4 +627,18 @@ fn render_check(ix: usize, check: &Check, cx: &App) -> AnyElement {
             this.child(button.xsmall().on_click(move |_, _, cx| hosting::open(&link, cx)))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn very_long_texts_are_cut_between_characters() {
+        assert_eq!(clip(" short \n"), ("short", false));
+        let exact = "日".repeat(MAX_SHOWN);
+        assert_eq!(clip(&exact), (exact.as_str(), false));
+        let (shown, cut) = (format!("{exact}x"), true);
+        assert_eq!(clip(&shown), (exact.as_str(), cut));
+    }
 }

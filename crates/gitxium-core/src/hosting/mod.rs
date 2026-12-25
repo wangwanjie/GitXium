@@ -341,7 +341,12 @@ impl Client {
                 )
             }
         };
-        let content = write.content();
+        let content = write.content(self.platform);
+        let (verdict, draft) = match write {
+            Write::Review { verdict, .. } => (Some(*verdict), None),
+            Write::CreatePull(new) => (None, Some(new.draft)),
+            _ => (None, None),
+        };
         let state = digest(format!("{:?}\0{login}\0{project:?}\0{target}\0{basis}", write));
         Ok(WritePreview {
             action: write.action(),
@@ -352,6 +357,8 @@ impl Client {
             login: login.clone(),
             target,
             content,
+            verdict,
+            draft,
             lines,
             cautions,
             state,

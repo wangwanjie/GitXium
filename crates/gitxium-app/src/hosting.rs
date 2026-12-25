@@ -31,6 +31,22 @@ pub fn keys() -> &'static dyn KeyStore {
     &gitxium_core::hosting::account::KEYS
 }
 
+/// Changes whenever an account or a proxy did. Whoever keeps a connection to a platform watches it and connects anew.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct Connections(u64);
+
+impl gpui_kit::Global for Connections {}
+
+impl Connections {
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub fn changed(cx: &mut App) {
+        cx.default_global::<Self>().0 += 1;
+    }
+}
+
 pub fn config_dir(cx: &App) -> std::path::PathBuf {
     cx.global::<AppSettings>().dir().to_owned()
 }

@@ -145,6 +145,30 @@ async fn a_review_with_remarks_is_shown_and_then_sent_once(cx: &mut TestAppConte
             ("a.txt", 2, false)
         );
         assert_eq!(remark.code, ["+new"]);
+        let origin = remark.origin.as_ref().unwrap();
+        assert_eq!(
+            (
+                origin.base.as_str(),
+                origin.project.as_str(),
+                origin.head.as_str()
+            ),
+            (server.url.as_str(), "o/app", HEAD)
+        );
+        // The same number elsewhere, an older commit, and a remark from before this was written down
+        let own = remark.clone();
+        for change in 0..4 {
+            let mut other = own.clone();
+            other.text = "Not for this one".into();
+            match (change, &mut other.origin) {
+                (0, Some(origin)) => origin.base = "https://elsewhere".into(),
+                (1, Some(origin)) => origin.project = "o/other".into(),
+                (2, Some(origin)) => origin.head = "2".repeat(40),
+                (_, origin) => *origin = None,
+            }
+            repo.repo.annotate(other).unwrap();
+        }
+        let all = repo.repo.annotations().unwrap();
+        state.update(cx, |state, _| state.annotations = all);
     });
 
     ui.wait_gone(cx, "dialog").await;
@@ -165,7 +189,44 @@ async fn a_review_with_remarks_is_shown_and_then_sent_once(cx: &mut TestAppConte
         (&writes[0]["event"], &writes[0]["body"]),
         (&json!("REQUEST_CHANGES"), &json!("Almost"))
     );
+    assert_eq!(writes[0]["comments"].as_array().unwrap().len(), 1);
     assert_eq!(writes[0]["comments"][0]["body"], "Use a name");
+    // What was sent is gone, so the next review cannot send it again
+    ui.wait(cx, |_, _| repo.repo.annotations().unwrap().len() == 4)
+        .await;
+    ui.act(cx, |_, cx| {
+        let left = &state.read(cx).annotations;
+        assert!(left.iter().all(|known| known.remark.text == "Not for this one"));
+    });
+}
+
+#[gpui_kit::test]
+async fn nothing_goes_on_with_a_token_after_an_account_changed(cx: &mut TestAppContext) {
+    let server = platform();
+    let repo = hosted_repo(&server);
+    let ui = Ui::repo(cx, &repo, false).await;
+    sign_in(&ui, &server, SECRET);
+    ui.perform(cx, &registry::PULLS);
+    ui.wait_for(cx, "pull:3").await;
+    // Another window signs out
+    std::fs::write(ui.config.path().join("accounts.json"), r#"{"accounts":[]}"#).unwrap();
+    hosting::KEYS.delete(&format!("gitea@{}@me", server.url)).unwrap();
+    let before = server.asked().len();
+    ui.act(cx, |_, cx| hosting::Connections::changed(cx));
+    ui.wait_gone(cx, "pull:3").await;
+    let view = ui.act(cx, |_, cx| {
+        ui.shell.read(cx).workspace().unwrap().read(cx).hosting()
+    });
+    ui.act(cx, |_, cx| {
+        assert!(!view.read(cx).is_connected(), "the old connection is gone");
+    });
+    let later = server.asked().split_off(before);
+    assert!(
+        later
+            .iter()
+            .all(|asked| !asked.headers.contains_key("authorization")),
+        "the old token was used again"
+    );
 }
 
 #[gpui_kit::test]
@@ -262,8 +323,28 @@ async fn without_a_platform_the_page_says_what_to_do(cx: &mut TestAppContext) {
     let ui = Ui::repo(cx, &repo, false).await;
     ui.perform(cx, &registry::PULLS);
     ui.wait_for(cx, "hosting-accounts").await;
+    assert_near_the_middle(&ui, cx, "hosting-accounts");
     ui.press(cx, primary!("1"));
     ui.wait_for(cx, "unstaged:one.txt").await;
+}
+
+#[gpui_kit::test]
+async fn a_platform_without_lists_offers_its_page(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["remote", "add", "origin", "https://bitbucket.org/o/app.git"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.perform(cx, &registry::PULLS);
+    ui.wait_for(cx, "hosting-web-only").await;
+    assert_near_the_middle(&ui, cx, "hosting-web-only");
+}
+
+/// The button belongs to the text in the middle of the page, not to its lower edge.
+fn assert_near_the_middle(ui: &Ui, cx: &mut TestAppContext, button: &'static str) {
+    ui.act(cx, |window, _| {
+        let height = f32::from(window.viewport_size().height);
+        let middle = f32::from(window.find(button).bounds().center().y) / height;
+        assert!((0.4..0.7).contains(&middle), "{button} at {middle}");
+    });
 }
 
 #[gpui_kit::test]
@@ -362,7 +443,7 @@ async fn remarks_on_a_diff_are_copied_for_an_agent(cx: &mut TestAppContext) {
         use gpui_kit::component::diff::{DiffLineRange, DiffSide};
         let range = DiffLineRange::new("one.txt", DiffSide::Modified, 2, 2);
         let source = crate::views::annotations::source_name(&target.source);
-        crate::views::annotations::add(&state, &file, &range, source, window, cx);
+        crate::views::annotations::add(&state, &file, &range, (source, None), window, cx);
     });
     ui.wait_for(cx, "compose-submit").await;
     ui.write_text(cx, "Keep the old text");

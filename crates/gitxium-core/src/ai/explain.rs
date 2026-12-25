@@ -36,6 +36,23 @@ impl Question {
     }
 }
 
+/// Leaves private keys out. `in_key` tells whether the text begins inside of one, and afterwards whether it ends there.
+fn without_keys(text: &str, in_key: &mut bool) -> String {
+    let mut out = String::new();
+    if *in_key && !text.is_empty() {
+        out.push_str(KEY_OMITTED);
+        out.push('\n');
+    }
+    for line in text.lines() {
+        match key_line(line, in_key) {
+            Some("") => continue,
+            instead => out.push_str(instead.unwrap_or(line)),
+        }
+        out.push('\n');
+    }
+    out
+}
+
 impl Assistant<'_> {
     /// Collects what explaining some changes needs: the diff without secrets. No paths mean every changed file. Sends
     /// nothing.
@@ -56,8 +73,7 @@ impl Assistant<'_> {
             ));
         }
         let long = patch.len() > limit;
-        let text = sanitize(&patch, limit);
-        let present: HashSet<&str> = text.lines().filter_map(diff_path).collect();
+        let (text, present) = sanitize_diff(&patch, limit);
         let (mut sent, mut withheld) = (vec![], vec![]);
         for file in repo.changed_files(source)? {
             let wanted = paths.is_empty() || paths.contains(&file.path);
@@ -66,11 +82,7 @@ impl Assistant<'_> {
             }
             let old_is_secret = file.old_path.as_deref().is_some_and(is_sensitive_file);
             let binary = file.additions.is_none() && file.deletions.is_none();
-            if !is_sensitive_file(&file.path)
-                && !old_is_secret
-                && !binary
-                && present.contains(file.path.as_str())
-            {
+            if !is_sensitive_file(&file.path) && !old_is_secret && !binary && present.contains(&file.path) {
                 sent.push(file.path);
             } else {
                 withheld.push(file.path);
@@ -119,16 +131,28 @@ impl Assistant<'_> {
             "file: {}\nours: {}\ntheirs: {}\n",
             conflict.path, conflict.ours_label, conflict.theirs_label
         );
+        // A key may begin or end outside of the conflict, so each side is followed through the whole file
+        let mut in_key = [false; 3];
         for part in &conflict.parts {
-            if let ConflictPart::Conflict { ours, base, theirs } = part {
-                text.push_str("=== ours ===\n");
-                text.push_str(ours);
-                if let Some(base) = base {
-                    text.push_str("=== common base ===\n");
-                    text.push_str(base);
+            match part {
+                ConflictPart::Common { text } => {
+                    for side in &mut in_key {
+                        without_keys(text, side);
+                    }
                 }
-                text.push_str("=== theirs ===\n");
-                text.push_str(theirs);
+                ConflictPart::Conflict { ours, base, theirs } => {
+                    text.push_str("=== ours ===\n");
+                    text.push_str(&without_keys(ours, &mut in_key[0]));
+                    if let Some(base) = base {
+                        text.push_str("=== common base ===\n");
+                        text.push_str(&without_keys(base, &mut in_key[1]));
+                    }
+                    text.push_str("=== theirs ===\n");
+                    text.push_str(&without_keys(theirs, &mut in_key[2]));
+                    if base.is_none() {
+                        in_key[1] |= in_key[0] || in_key[2];
+                    }
+                }
             }
         }
         let text = sanitize(&text, self.settings.input_limit());
@@ -236,6 +260,63 @@ mod tests {
         let off = AiSettings::default();
         let refused = Assistant::new(&off, &NoKeys).changes_question(&t.repo, &DiffSource::Worktree, &[]);
         assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidArgument);
+    }
+
+    // Windows has no such names
+    #[cfg(unix)]
+    #[test]
+    fn sensitive_files_in_quoted_folders_stay_here() {
+        let t = TestRepo::new();
+        t.commit("we\"ird/.env", "PLAIN=one\n", "First");
+        t.write("we\"ird/.env", "PLAIN=hello-there\n");
+        t.write("we\"ird/a.txt", "fine\n");
+        let settings = enabled();
+        let question = Assistant::new(&settings, &NoKeys)
+            .changes_question(&t.repo, &DiffSource::Worktree, &[])
+            .unwrap();
+        assert!(!question.text.contains("hello-there"), "{}", question.text);
+        assert_eq!(question.sent, ["we\"ird/a.txt"]);
+        assert_eq!(question.withheld, ["we\"ird/.env"]);
+    }
+
+    #[test]
+    fn a_key_that_begins_outside_of_the_conflict_stays_here() {
+        let settings = enabled();
+        let common = |text: &str| ConflictPart::Common { text: text.into() };
+        let conflict = |ours: &str, base: Option<&str>, theirs: &str| ConflictPart::Conflict {
+            ours: ours.into(),
+            base: base.map(str::to_owned),
+            theirs: theirs.into(),
+        };
+        let file = ConflictFile {
+            path: "notes.txt".into(),
+            binary: false,
+            ours_label: "main".into(),
+            theirs_label: "topic".into(),
+            ours_deleted: false,
+            theirs_deleted: false,
+            parts: vec![
+                common("intro\n-----BEGIN OPENSSH PRIVATE KEY-----\n"),
+                conflict("OURSBODY\n", Some("BASEBODY\n"), "THEIRSBODY\n"),
+                common("MOREBODY\n-----END OPENSSH PRIVATE KEY-----\n"),
+                // Only one side has a key here, and it ends behind the conflict
+                conflict(
+                    "-----BEGIN PRIVATE KEY-----\nSECONDBODY\n",
+                    Some("plain base\n"),
+                    "plain theirs\n",
+                ),
+                common("-----END PRIVATE KEY-----\n"),
+                conflict("left\n", None, "right\n"),
+            ],
+        };
+        let text = Assistant::new(&settings, &NoKeys)
+            .conflict_question(&file)
+            .unwrap()
+            .text;
+        assert!(!text.contains("BODY"), "{text}");
+        for kept in ["plain base", "plain theirs", "left", "right", KEY_OMITTED] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
     }
 
     #[test]

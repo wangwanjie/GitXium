@@ -908,7 +908,7 @@ impl DiffPane {
             .map(|target| super::annotations::source_name(&target.source));
         Some(own_item(t!("hosting.note.add"), check, move |window, cx| {
             if let (Some(range), Some(source)) = (&range, &source) {
-                super::annotations::add(&repo, &content.read, range, source.clone(), window, cx);
+                super::annotations::add(&repo, &content.read, range, (source.clone(), None), window, cx);
             }
         }))
     }

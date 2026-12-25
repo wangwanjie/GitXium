@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gitxium_core::hosting::PullFile;
+use gitxium_core::{annotate::Origin, hosting::PullFile};
 use gitxium_i18n::t;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
@@ -34,8 +34,8 @@ const MAX_LINES: usize = 20_000;
 pub struct PatchView {
     repo: Entity<RepoState>,
     diff: Entity<DiffState>,
-    /// Name of the file and of the pull request.
-    shown: Option<(String, String)>,
+    /// Name of the file, and the pull request as it was read.
+    shown: Option<(String, (String, Option<Origin>))>,
     content: Option<Arc<PreparedDiff>>,
     generation: u64,
 }
@@ -61,15 +61,15 @@ impl PatchView {
     }
 
     /// Shows a file of a pull request, or nothing.
-    pub fn show(&mut self, file: Option<(PullFile, u64)>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, file: Option<(PullFile, u64, Origin)>, cx: &mut Context<Self>) {
         self.generation += 1;
         self.content = None;
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
-        self.shown = file
-            .as_ref()
-            .map(|(file, number)| (file.change.path.clone(), source(*number)));
+        self.shown = file.as_ref().map(|(file, number, origin)| {
+            (file.change.path.clone(), (source(*number), Some(origin.clone())))
+        });
         cx.notify();
-        let Some((file, _)) = file else {
+        let Some((file, ..)) = file else {
             return;
         };
         let generation = self.generation;

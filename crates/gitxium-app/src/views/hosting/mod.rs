@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gitxium_core::{
     ErrorCode, GitError, Result,
+    annotate::Origin,
     hosting::{
         Accounts, Check, Client, Filter, Hosted, Issue, Pull, PullCommit, PullDetail, PullFile, PullState,
         Remark, WebPage,
@@ -39,9 +40,10 @@ use gpui_kit::{
 pub use self::patch::PatchView;
 use super::{common, connections};
 use crate::{
-    format, hosting,
+    format,
+    hosting::{self, Connections},
     icons::IconName,
-    state::{Load, RepoState, repo::SLOW_AFTER},
+    state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,12 +127,22 @@ impl HostingView {
                 .placeholder(t!("hosting.search"))
                 .clean_on_escape()
         });
-        let subscriptions = vec![cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            // Every search is a request, so it waits for Enter
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.load_list(1, cx);
-            }
-        })];
+        let subscriptions = vec![
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+                // Every search is a request, so it waits for Enter
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.load_list(1, cx);
+                }
+            }),
+            cx.observe_global::<Connections>(|this, cx| this.reconnect(cx)),
+            // Taking back or repeating a change may bring another proxy
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
+                if matches!(event, RepoEvent::Finished(done) if matches!(done.op.name, "undo" | "redo")) {
+                    this.client = None;
+                    cx.notify();
+                }
+            }),
+        ];
         let patch = cx.new(|cx| PatchView::new(repo.clone(), cx));
         Self {
             repo,
@@ -197,6 +209,11 @@ impl HostingView {
     }
 
     #[cfg(test)]
+    pub fn is_connected(&self) -> bool {
+        self.client.is_some()
+    }
+
+    #[cfg(test)]
     pub fn patch_view(&self) -> Entity<PatchView> {
         self.patch.clone()
     }
@@ -205,6 +222,16 @@ impl HostingView {
         self.opening.cancel();
         self.chosen = None;
         self.open.clear();
+    }
+
+    /// An account or a proxy changed, maybe in another window: nothing may go on with the old token.
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.client = None;
+        self.listing.cancel();
+        self.opening.cancel();
+        if self.active {
+            self.reload(cx);
+        }
     }
 
     /// Looks at the remotes and accounts again, then at the list.
@@ -237,6 +264,16 @@ impl HostingView {
         named.or(places.first())
     }
 
+    /// What a remark on the open pull request belongs to.
+    fn origin(&self, open: &OpenPull) -> Option<Origin> {
+        let project = &self.place()?.project;
+        Some(Origin {
+            base: project.base.clone(),
+            project: project.path.clone(),
+            head: open.detail.pull.head.clone(),
+        })
+    }
+
     fn page(&self, page: &WebPage) -> Option<String> {
         self.place()?.project.page(page)
     }
@@ -257,7 +294,7 @@ impl HostingView {
             hosting::config_dir(cx),
             self.client.clone(),
         );
-        let made_for = place.clone();
+        let made_for = (place.clone(), Connections::current(cx));
         let work = cx.background_spawn(async move {
             let client = match known {
                 Some(client) => client,
@@ -272,7 +309,9 @@ impl HostingView {
         cx.spawn(async move |this, cx| {
             let (client, result) = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.client.is_none() && this.place() == Some(&made_for) {
+                let (place, connections) = &made_for;
+                let current = this.place() == Some(place) && Connections::current(cx) == *connections;
+                if this.client.is_none() && current {
                     this.client = client;
                 }
                 done(this, result, cx);
@@ -724,41 +763,26 @@ impl Render for HostingView {
                 None => div().into_any_element(),
             },
             None if self.places.value.is_none() => div().into_any_element(),
-            None => v_flex()
-                .size_full()
-                .child(div().flex_1().min_h_0().child(common::empty(
-                    IconName::Globe,
-                    t!("hosting.no_place"),
-                    t!("hosting.no_place_hint"),
-                    cx,
-                )))
-                .child(
-                    h_flex()
-                        .p_6()
-                        .justify_center()
-                        .child(accounts_button("hosting-accounts")),
-                )
-                .into_any_element(),
+            None => common::empty_with(
+                IconName::Globe,
+                t!("hosting.no_place"),
+                t!("hosting.no_place_hint"),
+                Some(accounts_button("hosting-accounts")),
+                cx,
+            ),
             Some(place) if !place.project.platform.has_api() => {
-                let page = place.project.page(&WebPage::Pulls);
-                v_flex()
-                    .size_full()
-                    .child(div().flex_1().min_h_0().child(common::empty(
-                        IconName::Globe,
-                        t!("hosting.web_only", name = place.project.platform.name()),
-                        t!("hosting.web_only_hint"),
-                        cx,
-                    )))
-                    .when_some(page, |this, page| {
-                        this.child(
-                            h_flex().p_6().justify_center().child(
-                                Button::new("hosting-web-only")
-                                    .label(t!("hosting.open_page"))
-                                    .on_click(move |_, _, cx| hosting::open(&page, cx)),
-                            ),
-                        )
-                    })
-                    .into_any_element()
+                let open = place.project.page(&WebPage::Pulls).map(|page| {
+                    Button::new("hosting-web-only")
+                        .label(t!("hosting.open_page"))
+                        .on_click(move |_, _, cx| hosting::open(&page, cx))
+                });
+                common::empty_with(
+                    IconName::Globe,
+                    t!("hosting.web_only", name = place.project.platform.name()),
+                    t!("hosting.web_only_hint"),
+                    open,
+                    cx,
+                )
             }
             Some(_) => h_flex()
                 .size_full()

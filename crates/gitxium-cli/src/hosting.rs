@@ -8,6 +8,7 @@ use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     ai::{KeyStore, Keychain},
     config,
+    handover::plain,
     hosting::{
         self, Account, Accounts, Caution, CheckState, Client, Filter, GitLogin, Hosted, Issue, MergeMethod,
         NewPull, Platform, Project, Pull, PullCheckout, PullState, Remark, Token, Verdict, WebPage, Write,
@@ -311,7 +312,30 @@ impl Place {
     }
 }
 
+/// Everything on a platform was written by strangers. In a terminal their text must not move the cursor or pretend
+/// to be something else; JSON escapes it by itself and stays complete.
+fn for_terminal(cli: &Cli, outcome: Outcome) -> Outcome {
+    if cli.json {
+        return outcome;
+    }
+    match outcome {
+        Ok(reply) => Ok(Reply {
+            text: plain(&reply.text),
+            ..reply
+        }),
+        Err(mut failure) => {
+            failure.error.message = plain(&failure.error.message);
+            failure.error.hint = failure.error.hint.map(|hint| plain(&hint));
+            Err(failure)
+        }
+    }
+}
+
 pub fn pr(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &PrCommand) -> Outcome {
+    for_terminal(cli, run_pr(cli, repo, remote, command))
+}
+
+fn run_pr(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &PrCommand) -> Outcome {
     let place = Place::open(repo, remote)?;
     let (client, cancel) = (&place.client, &Cancel::new());
     match command {
@@ -446,6 +470,10 @@ pub fn pr(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &PrComman
 }
 
 pub fn issue(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &IssueCommand) -> Outcome {
+    for_terminal(cli, run_issue(cli, repo, remote, command))
+}
+
+fn run_issue(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &IssueCommand) -> Outcome {
     let place = Place::open(repo, remote)?;
     let (client, cancel) = (&place.client, &Cancel::new());
     match command {
@@ -579,6 +607,17 @@ fn preview_text(preview: &WritePreview, plan: &str) -> String {
         "preview: {} [{:?}]\n  {} as {} in {}\n  {}\n",
         preview.action, preview.risk, preview.host, preview.login, preview.project, preview.target
     );
+    if let Some(verdict) = preview.verdict {
+        let word = match verdict {
+            Verdict::Comment => "comment",
+            Verdict::Approve => "approve",
+            Verdict::RequestChanges => "request changes",
+        };
+        let _ = writeln!(text, "  verdict: {word}");
+    }
+    if let Some(draft) = preview.draft {
+        let _ = writeln!(text, "  draft: {}", if draft { "yes" } else { "no" });
+    }
     for line in preview.content.lines() {
         let _ = writeln!(text, "  | {line}");
     }
@@ -645,6 +684,10 @@ fn remark_text(remark: &Remark) -> String {
 }
 
 pub fn account(cli: &Cli, command: &AccountCommand) -> Outcome {
+    for_terminal(cli, run_account(cli, command))
+}
+
+fn run_account(cli: &Cli, command: &AccountCommand) -> Outcome {
     refuse(cli, false)?;
     let dir = config::dir();
     let cancel = Cancel::new();
@@ -731,6 +774,10 @@ pub fn account(cli: &Cli, command: &AccountCommand) -> Outcome {
 }
 
 pub fn ssh(cli: &Cli, command: &SshCommand) -> Outcome {
+    for_terminal(cli, run_ssh(cli, command))
+}
+
+fn run_ssh(cli: &Cli, command: &SshCommand) -> Outcome {
     refuse(cli, false)?;
     let ssh = Ssh::of_user()?;
     match command {

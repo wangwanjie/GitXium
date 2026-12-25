@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use crate::{
-    error::{GitError, Result, redact},
+    error::{GitError, HIDDEN_LOGIN, Result, redact},
     repo::Repository,
 };
 
@@ -65,12 +65,32 @@ impl Proxy {
         }
     }
 
-    /// The address without a login, for display.
+    /// The address with a login made unreadable, for display.
     pub fn address(&self) -> Option<String> {
-        match self {
-            Self::Custom(url) => Some(redact(url)),
-            _ => None,
+        let bare = self.without_login()?;
+        if !self.has_login() {
+            return Some(bare);
         }
+        let (scheme, host) = bare.split_once("://").unwrap_or(("http", &bare));
+        Some(format!("{scheme}://{HIDDEN_LOGIN}@{host}"))
+    }
+
+    /// The address without a login, for editing.
+    pub fn without_login(&self) -> Option<String> {
+        let Self::Custom(url) = self else {
+            return None;
+        };
+        // Whatever else set it may have left out the kind of proxy, and a password may contain any character
+        let (scheme, rest) = match url.split_once("://") {
+            Some((scheme, rest)) if !scheme.contains(['@', ':']) => (format!("{scheme}://"), rest),
+            _ => (String::new(), url.as_str()),
+        };
+        let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+        Some(format!("{scheme}{host}"))
+    }
+
+    pub fn has_login(&self) -> bool {
+        matches!(self, Self::Custom(url) if url.contains('@'))
     }
 }
 
@@ -163,6 +183,23 @@ mod tests {
         }
         let error = Proxy::parse("http://me:hunter2@host:1").unwrap_err();
         assert!(!format!("{error:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn logins_are_neither_shown_nor_offered_for_editing() {
+        for (url, bare, shown) in [
+            ("http://h:1", "http://h:1", "http://h:1"),
+            ("http://me:pw@h:1", "http://h:1", "http://***@h:1"),
+            ("http://me:p/w@h:1", "http://h:1", "http://***@h:1"),
+            ("me:p://w@h:1", "h:1", "http://***@h:1"),
+            ("socks5h://me@h:1", "socks5h://h:1", "socks5h://***@h:1"),
+        ] {
+            let proxy = Proxy::Custom(url.into());
+            assert_eq!(proxy.without_login().as_deref(), Some(bare), "{url}");
+            assert_eq!(proxy.address().as_deref(), Some(shown), "{url}");
+            assert_eq!(proxy.has_login(), url.contains('@'));
+        }
+        assert_eq!(Proxy::Direct.without_login(), None);
     }
 
     #[test]

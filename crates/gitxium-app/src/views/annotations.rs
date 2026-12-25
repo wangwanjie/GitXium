@@ -1,7 +1,7 @@
 //! Remarks on lines of a diff, collected to hand them to an agent.
 
 use gitxium_core::{
-    annotate::{Annotation, Remark, as_text},
+    annotate::{Annotation, Origin, Remark, as_text},
     handover::Decision,
     model::DiffSource,
     view::FileView,
@@ -52,7 +52,11 @@ pub fn source_name(source: &DiffSource) -> String {
 }
 
 /// The selected lines as the beginning of a remark. `None` when they are not in the diff.
-fn about(file: &FileView, range: &DiffLineRange, source: String) -> Option<Remark> {
+fn about(
+    file: &FileView,
+    range: &DiffLineRange,
+    (source, origin): (String, Option<Origin>),
+) -> Option<Remark> {
     // The signs come with the numbered copy: a path, then `number sign text`
     let copied = copy_lines(file, range, true);
     let code: Vec<String> = copied
@@ -78,15 +82,17 @@ fn about(file: &FileView, range: &DiffLineRange, source: String) -> Option<Remar
         end: u32::try_from(high).ok()?,
         code,
         text: String::new(),
+        origin,
     })
 }
 
-/// Asks for a remark about the selected lines and keeps it.
+/// Asks for a remark about the selected lines and keeps it. `source` names the diff, and where it came from if a
+/// platform sent it.
 pub fn add(
     repo: &Entity<RepoState>,
     file: &FileView,
     range: &DiffLineRange,
-    source: String,
+    source: (String, Option<Origin>),
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -118,7 +124,7 @@ pub fn add(
     );
 }
 
-fn change(
+pub(super) fn change(
     repo: &Entity<RepoState>,
     cx: &mut App,
     work: impl FnOnce(&gitxium_core::Repository) -> gitxium_core::Result<()> + Send + 'static,

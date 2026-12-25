@@ -491,7 +491,7 @@ async fn sourcetree_is_taken_over_once(cx: &mut TestAppContext) {
         window.try_find(("account-suggested", 0usize)).is_some()
     })
     .await;
-    let real = |repo: &TestRepo| repo.path().canonicalize().unwrap();
+    let real = |repo: &TestRepo| repo.path().to_owned();
     assert_eq!(ui.group(cx, "Team / Apps"), [real(&app)]);
     assert_eq!(ui.group(cx, "SourceTree"), [real(&tool)]);
     let before = ui.library(cx);

@@ -521,9 +521,9 @@ if (system) {
   const labels = { mac: "Mac 版", windows: "Windows 版", linux: "Linux 版" };
   $("#download-main").textContent = `下载 ${labels[system]}`;
   const notes = {
-    mac: "0.1.0，免费。此按钮下载 Apple 芯片版，Intel 芯片请看全部版本",
-    windows: "0.1.0，免费。Windows 10 1809 及以上，x64 安装程序",
-    linux: "0.1.0，免费。x64 deb 软件包，AppImage 请看全部版本",
+    mac: "0.2.0，免费。此按钮下载 Apple 芯片版，Intel 芯片请看全部版本",
+    windows: "0.2.0，免费。Windows 10 1809 及以上，x64 安装程序",
+    linux: "0.2.0，免费。x64 deb 软件包，AppImage 请看全部版本",
   };
   $("#download-note").textContent = notes[system];
 }

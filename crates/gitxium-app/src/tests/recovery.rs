@@ -17,22 +17,23 @@ impl Ui {
     }
 
     /// Notices slide in, and a click while they still move misses. Their final place counts, not the first sight.
+    /// Measured in time and not in frames: a notice leaves after five seconds, which on a slow machine are only a
+    /// few frames.
     pub(super) async fn wait_visible(&self, cx: &mut TestAppContext, name: &str) {
-        const STILL: usize = 30;
+        // Longer than the notice slides
+        const STILL: Duration = Duration::from_millis(500);
         let name = id(name.to_owned());
-        let (mut place, mut frames) = (None, 0);
+        let (mut place, mut since) = (None, Instant::now());
         self.wait(cx, |window, _| {
             let now = window
                 .try_find(name.clone())
                 .filter(|element| element.visible())
                 .map(|element| element.bounds());
-            frames = if now.is_some() && now == place {
-                frames + 1
-            } else {
-                0
-            };
+            if now.is_none() || now != place {
+                since = Instant::now();
+            }
             place = now;
-            frames >= STILL
+            now.is_some() && since.elapsed() >= STILL
         })
         .await;
     }

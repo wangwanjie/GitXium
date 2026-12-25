@@ -192,7 +192,6 @@
   "desktop.terminal.at_branch": "Open terminal at this branch",
   "desktop.terminal.at_commit": "Open terminal at this commit's worktree",
   "desktop.terminal.at_worktree": "Open terminal in this worktree",
-  "desktop.terminal.clear": "Clear",
   "desktop.terminal.clear_all": "Clear terminal and its history",
   "desktop.terminal.close": "Close terminal",
   "desktop.terminal.close_confirm": "End and close",

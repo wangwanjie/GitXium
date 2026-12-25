@@ -219,6 +219,7 @@ GITXIUM_BENCH_REPO=/path/to/copy GITXIUM_BENCH_BRANCH=some/branch cargo test --r
 
 ```bash
 cargo bench -p gitxium-terminal --bench flood
+```
 
 ## 合并窗口与长文件差异（2026-12-26）
 

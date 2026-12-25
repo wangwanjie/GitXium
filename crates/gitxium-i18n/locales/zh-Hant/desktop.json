@@ -192,7 +192,6 @@
   "desktop.terminal.at_branch": "開啟此分支所在的終端機",
   "desktop.terminal.at_commit": "開啟此提交所在工作樹的終端機",
   "desktop.terminal.at_worktree": "在此工作樹開啟終端機",
-  "desktop.terminal.clear": "清除畫面",
   "desktop.terminal.clear_all": "清除終端機和回捲內容",
   "desktop.terminal.close": "關閉終端機",
   "desktop.terminal.close_confirm": "結束並關閉",

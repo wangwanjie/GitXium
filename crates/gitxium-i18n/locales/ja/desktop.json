@@ -192,7 +192,6 @@
   "desktop.terminal.at_branch": "このブランチのターミナルを開く",
   "desktop.terminal.at_commit": "このコミットのワークツリーでターミナルを開く",
   "desktop.terminal.at_worktree": "このワークツリーでターミナルを開く",
-  "desktop.terminal.clear": "画面を消去",
   "desktop.terminal.clear_all": "ターミナルと履歴を消去",
   "desktop.terminal.close": "ターミナルを閉じる",
   "desktop.terminal.close_confirm": "終了して閉じる",

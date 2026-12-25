@@ -7,14 +7,14 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, Bounds, Context, DisplayId, Entity, Global, IntoElement, MouseButton, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, WindowId,
-    component::ActiveTheme as _, div, point, px, rems,
+    App, Bounds, DisplayId, Entity, Global, MouseButton, MouseUpEvent, Pixels, Point, SharedString,
+    Subscription, Window, WindowId, point, px,
 };
 
 use super::Shell;
 use crate::{
     session::{Extent, Place},
+    views::common,
     windows::{self, Destination},
 };
 
@@ -28,25 +28,6 @@ pub(super) struct DraggedTab {
     pub path: PathBuf,
     pub name: SharedString,
     pub pinned: bool,
-}
-
-pub(super) struct DragImage(SharedString);
-
-impl Render for DragImage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(rems(14.))
-            .px_3()
-            .py_1()
-            .truncate()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().drag_border)
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .text_sm()
-            .child(self.0.clone())
-    }
 }
 
 struct Held {
@@ -174,7 +155,7 @@ fn set_mark(mark: Option<(WindowId, usize)>, cx: &mut App) {
 }
 
 /// Begins a drag, and returns what is drawn at the pointer.
-pub(super) fn begin(tab: &DraggedTab, window: &Window, cx: &mut App) -> DragImage {
+pub(super) fn begin(tab: &DraggedTab, window: &Window, cx: &mut App) -> common::DragImage {
     // Before the key bindings, or Esc would close the page below as well
     let escape = cx.intercept_keystrokes(|event, window, cx| {
         if event.keystroke.key == "escape" && cx.has_active_drag() {
@@ -193,7 +174,7 @@ pub(super) fn begin(tab: &DraggedTab, window: &Window, cx: &mut App) -> DragImag
         }),
         mark: None,
     });
-    DragImage(tab.name.clone())
+    common::DragImage(tab.name.clone())
 }
 
 /// Shows where the tab would go.

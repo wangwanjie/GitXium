@@ -10,7 +10,7 @@ use gitxium_core::projects::Glance;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ListOffset, MouseButton, ParentElement as _, Render, SharedString,
+    IntoElement, KeyDownEvent, ListOffset, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
@@ -77,25 +77,6 @@ struct DraggedProjects(Rc<[PathBuf]>);
 
 #[derive(Clone)]
 struct DraggedGroup(String);
-
-/// Follows the mouse.
-struct Shadow(SharedString);
-
-impl Render for Shadow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px_3()
-            .py_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.drag_border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .child(self.0.clone())
-    }
-}
 
 /// Where a row is, which decides what dropping something on it means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -670,7 +651,7 @@ impl Home {
                 arrange(cx, |library| library.toggle_group(&toggled));
             })
             .on_drag(DraggedGroup(name.clone()), move |_, _, _, cx| {
-                cx.new(|_| Shadow(shadow.clone()))
+                cx.new(|_| common::DragImage(shadow.clone()))
             })
             .drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))
             .drag_over::<DraggedGroup>(move |style, _, _, _| style.bg(highlight))
@@ -843,7 +824,7 @@ impl Home {
                 }),
             )
             .on_drag(DraggedProjects(dragged), move |_, _, _, cx| {
-                cx.new(|_| Shadow(shadow.clone()))
+                cx.new(|_| common::DragImage(shadow.clone()))
             })
             .when(arranged, |this| {
                 this.drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))

@@ -3,8 +3,8 @@
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -29,24 +29,6 @@ use crate::{
 struct DraggedTerminal {
     id: u64,
     name: SharedString,
-}
-
-struct DragImage(SharedString);
-
-impl Render for DragImage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(rems(14.))
-            .px_2()
-            .py_1()
-            .truncate()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().drag_border)
-            .bg(cx.theme().background)
-            .text_xs()
-            .child(self.0.clone())
-    }
 }
 
 /// Asks for the name of a tab.
@@ -140,7 +122,7 @@ impl TerminalPanel {
             )
             .on_drag(DraggedTerminal { id, name }, |tab, _, _, cx| {
                 let name = tab.name.clone();
-                cx.new(|_| DragImage(name))
+                cx.new(|_| common::DragImage(name))
             })
             .drag_over::<DraggedTerminal>(move |style, _, _, _| style.border_l_2().border_color(mark))
             .on_drop(cx.listener(move |this, dragged: &DraggedTerminal, _, cx| {

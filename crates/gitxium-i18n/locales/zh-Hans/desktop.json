@@ -192,7 +192,6 @@
   "desktop.terminal.at_branch": "打开此分支所在的终端",
   "desktop.terminal.at_commit": "打开此提交所在工作树的终端",
   "desktop.terminal.at_worktree": "在此工作树打开终端",
-  "desktop.terminal.clear": "清屏",
   "desktop.terminal.clear_all": "清空终端和回看内容",
   "desktop.terminal.close": "关闭终端",
   "desktop.terminal.close_confirm": "结束并关闭",

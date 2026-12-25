@@ -315,21 +315,31 @@ impl Tool {
         self.args.iter().try_for_each(|arg| fill(arg, &known).map(drop))
     }
 
-    /// Starts the program and does not wait for it.
-    fn start(&self, folder: &Path, value: &dyn Fn(&str) -> Option<String>) -> Result<()> {
-        let program = find_program(&self.program).ok_or_else(|| {
+    /// What the program gets to open a folder in which it is started.
+    fn arguments(&self, program: &Path, path: &Path) -> Result<Vec<String>> {
+        let text = if is_windows_terminal(program) {
+            // It takes `;` for the end of a command, also within a name. It starts in the folder anyway
+            ".".to_owned()
+        } else {
+            path.display().to_string()
+        };
+        let value = |name: &str| (name == "path").then(|| text.clone());
+        self.args.iter().map(|arg| fill(arg, &value)).collect()
+    }
+
+    fn find(&self) -> Result<PathBuf> {
+        find_program(&self.program).ok_or_else(|| {
             GitError::new(
                 ErrorCode::NotFound,
                 format!("program not found: {}", self.program),
             )
             .with_hint("Choose another program in the settings.")
-        })?;
-        let args = self
-            .args
-            .iter()
-            .map(|arg| fill(arg, value))
-            .collect::<Result<Vec<String>>>()?;
-        let console = wants_console(&program);
+        })
+    }
+
+    /// Starts the program and does not wait for it.
+    fn start(program: &Path, args: &[String], folder: &Path) -> Result<()> {
+        let console = wants_console(program);
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
         if !console {
@@ -376,18 +386,28 @@ impl Tool {
         } else {
             path.parent().unwrap_or(path)
         };
-        let text = path.display().to_string();
-        self.start(folder, &|name| (name == "path").then(|| text.clone()))
+        let program = self.find()?;
+        Self::start(&program, &self.arguments(&program, path)?, folder)
     }
 
     pub fn compare(&self, folder: &Path, pair: &Pair) -> Result<()> {
         let (left, right) = (pair.left.display().to_string(), pair.right.display().to_string());
-        self.start(folder, &|name| match name {
+        let value = |name: &str| match name {
             "left" => Some(left.clone()),
             "right" => Some(right.clone()),
             _ => None,
-        })
+        };
+        let program = self.find()?;
+        let args = self.args.iter().map(|arg| fill(arg, &value));
+        Self::start(&program, &args.collect::<Result<Vec<_>>>()?, folder)
     }
+}
+
+fn is_windows_terminal(program: &Path) -> bool {
+    let name = program
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_lowercase());
+    name.is_some_and(|name| ["wt", "wtd", "windowsterminal"].contains(&name.as_str()))
 }
 
 /// Shells on Windows have no window of their own and need one.
@@ -557,6 +577,36 @@ mod tests {
             ..tool
         };
         assert_eq!(missing.open(&odd).unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn windows_terminal_never_gets_a_name_it_would_split() {
+        let tool = |args: &[&str]| Tool {
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ..Tool::default()
+        };
+        let folder = Path::new("/work/x;calc");
+        let built = |args: &[&str], program: &str| tool(args).arguments(Path::new(program), folder).unwrap();
+        for program in [
+            "/bin/wt.exe",
+            "/bin/WT.EXE",
+            "/bin/wt",
+            "/bin/wtd.exe",
+            "/bin/WindowsTerminal.exe",
+        ] {
+            assert_eq!(built(&["-d", "{path}"], program), ["-d", "."], "{program}");
+        }
+        // Also in the way a user may have written it
+        assert_eq!(
+            built(&["nt", "--startingDirectory={path}"], "/bin/wt.exe"),
+            ["nt", "--startingDirectory=."]
+        );
+        assert_eq!(built(&["-d", "{path}"], "/bin/other"), ["-d", "/work/x;calc"]);
+        assert!(
+            tool(&["{file}"])
+                .arguments(Path::new("/bin/wt.exe"), folder)
+                .is_err()
+        );
     }
 
     #[test]

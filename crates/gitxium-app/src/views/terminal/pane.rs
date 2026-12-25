@@ -128,10 +128,16 @@ impl PaneView {
         self.point_at(Some(self.spot(position)), cx);
     }
 
+    /// Clicks here with the key for links held.
+    #[cfg(all(test, unix))]
+    pub fn follow(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.follow_link(self.spot(position), window, cx)
+    }
+
     // ---- Clipboard ----
 
     pub(super) fn copy(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session(cx).filter(|session| session.has_selection()) else {
+        let Some(session) = self.session(cx) else {
             return;
         };
         let background = session.background();
@@ -411,8 +417,7 @@ impl Render for PaneView {
         self.check_link(cx);
         let owner = cx.entity().downgrade();
         let highlight = cx.theme().primary.opacity(0.08);
-        let has_selection = self.session(cx).is_some_and(|session| session.has_selection());
-        let link = self.link_text();
+        let link = self.show_link();
         v_flex()
             .size_full()
             .child(
@@ -469,7 +474,9 @@ impl Render for PaneView {
                             .text_color(cx.theme().popover_foreground)
                             .child(text)
                     }))
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, _, cx| {
+                        // As last painted, because the screen itself may be busy
+                        let has_selection = owner.read_with(cx, |this, _| this.last.has_selection);
                         let entry = |label: String, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                             let owner = owner.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -480,7 +487,8 @@ impl Render for PaneView {
                             })
                         };
                         menu.item(
-                            entry(t!("app.menu.copy"), |this, _, cx| this.copy(cx)).disabled(!has_selection),
+                            entry(t!("app.menu.copy"), |this, _, cx| this.copy(cx))
+                                .disabled(!has_selection.unwrap_or(false)),
                         )
                         .item(entry(t!("app.menu.paste"), Self::paste))
                         .item(entry(t!("app.menu.select_all"), |this, _, cx| {

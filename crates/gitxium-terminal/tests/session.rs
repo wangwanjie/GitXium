@@ -520,3 +520,24 @@ fn a_tower_of_marks_is_cut_down() {
     let frame = shell.session.frame();
     assert!(frame.lines.iter().flatten().all(|run| run.text.len() < 200));
 }
+
+/// Several repositories can be opened as terminals at once.
+#[test]
+fn many_sessions_start_at_the_same_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().canonicalize().unwrap();
+    for _ in 0..4 {
+        std::thread::scope(|scope| {
+            let starting: Vec<_> = (0..24)
+                .map(|_| {
+                    let mut options = Options::new(&place);
+                    options.program = Some(("/bin/sh".into(), vec!["-c".into(), "exit".into()]));
+                    scope.spawn(|| Session::open(options, |_| {}).map(drop))
+                })
+                .collect();
+            for session in starting {
+                session.join().unwrap().unwrap();
+            }
+        });
+    }
+}

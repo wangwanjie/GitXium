@@ -230,6 +230,10 @@ pub struct Background(pub(crate) Arc<Inner>);
 /// Every session that may still have processes, so that quitting can wait for them.
 static OPEN: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
 
+/// Held while a terminal is taken from the system. On macOS that goes through a buffer all threads share (`ptsname`),
+/// so sessions that start at the same time could get the name of each other's terminal, or none.
+static TAKING: Mutex<()> = Mutex::new(());
+
 impl Session {
     /// Starts a shell. Events come from other threads.
     pub fn open(options: Options, on_event: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Self> {
@@ -246,6 +250,7 @@ impl Session {
         let listener = Listener(shared.clone());
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         let (program, arguments) = options.program.unwrap_or_else(|| shell::command(options.shell));
+        let taking = lock(&TAKING);
         let pty = tty::new(
             &tty::Options {
                 shell: Some(Shell::new(program, arguments)),
@@ -258,6 +263,7 @@ impl Session {
             size.window(),
             0,
         )?;
+        drop(taking);
         let process = Process::new(&pty)?;
         let reader = EventLoop::new(term.clone(), listener, Guarded::new(pty), true, false)?;
         let _ = shared.input.set(reader.channel());

@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+修复 Linux AppImage 在部分系统上打不开或窗口全黑的问题。macOS 和 Windows 版没有功能变化。
+
+### 变更
+
+- AppImage 的文件名改为 `GitXium_<版本>_x86_64.AppImage`；应用内更新不受影响。
+
+### 修复
+
+- AppImage 在没有安装 `libxcb-xkb` 的 Linux 上无法启动。
+- AppImage 在没有显卡、Mesa 较旧的系统（如 Ubuntu 22.04 虚拟机）上窗口全黑。
+
 ## [0.3.0] - 2026-12-26
 
 大仓库里切换历史范围、删除分支和撤销不再卡顿；新增自己的文件合并工具、快捷键方案、从 SourceTree 导入和批量分支操作，终端和设置页也大幅增强。

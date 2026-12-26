@@ -81,7 +81,7 @@ macos-arm64 macos_arm64.dmg
 macos-x64 macos_x86_64.dmg
 windows-x64-setup windows_x64_setup.exe
 windows-x64-portable windows_x64_portable.zip
-linux-x64-appimage linux_x64.AppImage
+linux-x64-appimage x86_64.AppImage
 linux-x64-deb linux_x64.deb
 EOF
 if [[ ${#entries[@]} -eq 0 ]]; then

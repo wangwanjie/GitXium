@@ -141,7 +141,7 @@ cargo bench -p gitxium-core --bench read
 | --- | --- | --- |
 | macOS 12+（Apple 芯片 / Intel） | `GitXium_<版本>_macos_arm64.dmg` / `_x86_64.dmg` | 已签名公证，拖入「应用程序」 |
 | Windows 10 1809+ x64 | `..._windows_x64_setup.exe` 或 `..._portable.zip` | 安装程序可把 `gitxium` 加入 PATH；便携版的命令行在 `cli\` 目录 |
-| Linux x64 | `..._linux_x64.deb` 或 `.AppImage` | 需要可用的 Vulkan 驱动；deb 会安装 `gitxium` 与 `gitxium-app` |
+| Linux x64 | `..._linux_x64.deb` 或 `..._x86_64.AppImage` | 需要可用的 Vulkan 驱动；deb 会安装 `gitxium` 与 `gitxium-app` |
 
 - **Windows 安装包还没有代码签名**，SmartScreen 会提示风险。可以用发布页的 `SHA256SUMS.txt` 核对下载的文件。
 - Linux 和 macOS Intel 版还没有在真机上完整试用，系统版本下限也没有逐一实测。遇到问题请[告诉我们](https://github.com/wangwanjie/GitXium/issues)。

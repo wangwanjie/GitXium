@@ -141,7 +141,7 @@ You need **git 2.30 or newer**. Download GitXium from the [website](https://gitx
 | --- | --- | --- |
 | macOS 12+ (Apple silicon / Intel) | `GitXium_<version>_macos_arm64.dmg` / `_x86_64.dmg` | Signed and notarized; drag into Applications |
 | Windows 10 1809+ x64 | `..._windows_x64_setup.exe` or `..._portable.zip` | The installer can add `gitxium` to PATH; in the zip the command line is in `cli\` |
-| Linux x64 | `..._linux_x64.deb` or `.AppImage` | Needs a working Vulkan driver; the deb installs `gitxium` and `gitxium-app` |
+| Linux x64 | `..._linux_x64.deb` or `..._x86_64.AppImage` | Needs a working Vulkan driver; the deb installs `gitxium` and `gitxium-app` |
 
 - **The Windows installer is not code-signed yet**, so SmartScreen shows a warning. You can check downloads against `SHA256SUMS.txt` on the release page.
 - The Linux and Intel Mac versions have not been fully tried on real machines, and the minimum system versions have not all been tested. If something breaks, [tell us](https://github.com/wangwanjie/GitXium/issues).

@@ -2,7 +2,7 @@
 #
 # Builds the Linux x64 AppImage and .deb into build/linux/.
 # Usage: scripts/package_linux.sh [--skip-build]
-# Needs dpkg-deb, curl and the libraries listed in packaging/linux/build-deps.txt.
+# Needs dpkg-deb, objdump, curl and the libraries listed in packaging/linux/build-deps.txt.
 
 set -euo pipefail
 
@@ -28,6 +28,7 @@ fi
 
 require_command curl
 require_command dpkg-deb
+require_command objdump
 VERSION="$(workspace_version)"
 if [[ "${DO_BUILD}" == true ]]; then
     release_build "${TARGET}"
@@ -74,26 +75,41 @@ download() {
     fi
 }
 
+# Fails when the programs or the bundled libraries need one that is neither bundled nor on every
+# desktop: the build machine has it installed, so nothing else would notice before users do.
+assert_self_contained() {
+    local app_dir="$1" file needed
+    for file in "${app_dir}"/usr/bin/* "${app_dir}"/usr/lib/*; do
+        while read -r needed; do
+            case "${needed}" in
+                ld-linux-x86-64.so.2 | libc.so.6 | libm.so.6 | libgcc_s.so.1 | libxcb.so.1) ;;
+                *)
+                    if [[ ! -e "${app_dir}/usr/lib/${needed}" ]]; then
+                        fail "$(basename "${file}") needs ${needed}, which the AppImage does not bundle"
+                    fi
+                    ;;
+            esac
+        done < <(objdump -p "${file}" | awk '$1 == "NEEDED" { print $2 }')
+    done
+}
+
 build_appimage() {
-    local app_dir="${work_dir}/GitXium.AppDir" output="${OUTPUT_DIR}/GitXium_${VERSION}_linux_x64.AppImage"
+    local app_dir="${work_dir}/GitXium.AppDir" output="${OUTPUT_DIR}/GitXium_${VERSION}_x86_64.AppImage"
     local library
     install_tree "${app_dir}"
-    ln -s usr/bin/gitxium-app "${app_dir}/AppRun"
     cp "${PACKAGING_DIR}/${APP_ID}.desktop" "${app_dir}/"
     cp "${ROOT_DIR}/assets/icon/png/256.png" "${app_dir}/${APP_ID}.png"
 
-    # Bundle only xkbcommon, which desktops often lack in its x11 flavour. Graphics, font and
-    # display server libraries must come from the host or they would not match its drivers.
+    # Bundle only xkbcommon, which desktops often lack in its x11 flavour, and the libxcb-xkb that
+    # this flavour needs. Graphics, font and display server libraries must come from the host or
+    # they would not match its drivers.
     mkdir -p "${app_dir}/usr/lib"
     while read -r library; do
         cp -L "${library}" "${app_dir}/usr/lib/"
-    done < <(ldd "${BINARIES}/gitxium-app" | awk '/libxkbcommon/ { print $3 }')
-    if [[ -n "$(ls -A "${app_dir}/usr/lib")" ]]; then
-        # AppRun has to be a script then, to point the loader at the bundled copies
-        rm "${app_dir}/AppRun"
-        cp "${PACKAGING_DIR}/AppRun" "${app_dir}/AppRun"
-        chmod 755 "${app_dir}/AppRun"
-    fi
+    done < <(ldd "${BINARIES}/gitxium-app" | awk '/libxkbcommon|libxcb-xkb/ { print $3 }')
+    assert_self_contained "${app_dir}"
+    # AppRun has to be a script, to point the loader at the bundled copies
+    install -m755 "${PACKAGING_DIR}/AppRun" "${app_dir}/AppRun"
 
     download "${APPIMAGETOOL_URL}" "${APPIMAGETOOL_SHA256}" "${work_dir}/appimagetool"
     download "${RUNTIME_URL}" "${RUNTIME_SHA256}" "${work_dir}/runtime"

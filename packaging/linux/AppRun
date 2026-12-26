@@ -3,4 +3,24 @@
 here="$(dirname "$(readlink -f "${0}")")"
 LD_LIBRARY_PATH="${here}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export LD_LIBRARY_PATH
+
+has_gpu() {
+    for node in /dev/dri/renderD* /dev/nvidia[0-9]* /dev/dxg; do
+        if [ -e "${node}" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+has_egl() {
+    PATH="${PATH}:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q 'libEGL\.so\.1 .*x86-64'
+}
+
+# Without a GPU, Vulkan is drawn in software, and there Mesa before 24 (Ubuntu 22.04) leaves windows
+# with an alpha channel black on X11. OpenGL works in all versions, so hide the Vulkan drivers.
+if [ -z "${VK_DRIVER_FILES}${VK_ICD_FILENAMES}" ] && ! has_gpu && has_egl; then
+    # Older loaders only know the second name
+    export VK_DRIVER_FILES=/nonexistent VK_ICD_FILENAMES=/nonexistent
+fi
 exec "${here}/usr/bin/gitxium-app" "$@"

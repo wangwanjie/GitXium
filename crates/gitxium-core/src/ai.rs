@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     future::Future,
-    io::{Read, Write},
+    io::{BufRead as _, BufReader, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -36,6 +36,8 @@ pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
 const KEYCHAIN_SERVICE: &str = "com.gitxium.ai";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Profiles can take a while, but nobody waits for one that hangs.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(8);
 const DEFAULT_INPUT_BYTES: usize = 60_000;
 /// Includes the model's thinking, so it is far larger than the short text we expect back.
 const MAX_OUTPUT_TOKENS: i64 = 16_000;
@@ -241,28 +243,119 @@ pub struct DetectedCli {
     pub signed_in: bool,
 }
 
-/// Desktop apps get a short `PATH`, so the usual install folders are searched too.
+/// Where the command lines are searched, best first. Desktop apps get a short `PATH`, so what the user's own shell
+/// finds comes first: there is often an old copy left in one of the folders only searched afterwards.
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let known: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        let home = PathBuf::from(home);
-        for tail in [
-            ".local/bin",
-            ".claude/local",
-            ".npm-global/bin",
-            ".bun/bin",
-            "AppData/Roaming/npm",
-        ] {
-            dirs.push(home.join(tail));
-        }
-        if let Ok(versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
-            dirs.extend(versions.flatten().map(|entry| entry.path().join("bin")));
-        }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    ordered_dirs(shell_path().to_vec(), known, home.as_deref())
+}
+
+fn ordered_dirs(shell: Vec<PathBuf>, known: Vec<PathBuf>, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = shell;
+    dirs.extend(known);
+    if cfg!(unix) {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    if let Some(home) = home {
+        let usual = [
+            ".local/bin",
+            ".bun/bin",
+            ".volta/bin",
+            "AppData/Roaming/npm",
+            ".npm-global/bin",
+            ".claude/local",
+        ];
+        dirs.extend(usual.map(|tail| home.join(tail)));
+        let versions = std::fs::read_dir(home.join(".nvm/versions/node"));
+        let mut versions: Vec<PathBuf> = versions
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        versions.sort_by_key(|path| std::cmp::Reverse(node_version(path)));
+        dirs.extend(versions.into_iter().map(|path| path.join("bin")));
+    }
+    let mut unique = HashSet::new();
+    // A relative entry would mean whatever folder is the current one
+    dirs.retain(|dir| dir.is_absolute() && unique.insert(dir.clone()));
     dirs
+}
+
+/// `v20.18.1` as numbers, so that the newest can come first.
+fn node_version(folder: &Path) -> Vec<u32> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    name.trim_start_matches('v')
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// What the user's shell searches once its profile has been read, where version managers add their folders. Empty when
+/// this program was started from a terminal, whose `PATH` it has then, or when the shell does not answer. Starts the
+/// shell once and waits for it.
+fn shell_path() -> &'static [PathBuf] {
+    static PATH: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        // Tests must not depend on the profile of whoever runs them
+        if cfg!(any(windows, test)) || std::env::var_os("TERM").is_some() {
+            return Vec::new();
+        }
+        let usual = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/sh"
+        };
+        let shell = std::env::var_os("SHELL")
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or_else(|| usual.into());
+        ask_shell(Path::new(&shell))
+    })
+}
+
+fn ask_shell(shell: &Path) -> Vec<PathBuf> {
+    const MARK: &str = "__GITXIUM_PATH__";
+    let mut command = Command::new(shell);
+    // `env` prints the same in every shell, also in those where PATH is a list
+    let script = format!("echo {MARK}; /usr/bin/env; echo {MARK}");
+    command
+        .args(["-l", "-i", "-c", &script])
+        .env("TERM", "dumb")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return Vec::new();
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(output) = child.stdout.take() {
+        // Not until the end of the output: something the profile left running may keep it open forever
+        thread::spawn(move || {
+            let mut lines = BufReader::new(output)
+                .split(b'\n')
+                .map_while(std::result::Result::ok)
+                .map(|line| String::from_utf8_lossy(&line).into_owned());
+            // Profiles may print something of their own, also without ending the line
+            if lines.any(|line| line.ends_with(MARK)) {
+                let mut variables = lines.take_while(|line| line != MARK);
+                let path = variables.find_map(|line| line.strip_prefix("PATH=").map(str::to_owned));
+                let _ = sender.send(path);
+            }
+        });
+    }
+    let path = receiver.recv_timeout(SHELL_TIMEOUT).ok().flatten();
+    let _ = child.kill();
+    let _ = child.wait();
+    path.map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
 }
 
 fn find_program(name: &str) -> Option<PathBuf> {
@@ -275,12 +368,13 @@ fn find_program(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Script launchers such as npm's need their interpreter, which usually sits next to them.
+/// Script launchers such as npm's need their interpreter. It usually sits next to them, but not where npm was told to
+/// install into a folder of its own.
 fn path_with(program: &Path) -> OsString {
-    let current = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = program.parent().map(Path::to_owned).into_iter().collect();
-    dirs.extend(std::env::split_paths(&current));
-    std::env::join_paths(dirs).unwrap_or(current)
+    dirs.extend(search_dirs());
+    // Folders whose name cannot be part of the variable
+    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
 /// Lists the supported command lines that are installed and whether they are signed in.
@@ -1473,6 +1567,59 @@ diff --git a/.env b/.env\n+DB=postgres\ndiff --git a/b.rs b/b.rs\n+fine()\n",
             .explain_changes("+x\n", "en", &cancel)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_of_the_user_decides_which_copy_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for version in ["v9.11.0", "v20.1.0", "v20.18.1"] {
+            std::fs::create_dir_all(home.join(".nvm/versions/node").join(version)).unwrap();
+        }
+        let shell = vec![PathBuf::from("/shell/bin"), PathBuf::from("relative")];
+        let dirs = ordered_dirs(shell, vec!["/usr/bin".into(), "/shell/bin".into()], Some(home));
+        let place = |dir: &Path| dirs.iter().position(|known| known == dir).unwrap();
+        assert_eq!(place(Path::new("/shell/bin")), 0);
+        // An old copy in the home folder comes after what a package manager keeps up to date
+        assert!(place(Path::new("/opt/homebrew/bin")) < place(&home.join(".claude/local")));
+        let node = |version: &str| place(&home.join(".nvm/versions/node").join(version).join("bin"));
+        assert!(node("v20.18.1") < node("v20.1.0") && node("v20.1.0") < node("v9.11.0"));
+        assert!(dirs.iter().all(|dir| dir.is_absolute()));
+        assert_eq!(
+            dirs.iter().filter(|dir| **dir == Path::new("/shell/bin")).count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_is_asked_for_its_path_whatever_its_profile_does() {
+        let dir = tempfile::tempdir().unwrap();
+        // Talks, and leaves something behind that keeps the output open
+        let talkative = script(
+            dir.path(),
+            "printf 'Welcome'; sleep 30 & PATH=/from/profile:/usr/bin; export PATH; eval \"$4\"",
+        );
+        let started = Instant::now();
+        let expected = ["/from/profile", "/usr/bin"].map(PathBuf::from);
+        assert_eq!(ask_shell(&talkative), expected);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(ask_shell(&script(dir.path(), "exit 1")).is_empty());
+        assert!(ask_shell(Path::new("/nowhere/shell")).is_empty());
+    }
+
+    /// `env: node: No such file or directory` was all that users of an npm folder of their own got to see.
+    #[cfg(unix)]
+    #[test]
+    fn launchers_find_an_interpreter_that_is_not_next_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_with(&dir.path().join("claude"));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs[0], dir.path());
+        for expected in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            assert!(dirs.contains(&PathBuf::from(expected)), "{dirs:?}");
+        }
     }
 
     #[test]

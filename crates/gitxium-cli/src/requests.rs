@@ -296,6 +296,9 @@ impl Drop for Claim {
         if !self.used {
             let _ = fs::remove_file(&self.path);
         }
+        // Closing is not enough: a git process that another thread is just starting has a copy of the handle until it
+        // runs, and the lock would last as long as that copy
+        let _ = self.file.unlock();
     }
 }
 
@@ -332,6 +335,18 @@ mod tests {
         for bad in ["", "a\nb", &"x".repeat(200)] {
             assert!(claim(&repo.repo, bad, "a").is_err());
         }
+    }
+
+    #[test]
+    fn a_copy_of_the_handle_does_not_keep_the_request_locked() {
+        let repo = TestRepo::new();
+        let mut first = claim(&repo.repo, "r1", "a").unwrap();
+        first.begin("commit", None).unwrap();
+        // What a process started at this moment would hold
+        let copy = first.file.try_clone().unwrap();
+        drop(first);
+        assert!(claim(&repo.repo, "r1", "a").unwrap().earlier.is_some());
+        drop(copy);
     }
 
     #[test]

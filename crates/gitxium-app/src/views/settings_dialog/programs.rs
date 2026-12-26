@@ -43,6 +43,13 @@ const CODE_FONTS: [&str; 20] = [
     "Source Code Pro",
 ];
 
+/// Fonts for code that were given symbols for prompts. Those called "Propo" have characters of different widths.
+fn is_patched(name: &str) -> bool {
+    let symbols = ["Nerd Font", "Powerline"].iter().any(|word| name.contains(word));
+    let short = [" NF", " NFM"].iter().any(|end| name.ends_with(end));
+    (symbols || short) && !name.contains("Propo") && !name.contains("Symbols")
+}
+
 /// Fonts for text, of which the systems and people's own collections usually have some.
 const TEXT_FONTS: [&str; 18] = [
     "Cantarell",
@@ -68,8 +75,8 @@ const TEXT_FONTS: [&str; 18] = [
 pub struct Installed {
     /// Installed programs in the order of `KINDS`, once they are known.
     tools: [Vec<Tool>; 3],
-    code_fonts: Vec<&'static str>,
-    text_fonts: Vec<&'static str>,
+    code_fonts: Vec<String>,
+    text_fonts: Vec<String>,
 }
 
 impl Installed {
@@ -85,15 +92,17 @@ impl Installed {
         })
         .detach();
         let installed = cx.text_system().all_font_names();
-        let known = |fonts: &[&'static str]| {
-            let fonts = fonts.iter().copied();
-            fonts
-                .filter(|font| installed.iter().any(|name| name == font))
-                .collect()
+        let known = |fonts: &[&str]| -> Vec<String> {
+            let is_installed = |font: &&&str| installed.iter().any(|name| name == **font);
+            let fonts = fonts.iter().filter(is_installed);
+            fonts.map(|font| (*font).to_owned()).collect()
         };
+        let mut code_fonts = known(&CODE_FONTS);
+        code_fonts.extend(installed.iter().filter(|name| is_patched(name)).cloned());
+        code_fonts.sort_unstable();
         Self {
             tools: Default::default(),
-            code_fonts: known(&CODE_FONTS),
+            code_fonts,
             text_fonts: known(&TEXT_FONTS),
         }
     }
@@ -159,6 +168,20 @@ impl Installed {
                 |settings, font| settings.desktop.code_font = font,
             ),
             Some(other_font(|settings| &mut settings.desktop.code_font)),
+        )
+    }
+
+    pub fn terminal_font(&self, current: &Settings) -> Row {
+        select_or(
+            "setting-terminal-font",
+            t!("desktop.terminal.setting.font"),
+            t!("desktop.terminal.setting.font_hint"),
+            fonts(
+                &self.code_fonts,
+                current.desktop.terminal.font.as_deref(),
+                |settings, font| settings.desktop.terminal.font = font,
+            ),
+            Some(other_font(|settings| &mut settings.desktop.terminal.font)),
         )
     }
 
@@ -260,18 +283,14 @@ pub fn code_themes(dark: bool, current: &Settings, cx: &App) -> Vec<Choice> {
     std::iter::once(same).chain(themes).collect()
 }
 
-fn fonts(
-    offered: &[&'static str],
-    current: Option<&str>,
-    apply: fn(&mut Settings, Option<String>),
-) -> Vec<Choice> {
+fn fonts(offered: &[String], current: Option<&str>, apply: fn(&mut Settings, Option<String>)) -> Vec<Choice> {
     let standard = Choice::new(
         t!("desktop.settings.standard"),
         current.is_none(),
         move |settings| apply(settings, None),
     );
-    let other = current.filter(|font| !offered.contains(font));
-    let fonts = offered.iter().copied().chain(other).map(|font| {
+    let other = current.filter(|font| !offered.iter().any(|known| known == font));
+    let fonts = offered.iter().map(String::as_str).chain(other).map(|font| {
         let name = font.to_owned();
         Choice::new(name.clone(), current == Some(font), move |settings| {
             apply(settings, Some(name.clone()));

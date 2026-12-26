@@ -7,6 +7,7 @@ mod commands;
 mod crash;
 mod desktop;
 mod dialogs;
+mod fonts;
 #[cfg(feature = "driver")]
 mod foreground;
 mod format;

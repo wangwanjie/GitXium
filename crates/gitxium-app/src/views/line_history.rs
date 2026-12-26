@@ -33,7 +33,7 @@ use super::common;
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, SelectNext, SelectPrevious, items, registry,
-        target::{Object, Target},
+        target::{FileSource, Files, Object, Target},
     },
     format,
     icons::IconName,
@@ -214,6 +214,9 @@ impl LineHistoryView {
                     let active = ix == selected;
                     let (click, press) = (owner.clone(), owner.clone());
                     let target = Target::new(&repo, Object::Commit(commit.id.clone()));
+                    let source = FileSource::Commit(commit.id.clone());
+                    let file = Files::new(source, vec![entry.change.file.change.clone()]);
+                    let file = Target::new(&repo, Object::Files(file));
                     v_flex()
                         .id(SharedString::from(format!("line:{}", commit.id)))
                         .test_support()
@@ -252,6 +255,7 @@ impl LineHistoryView {
                         })
                         .context_menu(move |menu, _, cx| {
                             let _ = press.update(cx, |this, cx| this.select(ix, cx));
+                            let menu = items(menu, &[&registry::OPEN_VERSION], &file, cx).separator();
                             items(menu, MENU, &target, cx)
                         })
                         .into_any_element()

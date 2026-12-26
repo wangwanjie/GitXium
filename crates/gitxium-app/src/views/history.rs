@@ -23,7 +23,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, h_flex,
         input::{InputEvent, InputState},
-        menu::{ContextMenuExt as _, ShowContextMenu},
+        menu::{ContextMenuExt as _, PopupMenuItem, ShowContextMenu},
         resizable::{h_resizable, resizable_panel, v_resizable},
         scroll::Scrollbar,
         v_flex,
@@ -48,9 +48,10 @@ use super::{
 use crate::{
     actions::{
         Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext,
-        SelectPrevious, registry,
+        SelectPrevious, own_item, registry,
         target::{Kind, Object},
     },
+    commands,
     icons::IconName,
     settings::{AppSettings, settings, update_settings},
     state::{
@@ -726,6 +727,7 @@ impl HistoryView {
         let on_changes = self.on_changes;
         let owner = cx.entity().downgrade();
         let (repo, anchor, current) = (self.repo.clone(), self.row_anchor.clone(), self.selected_ix);
+        let path = self.path.clone();
         uniform_list("history", count, move |range, _, cx| {
             let commit_ix = |row: usize| matches.as_ref().map_or(Some(row), |rows| rows.get(row).copied());
             let visible: Vec<(usize, usize, HistoryRow)> = range
@@ -753,7 +755,7 @@ impl HistoryView {
                     let is_head = head.as_ref() == Some(&item.commit.id);
                     let owner = owner.clone();
                     let (press_owner, menu_owner) = (owner.clone(), owner.clone());
-                    let (repo, id) = (repo.clone(), item.commit.id.clone());
+                    let (repo, id, path) = (repo.clone(), item.commit.id.clone(), path.clone());
                     let dimmed = dim && !item.in_head;
                     let graph = graph.map(|row| graph::cell(row, lanes, is_head).into_any_element());
                     render_row(&item, &refs, selected, dimmed, height, cx)
@@ -787,7 +789,13 @@ impl HistoryView {
                             let selection = menu_owner.read_with(cx, |this, _| this.selection_menu(ix));
                             match selection.ok().flatten() {
                                 Some(fill) => fill(menu, cx),
-                                None => commit_menu(menu, &repo, &id, window, cx),
+                                None => {
+                                    let menu = match &path {
+                                        Some(path) => menu.item(open_version(&repo, &id, path)).separator(),
+                                        None => menu,
+                                    };
+                                    commit_menu(menu, &repo, &id, window, cx)
+                                }
                             }
                         })
                         .into_any_element()
@@ -798,6 +806,14 @@ impl HistoryView {
         .track_scroll(&self.scroll)
         .into_any_element()
     }
+}
+
+/// In the history of a file: the file as this commit left it.
+fn open_version(repo: &Entity<RepoState>, commit: &str, path: &str) -> PopupMenuItem {
+    let (repo, commit, path) = (repo.clone(), commit.to_owned(), path.to_owned());
+    own_item(registry::OPEN_VERSION.label(), &Ok(()), move |window, cx| {
+        commands::open_version_of(&repo, commit.clone(), path.clone(), window, cx);
+    })
 }
 
 impl Render for HistoryView {

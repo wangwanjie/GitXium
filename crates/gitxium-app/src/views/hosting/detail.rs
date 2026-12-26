@@ -3,6 +3,7 @@
 use gitxium_core::hosting::{CheckState, RemarkKind};
 use gpui_kit::component::{Icon, notification::Notification};
 
+use super::super::markdown;
 use super::*;
 use crate::{commands, state::Op, windows};
 
@@ -122,6 +123,7 @@ impl HostingView {
                                     .disabled(blocked || !is_open)
                                     .on_click(cx.listener(|this, _, window, cx| this.merge(window, cx))),
                             )
+                            .child(self.source_button(cx))
                             .when_some(page, |this, page| {
                                 this.child(
                                     common::icon_button(
@@ -183,7 +185,7 @@ impl HostingView {
                 v_flex()
                     .p_4()
                     .gap_4()
-                    .child(render_text(&open.detail.body, &t!("hosting.no_description"), cx))
+                    .child(self.render_text("pull-body", &open.detail.body, cx))
                     .when_some(open.detail.blocked.clone(), |this, reason| {
                         this.child(
                             div()
@@ -199,7 +201,7 @@ impl HostingView {
                             .children(checks),
                     )
                     .child(strong(t!("hosting.talk")))
-                    .children(open.remarks.iter().map(|remark| render_remark(remark, cx)))
+                    .children(self.render_remarks(&open.remarks, cx))
                     .when(more, |this| this.child(self.render_more("more-remarks", cx))),
             )
             .into_any_element()
@@ -428,6 +430,7 @@ impl HostingView {
                                     .disabled(self.sending)
                                     .on_click(cx.listener(|this, _, window, cx| this.comment(window, cx))),
                             )
+                            .child(self.source_button(cx))
                             .when_some(page, |this, page| {
                                 this.child(
                                     common::icon_button(
@@ -439,8 +442,8 @@ impl HostingView {
                                 )
                             }),
                     )
-                    .child(render_text(&issue.body, &t!("hosting.no_description"), cx))
-                    .children(open.remarks.iter().map(|remark| render_remark(remark, cx)))
+                    .child(self.render_text("issue-body", &issue.body, cx))
+                    .children(self.render_remarks(&open.remarks, cx))
                     .when(more, |this| this.child(self.render_more("more-remarks", cx))),
             )
             .into_any_element()
@@ -532,17 +535,32 @@ impl HostingView {
         );
     }
 
+    /// A description. Its button is for the comments as well.
+    fn render_text(&self, id: &'static str, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        if text.trim().is_empty() {
+            return quiet(t!("hosting.no_description"), cx).into_any_element();
+        }
+        render_clipped(id.into(), text, self.source, cx)
+    }
+
+    fn render_remarks(&self, remarks: &[Remark], cx: &App) -> Vec<AnyElement> {
+        let remarks = remarks.iter().enumerate();
+        remarks
+            .map(|(ix, remark)| render_remark(ix, remark, self.source, cx))
+            .collect()
+    }
+
+    fn source_button(&self, cx: &mut Context<Self>) -> Button {
+        let toggle = cx.listener(|this, _, _, cx| {
+            this.source ^= true;
+            cx.notify();
+        });
+        markdown::source_button("hosting-source", self.source, toggle).small()
+    }
+
     pub(super) fn tell(&self, notice: Notification, cx: &mut App) {
         windows::tell(&self.repo, notice, cx);
     }
-}
-
-/// Descriptions and comments as they were typed: no links, no images, no formatting that could hide something.
-fn render_text(text: &str, none: &str, cx: &App) -> AnyElement {
-    if text.trim().is_empty() {
-        return quiet(none.to_owned(), cx).into_any_element();
-    }
-    render_clipped(text, cx)
 }
 
 /// The beginning of a text that may be shown, and whether that is not all of it.
@@ -554,18 +572,30 @@ fn clip(text: &str) -> (&str, bool) {
     }
 }
 
-fn render_clipped(text: &str, cx: &App) -> AnyElement {
+fn render_clipped(id: SharedString, text: &str, source: bool, cx: &App) -> AnyElement {
     let (shown, cut) = clip(text);
     v_flex()
+        .id(id.clone())
+        .test_support()
+        .aria_label(shown.to_owned())
         .gap_1()
-        .child(div().text_sm().child(shown.to_owned()))
+        .child(if source {
+            div()
+                .id(SharedString::from(format!("{id}:source")))
+                .test_support()
+                .text_sm()
+                .child(shown.to_owned())
+                .into_any_element()
+        } else {
+            markdown::formatted(SharedString::from(format!("{id}:text")), shown)
+        })
         .when(cut, |this| {
             this.child(quiet(t!("hosting.text_cut", count = MAX_SHOWN), cx))
         })
         .into_any_element()
 }
 
-fn render_remark(remark: &Remark, cx: &App) -> AnyElement {
+fn render_remark(ix: usize, remark: &Remark, source: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let verdict = match remark.kind {
         RemarkKind::Comment => None,
@@ -593,7 +623,12 @@ fn render_remark(remark: &Remark, cx: &App) -> AnyElement {
                 .children(place.map(|place| quiet(place, cx).truncate())),
         )
         .when(!remark.body.trim().is_empty(), |this| {
-            this.child(render_clipped(&remark.body, cx))
+            this.child(render_clipped(
+                format!("remark:{ix}").into(),
+                &remark.body,
+                source,
+                cx,
+            ))
         })
         .into_any_element()
 }

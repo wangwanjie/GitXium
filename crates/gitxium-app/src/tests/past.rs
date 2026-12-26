@@ -512,3 +512,55 @@ async fn a_growing_timeline_is_put_together_one_pass_at_a_time(cx: &mut TestAppC
     assert!(ui.act(cx, |_, cx| timeline.update(cx, |timeline, cx| timeline.crowd(cx))));
     ui.wait(cx, |_, cx| timeline.read(cx).is_settled(versions)).await;
 }
+
+/// A program that notes what it is asked to open.
+#[cfg(unix)]
+fn noting(folder: &std::path::Path) -> (gitxium_core::tools::Tool, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (script, out) = (folder.join("editor"), folder.join("out"));
+    let text = format!(
+        "#!/bin/sh\nprintf '%s' \"$1\" > '{0}.new'\nmv '{0}.new' '{0}'\n",
+        out.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tool = gitxium_core::tools::Tool {
+        name: "Mine".into(),
+        program: script.display().to_string(),
+        args: vec!["{path}".into()],
+    };
+    (tool, out)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn an_old_version_opens_from_the_history_of_a_file(cx: &mut TestAppContext) {
+    let text = "first\nsecond\nthird\nfourth\n";
+    let repo = TestRepo::new();
+    let written = repo.commit("old.txt", text, "Write");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    repo.git(&["commit", "-qm", "Rename"]);
+    repo.commit("new.txt", &format!("{text}fifth\n"), "Change");
+    repo.write("new.txt", "not saved\n");
+    let folder = tempfile::tempdir().unwrap();
+    let (editor, out) = noting(folder.path());
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = false;
+        settings.desktop.tools.editor = Some(editor);
+    })
+    .await;
+    ui.wait_for(cx, "unstaged:new.txt").await;
+    ui.click(cx, "unstaged:new.txt");
+    ui.perform(cx, &registry::FILE_HISTORY);
+    ui.wait_for(cx, &written).await;
+    // The first entry of the menu
+    ui.right_click_at(cx, &written, 200., 8.);
+    ui.press(cx, "down");
+    ui.press(cx, "enter");
+    ui.wait(cx, |_, _| out.exists()).await;
+    let copy = PathBuf::from(std::fs::read_to_string(&out).unwrap());
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+    let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name, format!("old ({}).txt", &written[..7]));
+    assert_eq!(repo.read("new.txt"), "not saved\n");
+}

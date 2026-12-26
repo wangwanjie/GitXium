@@ -9,7 +9,7 @@ use gpui_kit::{App, AppContext as _, Context, Window};
 use super::{
     pages::{choices, numbers},
     parts::{Choice, Group, Other, segments, select, select_or, switch},
-    programs::sizes,
+    programs::{Installed, sizes},
 };
 use crate::{
     desktop::CursorLook,
@@ -69,13 +69,14 @@ impl Shells {
     }
 }
 
-pub fn terminal(shells: &Shells, current: &Settings, cx: &App) -> Vec<Group> {
+pub fn terminal(shells: &Shells, installed: &Installed, current: &Settings, cx: &App) -> Vec<Group> {
     let terminal = &current.desktop.terminal;
     let other = Other {
         label: t!("desktop.terminal.setting.other_shell"),
         open: Rc::new(enter_shell),
     };
     let look = vec![
+        installed.terminal_font(current),
         select(
             "setting-terminal-size",
             t!("desktop.terminal.setting.text_size"),

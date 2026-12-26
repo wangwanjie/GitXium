@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _, DropdownButton},
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -105,6 +105,59 @@ fn sync_menu(menu: PopupMenu, repo: &Entity<RepoState>, cx: &App) -> PopupMenu {
     )
 }
 
+/// Shows and hides the terminal below the page. Its menu has the other ways to one.
+fn terminal_button(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<> {
+    let state = repo.read(cx);
+    let terminals = state.terminals.read(cx);
+    let is_shown = terminals.is_visible();
+    let is_running = !terminals.tabs().is_empty();
+    let (terminals, menu_repo) = (state.terminals.clone(), repo.clone());
+    let button = Button::new("terminal")
+        .small()
+        .icon(
+            Icon::new(IconName::SquareTerminal).when(is_running && !is_shown, |icon| {
+                // Something goes on out of sight
+                icon.text_color(cx.theme().success)
+            }),
+        )
+        .label(registry::TOGGLE_TERMINAL.label())
+        .selected(is_shown)
+        .tooltip_with_action(
+            if is_shown {
+                t!("desktop.terminal.hide")
+            } else {
+                t!("desktop.terminal.show")
+            },
+            &*registry::TOGGLE_TERMINAL.action(),
+            None,
+        )
+        .on_click(move |_, window, cx| {
+            // The key gives a terminal in view the keyboard first; a button that is pressed in is to be let go
+            if is_shown {
+                terminals.update(cx, |terminals, cx| terminals.hide(cx));
+            } else {
+                perform(&registry::TOGGLE_TERMINAL, None, window, cx);
+            }
+        });
+    DropdownButton::new("terminal-group")
+        .small()
+        .button(button)
+        .dropdown_menu(move |menu, _, cx| {
+            [
+                &registry::FILL_TERMINAL,
+                &registry::NEW_TERMINAL,
+                &registry::SPLIT_TERMINAL_RIGHT,
+                &registry::SPLIT_TERMINAL_DOWN,
+            ]
+            .into_iter()
+            .fold(menu, |menu, command| {
+                menu.item(plain_item(command, &menu_repo, cx))
+            })
+            .separator()
+            .item(plain_item(&registry::OPEN_TERMINAL, &menu_repo, cx))
+        })
+}
+
 /// `center` holds simple mode's three pages.
 pub fn toolbar(
     repo: &Entity<RepoState>,
@@ -160,6 +213,7 @@ pub fn toolbar(
             }
         })
         .child(h_flex().flex_1().min_w_0().justify_center().children(center))
+        .child(terminal_button(repo, cx))
         .when(!simple, |this| {
             this.child(
                 common::icon_button("stash", IconName::Archive, t!("app.command.stash"))

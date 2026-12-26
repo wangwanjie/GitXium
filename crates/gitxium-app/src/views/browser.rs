@@ -644,8 +644,9 @@ impl BrowserView {
     }
 }
 
-/// Restoring comes first: it is why most people look for an old file.
-const MENU: [&[&registry::Command]; 3] = [
+/// Looking at an old file or taking it back is why most people come here.
+const MENU: [&[&registry::Command]; 4] = [
+    &[&registry::OPEN_VERSION],
     &[
         &registry::RESTORE_FILE,
         &registry::RESTORE_FILE_INDEX,

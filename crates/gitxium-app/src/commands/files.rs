@@ -1,12 +1,13 @@
 //! Taking one file out of a version: back into the folder, into the index, or somewhere else.
 
-use gitxium_core::impact::Change;
-use gpui_kit::component::notification::Notification;
+use gitxium_core::{Repository, impact::Change, runner::Cancel, tools::ToolKind, version_copy::Opener};
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 use super::*;
 use crate::actions::target::{FileSource, Files};
 
 const EXPORTING: &str = "app.file.exporting";
+const OPENING: &str = "app.file.opening_version";
 
 /// Which version of a file that a commit changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,61 @@ pub fn restore_staged(repo: &Entity<RepoState>, files: &Files, window: &mut Wind
     if let Some((revision, path)) = find(files, Version::This) {
         request(repo, Change::StageFile { revision, path }, window, cx);
     }
+}
+
+/// Opens a temporary copy of the version in another program.
+pub fn open_version(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
+    if let Some((revision, path)) = find(files, Version::This) {
+        open_copy(repo, move |_, _| Ok((revision, path)), window, cx);
+    }
+}
+
+/// The same for a commit in the history of a file, which may have had another name then.
+pub fn open_version_of(
+    repo: &Entity<RepoState>,
+    commit: String,
+    path: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let find = move |repo: &Repository, cancel: &Cancel| {
+        let then = repo.path_in_commit(&commit, &path, cancel)?;
+        Ok((commit, then))
+    };
+    open_copy(repo, find, window, cx);
+}
+
+fn open_copy(
+    repo: &Entity<RepoState>,
+    find: impl FnOnce(&Repository, &Cancel) -> gitxium_core::Result<(String, String)> + Send + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let work = repo.update(cx, |state, cx| {
+        state.run(Op::quiet(OPENING), cx, move |repo, cancel, _| {
+            let (revision, path) = find(repo, cancel)?;
+            repo.version_copy(&revision, &path, cancel)
+        })
+    });
+    window
+        .spawn(cx, async move |cx| {
+            // A failure is reported like that of any other operation
+            let Some(copy) = work.await else {
+                return;
+            };
+            let _ = cx.update(|window, cx| {
+                match copy.opener {
+                    Opener::Editor => open_with(ToolKind::Editor, copy.path.clone(), window, cx),
+                    Opener::System => cx.open_with_system(&copy.path),
+                    Opener::Folder => {
+                        cx.reveal_path(&copy.path);
+                        window.push_notification(Notification::info(t!("app.file.version_is_program")), cx);
+                    }
+                }
+                keep_copy(copy, cx);
+            });
+        })
+        .detach();
 }
 
 /// Asks where to save a copy, which has to be outside the repository.

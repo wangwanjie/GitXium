@@ -25,6 +25,7 @@ use super::{TERMINAL_CONTEXT, keyboard, links::Hover, screen};
 use crate::{
     actions::{registry, sure_item},
     dialogs::{Confirmation, confirm},
+    fonts,
     settings::settings,
     terminal::{Life, Part, Terminals, request_close},
 };
@@ -68,6 +69,7 @@ impl EventEmitter<FindRequested> for PaneView {}
 
 impl PaneView {
     pub fn new(state: Entity<Terminals>, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        fonts::add_symbols(cx);
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
             cx.on_focus(&focus, window, |this, _, cx| {

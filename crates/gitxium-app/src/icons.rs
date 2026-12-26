@@ -15,6 +15,8 @@ gpui_kit::assets::icon_assets!(
         ArrowDownUp,
         ArrowDownToLine,
         ArrowUpToLine,
+        BookOpen,
+        Bug,
         Clock,
         CloudDownload,
         CodeXml,

@@ -84,6 +84,7 @@ pub mod tools;
 pub mod topology;
 pub mod tree;
 pub mod update;
+pub mod version_copy;
 pub mod view;
 pub mod watch;
 pub mod worktree;

@@ -6,17 +6,19 @@ use std::rc::Rc;
 use gitxium_terminal::{Color, Cursor, CursorShape, Frame, Named, Palette, Rgb, Run, Size as Cells};
 use gpui_kit::{
     App, AppContext as _, BorderStyle, Bounds, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
-    Hsla, IntoElement, PaintQuad, Pixels, Point, ShapedLine, SharedString, Size, StrikethroughStyle,
-    Styled as _, TextAlign, TextRun, UnderlineStyle, Window, canvas,
+    Hsla, IntoElement, PaintQuad, Path, PathBuilder, Pixels, Point, ShapedLine, SharedString, Size,
+    StrikethroughStyle, Styled as _, TextAlign, TextRun, UnderlineStyle, Window, canvas,
     component::{ActiveTheme as _, Theme},
     fill, outline, point, px, size,
 };
 
 use super::PaneView;
-use crate::settings::settings;
+use crate::{fonts, settings::settings};
 
 /// Height of a line in relation to its text.
 const LINE_HEIGHT: f32 = 1.35;
+/// Triangles that divide the parts of many prompts, pointing right and left.
+const ARROWS: [char; 2] = ['\u{e0b0}', '\u{e0b2}'];
 /// Text of programs that ask for a faint color.
 const DIM: f32 = 0.6;
 /// Width of the mark that tells how far the user has scrolled back, and its least height.
@@ -99,6 +101,7 @@ pub(super) fn palette(theme: &Theme) -> Palette {
 struct Painted {
     quads: Vec<PaintQuad>,
     texts: Vec<(Point<Pixels>, ShapedLine)>,
+    arrows: Vec<(Path, Hsla)>,
     /// Over the text, where the cursor is only an outline or a line.
     cursor: Option<PaintQuad>,
     line_height: Pixels,
@@ -121,6 +124,9 @@ pub(super) fn screen(panel: Entity<PaneView>) -> impl IntoElement {
                 for (origin, text) in painted.texts {
                     // A glyph that cannot be drawn leaves a gap, which is all that can be done here
                     let _ = text.paint(origin, painted.line_height, TextAlign::Left, None, window, cx);
+                }
+                for (arrow, color) in painted.arrows {
+                    window.paint_path(arrow, color);
                 }
                 if let Some(cursor) = painted.cursor {
                     window.paint_quad(cursor);
@@ -158,6 +164,18 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
+    /// Whether the font itself has this character. Asking for the glyph does not tell: some systems answer with the
+    /// one for unknown characters, and others put a font in its place that only has boxes with question marks.
+    fn has(&self, text: &str) -> bool {
+        let own = self.window.text_system().resolve_font(&self.font);
+        let line = self.shape(text.to_owned(), Hsla::default(), Look::default(), None);
+        !line.runs.is_empty()
+            && line
+                .runs
+                .iter()
+                .all(|run| run.font_id == own && run.glyphs.iter().all(|glyph| glyph.id.0 != 0))
+    }
+
     /// With a width, every glyph is put into a cell of it.
     fn shape(&self, text: String, color: Hsla, look: Look, width: Option<Pixels>) -> ShapedLine {
         let mut font = self.font.clone();
@@ -188,6 +206,45 @@ impl Pen<'_> {
     }
 }
 
+/// Fills a whole cell, so that nothing shows between it and its neighbors. Glyphs would only be as high as the text.
+fn arrow(character: char, area: Bounds<Pixels>) -> Option<Path> {
+    let (base, tip) = if character == ARROWS[0] {
+        (area.left(), area.right())
+    } else {
+        (area.right(), area.left())
+    };
+    let mut path = PathBuilder::fill();
+    path.move_to(point(base, area.top()));
+    path.line_to(point(tip, area.center().y));
+    path.line_to(point(base, area.bottom()));
+    path.close();
+    path.build().ok()
+}
+
+/// A symbol in the font that comes with the application. Its glyphs are squares, so they get two cells where the next
+/// one is empty, as prompts leave it, and are made smaller where it is not.
+fn symbol(
+    pen: &Pen,
+    text: String,
+    color: Hsla,
+    has_space: bool,
+    area: Bounds<Pixels>,
+) -> (Point<Pixels>, ShapedLine) {
+    let room = if has_space {
+        area.size.width * 2.
+    } else {
+        area.size.width
+    };
+    let pen = Pen {
+        font: fonts::symbols(),
+        size: pen.size.min(room),
+        window: pen.window,
+    };
+    let line = pen.shape(text, color, Look::default(), None);
+    let start = ((room - line.width()) / 2.).max(px(0.));
+    (area.origin + point(start, px(0.)), line)
+}
+
 fn lay_out(
     panel: &Entity<PaneView>,
     bounds: Bounds<Pixels>,
@@ -196,7 +253,7 @@ fn lay_out(
 ) -> Option<Painted> {
     let theme = cx.theme().clone();
     let pen = Pen {
-        font: gpui_kit::font(theme.mono_font_family.clone()),
+        font: gpui_kit::font(fonts::terminal_family(cx)),
         size: text_size(cx),
         window,
     };
@@ -246,6 +303,7 @@ fn lay_out(
     let mut painted = Painted {
         quads: Vec::new(),
         texts: Vec::new(),
+        arrows: Vec::new(),
         cursor: None,
         line_height: cell.height,
     };
@@ -253,7 +311,7 @@ fn lay_out(
         .cursor
         .filter(|cursor| focused && composing.is_none() && cursor.shape == CursorShape::Block);
     for (row, runs) in frame.lines.iter().enumerate() {
-        for run in runs {
+        for (ix, run) in runs.iter().enumerate() {
             let area = Bounds::new(
                 place(run.columns.start, row),
                 size(cell.width * run.columns.len() as f32, cell.height),
@@ -271,6 +329,24 @@ fn lay_out(
             }
             if run.text.trim().is_empty() && !(run.underline || run.strikeout) {
                 continue;
+            }
+            // A symbol has a run of its own
+            if let Some(character) = run.text.chars().next().filter(|first| fonts::is_symbol(*first)) {
+                if ARROWS.contains(&character) {
+                    painted
+                        .arrows
+                        .extend(arrow(character, area).map(|arrow| (arrow, front)));
+                    continue;
+                }
+                if !pen.has(&run.text) {
+                    // Blank cells without a color have no run
+                    let has_space = runs.get(ix + 1).is_none_or(|next| {
+                        next.columns.start > run.columns.end || next.text.starts_with(' ')
+                    });
+                    let text = run.text.clone();
+                    painted.texts.push(symbol(&pen, text, front, has_space, area));
+                    continue;
+                }
             }
             // Only plain text is held to the grid glyph by glyph; anything else has a run of its own
             let width = run.text.is_ascii().then_some(cell.width);

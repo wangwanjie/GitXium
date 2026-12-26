@@ -61,7 +61,13 @@ fn platform() -> TestServer {
             ),
             ("GET", "/repos/o/app/issues/7") => Answer::new(
                 200,
-                json!({ "number": 7, "title": "Broken login", "state": "open", "user": { "login": "bob" } }),
+                json!({
+                    "number": 7,
+                    "title": "Broken login",
+                    "state": "open",
+                    "user": { "login": "bob" },
+                    "body": "# Steps\n\n1. Log *in*",
+                }),
             ),
             ("GET", "/repos/o/app") => Answer::new(200, json!({})),
             ("GET", path) if path.ends_with("/status") => Answer::new(200, json!({ "statuses": [] })),
@@ -271,6 +277,12 @@ async fn an_issue_becomes_a_branch(cx: &mut TestAppContext) {
     ui.wait_for(cx, "issue:7").await;
     ui.click(cx, "issue:7");
     ui.wait_for(cx, "issue-branch").await;
+    // The description is formatted, and one click away as it was typed
+    ui.wait_for(cx, "issue-body").await;
+    let source = "issue-body:source";
+    assert!(ui.act(cx, |window, _| window.try_find(source).is_none()));
+    ui.click(cx, "hosting-source");
+    ui.wait_for(cx, source).await;
     ui.click(cx, "issue-branch");
     ui.wait_for(cx, "prompt-submit").await;
     ui.click(cx, "prompt-submit");

@@ -72,6 +72,8 @@ pub enum CursorLook {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Terminal {
+    /// Family; `None` is that of code.
+    pub font: Option<String>,
     /// In pixels; `None` is the size of code.
     pub text_size: Option<f32>,
     /// Lines that can be scrolled back to.
@@ -88,6 +90,7 @@ pub struct Terminal {
 impl Default for Terminal {
     fn default() -> Self {
         Self {
+            font: None,
             text_size: None,
             history: 10_000,
             cursor: CursorLook::default(),

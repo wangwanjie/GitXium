@@ -1,5 +1,6 @@
 //! Views of both modes and the pieces they share.
 
+pub mod about;
 pub mod annotations;
 pub mod blame;
 pub mod browser;
@@ -20,6 +21,7 @@ pub mod explain;
 pub mod find;
 pub mod flow_banner;
 pub mod graph;
+pub mod guide;
 pub mod handover;
 pub mod history;
 pub mod history_row;
@@ -32,6 +34,7 @@ pub mod line_history;
 pub mod list;
 pub mod listing;
 pub mod luggage;
+pub mod markdown;
 pub mod menu_bar;
 pub mod merge_window;
 pub mod overview;

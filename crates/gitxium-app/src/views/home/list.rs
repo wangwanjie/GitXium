@@ -700,7 +700,7 @@ impl Home {
         };
         let attention = outcome.is_some_and(|(_, attention)| attention);
         let (favorite, arranged) = (row.entry.favorite, section != Section::Recent);
-        let (star, forget) = (target.clone(), target);
+        let (shell, star, forget) = (target.clone(), target.clone(), target);
         let is_selected = self.selected.contains(&path);
         let is_current = self.selected.cursor() == Some(place);
         let (dragged, shadow) = if is_selected && self.selected_paths.len() > 1 {
@@ -782,6 +782,18 @@ impl Home {
                     ),
             )
             .children(badges)
+            .child(
+                common::icon_button(
+                    "row-terminal",
+                    IconName::SquareTerminal,
+                    registry::PROJECT_TERMINAL.label(),
+                )
+                .xsmall()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    perform(&registry::PROJECT_TERMINAL, Some(shell.clone()), window, cx);
+                }),
+            )
             .child(
                 common::icon_button(
                     "favorite",

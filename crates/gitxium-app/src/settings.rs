@@ -252,6 +252,8 @@ pub struct AppSettings {
     write_lock: Arc<Mutex<()>>,
     /// Changes last only as long as this process.
     borrowed: bool,
+    /// There was no file, so nobody has used the application here before.
+    new: bool,
 }
 
 impl Global for AppSettings {}
@@ -274,6 +276,7 @@ impl AppSettings {
             Err(_) => Settings::default(),
         };
         Self {
+            new: !path.exists() && !dir.join("settings.broken.json").exists(),
             values,
             dir,
             revision: Arc::default(),
@@ -293,7 +296,13 @@ impl AppSettings {
             revision: Arc::default(),
             write_lock: Arc::default(),
             borrowed: true,
+            new: false,
         }
+    }
+
+    /// Whether this is the first start. Only the first answer can be yes.
+    pub fn take_new(&mut self) -> bool {
+        std::mem::take(&mut self.new)
     }
 
     pub fn dir(&self) -> &Path {

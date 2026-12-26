@@ -389,6 +389,14 @@ impl Home {
             .child(
                 h_flex()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .gap_2()
+                    .child(
+                        Button::new("home-guide")
+                            .small()
+                            .icon(Icon::new(IconName::BookOpen))
+                            .label(registry::GUIDE.label())
+                            .on_click(|_, window, cx| perform(&registry::GUIDE, None, window, cx)),
+                    )
                     .child(
                         Button::new("home-accounts")
                             .small()

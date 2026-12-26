@@ -27,6 +27,7 @@ use gpui_kit::{
     rems,
 };
 
+pub use self::pages::first_choices;
 use self::{git::GitSettings, parts::Group, preview::Preview, programs::Installed, terminal::Shells};
 use crate::{
     icons::IconName,

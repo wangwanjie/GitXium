@@ -2528,6 +2528,7 @@ dependencies = [
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

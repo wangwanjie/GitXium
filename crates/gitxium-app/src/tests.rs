@@ -48,6 +48,7 @@ mod custom;
 mod desktop;
 mod diffs;
 mod first_use;
+mod guide;
 mod handover;
 mod home;
 mod hosting;
@@ -99,26 +100,41 @@ fn id(text: impl Into<SharedString>) -> SharedString {
 }
 
 impl Ui {
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "each test drives its own executor, so waiting for another test cannot deadlock"
-    )]
     async fn open(cx: &mut TestAppContext, paths: Vec<PathBuf>, edit: impl FnOnce(&mut Settings)) -> Self {
-        let serial = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
-        // Git and the file watcher answer from real threads
-        cx.executor().allow_parking();
-        let config = tempfile::tempdir().unwrap();
         let mut initial = Settings {
             language: Some("en".into()),
             appearance: Appearance::Light,
             ..Settings::default()
         };
         edit(&mut initial);
-        std::fs::write(
-            config.path().join("settings.json"),
-            serde_json::to_vec(&initial).unwrap(),
-        )
-        .unwrap();
+        Self::start(cx, paths, Some(initial)).await
+    }
+
+    /// The very first start, without any settings.
+    async fn fresh(cx: &mut TestAppContext) -> Self {
+        let ui = Self::start(cx, Vec::new(), None).await;
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.language = Some("en".into()));
+        });
+        ui
+    }
+
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "each test drives its own executor, so waiting for another test cannot deadlock"
+    )]
+    async fn start(cx: &mut TestAppContext, paths: Vec<PathBuf>, initial: Option<Settings>) -> Self {
+        let serial = LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner);
+        // Git and the file watcher answer from real threads
+        cx.executor().allow_parking();
+        let config = tempfile::tempdir().unwrap();
+        if let Some(initial) = initial {
+            std::fs::write(
+                config.path().join("settings.json"),
+                serde_json::to_vec(&initial).unwrap(),
+            )
+            .unwrap();
+        }
         cx.update(|cx| crate::init(config.path().to_owned(), cx));
         cx.update(|cx| crate::windows::restore(paths, cx)).await;
         let (handle, shell) = cx.update(|cx| {

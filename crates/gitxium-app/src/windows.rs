@@ -16,10 +16,10 @@ use gpui_kit::{
 use crate::{
     closing::Work,
     session::{self, Place, WindowSession},
-    settings::settings,
+    settings::{AppSettings, settings},
     shell::Shell,
     state::RepoState,
-    views::shortcuts,
+    views::{guide, shortcuts},
 };
 
 pub const MIN_SIZE: gpui_kit::Size<gpui_kit::Pixels> = gpui_kit::Size {
@@ -416,6 +416,10 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
                     window.activate_window();
                     shortcuts::explain_changes(window, cx);
                     shell.check_git(window, cx);
+                    // Whoever comes for a certain project is not kept from it
+                    if cx.global_mut::<AppSettings>().take_new() && paths.is_empty() {
+                        window.defer(cx, guide::open);
+                    }
                     shell.open_all(paths, window, cx);
                 });
             });

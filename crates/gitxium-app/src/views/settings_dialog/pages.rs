@@ -2,7 +2,7 @@
 
 use gitxium_core::{ai::Provider, model::Whitespace, safety::CheckOptions, tools::ToolKind};
 use gitxium_i18n::{Language, t};
-use gpui_kit::{App, AppContext as _, Window};
+use gpui_kit::{AnyElement, App, AppContext as _, IntoElement as _, Window};
 
 use super::{
     Section, SettingsForm,
@@ -139,28 +139,75 @@ fn open_folder(name: &'static str, cx: &mut App) {
     .detach();
 }
 
+fn language(current: &Settings) -> Row {
+    select(
+        "setting-language",
+        t!("app.settings.language"),
+        t!("app.settings.language_hint"),
+        languages(current.language.as_deref()),
+    )
+}
+
+fn mode(current: &Settings, cx: &App) -> Row {
+    segments(
+        "setting-mode",
+        t!("app.settings.mode"),
+        t!("app.settings.mode_hint"),
+        choices(
+            current.simple,
+            [(true, t!("app.mode.simple")), (false, t!("app.mode.pro"))],
+            |settings, simple| settings.simple = simple,
+        ),
+        cx,
+    )
+}
+
+fn look(current: &Settings, cx: &App) -> Row {
+    cards(
+        "setting-appearance",
+        t!("app.settings.appearance"),
+        t!("app.settings.appearance_hint"),
+        appearances(current, cx),
+        cx,
+    )
+}
+
+fn scheme(current: &Settings) -> Row {
+    let chosen = Scheme::of(current);
+    let schemes = schemes::ALL.iter().map(|scheme| {
+        Choice::new(scheme.name, scheme.id == chosen.id, |settings| {
+            settings.key_scheme = Some(scheme.id.into());
+        })
+    });
+    select(
+        "setting-key-scheme",
+        t!("app.scheme.title"),
+        t!("app.scheme.hint"),
+        schemes.collect(),
+    )
+}
+
+/// What to decide before anything else, for whoever is new.
+pub fn first_choices(cx: &App) -> AnyElement {
+    let current = settings(cx);
+    let rows = vec![
+        language(current),
+        mode(current, cx),
+        look(current, cx),
+        scheme(current),
+    ];
+    Group::new(t!("app.settings.group.basics"), rows)
+        .render(cx)
+        .into_any_element()
+}
+
 fn general(current: &Settings, cx: &App) -> Vec<Group> {
     vec![
         Group::new(
             t!("app.settings.group.basics"),
             vec![
-                select(
-                    "setting-language",
-                    t!("app.settings.language"),
-                    t!("app.settings.language_hint"),
-                    languages(current.language.as_deref()),
-                ),
-                segments(
-                    "setting-mode",
-                    t!("app.settings.mode"),
-                    t!("app.settings.mode_hint"),
-                    choices(
-                        current.simple,
-                        [(true, t!("app.mode.simple")), (false, t!("app.mode.pro"))],
-                        |settings, simple| settings.simple = simple,
-                    ),
-                    cx,
-                ),
+                language(current),
+                mode(current, cx),
                 switch(
                     "setting-restore",
                     t!("app.settings.restore"),
@@ -283,13 +330,7 @@ fn appearance(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
         Group::new(
             t!("app.settings.group.theme"),
             vec![
-                cards(
-                    "setting-appearance",
-                    t!("app.settings.appearance"),
-                    t!("app.settings.appearance_hint"),
-                    appearances(current, cx),
-                    cx,
-                ),
+                look(current, cx),
                 cards(
                     "setting-light-theme",
                     t!("app.settings.light_theme"),
@@ -677,19 +718,8 @@ fn sync(current: &Settings) -> Vec<Group> {
 }
 
 fn keyboard(current: &Settings, cx: &App) -> Vec<Group> {
-    let chosen = Scheme::of(current);
-    let schemes = schemes::ALL.iter().map(|scheme| {
-        Choice::new(scheme.name, scheme.id == chosen.id, |settings| {
-            settings.key_scheme = Some(scheme.id.into());
-        })
-    });
     let mut rows = vec![
-        select(
-            "setting-key-scheme",
-            t!("app.scheme.title"),
-            t!("app.scheme.hint"),
-            schemes.collect(),
-        ),
+        scheme(current),
         switch(
             "setting-double-shift",
             t!("desktop.settings.double_shift"),
@@ -910,7 +940,7 @@ impl SettingsForm {
             Section::Commit => commit(self, current, cx),
             Section::Sync => sync(current),
             Section::Keyboard => keyboard(current, cx),
-            Section::Terminal => terminal(self.shells.read(cx), current, cx),
+            Section::Terminal => terminal(self.shells.read(cx), self.installed.read(cx), current, cx),
             Section::Ai => assistant(current),
             Section::Tools => tools(self, current, cx),
         }

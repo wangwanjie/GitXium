@@ -3,12 +3,14 @@
 #[cfg(not(test))]
 use gitxium_core::ai::SystemKeyStore;
 use gitxium_core::{
-    GitError, Repository, Result,
+    ErrorCode, GitError, Repository, Result,
     ai::{self, AiSettings, Assistant, DraftInput, Provider, Question},
     model::{ConflictFile, DiffSource},
     runner::Cancel,
 };
 use gitxium_i18n::{current_language, t};
+
+use crate::format;
 
 #[cfg(not(test))]
 static KEYS: SystemKeyStore = SystemKeyStore;
@@ -70,6 +72,18 @@ pub fn explain(settings: &AiSettings, question: &Question, cancel: &Cancel) -> R
 /// Stores a key in the system keychain; it never reaches the settings file.
 pub fn store_key(settings: &AiSettings, key: &str) -> Result<()> {
     ai::set_api_key(settings, &KEYS, key)
+}
+
+/// What went wrong while a model was asked. A program that fails is not Git here, as it is everywhere else.
+pub fn error_title(error: &GitError) -> String {
+    match error.code {
+        ErrorCode::CommandFailed => t!("app.ai.failed"),
+        _ => format::error_title(error),
+    }
+}
+
+pub fn error_hint(error: &GitError) -> Option<String> {
+    (error.code == ErrorCode::CommandFailed).then(|| t!("app.ai.failed_hint"))
 }
 
 pub fn is_ready(settings: &AiSettings) -> bool {

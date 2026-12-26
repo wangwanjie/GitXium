@@ -545,7 +545,7 @@ fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
 /// Opening is about the file on disk, so it is refused once that is gone or a new one of the same name.
 fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
     let groups: [&[&'static registry::Command]; 4] = [
-        &[&registry::PREVIEW_FILES],
+        &[&registry::PREVIEW_FILES, &registry::OPEN_VERSION],
         &[
             &registry::RESTORE_FILE,
             &registry::RESTORE_FILE_BEFORE,

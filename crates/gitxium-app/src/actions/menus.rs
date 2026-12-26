@@ -394,6 +394,7 @@ const CHANGES: &[Node] = &[
     Node::Group(
         Title::Plain("app.menu.old_file"),
         &[
+            C(&all::OPEN_VERSION),
             C(&all::RESTORE_FILE),
             C(&all::RESTORE_FILE_BEFORE),
             C(&all::RESTORE_FILE_INDEX),
@@ -435,6 +436,7 @@ const WINDOW: &[Node] = &[
 ];
 
 const HELP: &[Node] = &[
+    C(&all::GUIDE),
     C(&all::SHORTCUTS),
     C(&all::MENU_BAR),
     C(&all::CRASH_REPORTS),

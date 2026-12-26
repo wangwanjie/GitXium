@@ -1,5 +1,5 @@
-//! Pull requests and issues of the project on its hosting platform. Everything shown here was written by others and
-//! appears as plain text; everything sent is shown in full and confirmed first.
+//! Pull requests and issues of the project on its hosting platform. Everything shown here was written by others, see
+//! `views::markdown` for how it is formatted; everything sent is shown in full and confirmed first.
 
 pub mod compose;
 mod detail;
@@ -115,6 +115,8 @@ pub struct HostingView {
     opening: Cancel,
     part: Part,
     patch: Entity<PatchView>,
+    /// Texts as they were typed instead of formatted.
+    source: bool,
     /// Something is being sent; a second click must not send it again.
     sending: bool,
     _subscriptions: Vec<Subscription>,
@@ -161,6 +163,7 @@ impl HostingView {
             opening: Cancel::new(),
             part: Part::default(),
             patch,
+            source: false,
             sending: false,
             _subscriptions: subscriptions,
         }

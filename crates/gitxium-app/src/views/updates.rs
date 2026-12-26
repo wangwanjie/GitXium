@@ -46,7 +46,7 @@ const RELEASES: &str = "https://github.com/wangwanjie/GitXium/releases";
 /// So that what the version in use brought can be read without a connection.
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
-static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+pub static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     let png = include_bytes!("../../../../assets/icon/png/256.png");
     Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec()))
 });

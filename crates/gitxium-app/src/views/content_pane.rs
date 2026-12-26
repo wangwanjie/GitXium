@@ -11,9 +11,9 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, RenderImage, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    TestSupportExt as _, UniformListScrollHandle, Window,
+    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, RenderImage, ScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _, button::Button, h_flex, notification::Notification,
         scroll::Scrollbar, v_flex,
@@ -27,6 +27,7 @@ use image::{DynamicImage, ImageDecoder as _, ImageReader, Limits};
 use super::{
     common,
     find::{self, FindBar, FindEvent, Finder},
+    markdown,
 };
 use crate::{
     format,
@@ -42,6 +43,9 @@ const MAX_COLUMNS: usize = 2_000;
 const MAX_PIXELS: u64 = 64_000_000;
 /// Larger images are scaled down before they go to the graphics card.
 const MAX_SIDE: u32 = 4_096;
+
+/// Longer Markdown files are only shown as they were typed.
+const MAX_FORMATTED: usize = 300_000;
 
 /// Which file to show.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +205,10 @@ pub struct ContentPane {
     found: Option<usize>,
     /// Lines selected with the mouse, from where it started to where it was extended.
     picked: Option<(usize, usize)>,
+    /// Markdown as it was typed instead of formatted.
+    source: bool,
+    /// Of the formatted text.
+    page_scroll: ScrollHandle,
     _release: Subscription,
 }
 
@@ -216,6 +224,8 @@ impl ContentPane {
             find: None,
             found: None,
             picked: None,
+            source: false,
+            page_scroll: ScrollHandle::new(),
             _release: cx.on_release(|this, cx| {
                 this.cancel.cancel();
                 this.drop_image(cx);
@@ -235,6 +245,8 @@ impl ContentPane {
         self.limit = TEXT_LIMIT;
         self.found = None;
         self.picked = None;
+        self.source = false;
+        self.page_scroll.set_offset(gpui_kit::Point::default());
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load(cx);
         cx.notify();
@@ -278,7 +290,12 @@ impl ContentPane {
 
     /// Moves the text by about a screenful.
     pub fn page(&self, forward: bool, window: &Window, cx: &mut Context<Self>) {
-        let handle = self.scroll.0.borrow().base_handle.clone();
+        let formatted = !self.source && self.shown().is_some_and(|shown| Self::can_format(shown));
+        let handle = if formatted {
+            self.page_scroll.clone()
+        } else {
+            self.scroll.0.borrow().base_handle.clone()
+        };
         let step = handle.bounds().size.height - rems(1.35).to_pixels(window.rem_size());
         let mut offset = handle.offset();
         offset.y = if forward {
@@ -348,6 +365,8 @@ impl ContentPane {
 
     /// Finds text in what has been read. `back` gets the keyboard afterwards.
     pub fn search(&mut self, back: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        // Matches are lines
+        self.source = true;
         let on_find = move |this: &mut Self,
                             bar: Entity<FindBar>,
                             event: &FindEvent,
@@ -374,6 +393,13 @@ impl ContentPane {
             }
         };
         find::show(|this: &mut Self| &mut this.find, self, on_find, window, cx);
+    }
+
+    /// Whether a file can be shown formatted.
+    fn can_format(shown: &Shown) -> bool {
+        matches!(&shown.display, Display::Text(lines) if !lines.text.trim().is_empty() && lines.text.len() <= MAX_FORMATTED)
+            && !shown.content.truncated
+            && markdown::is_markdown(&shown.content.path)
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -455,6 +481,13 @@ impl ContentPane {
                     .truncate()
                     .child(facts),
             )
+            .when(Self::can_format(shown), |this| {
+                let toggle = cx.listener(|this, _, _, cx| {
+                    this.source ^= true;
+                    cx.notify();
+                });
+                this.child(markdown::source_button("content-source", self.source, toggle))
+            })
             .when(matches!(shown.display, Display::Text(_)), |this| {
                 this.child(
                     common::icon_button("copy-content", IconName::Copy, t!("app.preview.copy"))
@@ -628,6 +661,26 @@ impl ContentPane {
 
     fn render_body(&self, shown: &Arc<Shown>, cx: &mut Context<Self>) -> AnyElement {
         match &shown.display {
+            Display::Text(lines) if !self.source && Self::can_format(shown) => div()
+                .id("content-formatted")
+                .test_support()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("content-formatted-page")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.page_scroll)
+                        .child(
+                            div()
+                                .p_4()
+                                .max_w(rems(52.))
+                                .child(markdown::formatted("content-markdown", &lines.text)),
+                        ),
+                )
+                .child(Scrollbar::vertical(&self.page_scroll))
+                .into_any_element(),
             Display::Text(_) => self.render_text(shown.clone(), cx),
             Display::Image(image, ..) => div()
                 .id("content-image")

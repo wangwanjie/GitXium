@@ -32,9 +32,9 @@ use crate::{
     state::RepoState,
     terminal::layout::{Axis, Toward},
     views::{
-        annotations,
+        about, annotations,
         connections::{self, Section},
-        crash_reports, custom_actions, explain,
+        crash_reports, custom_actions, explain, guide,
         history::{columns::next_detail_place, scope::toggle_current},
         hosting::Kind as HostingKind,
         rescue::Section as RescueSection,
@@ -1428,6 +1428,12 @@ commands! {
             with_files(object, |files| commands::restore_staged(repo, files, window, cx));
         }))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).advanced();
+    OPEN_VERSION = command("file.open_version", "app.file.open_version", IconName::ExternalLink,
+        "open old version historic file editor",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::open_version(repo, files, window, cx));
+        }))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).reads();
     EXPORT_FILE = command("file.export", "app.file.export", IconName::Save, "export file save as",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::export_file(repo, files, window, cx));
@@ -1707,8 +1713,12 @@ commands! {
         "update upgrade new version download",
         Run::App(|_, window, cx| updates::open(window, cx)))
         .reads();
+    GUIDE = command("app.guide", "guide.title", IconName::BookOpen,
+        "guide tour tutorial help getting started introduction",
+        Run::App(|_, window, cx| guide::open(window, cx)))
+        .reads();
     ABOUT = command("app.about", "app.command.about", IconName::Info, "about version",
-        Run::App(|_, window, cx| crate::dialogs::about(window, cx)))
+        Run::App(|_, window, cx| about::open(window, cx)))
         .reads();
     QUIT = command("app.quit", "app.command.quit", IconName::Close, "quit exit",
         Run::App(|_, _, cx| closing::request(closing::What::App, cx)))

@@ -5,7 +5,7 @@ use std::path::Path;
 use gitxium_core::{
     GitError,
     model::DiffSource,
-    tools::{Pair, Tool, ToolKind},
+    tools::{Tool, ToolKind},
 };
 use gpui_kit::{
     Global,
@@ -23,7 +23,7 @@ const COMPARING: &str = "desktop.tools.comparing";
 
 /// Copies that another program may still show. They go when this application ends.
 #[derive(Default)]
-struct Shown(Vec<Pair>);
+struct Shown(Vec<Box<dyn std::any::Any>>);
 
 impl Global for Shown {}
 
@@ -119,10 +119,15 @@ pub fn compare_with_tool(repo: &Entity<RepoState>, files: &Files, window: &mut W
     });
     cx.spawn(async move |cx| {
         if let Some(pair) = work.await {
-            cx.update(|cx| cx.default_global::<Shown>().0.push(pair));
+            cx.update(|cx| keep_copy(pair, cx));
         }
     })
     .detach();
+}
+
+/// Keeps a copy for as long as another program may show it.
+pub fn keep_copy(copy: impl std::any::Any, cx: &mut App) {
+    cx.default_global::<Shown>().0.push(Box::new(copy));
 }
 
 /// Copies are temporary files, and quitting does not run their destructors by itself.

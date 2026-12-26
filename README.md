@@ -6,7 +6,7 @@
 
 <p align="center"><b>能撤销的 Git 客户端</b></p>
 
-<p align="center">合并错了、变基乱了、reset 过头了，点一下撤销就回到原来的样子。<br>开源免费，支持 macOS、Windows 和 Linux，人和 AI Agent 都能用。</p>
+<p align="center">合并错了、变基乱了、reset 过头了，点一下撤销就回到原来的样子。<br>开源免费，不用注册，支持 macOS、Windows 和 Linux，人和 AI Agent 都能用。</p>
 
 <p align="center">
   <a href="https://gitxium.vanjay.cn/"><b>官网</b></a> ·
@@ -32,6 +32,16 @@
   </picture>
 </p>
 
+## 看一次撤销
+
+Agent 刚提交了一次，又打了个标签。撤掉标签，再撤掉提交，它改的文件还在；点重做，提交又回来。
+
+<p align="center">
+  <img src="website/assets/shots/zh/undo.webp" alt="动图：先撤销新建标签，再撤销 Agent 的提交，最后重做。每次撤销前都列出会发生什么">
+</p>
+
+在[官网](https://gitxium.vanjay.cn/)可以自己点着试，不用先下载。
+
 ## 为什么用 GitXium
 
 | 你可能遇到过 | GitXium 怎么做 |
@@ -40,6 +50,7 @@
 | AI Agent 改了一堆东西，不知道哪些能要 | 列出它的提交、文件和步骤，可以只收几个提交、一个文件或几行 |
 | 同事不懂 Git，教不会暂存区和变基 | 切到简洁模式，只有「保存版本」「同步」「时间线」；你照样用专业模式打开同一个仓库 |
 | 仓库一大，客户端就卡 | 历史边读边显示，10 万次提交的仓库读出首批历史约 20 毫秒（[测试方法](#性能)） |
+| 从 SourceTree 换过来，快捷键和仓库列表都要重来 | 导入 SourceTree 的书签和分组，快捷键可选 SourceTree 或 JetBrains 的习惯 |
 | 客户端和终端的结果不一样 | 直接调用你系统里的 git，钩子、凭据、签名和 LFS 照常生效 |
 
 GitXium 用 Rust 和 [GPUI](https://www.gpui.rs) 编写，界面由 GPU 绘制，不是网页套壳。全部功能免费，源码以 Apache-2.0 许可开放。
@@ -89,6 +100,14 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/zh/simple-dark.webp"><img src="website/assets/shots/zh/simple-light.webp" alt="简洁模式：勾选文件后保存版本"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/zh/professional-dark.webp"><img src="website/assets/shots/zh/professional-light.webp" alt="专业模式：已暂存与未暂存的文件，右侧是差异"></picture> |
 
+### 8 套主题
+
+浅色 4 套、深色 4 套，可以分别指定白天和夜里用哪一套，跟随系统切换。界面字体和代码字体也能换，还能写自己的主题文件，保存后立即生效。
+
+<p align="center">
+  <img src="website/assets/shots/zh/themes.webp" alt="同一个仓库的 8 套主题：晴空、墨夜、宣纸、松林、霓虹、Solarized 浅色、Solarized 深色、高对比浅色">
+</p>
+
 ### 功能清单
 
 | 类别 | 内容 |
@@ -100,7 +119,9 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | 差异 | 并排或合并显示、语法高亮、图片对比、十六进制、在差异里直接编辑、行批注 |
 | 合并请求与议题 | GitHub、GitLab、Gitee、Gitea / Forgejo，支持自托管地址 |
 | 找回与排查 | 找回不在任何分支上的提交、二分定位出错的提交 |
-| 效率 | 命令面板、可改键的快捷键、内置终端、多标签与多窗口、自定义操作 |
+| 效率 | 命令面板、可改键的快捷键、可分屏的内置终端、多标签与多窗口、批量拉取分支、自定义操作 |
+| 对比与合并文件 | 任意两个文件或文件夹；可作为 `git mergetool` 和 `git difftool` |
+| 上手 | 第一次启动有使用向导，每一步都能直接试；可从 SourceTree 导入 |
 | AI 辅助（默认关闭） | 写提交说明，解释改动、提交、冲突和错误；可用 Claude Code、Codex、Anthropic API 或兼容 OpenAI 的接口 |
 | 外观与语言 | 8 套主题；简体中文、繁体中文、英文、日文 |
 
@@ -125,7 +146,15 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | 专业模式，峰值 | 913 MB | **302 MB** |
 | 简洁模式，载入后 | 588 MB | **182 MB** |
 
-还没做好的地方：首次冷启动可能超过 1 秒，目标是 500 毫秒；约 150 万次提交的仓库，首批历史之后的内容要等几秒；5 万行逐行都被修改的文件，打开约需 14 秒。
+0.3.0 又处理了大仓库里的界面停顿。同一个仓库上，界面线程被占用的最长时间：
+
+| 操作 | 改前 | 改后 |
+| --- | --- | --- |
+| 切换到当前分支的历史 | 4401 ms | **9 ms** |
+| 删除分支 | 248 ms | **11 ms** |
+| 撤销删除 | 253 ms | **6 ms** |
+
+还没做好的地方：首次冷启动可能超过 1 秒，目标是 500 毫秒；约 150 万次提交的仓库，首批历史之后的内容要等几秒；超过 1 万行的差异不做语法着色。
 
 完整数据、测试环境和已知瓶颈见[性能报告](docs/PERFORMANCE.md)。你可以在自己的机器上复测：
 
@@ -201,6 +230,18 @@ gitxium undo
 ## 常见问题
 
 **会改动我的仓库格式吗？** 不会，它仍是普通的 Git 仓库，可以随时换回终端或其他客户端。快照存放在仓库的 `refs/gitxium/` 和 git 目录下的 `gitxium/` 里，会占用一些空间，应用内可以查看占用并清理。
+
+**和其他客户端怎么选？** 下表按各家官网和仓库在 2026 年 12 月的说明整理。
+
+| | 系统 | 源码与价格 |
+| --- | --- | --- |
+| GitXium | macOS、Windows、Linux | Apache-2.0，全部免费 |
+| [GitHub Desktop](https://github.com/desktop/desktop) | macOS、Windows；Linux 没有官方支持 | MIT，免费 |
+| [Sourcetree](https://www.sourcetreeapp.com/) | macOS、Windows | 免费 |
+| [GitKraken](https://www.gitkraken.com/pricing) | macOS、Windows、Linux | 免费版不支持托管在远端的私有仓库 |
+| [GitButler](https://github.com/gitbutlerapp/gitbutler) | macOS、Windows、Linux | Fair Source，两年后转为 MIT |
+
+想要在操作前看清后果、做错了能整体退回，或者要检查 AI Agent 的提交，可以试试 GitXium。GitButler 也有操作时间线和撤销，如果你想同时在几条虚拟分支上工作，它更合适。只用 GitHub、想要最简单的界面，GitHub Desktop 就够了。
 
 **现在能用在日常工作里吗？** GitXium 还处于 0.x 阶段，更新较快。建议先看[更新日志](CHANGELOG.md)里的已知问题；如果你要的是经过多年使用检验的客户端，成熟产品更合适。
 

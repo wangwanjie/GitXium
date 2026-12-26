@@ -105,6 +105,21 @@ const SETUPS = {
 choose("mode", (mode) => {
   $("#mode-view").dataset.mode = mode;
 });
+let latestLook;
+choose("look", async (look) => {
+  latestLook = look;
+  const next = new Image();
+  next.src = new URL(`assets/shots/${language}/theme-${look}.webp`, import.meta.url).href;
+  try {
+    await next.decode();
+  } catch {
+    // Offline or blocked: the picture stays as it is
+    return;
+  }
+  if (look === latestLook) {
+    $("#look-view").src = next.src;
+  }
+});
 choose("setup", (setup) => {
   $("#setup-code").textContent = SETUPS[setup];
   $("[data-copy=setup-code]").textContent = WORDS.copy;

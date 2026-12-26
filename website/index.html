@@ -57,7 +57,7 @@
 <main id="main">
   <section class="hero wrap">
     <h1>能撤销的 Git 客户端</h1>
-    <p>GitXium 每次改动仓库之前，都会先存一份快照。合并错了、变基乱了、reset 过头了，点撤销就回到原来的样子。开源，免费。</p>
+    <p>GitXium 每次改动仓库之前，都会先存一份快照。合并错了、变基乱了、reset 过头了，点撤销就回到原来的样子。开源，免费，不用注册。</p>
     <div class="get">
       <a class="button" id="download-main" href="#download">下载 GitXium</a>
       <a href="#download">其他系统和版本</a>
@@ -141,6 +141,28 @@
     </div>
   </section>
 
+  <section class="wrap" id="themes">
+    <div class="intro">
+      <h2>8 套主题</h2>
+      <div>
+        <p>浅色和深色各 4 套，可以分别选白天和夜里用哪一套，跟随系统切换。界面字体、代码字体和界面语言也能换。</p>
+        <div class="segments many" role="group" aria-label="切换截图里的主题">
+          <button type="button" data-look="daylight" aria-pressed="true">晴空</button>
+          <button type="button" data-look="midnight" aria-pressed="false">墨夜</button>
+          <button type="button" data-look="paper" aria-pressed="false">宣纸</button>
+          <button type="button" data-look="pine" aria-pressed="false">松林</button>
+          <button type="button" data-look="neon" aria-pressed="false">霓虹</button>
+          <button type="button" data-look="solarized-light" aria-pressed="false">Solarized 浅色</button>
+          <button type="button" data-look="solarized-dark" aria-pressed="false">Solarized 深色</button>
+          <button type="button" data-look="contrast-light" aria-pressed="false">高对比浅色</button>
+        </div>
+      </div>
+    </div>
+    <div class="shot window">
+      <img id="look-view" src="assets/shots/zh/theme-daylight.webp" width="1920" height="930" alt="GitXium 的历史页面，用所选主题显示同一个仓库" loading="lazy">
+    </div>
+  </section>
+
   <section class="wrap" id="agent">
     <div class="intro">
       <h2>检查 Agent 做了什么</h2>
@@ -181,7 +203,33 @@
       <li>标签页可以拖成新窗口，下次打开还在原处</li>
       <li>8 套主题，简体中文、繁体中文、英文、日文界面</li>
     </ul>
-    <p>用 Rust 编写，不是网页套壳。在 Apple M2 Max 上，10 万次提交的仓库读出首批历史要 20 毫秒，5 万行的差异要 49 毫秒，都不含界面绘制。冷启动有时超过 1 秒，还在改进。<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">测试方法</a></p>
+    <p>用 Rust 编写，不是网页套壳。在 Apple M2 Max 上，10 万次提交的仓库读出首批历史要 20 毫秒，5 万行的差异要 49 毫秒，都不含界面绘制。22.7 万次提交的仓库里切换历史范围、删除分支，界面最多停顿 11 毫秒。冷启动有时超过 1 秒，还在改进。<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">测试方法</a></p>
+  </section>
+
+  <section class="wrap" id="questions">
+    <h2>常见问题</h2>
+    <dl class="questions">
+      <div>
+        <dt>会改动我的仓库格式吗？</dt>
+        <dd>不会。它用的是你系统里的 git，仓库还是普通的 Git 仓库，随时可以换回终端或其他客户端。快照存在仓库的 <code>refs/gitxium/</code> 和 git 目录里，可以在应用内查看占用并清理。</dd>
+      </div>
+      <div>
+        <dt>需要注册账号吗？</dt>
+        <dd>不需要。下载就能用，全部功能免费。只有处理 GitHub 等平台的合并请求和议题时，才需要填那个平台的令牌，令牌存在系统钥匙串里。</dd>
+      </div>
+      <div>
+        <dt>从 SourceTree 换过来麻烦吗？</dt>
+        <dd>可以导入 SourceTree 的书签和分组，默认快捷键也是 SourceTree 的习惯。第一次启动有使用向导，几步就能走完。</dd>
+      </div>
+      <div>
+        <dt>AI 功能会把代码发出去吗？</dt>
+        <dd>AI 功能默认关闭。解释内容之前会先列出要发送什么，你确认后才发送。</dd>
+      </div>
+      <div>
+        <dt>能用在日常工作里吗？</dt>
+        <dd>GitXium 还在 0.x 阶段，更新很快，建议先看<a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">更新日志</a>。和其他客户端的区别写在 <a href="https://github.com/wangwanjie/GitXium#常见问题">README</a> 里。</dd>
+      </div>
+    </dl>
   </section>
 
   <section class="wrap" id="download">

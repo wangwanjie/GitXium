@@ -6,7 +6,7 @@
 
 <p align="center"><b>The Git client with undo</b></p>
 
-<p align="center">Bad merge, tangled rebase, one reset too far: click undo and you are back where you were.<br>Free and open source, for macOS, Windows and Linux, for people and AI agents.</p>
+<p align="center">Bad merge, tangled rebase, one reset too far: click undo and you are back where you were.<br>Free and open source, no account needed, for macOS, Windows and Linux, for people and AI agents.</p>
 
 <p align="center">
   <a href="https://gitxium.vanjay.cn/en/"><b>Website</b></a> ·
@@ -32,6 +32,16 @@
   </picture>
 </p>
 
+## Undo in action
+
+An agent has just made a commit, and a tag was added after it. Undo the tag, then the commit: the file it added is still there. Redo, and the commit is back.
+
+<p align="center">
+  <img src="website/assets/shots/en/undo.webp" alt="Animation: undo a new tag, undo the agent's commit, then redo it. Each undo first lists what will happen">
+</p>
+
+You can click through this yourself on the [website](https://gitxium.vanjay.cn/en/) before downloading anything.
+
 ## Why GitXium
 
 | You may have been here | What GitXium does |
@@ -40,6 +50,7 @@
 | An AI agent changed a lot and you are not sure what to keep | Lists its commits, files and steps. Take a few commits, one file or just some lines |
 | A colleague does not know Git, and staging and rebasing are hard to teach | Simple mode has "Save version", sync and a timeline. You open the same repository in professional mode |
 | Your client crawls in a large repository | Shows history while it is still loading. The first batch from 100,000 commits is read in about 20 ms ([how it was measured](#performance)) |
+| Leaving SourceTree means new shortcuts and an empty repository list | Imports your SourceTree bookmarks and folders, and offers SourceTree or JetBrains shortcuts |
 | Your client and your terminal disagree | Runs the git installed on your system, so hooks, credentials, signing and LFS keep working |
 
 GitXium is written in Rust with [GPUI](https://www.gpui.rs). The interface is drawn by the GPU, not by a web page in a wrapper. Every feature is free, and the source is open under Apache-2.0.
@@ -89,6 +100,14 @@ Simple mode has a list of changes and a "Save version" button. Professional mode
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/en/simple-dark.webp"><img src="website/assets/shots/en/simple-light.webp" alt="Simple mode: tick files and save a version"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/en/professional-dark.webp"><img src="website/assets/shots/en/professional-light.webp" alt="Professional mode: staged and unstaged files with the diff on the right"></picture> |
 
+### 8 themes
+
+Four light and four dark. Pick one of each and GitXium follows the system between them. You can also change the interface and code fonts, or write a theme file of your own that applies as soon as you save it.
+
+<p align="center">
+  <img src="website/assets/shots/en/themes.webp" alt="The same repository in 8 themes: Daylight, Midnight, Paper, Pine, Neon, Solarized Light, Solarized Dark and High Contrast Light">
+</p>
+
 ### Everything else
 
 | Area | What you get |
@@ -100,7 +119,9 @@ Simple mode has a list of changes and a "Save version" button. Professional mode
 | Diffs | Side by side or unified, syntax highlighting, image comparison, hex view, editing inside the diff, line notes |
 | Pull requests and issues | GitHub, GitLab, Gitee and Gitea / Forgejo, including self-hosted servers |
 | Recovery and debugging | Find commits that are no longer on any branch; bisect to the commit that broke something |
-| Working faster | Command palette, customizable shortcuts, built-in terminal, tabs and multiple windows, custom actions |
+| Working faster | Command palette, customizable shortcuts, built-in terminal with split panes, tabs and multiple windows, pulling many branches at once, custom actions |
+| Comparing and merging files | Any two files or folders; works as your `git mergetool` and `git difftool` |
+| Getting started | A tour on first launch where every step can be tried; import from SourceTree |
 | AI help (off by default) | Writes commit messages; explains changes, commits, conflicts and errors. Works with Claude Code, Codex, the Anthropic API or any OpenAI-compatible endpoint |
 | Appearance and language | 8 themes; English, Simplified Chinese, Traditional Chinese and Japanese |
 
@@ -125,7 +146,15 @@ Version 0.2.1 changed how history is stored. In a real repository with 227,000 c
 | Professional mode, peak | 913 MB | **302 MB** |
 | Simple mode, after loading | 588 MB | **182 MB** |
 
-What still needs work: the first cold start can take more than 1 second, against a target of 500 ms. With around 1.5 million commits, history after the first batch takes several seconds. A file with 50,000 lines that were all modified takes about 14 seconds to open.
+Version 0.3.0 removed pauses in large repositories. In the same repository, the longest time the UI thread was busy:
+
+| Action | Before | After |
+| --- | --- | --- |
+| Switch the history to the current branch | 4401 ms | **9 ms** |
+| Delete a branch | 248 ms | **11 ms** |
+| Undo the deletion | 253 ms | **6 ms** |
+
+What still needs work: the first cold start can take more than 1 second, against a target of 500 ms. With around 1.5 million commits, history after the first batch takes several seconds. Diffs of more than 10,000 lines have no syntax highlighting.
 
 The [performance report](docs/PERFORMANCE.md) (in Chinese) has all the data, the test setup and the known bottlenecks. To measure it on your own machine:
 
@@ -201,6 +230,18 @@ Please report security problems as described in the [security policy](SECURITY.m
 ## Questions
 
 **Does it change my repository format?** No. It stays an ordinary Git repository, and you can go back to the terminal or another client at any time. Snapshots live under `refs/gitxium/` and in a `gitxium/` folder inside the git directory. They take some space, which you can review and clean up in the app.
+
+**How does it compare with other clients?** This table follows each project's own website or repository as of December 2026.
+
+| | Systems | Source and price |
+| --- | --- | --- |
+| GitXium | macOS, Windows, Linux | Apache-2.0, everything is free |
+| [GitHub Desktop](https://github.com/desktop/desktop) | macOS, Windows; Linux is not officially supported | MIT, free |
+| [Sourcetree](https://www.sourcetreeapp.com/) | macOS, Windows | Free |
+| [GitKraken](https://www.gitkraken.com/pricing) | macOS, Windows, Linux | The free plan does not cover privately hosted remotes |
+| [GitButler](https://github.com/gitbutlerapp/gitbutler) | macOS, Windows, Linux | Fair Source, becomes MIT after two years |
+
+Try GitXium if you want to see what an operation will do before it runs, take the whole thing back afterwards, or review what an AI agent committed. GitButler has an undo timeline as well, and is the better fit for working on several virtual branches at once. If you only use GitHub and want the simplest interface, GitHub Desktop is enough.
 
 **Is it ready for daily work?** GitXium is still at 0.x and changes quickly. Read the known issues in the [changelog](CHANGELOG.md) (in Chinese) first. If you need a client proven by years of use, an established one is a better fit.
 

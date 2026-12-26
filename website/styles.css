@@ -559,7 +559,35 @@ figcaption button {
   font-size: 14px;
 }
 
+/* Eight names do not fit on a phone, so the row scrolls there */
+.many {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.many button {
+  flex: none;
+  padding: 0 11px;
+  font-size: 14px;
+}
+
 /* Lists and downloads */
+
+.questions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px 40px;
+  margin: 24px 0 0;
+}
+
+.questions dt {
+  font-weight: 600;
+}
+
+.questions dd {
+  margin: 4px 0 0;
+}
 
 .more {
   columns: 2;
@@ -757,6 +785,10 @@ footer a {
 
   .more {
     columns: 1;
+  }
+
+  .questions {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   tr {

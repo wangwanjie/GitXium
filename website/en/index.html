@@ -57,7 +57,7 @@
 <main id="main">
   <section class="hero wrap">
     <h1>A Git client that can undo</h1>
-    <p>GitXium saves a snapshot before every change to your repository. If a merge goes wrong, a rebase gets messy or a reset goes too far, undo it and everything is back as it was. Free and open source.</p>
+    <p>GitXium saves a snapshot before every change to your repository. If a merge goes wrong, a rebase gets messy or a reset goes too far, undo it and everything is back as it was. Free and open source, no account needed.</p>
     <div class="get">
       <a class="button" id="download-main" href="#download">Download GitXium</a>
       <a href="#download">Other systems and versions</a>
@@ -141,6 +141,28 @@
     </div>
   </section>
 
+  <section class="wrap" id="themes">
+    <div class="intro">
+      <h2>8 themes</h2>
+      <div>
+        <p>Four light and four dark. Pick one of each and GitXium follows the system between them. The interface font, code font and language can be changed too.</p>
+        <div class="segments many" role="group" aria-label="Switch the theme in the picture">
+          <button type="button" data-look="daylight" aria-pressed="true">Daylight</button>
+          <button type="button" data-look="midnight" aria-pressed="false">Midnight</button>
+          <button type="button" data-look="paper" aria-pressed="false">Paper</button>
+          <button type="button" data-look="pine" aria-pressed="false">Pine</button>
+          <button type="button" data-look="neon" aria-pressed="false">Neon</button>
+          <button type="button" data-look="solarized-light" aria-pressed="false">Solarized Light</button>
+          <button type="button" data-look="solarized-dark" aria-pressed="false">Solarized Dark</button>
+          <button type="button" data-look="contrast-light" aria-pressed="false">High Contrast Light</button>
+        </div>
+      </div>
+    </div>
+    <div class="shot window">
+      <img id="look-view" src="../assets/shots/en/theme-daylight.webp" width="1920" height="930" alt="The history page of GitXium, showing the same repository in the chosen theme" loading="lazy">
+    </div>
+  </section>
+
   <section class="wrap" id="agent">
     <div class="intro">
       <h2>Checking what an agent did</h2>
@@ -181,7 +203,33 @@
       <li>Drag a tab into its own window; it is still there next time</li>
       <li>8 themes, and an interface in English, Japanese, Simplified and Traditional Chinese</li>
     </ul>
-    <p>Written in Rust, not a web page in a window. On an Apple M2 Max, reading the first page of history in a repository with 100,000 commits takes 20 ms, and a diff of 50,000 lines takes 49 ms, not counting drawing. A cold start sometimes takes more than a second; we are working on it. <a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">How we measure</a></p>
+    <p>Written in Rust, not a web page in a window. On an Apple M2 Max, reading the first page of history in a repository with 100,000 commits takes 20 ms, and a diff of 50,000 lines takes 49 ms, not counting drawing. Switching the history or deleting a branch in a repository with 227,000 commits holds up the interface for 11 ms at most. A cold start sometimes takes more than a second; we are working on it. <a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">How we measure</a></p>
+  </section>
+
+  <section class="wrap" id="questions">
+    <h2>Questions</h2>
+    <dl class="questions">
+      <div>
+        <dt>Does it change my repository format?</dt>
+        <dd>No. It runs the git on your system, and the repository stays an ordinary Git repository that you can open in a terminal or another client at any time. Snapshots are kept under <code>refs/gitxium/</code> and in the git directory; the app shows how much space they take and can clean them up.</dd>
+      </div>
+      <div>
+        <dt>Do I need an account?</dt>
+        <dd>No. Download it and use it; every feature is free. Only pull requests and issues on GitHub and similar services need a token from that service, which is kept in the system keychain.</dd>
+      </div>
+      <div>
+        <dt>Is it hard to move from SourceTree?</dt>
+        <dd>GitXium imports your SourceTree bookmarks and folders, and its default shortcuts follow SourceTree. A short tour opens on first launch.</dd>
+      </div>
+      <div>
+        <dt>Do the AI features send my code anywhere?</dt>
+        <dd>They are off by default. Before anything is explained you see what will be sent, and it is sent only after you confirm.</dd>
+      </div>
+      <div>
+        <dt>Is it ready for daily work?</dt>
+        <dd>GitXium is still at 0.x and changes quickly, so read the <a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">changelog</a> (in Chinese) first. The <a href="https://github.com/wangwanjie/GitXium/blob/main/README.en.md#questions">README</a> says how it differs from other clients.</dd>
+      </div>
+    </dl>
   </section>
 
   <section class="wrap" id="download">

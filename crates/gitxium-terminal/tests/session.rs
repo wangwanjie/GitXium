@@ -248,9 +248,12 @@ fn news_come_once_until_they_are_read() {
     let shell = start();
     shell.run("echo ready");
     shell.wait_for("ready");
-    std::thread::sleep(Duration::from_millis(200));
-    shell.session.frame();
-    while shell.events.try_recv().is_ok() {}
+    // The prompt after it can be late. An event thrown away without looking at the screen would be the last one
+    wait("silence", || {
+        shell.session.frame();
+        std::thread::sleep(Duration::from_millis(200));
+        shell.events.try_iter().count() == 0
+    });
     shell.run("i=0; while [ $i -lt 2000 ]; do echo $i; i=$((i+1)); done; echo finished > mark");
     let mark = shell._folder.path().join("mark");
     wait("the loop", || mark.exists());
@@ -483,6 +486,62 @@ fn the_history_never_exceeds_its_limit() {
     shell.run("echo on; seq 30");
     shell.wait_for("30");
     assert!(shell.session.frame().history > 0);
+}
+
+#[test]
+fn a_prompt_stays_where_it_is_while_the_text_grows() {
+    // What a line editor does: it goes up by the rows its prompt had, and draws it for the new width
+    let script = r#"
+        draw() { cols=$(stty size | cut -d" " -f2); printf '\n%s\n> ' "$(printf '%*s' "$((cols - 1))" '' | tr ' ' '-')"; }
+        trap 'printf "\r\033[2A\033[J"; draw' WINCH
+        printf 'output\n\033[?2004h'; draw
+        while :; do sleep 0.05; done
+    "#;
+    let shell = start_with(&["-c", script], |options| {
+        options.size = Size {
+            columns: 60,
+            rows: 20,
+            cell: (8, 16),
+        };
+    });
+    let rule = |columns: usize| format!("output\n\n{}\n>", "-".repeat(columns - 1));
+    wait("the prompt", || shell.session.frame().screen() == rule(60));
+    // Narrower and narrower, then back
+    for columns in [55, 50, 45, 40, 48, 60] {
+        let size = Size {
+            columns,
+            rows: 20,
+            cell: (8, 16),
+        };
+        assert!(!shell.session.resize(size));
+        let expected = rule(columns.into());
+        let shown = || shell.session.frame().screen();
+        let start = Instant::now();
+        while shown() != expected {
+            assert!(start.elapsed() < LIMIT, "{columns} columns:\n{}", shown());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn output_above_a_prompt_is_not_cut() {
+    let script = r"printf '\033[?2004h%s\nshort\n> ' 0123456789012345678901234567890123456789; sleep 30";
+    let shell = start_with(&["-c", script], |options| {
+        options.size = Size {
+            columns: 40,
+            rows: 10,
+            cell: (8, 16),
+        };
+    });
+    wait("the prompt", || shell.session.frame().screen().ends_with('>'));
+    assert!(!shell.session.resize(Size {
+        columns: 30,
+        rows: 10,
+        cell: (8, 16)
+    }));
+    // The first part of the line has gone up, out of view
+    assert_eq!(shell.session.frame().screen(), "0123456789\nshort\n>");
 }
 
 #[test]

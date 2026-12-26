@@ -15,6 +15,7 @@ mod lines;
 mod links;
 mod news;
 mod process;
+mod prompt;
 mod search;
 mod session;
 mod shell;

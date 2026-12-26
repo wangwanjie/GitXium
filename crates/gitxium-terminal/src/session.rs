@@ -26,6 +26,7 @@ use crate::{
     guard::Guarded,
     news::{Event, Listener, News, Shared, lock},
     process::Process,
+    prompt,
     search::Needle,
     shell,
 };
@@ -415,6 +416,7 @@ impl Inner {
         let mut term = self.term.lock();
         let size = *lock(&self.shared.size);
         if (term.columns(), term.screen_lines()) != (size.columns(), size.screen_lines()) {
+            prompt::cut_rules(&mut term, size.columns());
             term.resize(size);
         }
         drop(term);

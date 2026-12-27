@@ -1,5 +1,5 @@
 import { LIVE } from "./live.js?v=dev";
-import { detectSystem } from "./system.js?v=dev";
+import { detectSystem, isHandheld } from "./system.js?v=dev";
 
 const $ = (selector) => document.querySelector(selector);
 const root = document.documentElement;
@@ -14,6 +14,8 @@ const WORDS = {
     mac: ["下载 macOS 版", "版本 0.3.1，Apple 芯片，30 MB。Intel 芯片请看其他版本"],
     windows: ["下载 Windows 版", "版本 0.3.1，安装程序，26 MB"],
     linux: ["下载 Linux 版", "版本 0.3.1，deb 软件包，31 MB。也有 AppImage"],
+    handheld: ["把网址发到电脑", "GitXium 是电脑软件，支持 macOS、Windows、Linux。在电脑上打开 gitxium.vanjay.cn 下载"],
+    sent: "网址已复制，粘贴发给自己，在电脑上打开",
   },
   en: {
     copy: "Copy",
@@ -22,6 +24,8 @@ const WORDS = {
     mac: ["Download for macOS", "Version 0.3.1 for Apple silicon, 30 MB. For Intel, see other versions"],
     windows: ["Download for Windows", "Version 0.3.1, installer, 26 MB"],
     linux: ["Download for Linux", "Version 0.3.1, deb package, 31 MB. There is an AppImage too"],
+    handheld: ["Send the link to my computer", "GitXium runs on macOS, Windows and Linux. Open gitxium.vanjay.cn on your computer to download it"],
+    sent: "Link copied. Paste it to yourself and open it on your computer",
   },
 }[language];
 
@@ -295,4 +299,32 @@ if (system) {
   $("#download-main").href = $(`[data-os="${system}"] a`).href;
   $("#download-main").textContent = label;
   $("#download-note").textContent = note;
+} else if (isHandheld(navigator.userAgent, navigator.maxTouchPoints)) {
+  // Most links from social media are opened on a phone, where there is nothing to install
+  const [label, note] = WORDS.handheld;
+  const main = $("#download-main");
+  const url = new URL(language === "en" ? "/en/" : "/", location.href).href;
+  main.textContent = label;
+  $("#download-note").textContent = note;
+  main.addEventListener("click", async (event) => {
+    event.preventDefault();
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: document.title, url });
+        return;
+      } catch (error) {
+        if (error.name === "AbortError") {
+          return;
+        }
+        // Some browsers inside other apps refuse to share; copying may still work
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      $("#download-note").textContent = WORDS.sent;
+    } catch {
+      // Neither is allowed here. The note already gives the address
+      getSelection().selectAllChildren($("#download-note"));
+    }
+  });
 }

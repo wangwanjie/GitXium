@@ -26,6 +26,9 @@
   <script type="application/ld+json">
   {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.3.1", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"}}
   </script>
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "VideoObject", "name": "GitXium：能撤销的 Git 客户端", "description": "88 秒介绍 GitXium：撤销提交，检查 Agent 的改动，解决冲突。", "thumbnailUrl": "https://gitxium.vanjay.cn/assets/shots/zh/intro.webp", "contentUrl": "https://gitxium.vanjay.cn/assets/shots/zh/intro.mp4", "uploadDate": "2026-12-27T00:00:00+08:00", "duration": "PT1M28S"}
+  </script>
   <link rel="stylesheet" href="styles.css?v=dev">
   <script src="start.js?v=dev"></script>
   <script type="module" src="app.js?v=dev"></script>
@@ -61,6 +64,7 @@
     <div class="get">
       <a class="button" id="download-main" href="#download">下载 GitXium</a>
       <a href="#download">其他系统和版本</a>
+      <a href="#video">看 88 秒介绍</a>
     </div>
     <p class="note" id="download-note">版本 0.3.1，支持 macOS、Windows、Linux</p>
     <div class="live" data-live="history">
@@ -88,11 +92,36 @@
     </div>
   </section>
 
+  <section class="wrap" id="agent">
+    <div class="intro">
+      <h2>检查 Agent 做了什么</h2>
+      <div>
+        <p>Agent 做完一个任务，GitXium 会列出它的说明、提交和改过的文件。它说测试通过了，但 GitXium 没有替你跑过，所以会写明「没有核实」。你可以全部收下，也可以只要其中几个提交、一个文件，或者几行。</p>
+      </div>
+    </div>
+    <div class="shot narrow">
+        <img class="on-light" src="assets/shots/zh/handover-light.webp" width="1668" height="1108" alt="任务交接：Agent 的说明标着 GitXium 没有核实，下面是可以勾选的提交和文件" loading="lazy">
+        <img class="on-dark" src="assets/shots/zh/handover-dark.webp" width="1668" height="1108" alt="任务交接：Agent 的说明标着 GitXium 没有核实，下面是可以勾选的提交和文件" loading="lazy">
+    </div>
+    <div class="connect">
+      <p>通过 MCP 接入，Agent 的每一步都会先存快照。提交里混进疑似密钥时会被拦下，推送要先确认。</p>
+      <div>
+        <div class="segments" role="group" aria-label="选择接入的工具">
+          <button type="button" data-setup="claude" aria-pressed="true">Claude Code</button>
+          <button type="button" data-setup="codex" aria-pressed="false">Codex</button>
+          <button type="button" data-setup="cursor" aria-pressed="false">Cursor</button>
+        </div>
+        <div class="code"><pre tabindex="0"><code id="setup-code">claude mcp add gitxium -- gitxium mcp</code></pre><button type="button" data-copy="setup-code">复制</button></div>
+        <p class="note">先把 <code>gitxium</code> 加到 PATH，方法见<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/AGENT.md">接入文档</a>。</p>
+      </div>
+    </div>
+  </section>
+
   <section class="wrap beside">
     <div>
       <h2>解决冲突</h2>
       <p>两边的内容放在左右，中间是合并后的结果。每处冲突可以选一边，也可以两边都要，或者直接在中间改。</p>
-      <p>右边这张图可以点，选哪一边，中间的结果就跟着变。选错了能重新开始，合并本身也能撤销。</p>
+      <p>这张图可以点，选哪一边，中间的结果就跟着变。选错了能重新开始，合并本身也能撤销。</p>
     </div>
     <div class="live" data-live="merge">
         <div class="shot">
@@ -163,29 +192,12 @@
     </div>
   </section>
 
-  <section class="wrap" id="agent">
+  <section class="wrap" id="video">
     <div class="intro">
-      <h2>检查 Agent 做了什么</h2>
-      <div>
-        <p>Agent 做完一个任务，GitXium 会列出它的说明、提交和改过的文件。它说测试通过了，但 GitXium 没有替你跑过，所以会写明「没有核实」。你可以全部收下，也可以只要其中几个提交、一个文件，或者几行。</p>
-      </div>
+      <h2>88 秒看完</h2>
+      <p>视频讲了撤销、检查 Agent 的提交、解决冲突和读取速度。界面是真实的，仓库是演示用的，提交图和文件的动画是示意。有配乐，没有旁白。</p>
     </div>
-    <div class="shot narrow">
-        <img class="on-light" src="assets/shots/zh/handover-light.webp" width="1668" height="1108" alt="任务交接：Agent 的说明标着 GitXium 没有核实，下面是可以勾选的提交和文件" loading="lazy">
-        <img class="on-dark" src="assets/shots/zh/handover-dark.webp" width="1668" height="1108" alt="任务交接：Agent 的说明标着 GitXium 没有核实，下面是可以勾选的提交和文件" loading="lazy">
-    </div>
-    <div class="connect">
-      <p>通过 MCP 接入，Agent 的每一步都会先存快照。提交里混进疑似密钥时会被拦下，推送要先确认。</p>
-      <div>
-        <div class="segments" role="group" aria-label="选择接入的工具">
-          <button type="button" data-setup="claude" aria-pressed="true">Claude Code</button>
-          <button type="button" data-setup="codex" aria-pressed="false">Codex</button>
-          <button type="button" data-setup="cursor" aria-pressed="false">Cursor</button>
-        </div>
-        <div class="code"><pre tabindex="0"><code id="setup-code">claude mcp add gitxium -- gitxium mcp</code></pre><button type="button" data-copy="setup-code">复制</button></div>
-        <p class="note">先把 <code>gitxium</code> 加到 PATH，方法见<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/AGENT.md">接入文档</a>。</p>
-      </div>
-    </div>
+    <video class="film" controls playsinline preload="none" width="1280" height="720" poster="assets/shots/zh/intro.webp?v=dev" src="assets/shots/zh/intro.mp4?v=dev" aria-label="GitXium 介绍视频，88 秒，有配乐，没有旁白，文字都在画面里"></video>
   </section>
 
   <section class="wrap">
@@ -201,7 +213,7 @@
       <li>用二分法找出从哪次提交开始出错</li>
       <li>找回已经不在任何分支上的提交</li>
       <li>标签页可以拖成新窗口，下次打开还在原处</li>
-      <li>8 套主题，简体中文、繁体中文、英文、日文界面</li>
+      <li>简体中文、繁体中文、英文、日文界面</li>
     </ul>
     <p>用 Rust 编写，不是网页套壳。在 Apple M2 Max 上，10 万次提交的仓库读出首批历史要 20 毫秒，5 万行的差异要 49 毫秒，都不含界面绘制。22.7 万次提交的仓库里切换历史范围、删除分支，界面最多停顿 11 毫秒。冷启动有时超过 1 秒，还在改进。<a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">测试方法</a></p>
   </section>

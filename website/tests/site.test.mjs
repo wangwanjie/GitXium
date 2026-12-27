@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { LIVE } from "../live.js";
-import { detectSystem } from "../system.js";
+import { detectSystem, isHandheld } from "../system.js";
 
 const root = new URL("../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, root), "utf8");
@@ -22,6 +22,17 @@ test("phones, tablets and unknown systems get no download", () => {
   assert.equal(detectSystem("Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)"), null);
   assert.equal(detectSystem("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5), null);
   assert.equal(detectSystem(""), null);
+});
+
+test("only phones and tablets are offered to send the link on", () => {
+  assert.ok(isHandheld("Mozilla/5.0 (Linux; Android 15; Pixel 9)"));
+  assert.ok(isHandheld("Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)"));
+  assert.ok(isHandheld("Mozilla/5.0 (Phone; OpenHarmony 5.0) ArkWeb/4.1"));
+  assert.ok(isHandheld("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5));
+  assert.ok(!isHandheld("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"));
+  assert.ok(!isHandheld("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", 10));
+  assert.ok(!isHandheld("Mozilla/5.0 (X11; Linux x86_64)"));
+  assert.ok(!isHandheld(""));
 });
 
 /** Runs start.js as a browser would and tells where it goes and what it sets. */
@@ -83,6 +94,21 @@ for (const [language, file] of Object.entries(pages)) {
     assert.equal(new Set(ids).size, ids.length);
     for (const id of [...all(page, /href="#([^"]+)"/g), ...all(script, /\$\("#([\w-]+)/g)]) {
       assert.ok(ids.includes(id), id);
+    }
+  });
+
+  test(`${language}: the video is in the language of the page and loads only when it is played`, () => {
+    const [tag] = page.match(/<video[^>]*>/);
+    assert.ok(tag.includes('preload="none"') && tag.includes(" controls") && tag.includes("aria-label="));
+    const files = all(tag, /(?:src|poster)="([^"]+)"/g);
+    assert.equal(files.length, 2);
+    for (const name of files) {
+      assert.ok(name.includes(`shots/${language}/intro.`), name);
+      assert.ok(existsSync(new URL(name.split("?")[0], new URL(file, root))), name);
+    }
+    const about = JSON.parse(all(page, /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)[1]);
+    for (const address of [about.contentUrl, about.thumbnailUrl]) {
+      assert.ok(existsSync(new URL(`.${new URL(address).pathname}`, root)), address);
     }
   });
 

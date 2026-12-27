@@ -26,6 +26,9 @@
   <script type="application/ld+json">
   {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/en/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.3.1", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
   </script>
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "VideoObject", "name": "GitXium: the Git client that can undo", "description": "GitXium in 88 seconds: undoing commits, checking what an agent did and resolving conflicts.", "thumbnailUrl": "https://gitxium.vanjay.cn/assets/shots/en/intro.webp", "contentUrl": "https://gitxium.vanjay.cn/assets/shots/en/intro.mp4", "uploadDate": "2026-12-27T00:00:00+08:00", "duration": "PT1M28S"}
+  </script>
   <link rel="stylesheet" href="../styles.css?v=dev">
   <script src="../start.js?v=dev"></script>
   <script type="module" src="../app.js?v=dev"></script>
@@ -61,6 +64,7 @@
     <div class="get">
       <a class="button" id="download-main" href="#download">Download GitXium</a>
       <a href="#download">Other systems and versions</a>
+      <a href="#video">Watch the 88-second tour</a>
     </div>
     <p class="note" id="download-note">Version 0.3.1 for macOS, Windows and Linux</p>
     <div class="live" data-live="history">
@@ -85,6 +89,31 @@
     <div class="shot">
         <img class="on-light" src="../assets/shots/en/journal-light.webp" width="2118" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
         <img class="on-dark" src="../assets/shots/en/journal-dark.webp" width="2118" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
+    </div>
+  </section>
+
+  <section class="wrap" id="agent">
+    <div class="intro">
+      <h2>Checking what an agent did</h2>
+      <div>
+        <p>When an agent finishes a task, GitXium lists its notes, its commits and the files it changed. If the agent says the tests passed, GitXium did not run them, so it says that it has not checked this. Take all of the work, or only some commits, one file or a few lines.</p>
+      </div>
+    </div>
+    <div class="shot narrow">
+        <img class="on-light" src="../assets/shots/en/handover-light.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
+        <img class="on-dark" src="../assets/shots/en/handover-dark.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
+    </div>
+    <div class="connect">
+      <p>Agents connect through MCP. A snapshot is saved before each of their steps, commits with what looks like a secret are stopped, and a push has to be confirmed first.</p>
+      <div>
+        <div class="segments" role="group" aria-label="Tool to connect">
+          <button type="button" data-setup="claude" aria-pressed="true">Claude Code</button>
+          <button type="button" data-setup="codex" aria-pressed="false">Codex</button>
+          <button type="button" data-setup="cursor" aria-pressed="false">Cursor</button>
+        </div>
+        <div class="code"><pre tabindex="0"><code id="setup-code">claude mcp add gitxium -- gitxium mcp</code></pre><button type="button" data-copy="setup-code">Copy</button></div>
+        <p class="note">Add <code>gitxium</code> to your PATH first. The <a href="https://github.com/wangwanjie/GitXium/blob/main/docs/AGENT.md">setup guide</a> (in Chinese) shows where it is.</p>
+      </div>
     </div>
   </section>
 
@@ -163,29 +192,12 @@
     </div>
   </section>
 
-  <section class="wrap" id="agent">
+  <section class="wrap" id="video">
     <div class="intro">
-      <h2>Checking what an agent did</h2>
-      <div>
-        <p>When an agent finishes a task, GitXium lists its notes, its commits and the files it changed. If the agent says the tests passed, GitXium did not run them, so it says that it has not checked this. Take all of the work, or only some commits, one file or a few lines.</p>
-      </div>
+      <h2>GitXium in 88 seconds</h2>
+      <p>The video covers undo, checking an agent’s commits, resolving conflicts and reading speed. The interface is real, the repository is a demo, and the graph and file animations are illustrations. There is music but no voice-over.</p>
     </div>
-    <div class="shot narrow">
-        <img class="on-light" src="../assets/shots/en/handover-light.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
-        <img class="on-dark" src="../assets/shots/en/handover-dark.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
-    </div>
-    <div class="connect">
-      <p>Agents connect through MCP. A snapshot is saved before each of their steps, commits with what looks like a secret are stopped, and a push has to be confirmed first.</p>
-      <div>
-        <div class="segments" role="group" aria-label="Tool to connect">
-          <button type="button" data-setup="claude" aria-pressed="true">Claude Code</button>
-          <button type="button" data-setup="codex" aria-pressed="false">Codex</button>
-          <button type="button" data-setup="cursor" aria-pressed="false">Cursor</button>
-        </div>
-        <div class="code"><pre tabindex="0"><code id="setup-code">claude mcp add gitxium -- gitxium mcp</code></pre><button type="button" data-copy="setup-code">Copy</button></div>
-        <p class="note">Add <code>gitxium</code> to your PATH first. The <a href="https://github.com/wangwanjie/GitXium/blob/main/docs/AGENT.md">setup guide</a> (in Chinese) shows where it is.</p>
-      </div>
-    </div>
+    <video class="film" controls playsinline preload="none" width="1280" height="720" poster="../assets/shots/en/intro.webp?v=dev" src="../assets/shots/en/intro.mp4?v=dev" aria-label="GitXium video, 88 seconds, with music and no voice-over; all text is in the picture"></video>
   </section>
 
   <section class="wrap">
@@ -201,7 +213,7 @@
       <li>Find the commit that introduced a bug with bisect</li>
       <li>Recover commits that are no longer on any branch</li>
       <li>Drag a tab into its own window; it is still there next time</li>
-      <li>8 themes, and an interface in English, Japanese, Simplified and Traditional Chinese</li>
+      <li>An interface in English, Japanese, Simplified and Traditional Chinese</li>
     </ul>
     <p>Written in Rust, not a web page in a window. On an Apple M2 Max, reading the first page of history in a repository with 100,000 commits takes 20 ms, and a diff of 50,000 lines takes 49 ms, not counting drawing. Switching the history or deleting a branch in a repository with 227,000 commits holds up the interface for 11 ms at most. A cold start sometimes takes more than a second; we are working on it. <a href="https://github.com/wangwanjie/GitXium/blob/main/docs/PERFORMANCE.md">How we measure</a></p>
   </section>

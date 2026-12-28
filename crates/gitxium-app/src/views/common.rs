@@ -149,6 +149,11 @@ pub fn error(
         .into_any_element()
 }
 
+/// The second click of two on the same row. Held keys mean that rows are being selected.
+pub fn is_double_click(event: &gpui_kit::ClickEvent) -> bool {
+    event.click_count() == 2 && !event.modifiers().modified()
+}
+
 /// Background of the selected row. The theme's own list color is limited to a faint tint.
 pub fn selection(cx: &App) -> Hsla {
     cx.theme().sidebar_accent

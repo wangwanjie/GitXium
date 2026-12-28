@@ -16,7 +16,7 @@ use crate::{
         schemes::{self, Scheme},
     },
     ai,
-    desktop::{Motion, Updates},
+    desktop::{Motion, OpenFiles, Updates},
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Emphasis, Settings, SpaceKey, settings, update_settings},
     state::history_layout::{Column, DetailPlace},
@@ -86,6 +86,7 @@ pub fn copy(section: Section, from: &Settings, to: &mut Settings) {
         Section::Ai => to.ai = from.ai.clone(),
         Section::Tools => {
             new.tools = old.tools.clone();
+            new.open_files = old.open_files;
         }
     }
 }
@@ -913,6 +914,23 @@ fn tools(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
         .into_iter()
         .map(|kind| installed.tool(kind, current))
         .collect();
+    // Next to the editor it may choose
+    programs.insert(
+        1,
+        select(
+            "setting-open-files",
+            t!("desktop.settings.open_files"),
+            t!("desktop.settings.open_files_hint"),
+            choices(
+                current.desktop.open_files,
+                [
+                    (OpenFiles::System, t!("desktop.settings.open_files_system")),
+                    (OpenFiles::Editor, t!("desktop.settings.open_files_editor")),
+                ],
+                |settings, open_files| settings.desktop.open_files = open_files,
+            ),
+        ),
+    );
     programs.push(button(
         "set-up-merge-tool",
         registry::MERGE_TOOL_SETUP.label(),
@@ -961,6 +979,7 @@ mod tests {
             ..Settings::default()
         };
         changed.desktop.exact_time = true;
+        changed.desktop.open_files = OpenFiles::Editor;
         changed.desktop.terminal.text_size = Some(18.);
         changed.key_scheme = Some("jetbrains".into());
         changed.history.toggle(Column::Id);

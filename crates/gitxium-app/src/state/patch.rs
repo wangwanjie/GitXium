@@ -30,6 +30,14 @@ pub struct PreparedDiff {
     pub marks: Vec<Mark>,
 }
 
+/// Where the bar with the commands for a hunk goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HunkBar {
+    /// Above the first line of the file with this name.
+    Top(SharedString),
+    Below(DiffLinePosition),
+}
+
 /// Lines that changed together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
@@ -60,6 +68,34 @@ impl PreparedDiff {
         self.read.hunks().iter().flat_map(|hunk| &hunk.lines)
     }
 
+    /// A place for each hunk in their order: right above its first change, or right below its last one if the lines
+    /// around changes are not on show.
+    pub fn hunk_bars(&self, is_bare: bool) -> Vec<HunkBar> {
+        let path = self
+            .view
+            .as_ref()
+            .map(|view| view.path().clone())
+            .unwrap_or_default();
+        let is_changed = |line: &DiffLine| line.kind != LineKind::Context;
+        self.file()
+            .hunks
+            .iter()
+            .filter_map(|hunk| {
+                let first = hunk.lines.iter().position(is_changed)?;
+                let line = if is_bare {
+                    hunk.lines.iter().rfind(|line| is_changed(line))
+                } else {
+                    first.checked_sub(1).and_then(|above| hunk.lines.get(above))
+                };
+                Some(match line {
+                    Some(line) => HunkBar::Below(position(&path, line)?),
+                    // Only at the start of a file nothing is above a change
+                    None => HunkBar::Top(path.clone()),
+                })
+            })
+            .collect()
+    }
+
     pub fn new(read: FileView) -> Result<Arc<Self>> {
         let file = &read.diff;
         let name = display_name(&file.change.path);
@@ -83,12 +119,7 @@ impl PreparedDiff {
             .iter()
             .filter_map(|hunk| {
                 let line = hunk.lines.iter().find(|line| line.kind != LineKind::Context)?;
-                Some(match (line.kind, line.old_line, line.new_line) {
-                    (LineKind::Removed, Some(old), _) => {
-                        DiffLinePosition::new(path.clone(), DiffSide::Original, old as usize)
-                    }
-                    (_, _, new) => DiffLinePosition::new(path.clone(), DiffSide::Modified, new? as usize),
-                })
+                position(&path, line)
             })
             .collect();
         let (changes, marks) = overview(read.hunks(), &path);
@@ -100,6 +131,14 @@ impl PreparedDiff {
             marks,
         }))
     }
+}
+
+pub fn position(path: &SharedString, line: &DiffLine) -> Option<DiffLinePosition> {
+    let (side, number) = match (line.kind, line.old_line) {
+        (LineKind::Removed, Some(old)) => (DiffSide::Original, old),
+        _ => (DiffSide::Modified, line.new_line?),
+    };
+    Some(DiffLinePosition::new(path.clone(), side, number as usize))
 }
 
 fn overview(hunks: &[Hunk], path: &SharedString) -> (Vec<Change>, Vec<Mark>) {

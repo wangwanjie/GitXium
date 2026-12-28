@@ -36,7 +36,7 @@ use crate::{
         Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
-    commands::custom_items,
+    commands::{custom_items, open_clicked},
     format,
     icons::IconName,
     state::{Load, RepoState, repo::SLOW_AFTER},
@@ -469,6 +469,7 @@ impl CommitDetailView {
                                     let files =
                                         Files::new(FileSource::Commit(detail.id.clone()), vec![file.clone()]);
                                     let title = files.title();
+                                    let (clicked, opened) = (repo.clone(), files.clone());
                                     let target = Target::new(&repo, Object::Files(files));
                                     let (pressed, pressed_path) = (owner.clone(), path.clone());
                                     let row = ListItem::new(("commit-file", ix))
@@ -486,13 +487,16 @@ impl CommitDetailView {
                                                 .child(common::path_label(&file.path, cx))
                                                 .child(common::line_counts(file, cx)),
                                         )
-                                        .on_click(move |_, _, cx| {
+                                        .on_click(move |event, window, cx| {
                                             let _ = owner.update(cx, |_, cx| {
                                                 cx.emit(CommitDetailEvent::OpenFile {
                                                     commit: commit.clone(),
                                                     path: path.clone(),
                                                 });
                                             });
+                                            if common::is_double_click(event) {
+                                                open_clicked(&clicked, opened.clone(), window, cx);
+                                            }
                                         });
                                     div()
                                         .id(("commit-file-row", ix))

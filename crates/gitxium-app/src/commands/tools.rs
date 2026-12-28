@@ -6,6 +6,7 @@ use gitxium_core::{
     GitError,
     model::DiffSource,
     tools::{Tool, ToolKind},
+    version_copy::{Opener, opener_on_disk},
 };
 use gpui_kit::{
     Global,
@@ -14,7 +15,12 @@ use gpui_kit::{
 
 use super::*;
 use crate::{
-    actions::target::{FileSource, Files},
+    actions::{
+        perform, registry,
+        scene::Scene,
+        target::{FileSource, Files, Object, Target},
+    },
+    desktop::OpenFiles,
     dialogs,
     settings::settings,
 };
@@ -82,13 +88,54 @@ pub fn show_path(path: PathBuf, window: &mut Window, cx: &mut App) {
 pub fn open_files_with(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
     let root = repo.read(cx).path();
     if let Some(file) = files.single() {
-        // Git's paths always use "/"
-        let path = file
-            .path
-            .split('/')
-            .fold(root, |path: PathBuf, part| path.join(part));
-        open_with(ToolKind::Editor, path, window, cx);
+        open_with(ToolKind::Editor, path_on_disk(root, &file.path), window, cx);
     }
+}
+
+/// A double click on a file in a list. It is about the file on disk, also in the list of an older version.
+pub fn open_clicked(repo: &Entity<RepoState>, files: Files, window: &mut Window, cx: &mut App) {
+    let object = Object::Files(files);
+    if settings(cx).desktop.open_files == OpenFiles::Editor {
+        perform(
+            &registry::EDIT_OUTSIDE,
+            Some(Target::new(repo, object)),
+            window,
+            cx,
+        );
+        return;
+    }
+    let check = registry::OPEN_FILE.check(&Scene::of(Some(repo.read(cx)), cx), Some(&object));
+    if let Err(reason) = check {
+        windows::refuse(reason, window, cx);
+        return;
+    }
+    let Object::Files(files) = &object else {
+        return;
+    };
+    let Some(file) = files.single() else {
+        return;
+    };
+    let path = path_on_disk(repo.read(cx).path(), &file.path);
+    let looked = cx.background_spawn(async move { opener_on_disk(&path).map(|opener| (opener, path)) });
+    window
+        .spawn(cx, async move |cx| {
+            let looked = looked.await;
+            let _ = cx.update(|window, cx| match looked {
+                Ok((Opener::System, path)) => cx.open_with_system(&path),
+                Ok((Opener::Editor, path)) => open_with(ToolKind::Editor, path, window, cx),
+                Ok((Opener::Folder, path)) => {
+                    cx.reveal_path(&path);
+                    window.push_notification(Notification::info(t!("app.file.shown_in_folder")), cx);
+                }
+                Err(error) => dialogs::show_error(error, window, cx),
+            });
+        })
+        .detach();
+}
+
+/// Git's paths always use "/".
+fn path_on_disk(root: PathBuf, path: &str) -> PathBuf {
+    path.split('/').fold(root, |folder, part| folder.join(part))
 }
 
 fn change_of(files: &Files) -> DiffSource {

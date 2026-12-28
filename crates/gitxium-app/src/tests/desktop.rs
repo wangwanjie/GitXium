@@ -188,6 +188,7 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
             &[
                 "setting-terminal",
                 "setting-editor",
+                "setting-open-files",
                 "setting-diff",
                 "open-actions",
                 "set-up-merge-tool",

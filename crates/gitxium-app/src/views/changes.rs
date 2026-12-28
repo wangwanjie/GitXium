@@ -602,6 +602,12 @@ impl ChangesView {
                 cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.click(row, event.modifiers(), cx);
+                    if common::is_double_click(event)
+                        && let Some(file) = group.files(&this.status).get(ix).cloned()
+                    {
+                        let files = Files::new(group.source(), vec![file]);
+                        commands::open_clicked(&this.repo, files, window, cx);
+                    }
                 }),
             )
             .on_mouse_down(

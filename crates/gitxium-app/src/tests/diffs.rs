@@ -647,3 +647,75 @@ async fn a_comparison_leaves_the_files_of_the_application_alone(cx: &mut TestApp
     }
     assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 2);
 }
+
+#[gpui_kit::test]
+async fn each_hunk_has_buttons_of_its_own(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let base = numbered(60);
+    repo.commit("file.txt", &base, "Base");
+    // At the start, where no line is above it, in the middle, and at the end
+    let long = "long ".repeat(200);
+    let changed = base
+        .replace("line 1\n", &format!("first {long}\n"))
+        .replace("line 30\n", "thirty\n")
+        .replace("line 60\n", "sixty\n");
+    repo.write("file.txt", &changed);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.open_change(cx, "unstaged:file.txt").await;
+    for ix in 0..3usize {
+        ui.wait(cx, |window, _| {
+            window.try_find(("stage-hunk", ix)).is_some() && window.try_find(("discard-hunk", ix)).is_some()
+        })
+        .await;
+    }
+    ui.act(cx, |window, _| {
+        let pane = window.find("diff-lines").bounds();
+        assert!(window.find(("discard-hunk", 0usize)).bounds().right() < pane.right());
+    });
+    ui.act(cx, |window, cx| window.click(("stage-hunk", 0usize), cx));
+    ui.wait_for(cx, "staged:file.txt").await;
+    let staged = repo.git(&["diff", "--cached"]);
+    assert!(
+        staged.contains("+first") && !staged.contains("+thirty"),
+        "{staged}"
+    );
+    // The one in the middle is the first now
+    ui.wait(cx, |window, _| window.try_find(("stage-hunk", 2usize)).is_none())
+        .await;
+    ui.act(cx, |window, cx| window.click(("discard-hunk", 0usize), cx));
+    ui.wait(cx, |_, _| !repo.read("file.txt").contains("thirty"))
+        .await;
+    assert!(repo.read("file.txt").contains("sixty") && repo.read("file.txt").contains("first"));
+    ui.open_change(cx, "staged:file.txt").await;
+    ui.wait(cx, |window, _| {
+        window.try_find(("unstage-hunk", 0usize)).is_some()
+    })
+    .await;
+    ui.act(cx, |window, cx| {
+        assert!(window.try_find(("discard-hunk", 0usize)).is_none());
+        window.click(("unstage-hunk", 0usize), cx);
+    });
+    ui.wait_gone(cx, "staged:file.txt").await;
+    assert_eq!(repo.git(&["diff", "--cached"]), "");
+}
+
+#[gpui_kit::test]
+async fn hunk_buttons_stay_without_lines_around_the_changes(cx: &mut TestAppContext) {
+    let repo = long_file();
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = false;
+        settings.diff_context = 0;
+        settings.split_diff = true;
+    })
+    .await;
+    ui.open_change(cx, "unstaged:file.txt").await;
+    ui.wait(cx, |window, _| window.try_find(("stage-hunk", 1usize)).is_some())
+        .await;
+    ui.act(cx, |window, cx| window.click(("stage-hunk", 1usize), cx));
+    ui.wait_for(cx, "staged:file.txt").await;
+    let staged = repo.git(&["diff", "--cached"]);
+    assert!(
+        staged.contains("+eighty") && !staged.contains("+twenty"),
+        "{staged}"
+    );
+}

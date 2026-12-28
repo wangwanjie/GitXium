@@ -22,7 +22,13 @@ const RUNNABLE: [&str; 17] = [
     "pyc", "rpm", "scr",
 ];
 
-/// How a copy can be opened without running it.
+/// Text the system may hand to an interpreter instead of an editor.
+const SCRIPTS: [&str; 24] = [
+    "bash", "bat", "cmd", "command", "desktop", "fish", "hta", "js", "jse", "pl", "ps1", "py", "pyw", "rb",
+    "reg", "scpt", "sh", "terminal", "tool", "vbe", "vbs", "wsf", "wsh", "zsh",
+];
+
+/// How a file can be opened without running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opener {
     Editor,
@@ -71,6 +77,33 @@ fn opener(copy: &Path) -> Result<Opener> {
             Opener::Editor
         },
     )
+}
+
+/// How a file of the working folder can be left to the system. Repositories come from anywhere, so a double click must
+/// not run what is in them: scripts go to an editor, programs are only shown in their folder. Reads the file.
+pub fn opener_on_disk(path: &Path) -> Result<Opener> {
+    let metadata = fs::metadata(path)?;
+    if metadata.is_dir() && path.extension().is_none() {
+        return Ok(Opener::System);
+    }
+    if !metadata.is_file() {
+        // A folder with a type may be an application, and anything else cannot be read
+        return Ok(Opener::Folder);
+    }
+    let extension = path.extension().map(|text| text.to_string_lossy().to_lowercase());
+    let is_script = extension.as_deref().is_some_and(|text| SCRIPTS.contains(&text));
+    // Without a type the permission decides whether the system runs it
+    #[cfg(unix)]
+    let is_script = {
+        use std::os::unix::fs::PermissionsExt as _;
+        is_script || extension.is_none() && metadata.permissions().mode() & 0o111 != 0
+    };
+    Ok(match opener(path)? {
+        Opener::Editor if !is_script => Opener::System,
+        // Compiled scripts and the like
+        Opener::System if is_script => Opener::Folder,
+        other => other,
+    })
 }
 
 impl Repository {
@@ -180,6 +213,41 @@ mod tests {
             let path = folder.path().join(name);
             fs::write(&path, content).unwrap();
             assert_eq!(opener(&path).unwrap(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn files_on_disk_go_to_the_system_unless_it_would_run_them() {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, content, expected) in [
+            ("a.txt", &b"text"[..], Opener::System),
+            ("README", b"text", Opener::System),
+            ("empty.md", b"", Opener::System),
+            ("a.png", b"\x89PNG\r\n\x1a\n\0", Opener::System),
+            ("run.command", b"#!/bin/sh\n", Opener::Editor),
+            ("Setup.BAT", b"echo", Opener::Editor),
+            ("compiled.scpt", b"Fas\0", Opener::Folder),
+            ("setup.exe", b"text", Opener::Folder),
+            ("tool", b"\x7fELF\0", Opener::Folder),
+        ] {
+            let path = folder.path().join(name);
+            fs::write(&path, content).unwrap();
+            assert_eq!(opener_on_disk(&path).unwrap(), expected, "{name}");
+        }
+        let app = folder.path().join("Some.app");
+        fs::create_dir(&app).unwrap();
+        assert_eq!(opener_on_disk(&app).unwrap(), Opener::Folder);
+        let plain = folder.path().join("module");
+        fs::create_dir(&plain).unwrap();
+        assert_eq!(opener_on_disk(&plain).unwrap(), Opener::System);
+        assert!(opener_on_disk(&folder.path().join("gone")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = folder.path().join("configure");
+            fs::write(&path, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(opener_on_disk(&path).unwrap(), Opener::Editor);
         }
     }
 

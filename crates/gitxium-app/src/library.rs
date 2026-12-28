@@ -175,6 +175,12 @@ impl Library {
         }
     }
 
+    pub fn set_all_collapsed(&mut self, collapsed: bool) {
+        for group in &mut self.groups {
+            group.collapsed = collapsed;
+        }
+    }
+
     /// Puts a group in front of another one, or last.
     pub fn move_group(&mut self, name: &str, before: Option<&str>) {
         if before == Some(name) {
@@ -355,6 +361,20 @@ mod tests {
         // Only what has another reason to be kept
         assert_eq!(library.entries.len(), 2);
         assert!(library.find(Path::new("/b")).is_some_and(|entry| entry.favorite));
+    }
+
+    #[test]
+    fn all_groups_are_opened_and_closed_at_once() {
+        let mut library = library();
+        library.toggle_group("Work");
+        library.set_all_collapsed(true);
+        assert!(library.groups.iter().all(|group| group.collapsed));
+        library.set_all_collapsed(false);
+        assert!(library.groups.iter().all(|group| !group.collapsed));
+        assert_eq!(library.entries.len(), 4);
+        let mut empty = Library::default();
+        empty.set_all_collapsed(true);
+        assert_eq!(empty, Library::default());
     }
 
     #[test]

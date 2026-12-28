@@ -584,3 +584,25 @@ async fn a_long_list_is_laid_out_where_it_is_seen(cx: &mut TestAppContext) {
     ui.press(cx, "down");
     assert_eq!(count(cx), 1);
 }
+
+#[gpui_kit::test]
+async fn groups_are_set_in_and_open_and_close_together(cx: &mut TestAppContext) {
+    let (ui, _repos, rows) = four(cx).await;
+    ui.wait_for(cx, &rows[1]).await;
+    ui.act(cx, |window, _| {
+        let left = |window: &Window, name: &str| window.find(id(name.to_owned())).bounds().left();
+        assert!(left(window, &rows[1]) > left(window, "head:group:Work"));
+        assert_eq!(left(window, &rows[0]), left(window, "head:favorite"));
+    });
+    ui.click(cx, "home-collapse-all");
+    for row in &rows[1..] {
+        ui.wait_gone(cx, row).await;
+    }
+    ui.wait_for(cx, &rows[0]).await;
+    assert!(ui.library(cx).groups.iter().all(|group| group.collapsed));
+    ui.click(cx, "home-expand-all");
+    for row in &rows {
+        ui.wait_for(cx, row).await;
+    }
+    assert!(ui.library(cx).groups.iter().all(|group| !group.collapsed));
+}

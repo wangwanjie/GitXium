@@ -17,21 +17,22 @@ use gitxium_core::{
     GitError, Repository,
     content::is_missing_object,
     index::LineEdit,
-    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection, Whitespace},
+    model::{DiffLine, DiffOptions, DiffSource, LineSelection, Whitespace},
     pairs::Pair,
     view::{Reach, Rest},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         diff::{
-            Diff, DiffEvent, DiffGutterMarker, DiffHunkSeparator, DiffInlineUnit, DiffLinePosition,
-            DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
+            Diff, DiffAnnotation, DiffEvent, DiffGutterMarker, DiffHunkSeparator, DiffInlineUnit,
+            DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
         },
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -40,6 +41,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
+    rems,
 };
 
 use self::sides::SidesView;
@@ -57,7 +59,7 @@ use crate::{
     settings::{Emphasis, settings, update_settings},
     state::{
         Load, Op, RepoState,
-        patch::{PreparedDiff, copy_lines, select_lines},
+        patch::{self, HunkBar, PreparedDiff, copy_lines, select_lines},
         repo::SLOW_AFTER,
     },
 };
@@ -262,7 +264,7 @@ impl DiffPane {
         content
             .flat_map(|content| &content.file().hunks)
             .flat_map(|hunk| &hunk.lines)
-            .filter(|line| line.kind != LineKind::Context)
+            .filter(|line| line.kind != gitxium_core::model::LineKind::Context)
             .map(|line| line.text.clone())
             .collect()
     }
@@ -1009,6 +1011,69 @@ impl DiffPane {
         )
     }
 
+    /// Puts a bar with the commands for the whole hunk above each one.
+    fn with_hunk_bars(
+        &self,
+        diff: Diff,
+        content: &Arc<PreparedDiff>,
+        staged: bool,
+        cx: &mut Context<Self>,
+    ) -> Diff {
+        // Without lines around the changes, the one above a hunk is folded away
+        let is_bare = self.diff.read(cx).context_lines() == Some(0);
+        let bars = content.hunk_bars(is_bare).into_iter().enumerate();
+        let bars = bars.map(|(ix, place)| match place {
+            HunkBar::Top(path) => DiffAnnotation::file(("hunk-bar", ix), path),
+            HunkBar::Below(line) => DiffAnnotation::line(("hunk-bar", ix), line),
+        });
+        let count = content.anchors.len();
+        let owner = cx.entity().downgrade();
+        diff.annotations(bars).render_annotation(move |bar, _, cx| {
+            let ElementId::NamedInteger(_, ix) = bar.id() else {
+                return div().into_any_element();
+            };
+            let ix = usize::try_from(*ix).unwrap_or_default();
+            let button = |name: &'static str, label: String, action: Partial| {
+                let owner = owner.clone();
+                Button::new((name, ix))
+                    .xsmall()
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.apply(action, LineSelection::Hunks(vec![ix]), cx);
+                        });
+                    })
+            };
+            let bar = h_flex()
+                // The component leaves more room around it than one line of commands needs
+                .my(rems(-0.5))
+                .gap_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                // At the start of a file the bar is as wide as the longest line, so everything stays on the left
+                .child(
+                    div()
+                        .flex_none()
+                        .child(t!("app.diff.hunk_number", number = ix + 1, count = count)),
+                );
+            if staged {
+                bar.child(button(
+                    "unstage-hunk",
+                    t!("app.diff.unstage_hunk"),
+                    Partial::Unstage,
+                ))
+            } else {
+                bar.child(button("stage-hunk", t!("app.diff.stage_hunk"), Partial::Stage))
+                    .child(button(
+                        "discard-hunk",
+                        t!("app.diff.discard_hunk"),
+                        Partial::Discard,
+                    ))
+            }
+            .into_any_element()
+        })
+    }
+
     fn render_text(&self, content: &Arc<PreparedDiff>, cx: &mut Context<Self>) -> AnyElement {
         let hovered = self.hovered.clone();
         let diff = Diff::new(&self.diff)
@@ -1041,6 +1106,11 @@ impl DiffPane {
         });
         let positions: Arc<[_]> = content.anchors.clone().into();
         let shown = content.clone();
+        let diff = if take.is_none() {
+            self.with_hunk_bars(diff, content, staged, cx)
+        } else {
+            diff
+        };
         diff.gutter_markers(markers)
             .render_gutter_marker(move |marker, _, _| {
                 let ix = positions
@@ -1154,12 +1224,7 @@ enum Partial {
 }
 
 fn position(content: &PreparedDiff, line: &DiffLine) -> Option<DiffLinePosition> {
-    let (side, number) = match line.kind {
-        LineKind::Removed => (DiffSide::Original, line.old_line?),
-        _ => (DiffSide::Modified, line.new_line?),
-    };
-    let path = content.view.as_ref()?.path().clone();
-    Some(DiffLinePosition::new(path, side, number as usize))
+    patch::position(content.view.as_ref()?.path(), line)
 }
 
 /// Where the text is in the line; the whole line when upper and lower case differ in length.

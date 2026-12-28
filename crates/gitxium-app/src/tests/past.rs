@@ -564,3 +564,62 @@ async fn an_old_version_opens_from_the_history_of_a_file(cx: &mut TestAppContext
     assert_eq!(name, format!("old ({}).txt", &written[..7]));
     assert_eq!(repo.read("new.txt"), "not saved\n");
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn a_double_click_opens_a_file_as_the_settings_say(cx: &mut TestAppContext) {
+    use crate::desktop::OpenFiles;
+    let repo = TestRepo::new();
+    repo.commit("docs/a.txt", "one\n", "Write");
+    repo.commit("gone.txt", "one\n", "Another");
+    repo.write("docs/a.txt", "two\n");
+    repo.write("run.command", "#!/bin/sh\n");
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (editor, out) = noting(folder.path());
+    let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = false;
+        settings.desktop.tools.editor = Some(editor);
+    })
+    .await;
+    let double_click = |cx: &mut TestAppContext, name: &str| {
+        let name = id(name.to_owned());
+        ui.act(cx, |window, cx| window.double_click(name, cx));
+    };
+    let noted = || std::fs::read_to_string(&out).unwrap_or_default();
+    let path = |name: &str| repo.path().join(name);
+    ui.wait_for(cx, "unstaged:docs/a.txt").await;
+    ui.click(cx, "unstaged:docs/a.txt");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_path(), None, "one click only shows the changes");
+    double_click(cx, "unstaged:docs/a.txt");
+    // Only the test context knows what the system was asked to open, so this cannot wait for the window
+    let started = std::time::Instant::now();
+    while cx.opened_path().is_none() && started.elapsed() < std::time::Duration::from_secs(20) {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(cx.opened_path(), Some(path("docs/a.txt")));
+    // The system would run a script
+    double_click(cx, "unstaged:run.command");
+    ui.wait(cx, |_, _| noted() == path("run.command").display().to_string())
+        .await;
+    assert_eq!(cx.opened_path(), Some(path("docs/a.txt")));
+    // Nothing is left to open
+    double_click(cx, "unstaged:gone.txt");
+    ui.wait(cx, |_, cx| cx.has_global::<crate::actions::LastRefusal>())
+        .await;
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.desktop.open_files = OpenFiles::Editor);
+    });
+    double_click(cx, "unstaged:docs/a.txt");
+    ui.wait(cx, |_, _| noted() == path("docs/a.txt").display().to_string())
+        .await;
+    // The simple mode has a list of its own
+    std::fs::remove_file(&out).unwrap();
+    ui.act(cx, |_, cx| update_settings(cx, |settings| settings.simple = true));
+    ui.wait_for(cx, "change:docs/a.txt").await;
+    double_click(cx, "change:docs/a.txt");
+    ui.wait(cx, |_, _| noted() == path("docs/a.txt").display().to_string())
+        .await;
+}

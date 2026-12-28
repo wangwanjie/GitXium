@@ -13,7 +13,7 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ListOffset, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
         input::{self, Input},
@@ -70,6 +70,8 @@ const MENU: [&[&registry::Command]; 4] = [
 
 /// About as high as a row, for the scroll bar.
 const ROW_HEIGHT: f32 = 56.;
+/// How far the content of a group is set in: its icons begin where the name of the group does.
+const INDENT: f32 = 1.25;
 
 /// What is being dragged: all selected repositories, or the one under the pointer.
 #[derive(Clone)]
@@ -93,6 +95,11 @@ impl Section {
             Self::Group(name) => format!("group:{name}"),
             Self::Recent => "recent".into(),
         }
+    }
+
+    /// Only groups can be closed, so only what is in them is shown one level below.
+    fn is_group(&self) -> bool {
+        matches!(self, Self::Group(_))
     }
 
     /// Puts repositories in front of another one of this section.
@@ -429,8 +436,32 @@ impl Home {
         })
     }
 
+    /// Opens or closes all groups. A search shows them open whatever they are, so there is nothing to see then.
+    fn fold_button(&self, collapse: bool, cx: &App) -> Button {
+        let groups = &settings(cx).desktop.library.groups;
+        let has_effect = groups.iter().any(|group| group.collapsed != collapse);
+        let (id, icon, label) = if collapse {
+            (
+                "home-collapse-all",
+                IconName::FoldVertical,
+                t!("desktop.home.collapse_all"),
+            )
+        } else {
+            (
+                "home-expand-all",
+                IconName::UnfoldVertical,
+                t!("desktop.home.expand_all"),
+            )
+        };
+        common::icon_button(id, icon, label)
+            .small()
+            .disabled(!has_effect || !self.words(cx).is_empty())
+            .on_click(move |_, _, cx| arrange(cx, |library| library.set_all_collapsed(collapse)))
+    }
+
     pub(super) fn render_filter(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_running = self.updating.is_running();
+        let has_groups = !settings(cx).desktop.library.groups.is_empty();
         h_flex()
             // Only the empty space of the page clears the selection
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -455,6 +486,10 @@ impl Home {
                             .cleanable(true),
                     ),
             )
+            .when(has_groups, |this| {
+                this.child(self.fold_button(false, cx))
+                    .child(self.fold_button(true, cx))
+            })
             .child(
                 Button::new("home-scan")
                     .small()
@@ -561,7 +596,10 @@ impl Home {
                 let head = self.render_head(section, paths, *total, *collapsed, cx);
                 div().pt_4().child(head)
             }
-            Some(Line::Row { place, ix, row }) => div().pt_1().child(self.render_row(place, *ix, row, cx)),
+            Some(Line::Row { place, ix, row }) => div()
+                .pt_1()
+                .when(place.section.is_group(), |this| this.pl(rems(INDENT)))
+                .child(self.render_row(place, *ix, row, cx)),
             Some(Line::Empty { section, filtered }) => {
                 let hint = match section {
                     Section::Group(_) => t!("desktop.home.empty_group"),
@@ -570,6 +608,7 @@ impl Home {
                 };
                 div()
                     .px_3()
+                    .when(section.is_group(), |this| this.ml(rems(INDENT)))
                     .py_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
@@ -672,6 +711,13 @@ impl Home {
                     )
                     .item(entry(t!("desktop.home.remove_group")).on_click(move |_, _, cx| {
                         arrange(cx, |library| library.remove_group(&removed));
+                    }))
+                    .separator()
+                    .item(entry(t!("desktop.home.expand_all")).on_click(|_, _, cx| {
+                        arrange(cx, |library| library.set_all_collapsed(false));
+                    }))
+                    .item(entry(t!("desktop.home.collapse_all")).on_click(|_, _, cx| {
+                        arrange(cx, |library| library.set_all_collapsed(true));
                     }))
             })
             .into_any_element()

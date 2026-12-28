@@ -826,10 +826,18 @@ impl SimpleChanges {
                 )
             })
             .when(selected, |this| this.child(self.anchor.mark()))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.select(ix, cx);
-            }))
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.select(ix, cx);
+                    if common::is_double_click(event)
+                        && let Some(file) = this.files.get(ix).cloned()
+                    {
+                        let files = Files::new(FileSource::Worktree, vec![file]);
+                        commands::open_clicked(&this.repo, files, window, cx);
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {

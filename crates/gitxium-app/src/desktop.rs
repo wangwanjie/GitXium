@@ -58,6 +58,17 @@ impl Tools {
     }
 }
 
+/// What a double click on a file opens it with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenFiles {
+    /// Whatever the system has for its type.
+    #[default]
+    System,
+    /// The editor among the tools.
+    Editor,
+}
+
 /// What the cursor of a terminal looks like while the program in it does not choose.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +159,7 @@ pub struct Desktop {
     /// Shows when something happened instead of how long ago.
     pub exact_time: bool,
     pub tools: Tools,
+    pub open_files: OpenFiles,
     pub actions: Vec<OwnAction>,
     /// What the user agreed to run, by repository: the fingerprint of its shared actions.
     pub trusted: BTreeMap<String, String>,
@@ -177,6 +189,7 @@ impl Default for Desktop {
             restore_windows: true,
             exact_time: false,
             tools: Tools::default(),
+            open_files: OpenFiles::default(),
             actions: Vec::new(),
             trusted: BTreeMap::new(),
             seen_crash: None,

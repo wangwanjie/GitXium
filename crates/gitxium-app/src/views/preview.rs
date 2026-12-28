@@ -36,7 +36,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectNext, SelectPrevious, keymap, registry,
+        Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, SelectFirst, SelectLast, SelectNext,
+        SelectPrevious, keymap, registry,
     },
     format,
     icons::IconName,
@@ -122,6 +123,12 @@ impl<T: Clone + 'static> Items<T> {
         };
         self.ix = next.unwrap_or(self.ix);
         next.is_some()
+    }
+
+    /// Goes to the first or last one. Returns whether that is another one.
+    fn jump(&mut self, last: bool) -> bool {
+        let ix = if last { self.count.saturating_sub(1) } else { 0 };
+        std::mem::replace(&mut self.ix, ix) != ix
     }
 }
 
@@ -333,6 +340,25 @@ impl QuickPreview {
         let moved = match &mut self.list {
             PreviewList::Files(items) => items.step(forward),
             PreviewList::Commits(items) => items.step(forward),
+            PreviewList::Stash(_) => false,
+        };
+        if moved {
+            self.open_item(cx);
+        }
+    }
+
+    /// Goes to the first or last file or commit.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        if let Some(page) = &self.commit
+            && page.file.is_some()
+        {
+            let count = page.loaded.value.as_ref().map_or(0, |loaded| loaded.files.len());
+            self.open_file(if last { count.saturating_sub(1) } else { 0 }, cx);
+            return;
+        }
+        let moved = match &mut self.list {
+            PreviewList::Files(items) => items.jump(last),
+            PreviewList::Commits(items) => items.jump(last),
             PreviewList::Stash(_) => false,
         };
         if moved {
@@ -702,6 +728,11 @@ impl QuickPreview {
                 self.content.update(cx, |pane, cx| pane.page(forward, window, cx));
                 true
             }
+            "home" | "end" if !event.keystroke.modifiers.modified() => {
+                let last = event.keystroke.key == "end";
+                self.content.update(cx, |pane, cx| pane.scroll_to_end(last, cx));
+                true
+            }
             "left" | "backspace" => self.back_to_commit(cx),
             _ => false,
         };
@@ -787,6 +818,8 @@ impl Render for QuickPreview {
                     .occlude()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+                    .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                         let on_commit = this.commit.as_ref().is_some_and(|page| page.file.is_none());

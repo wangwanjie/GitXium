@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, item, perform, registry,
+        Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, item, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
     commands, format,
@@ -275,6 +275,14 @@ impl BrowserView {
             None => 0,
         };
         self.select_row(row, cx);
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.rows.len();
+        if count > 0 {
+            self.select_row(if last { count - 1 } else { 0 }, cx);
+        }
     }
 
     fn selected_file(&self) -> Option<(&str, TreeKind)> {
@@ -615,6 +623,10 @@ impl BrowserView {
                                     .track_focus(&self.focus)
                                     .key_context(LIST_CONTEXT)
                                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+                                    .on_action(
+                                        cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)),
+                                    )
+                                    .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
                                     .on_action(
                                         cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)),
                                     )

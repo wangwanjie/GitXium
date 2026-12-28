@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 
 use super::common;
+use crate::{actions::keymap::list_end, settings::settings};
 
 /// An entry of a list to tick.
 #[derive(Debug, Clone, Default)]
@@ -466,16 +467,17 @@ impl Form {
         else {
             return;
         };
-        if event.keystroke.modifiers.modified() {
+        let end = list_end(&event.keystroke, settings(cx));
+        if end.is_none() && event.keystroke.modifiers.modified() {
             return;
         }
         let last = items.len().saturating_sub(1);
         let row = place.row.min(last);
         let next = match event.keystroke.key.as_str() {
+            _ if end == Some(true) => last,
+            _ if end == Some(false) => 0,
             "down" => (row + 1).min(last),
             "up" => row.saturating_sub(1),
-            "home" => 0,
-            "end" => last,
             "space" => {
                 let now = items.get(row).is_some_and(|item| !item.checked);
                 cx.stop_propagation();

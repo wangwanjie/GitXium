@@ -47,6 +47,7 @@ mod conflicts;
 mod custom;
 mod desktop;
 mod diffs;
+mod ends;
 mod first_use;
 mod guide;
 mod handover;

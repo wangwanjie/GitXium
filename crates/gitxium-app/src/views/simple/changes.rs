@@ -34,8 +34,8 @@ use gpui_kit::{
 
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, StageSelected, ToggleStage, item,
-        items,
+        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+        StageSelected, ToggleStage, item, items,
         keymap::is_repeat,
         registry,
         target::{FileSource, Files, Object, Target},
@@ -468,6 +468,18 @@ impl SimpleChanges {
         };
         if let Some(ix) = visible.get(next) {
             self.select(*ix, cx);
+        }
+    }
+
+    /// Goes to the first or last file in view.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let ix = if last {
+            self.visible().last()
+        } else {
+            self.visible().next()
+        };
+        if let Some(ix) = ix {
+            self.select(ix, cx);
         }
     }
 
@@ -970,6 +982,14 @@ impl Render for SimpleChanges {
                                         // Away from a button in some row, which would keep Space and Enter
                                         this.focus.focus(window, cx);
                                         this.step(true, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                                        this.focus.focus(window, cx);
+                                        this.jump(false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                                        this.focus.focus(window, cx);
+                                        this.jump(true, cx);
                                     }))
                                     .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                                         // Away from a button in some row, which would keep Space and Enter

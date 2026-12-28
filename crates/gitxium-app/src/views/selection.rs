@@ -95,7 +95,20 @@ impl<R: Row> Selection<R> {
             None if forward => 0,
             None => last,
         };
-        let Some(row) = shown.get(next).cloned() else {
+        self.go_to(next, extend, shown);
+    }
+
+    /// Goes to the first or last row.
+    pub fn jump(&mut self, last: bool, extend: bool, shown: &[R]) {
+        self.go_to(
+            if last { shown.len().saturating_sub(1) } else { 0 },
+            extend,
+            shown,
+        );
+    }
+
+    fn go_to(&mut self, ix: usize, extend: bool, shown: &[R]) {
+        let Some(row) = shown.get(ix).cloned() else {
             return;
         };
         if extend {
@@ -217,6 +230,22 @@ mod tests {
         selection.step(true, false, &[]);
         assert_eq!(chosen(&selection), ["c"]);
         Selection::<Shown>::default().step(true, true, &[]);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_both_ends_at_once() {
+        let mut selection = Selection::default();
+        selection.jump(true, false, &ROWS);
+        assert_eq!(chosen(&selection), ["c"]);
+        selection.jump(false, false, &ROWS);
+        assert_eq!(selection.cursor(), Some(&ROWS[0]));
+        selection.select(ROWS[3].clone());
+        selection.jump(true, true, &ROWS);
+        assert_eq!(chosen(&selection), ["b", "c"]);
+        // The other way the range still starts at the same row
+        selection.jump(false, true, &ROWS);
+        assert_eq!(chosen(&selection), ["a", "b", "x"]);
+        Selection::<Shown>::default().jump(true, true, &[]);
     }
 
     #[test]

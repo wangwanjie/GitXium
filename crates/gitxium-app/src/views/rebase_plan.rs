@@ -32,7 +32,9 @@ use gpui_kit::{
 
 use super::{common, split::describe_obstacle};
 use crate::{
-    actions::{Activate, LIST_CONTEXT, MoveItemDown, MoveItemUp, SelectNext, SelectPrevious},
+    actions::{
+        Activate, LIST_CONTEXT, MoveItemDown, MoveItemUp, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    },
     commands,
     dialogs::{Confirmation, confirm},
     format,
@@ -657,6 +659,10 @@ impl RebasePlanView {
                     .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
                         this.select(this.selected + 1, window, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.select(0, window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &SelectLast, window, cx| this.select(usize::MAX, window, cx)),
+                    )
                     .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                         this.select(this.selected.saturating_sub(1), window, cx);
                     }))

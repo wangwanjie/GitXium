@@ -32,7 +32,7 @@ use gpui_kit::{
 use super::common;
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, items, registry,
+        Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, items, registry,
         target::{FileSource, Files, Object, Target},
     },
     format,
@@ -195,6 +195,14 @@ impl LineHistoryView {
             self.selected.saturating_sub(1)
         };
         self.select(ix, cx);
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.entries.value.as_ref().map_or(0, |entries| entries.len());
+        if count > 0 {
+            self.select(if last { count - 1 } else { 0 }, cx);
+        }
     }
 
     fn reveal(&self, cx: &mut Context<Self>) {
@@ -369,6 +377,8 @@ impl Render for LineHistoryView {
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &Activate, _, cx| this.reveal(cx)))
             .child(

@@ -181,6 +181,14 @@ impl HistoryView {
         }
     }
 
+    /// Takes the selection to the first or last commit, as far as a selection may reach.
+    pub(super) fn extend_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.row_count(cx);
+        if count > 0 && self.diff.read(cx).target().is_none() {
+            self.extend_to(if last { count - 1 } else { 0 }, cx);
+        }
+    }
+
     pub(super) fn is_selected(&self, ix: usize) -> bool {
         if self.marks.commits.is_empty() {
             self.selected_ix == Some(ix)

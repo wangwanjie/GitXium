@@ -32,7 +32,8 @@ use self::days::{Days, Grouper, Row};
 use super::compare::CompareView;
 use crate::{
     actions::{
-        Activate, Dismiss, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, registry,
+        Activate, Dismiss, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+        items, registry,
         target::{Object, Target},
     },
     commands, format,
@@ -165,6 +166,14 @@ impl TimelineView {
         };
         if let Some(place) = next.filter(|place| *place < self.days.versions()) {
             self.select_row(self.days.row_of(place), cx);
+        }
+    }
+
+    /// Goes to the newest or oldest version.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.days.versions();
+        if count > 0 {
+            self.select_row(self.days.row_of(if last { count - 1 } else { 0 }), cx);
         }
     }
 
@@ -646,6 +655,14 @@ impl Render for TimelineView {
                         // Away from a button in some row, which would keep Space and Enter
                         this.focus.focus(window, cx);
                         this.step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.jump(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.jump(true, cx);
                     }))
                     .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                         // Away from a button in some row, which would keep Space and Enter

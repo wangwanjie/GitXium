@@ -29,7 +29,10 @@ use super::{
     preview::{Items, PreviewFile, PreviewList},
 };
 use crate::{
-    actions::{Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, perform, registry},
+    actions::{
+        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious, perform,
+        registry,
+    },
     commands::{self, CompareEnd},
     format,
     icons::IconName,
@@ -301,6 +304,14 @@ impl CompareView {
             None => 0,
         };
         self.select_row(row, cx);
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.row_count();
+        if count > 0 {
+            self.select_row(if last { count - 1 } else { 0 }, cx);
+        }
     }
 
     pub fn diff(&self) -> &Entity<DiffPane> {
@@ -750,6 +761,8 @@ impl Render for CompareView {
             .key_context(LIST_CONTEXT)
             .bg(cx.theme().background)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
                 list::preview(&registry::PREVIEW, None, &this.focus, window, cx);

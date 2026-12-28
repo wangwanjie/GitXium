@@ -28,8 +28,8 @@ use gpui_kit::{
 use super::{Home, HomeEvent, home_relative, sourcetree};
 use crate::{
     actions::{
-        Activate, Dismiss, ExtendNext, ExtendPrevious, InvertSelection, LIST_CONTEXT, SelectAllRows,
-        SelectNext, SelectPrevious, item,
+        Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, InvertSelection,
+        LIST_CONTEXT, SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectPrevious, item,
         keymap::is_repeat,
         perform, registry,
         target::{Object, Target},
@@ -394,6 +394,12 @@ impl Home {
         self.reveal_cursor();
     }
 
+    fn jump(&mut self, last: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.select(|selected, places| selected.jump(last, extend, places), cx);
+        self.reveal_cursor();
+    }
+
     fn reveal_cursor(&self) {
         let cursor = self.selected.cursor();
         let is_cursor = |line: &Line| matches!(line, Line::Row { place, .. } if Some(place) == cursor);
@@ -539,10 +545,14 @@ impl Home {
             .role(gpui_kit::Role::List)
             .aria_label(t!("desktop.home.list"))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(true, false, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.jump(false, false, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| this.jump(true, false, window, cx)))
             .on_action(
                 cx.listener(|this, _: &SelectPrevious, window, cx| this.step(false, false, window, cx)),
             )
             .on_action(cx.listener(|this, _: &ExtendNext, window, cx| this.step(true, true, window, cx)))
+            .on_action(cx.listener(|this, _: &ExtendFirst, window, cx| this.jump(false, true, window, cx)))
+            .on_action(cx.listener(|this, _: &ExtendLast, window, cx| this.jump(true, true, window, cx)))
             .on_action(cx.listener(|this, _: &ExtendPrevious, window, cx| this.step(false, true, window, cx)))
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
                 this.select(|selected, places| selected.select_all(places), cx);

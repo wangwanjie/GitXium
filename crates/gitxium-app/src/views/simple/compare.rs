@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{LIST_CONTEXT, SelectNext, SelectPrevious},
+    actions::{LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious},
     commands,
     icons::IconName,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
@@ -149,6 +149,14 @@ impl CompareView {
             (None, _) => 0,
         };
         self.select(ix, cx);
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.files.value.as_ref().map_or(0, |files| files.len());
+        if count > 0 {
+            self.select(if last { count - 1 } else { 0 }, cx);
+        }
     }
 
     fn render_file(&self, file: &FileChange, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -288,6 +296,8 @@ impl Render for CompareView {
             .role(gpui_kit::Role::List)
             .aria_label(t!("app.compare.files"))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
             .child(self.render_files(window, cx))
             .child(Scrollbar::vertical(&self.scroll));

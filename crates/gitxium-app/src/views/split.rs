@@ -34,8 +34,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious,
-        ToggleStage,
+        Activate, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview,
+        SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleStage,
     },
     dialogs::{Confirmation, confirm},
     icons::IconName,
@@ -691,12 +691,16 @@ impl SplitView {
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
                         this.select(this.selected + 1, false, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.select(0, false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.select(usize::MAX, false, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
                         this.select(this.selected.saturating_sub(1), false, cx);
                     }))
                     .on_action(cx.listener(|this, _: &ExtendNext, _, cx| {
                         this.select(this.selected + 1, true, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ExtendFirst, _, cx| this.select(0, true, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendLast, _, cx| this.select(usize::MAX, true, cx)))
                     .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| {
                         this.select(this.selected.saturating_sub(1), true, cx);
                     }))

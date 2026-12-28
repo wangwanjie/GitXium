@@ -1730,12 +1730,25 @@ commands! {
         .on(|| Box::new(SelectNext)).keys(&["j", "down"]).reads();
     LIST_PREVIOUS = command("list.previous", "app.command.list_previous", IconName::ArrowUp, "", Run::List)
         .on(|| Box::new(SelectPrevious)).keys(&["k", "up"]).reads();
+    // What each system uses to get to the ends of a list comes first. Laptops lack Home and End, but not every keyboard
+    LIST_FIRST = command("list.first", "app.command.list_first", IconName::ArrowUp, "top home", Run::List)
+        .on(|| Box::new(SelectFirst)).keys_by_system(&["secondary-up", "home"], &["home", "secondary-home"]).reads();
+    LIST_LAST = command("list.last", "app.command.list_last", IconName::ArrowDown, "bottom end", Run::List)
+        .on(|| Box::new(SelectLast)).keys_by_system(&["secondary-down", "end"], &["end", "secondary-end"]).reads();
     LIST_EXTEND_NEXT = command("list.extend_next", "app.command.list_extend_next", IconName::ArrowDown, "",
         Run::List)
         .on(|| Box::new(ExtendNext)).keys(&["shift-j", "shift-down"]).reads();
     LIST_EXTEND_PREVIOUS = command("list.extend_previous", "app.command.list_extend_previous", IconName::ArrowUp,
         "", Run::List)
         .on(|| Box::new(ExtendPrevious)).keys(&["shift-k", "shift-up"]).reads();
+    LIST_EXTEND_FIRST = command("list.extend_first", "app.command.list_extend_first", IconName::ArrowUp, "",
+        Run::List)
+        .on(|| Box::new(ExtendFirst))
+        .keys_by_system(&["secondary-shift-up", "shift-home"], &["shift-home", "secondary-shift-home"]).reads();
+    LIST_EXTEND_LAST = command("list.extend_last", "app.command.list_extend_last", IconName::ArrowDown, "",
+        Run::List)
+        .on(|| Box::new(ExtendLast))
+        .keys_by_system(&["secondary-shift-down", "shift-end"], &["shift-end", "secondary-shift-end"]).reads();
     LIST_SELECT_ALL = command("list.select_all", "desktop.list.select_all", IconName::Check, "", Run::List)
         .on(|| Box::new(SelectAllRows)).keys(&["secondary-a"]).reads();
     LIST_INVERT = command("list.invert", "desktop.list.invert", IconName::Check, "", Run::List)

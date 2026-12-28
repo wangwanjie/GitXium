@@ -9,7 +9,8 @@ use gpui_kit::{
 };
 
 use super::{
-    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectNext, SelectPrevious,
+    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious,
     registry::{self, Command},
     schemes::Scheme,
 };
@@ -373,6 +374,7 @@ pub fn apply(cx: &mut App) -> bool {
         }
     }
     bindings.extend(preview_bindings(settings(cx), cx));
+    bindings.extend(diff_bindings(settings(cx), cx));
     for (id, keys) in &wanted.own {
         let action = Box::new(RunCustom(CustomId::Own(id.clone())));
         bindings.extend(bind(keys, action, app, cx));
@@ -404,12 +406,60 @@ fn preview_bindings(settings: &Settings, cx: &App) -> Vec<KeyBinding> {
         ("up", Box::new(SelectPrevious)),
         ("enter", Box::new(Activate)),
     ];
+    let ends = [
+        (&registry::LIST_FIRST, Box::new(SelectFirst) as Box<dyn Action>),
+        (&registry::LIST_LAST, Box::new(SelectLast)),
+    ]
+    .into_iter()
+    .flat_map(|(command, action)| {
+        // Next to Page Up and Page Down, these scroll the text instead
+        let mut keys = keys(command, settings);
+        keys.retain(|keys| keys != "home" && keys != "end");
+        keys.into_iter().map(move |keys| (keys, action.boxed_clone()))
+    });
     closing
         .iter()
         .map(|keys| (keys.as_str(), Box::new(ClosePreview) as Box<dyn Action>))
         .chain(moving)
         .filter_map(|(keys, action)| bind(keys, action, Some(&context), cx))
+        .chain(ends.filter_map(|(keys, action)| bind(&keys, action, Some(&context), cx)))
         .collect()
+}
+
+/// A diff that has the keyboard scrolls to its ends with the keys that lead to the ends of a list. Otherwise they would
+/// reach the list around it, which would open another file.
+fn diff_bindings(settings: &Settings, cx: &App) -> Vec<KeyBinding> {
+    // The component library keeps the types of these actions to itself
+    [
+        (&registry::LIST_FIRST, "diff::First"),
+        (&registry::LIST_LAST, "diff::Last"),
+    ]
+    .into_iter()
+    .flat_map(|(command, name)| keys(command, settings).into_iter().map(move |keys| (keys, name)))
+    .filter_map(|(keys, name)| {
+        bind(
+            &keys,
+            cx.build_action(name, None).ok()?,
+            Some("Diff && !Input"),
+            cx,
+        )
+    })
+    .collect()
+}
+
+/// Whether a key leads to the end of a list (`true`) or to its start, for views that read their keys themselves.
+pub fn list_end(key: &Keystroke, settings: &Settings) -> Option<bool> {
+    let has = |command| {
+        let keys = keys(command, settings);
+        keys.iter()
+            .filter_map(|keys| parse(keys))
+            .any(|own| is_same(&own, key))
+    };
+    if has(&registry::LIST_LAST) {
+        Some(true)
+    } else {
+        has(&registry::LIST_FIRST).then_some(false)
+    }
 }
 
 /// Where the keys of a command count. Text being typed always comes first.

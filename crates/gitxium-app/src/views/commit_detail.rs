@@ -33,7 +33,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, items, perform, registry,
+        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious, items,
+        perform, registry,
         target::{FileSource, Files, Object, Target},
     },
     commands::{custom_items, open_clicked},
@@ -169,6 +170,17 @@ impl CommitDetailView {
         }
     }
 
+    /// Goes to the first or last file.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let files = self.detail.value.as_ref().map(|detail| &detail.files);
+        let ix = files.map_or(0, |files| if last { files.len().saturating_sub(1) } else { 0 });
+        if let Some(file) = files.and_then(|files| files.get(ix)) {
+            self.current = Some(file.path.clone());
+            self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
     fn open_current(&mut self, cx: &mut Context<Self>) {
         if let (Some(detail), Some(path)) = (&self.detail.value, self.current.clone()) {
             cx.emit(CommitDetailEvent::OpenFile {
@@ -199,9 +211,24 @@ impl CommitDetailView {
             (Some(ix), true) => (ix + 1).min(detail.files.len().saturating_sub(1)),
             (Some(ix), false) => ix.saturating_sub(1),
         };
-        if let Some(file) = detail.files.get(next) {
-            self.scroll
-                .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+        self.open_at(&detail, next, cx);
+    }
+
+    /// Opens the first or last file instead of the opened one.
+    pub fn jump_file(&mut self, last: bool, cx: &mut Context<Self>) {
+        if let Some(detail) = self.detail.value.clone() {
+            let ix = if last {
+                detail.files.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.open_at(&detail, ix, cx);
+        }
+    }
+
+    fn open_at(&self, detail: &CommitDetail, ix: usize, cx: &mut Context<Self>) {
+        if let Some(file) = detail.files.get(ix) {
+            self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
             cx.emit(CommitDetailEvent::OpenFile {
                 commit: detail.id.clone(),
                 path: file.path.clone(),
@@ -434,6 +461,14 @@ impl CommitDetailView {
                     .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
                         this.focus.focus(window, cx);
                         this.step(true, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.jump(false, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.jump(true, cx);
                     }))
                     .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                         this.focus.focus(window, cx);

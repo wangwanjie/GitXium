@@ -129,6 +129,11 @@ impl Session {
         self.0.term.lock().scroll_display(Scroll::Delta(lines));
     }
 
+    pub fn scroll_to_end(&self, bottom: bool) {
+        let scroll = if bottom { Scroll::Bottom } else { Scroll::Top };
+        self.0.term.lock().scroll_display(scroll);
+    }
+
     pub fn scroll_page(&self, up: bool) {
         let scroll = if up { Scroll::PageUp } else { Scroll::PageDown };
         self.0.term.lock().scroll_display(scroll);

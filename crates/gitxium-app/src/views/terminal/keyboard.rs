@@ -31,6 +31,9 @@ enum Meaning {
     SelectAll,
     PageUp,
     PageDown,
+    /// The oldest line that can be scrolled back to.
+    Top,
+    Bottom,
     Find,
     /// Encoded for the shell.
     Send,
@@ -79,6 +82,23 @@ fn meaning(stroke: &Keystroke, mac: bool, settings: &Settings) -> Meaning {
         "a" if mac => Some(Meaning::SelectAll),
         _ => None,
     };
+    // Without these modifiers Home and End belong to the command line
+    let to_ends = if mac {
+        gpui_kit::Modifiers::command()
+    } else {
+        gpui_kit::Modifiers::control_shift()
+    };
+    let pressed = gpui_kit::Modifiers {
+        function: false,
+        ..modifiers
+    };
+    if pressed == to_ends && (name == "home" || name == "end") {
+        return if name == "home" {
+            Meaning::Top
+        } else {
+            Meaning::Bottom
+        };
+    }
     if modifiers.platform {
         let alone = !(modifiers.control || modifiers.alt || modifiers.shift);
         return editing.filter(|_| mac && alone).unwrap_or(Meaning::Leave);
@@ -129,6 +149,10 @@ impl PaneView {
             Meaning::SelectAll => self.select_all(cx),
             Meaning::PageUp | Meaning::PageDown => {
                 session.scroll_page(meaning == Meaning::PageUp);
+                cx.notify();
+            }
+            Meaning::Top | Meaning::Bottom => {
+                session.scroll_to_end(meaning == Meaning::Bottom);
                 cx.notify();
             }
             Meaning::Send => {
@@ -264,7 +288,14 @@ mod tests {
         assert_eq!(mac("ctrl-tab"), Meaning::Leave);
         assert_eq!(mac("ctrl-`"), Meaning::Leave);
         assert_eq!(mac("shift-pageup"), Meaning::PageUp);
+        assert_eq!(mac("cmd-home"), Meaning::Top);
+        assert_eq!(mac("cmd-end"), Meaning::Bottom);
+        assert_eq!(mac("home"), Meaning::Send);
         let other = |keys| meaning(&stroke(keys), false, &settings);
+        assert_eq!(other("ctrl-shift-home"), Meaning::Top);
+        assert_eq!(other("ctrl-shift-end"), Meaning::Bottom);
+        assert_eq!(other("ctrl-home"), Meaning::Send);
+        assert_eq!(other("end"), Meaning::Send);
         // Interrupting a program must never copy instead
         assert_eq!(other("ctrl-c"), Meaning::Send);
         assert_eq!(other("ctrl-r"), Meaning::Send);

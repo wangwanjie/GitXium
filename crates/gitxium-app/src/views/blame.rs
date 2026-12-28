@@ -6,9 +6,9 @@ use gitxium_core::model::BlameLine;
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle, WeakEntity,
-    Window,
+    IntoElement, KeyDownEvent, ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
+    WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, h_flex, scroll::Scrollbar, tooltip::Tooltip, v_flex,
     },
@@ -19,8 +19,10 @@ use gpui_kit::{
 
 use super::common;
 use crate::{
+    actions::keymap::list_end,
     format,
     icons::IconName,
+    settings::settings,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
 
@@ -124,6 +126,23 @@ impl BlameView {
             });
         })
         .detach();
+    }
+
+    /// The lines have no selection to move, so the keys to the ends only scroll.
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self
+            .content
+            .value
+            .as_ref()
+            .map_or(0, |content| content.lines.len());
+        if let Some(last) = list_end(&event.keystroke, settings(cx))
+            && count > 0
+        {
+            let ix = if last { count - 1 } else { 0 };
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn render_lines(&self, content: Arc<Lines>, cx: &mut Context<Self>) -> AnyElement {
@@ -304,6 +323,7 @@ impl Render for BlameView {
             .id("blame")
             .test_support()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .bg(cx.theme().background)
             .child(body)

@@ -252,6 +252,13 @@ impl DiffPane {
         self.target.as_ref()
     }
 
+    /// Position of the first line in view on the old side.
+    #[cfg(test)]
+    pub fn top_line(&self, cx: &App) -> Option<usize> {
+        let line = self.diff.read(cx).top_visible_line(DiffSide::Original)?;
+        Some(line.line())
+    }
+
     /// What is highlighted, without the unchanged lines around it.
     #[cfg(test)]
     pub fn context_lines(&self, cx: &App) -> Option<usize> {

@@ -36,7 +36,8 @@ use super::{
 };
 use crate::{
     actions::{
-        LIST_CONTEXT, SelectNext, SelectPrevious, ShowRescue, items, perform, registry,
+        LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, ShowRescue, items, perform,
+        registry,
         target::{Object, Target},
     },
     format,
@@ -268,6 +269,14 @@ impl JournalView {
             (None, _) => 0,
         };
         self.select(ix, cx);
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self.entries(cx).map_or(0, |entries| entries.len());
+        if count > 0 {
+            self.select(if last { count - 1 } else { 0 }, cx);
+        }
     }
 
     /// Returns whether there is something to search. Of the tasks, only an open diff can be searched.
@@ -676,6 +685,14 @@ impl Render for JournalView {
                     // Away from a button in some row, which would keep Space and Enter
                     this.focus.focus(window, cx);
                     this.step(true, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.jump(false, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.jump(true, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                     // Away from a button in some row, which would keep Space and Enter

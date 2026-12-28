@@ -36,8 +36,9 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious,
-        StageSelected, ToggleStage, UnstageSelected, items,
+        Activate, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview,
+        SelectFirst, SelectLast, SelectNext, SelectPrevious, StageSelected, ToggleStage, UnstageSelected,
+        items,
         keymap::is_repeat,
         perform,
         registry::{self, Command},
@@ -331,6 +332,19 @@ impl ChangesView {
         }
     }
 
+    /// Goes to the first or last file.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let row = if last {
+            self.file_row_from(self.rows.len().saturating_sub(1), false)
+        } else {
+            self.file_row_from(0, true)
+        };
+        if let Some(row) = row {
+            self.click(row, Modifiers::none(), cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     pub fn conflict(&self) -> &Entity<ConflictView> {
         &self.conflict
     }
@@ -376,6 +390,23 @@ impl ChangesView {
             && group(row).is_some()
             && group(row) == group(self.current_row)
         {
+            self.click(row, Modifiers::shift(), cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Takes the range to the first or last file of the group it began in.
+    fn extend_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        let Some(Row::File(group, _)) = self.rows.get(self.current_row).copied() else {
+            return;
+        };
+        let is_same = |row: &Row| matches!(row, Row::File(other, _) if *other == group);
+        let row = if last {
+            self.rows.iter().rposition(is_same)
+        } else {
+            self.rows.iter().position(is_same)
+        };
+        if let Some(row) = row {
             self.click(row, Modifiers::shift(), cx);
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
@@ -771,6 +802,14 @@ impl Render for ChangesView {
                                         this.focus.focus(window, cx);
                                         this.step(true, cx);
                                     }))
+                                    .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                                        this.focus.focus(window, cx);
+                                        this.jump(false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                                        this.focus.focus(window, cx);
+                                        this.jump(true, cx);
+                                    }))
                                     .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                                         // Away from a button in some row, which would keep Space and Enter
                                         this.focus.focus(window, cx);
@@ -778,6 +817,14 @@ impl Render for ChangesView {
                                     }))
                                     .on_action(
                                         cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, cx)),
+                                    )
+                                    .on_action(cx.listener(|this, _: &ExtendFirst, _, cx| {
+                                        this.extend_to_end(false, cx)
+                                    }))
+                                    .on_action(
+                                        cx.listener(|this, _: &ExtendLast, _, cx| {
+                                            this.extend_to_end(true, cx)
+                                        }),
                                     )
                                     .on_action(
                                         cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, cx)),

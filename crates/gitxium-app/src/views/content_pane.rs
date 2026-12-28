@@ -288,14 +288,28 @@ impl ContentPane {
             .is_some_and(|shown| matches!(shown.content.body, Body::Image { .. }))
     }
 
-    /// Moves the text by about a screenful.
-    pub fn page(&self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+    /// What scrolls the text the way it is shown.
+    fn shown_scroll(&self) -> ScrollHandle {
         let formatted = !self.source && self.shown().is_some_and(|shown| Self::can_format(shown));
-        let handle = if formatted {
+        if formatted {
             self.page_scroll.clone()
         } else {
             self.scroll.0.borrow().base_handle.clone()
-        };
+        }
+    }
+
+    /// Shows the start of the text, or the end of what has been read.
+    pub fn scroll_to_end(&self, last: bool, cx: &mut Context<Self>) {
+        let handle = self.shown_scroll();
+        let mut offset = handle.offset();
+        offset.y = if last { -handle.max_offset().y } else { px(0.) };
+        handle.set_offset(offset);
+        cx.notify();
+    }
+
+    /// Moves the text by about a screenful.
+    pub fn page(&self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+        let handle = self.shown_scroll();
         let step = handle.bounds().size.height - rems(1.35).to_pixels(window.rem_size());
         let mut offset = handle.offset();
         offset.y = if forward {

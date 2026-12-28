@@ -37,7 +37,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectNext, SelectPrevious, item, perform, plain_item,
+        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious, item,
+        perform, plain_item,
         registry::{self, Command},
         target::{Object, Target},
     },
@@ -370,7 +371,10 @@ impl Sidebar {
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let ix = self.current_ix();
-        let ix = if forward { ix + 1 } else { ix.saturating_sub(1) };
+        self.go_to(if forward { ix + 1 } else { ix.saturating_sub(1) }, cx);
+    }
+
+    fn go_to(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(ix) {
             self.current = Some(row.key());
             self.current_place.set(ix);
@@ -1046,6 +1050,14 @@ impl Render for Sidebar {
                 // Away from a button in some row, which would keep Space and Enter
                 this.focus.focus(window, cx);
                 this.step(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                this.focus.focus(window, cx);
+                this.go_to(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                this.focus.focus(window, cx);
+                this.go_to(this.rows.len().saturating_sub(1), cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 // Away from a button in some row, which would keep Space and Enter

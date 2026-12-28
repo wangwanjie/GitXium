@@ -296,6 +296,13 @@ async fn repositories_are_selected_by_mouse_and_keyboard(cx: &mut TestAppContext
     assert_eq!(ui.marked(cx, &rows), [0, 1, 2, 3]);
     ui.press(cx, "shift-down");
     assert_eq!(ui.marked(cx, &rows), [2, 3]);
+    ui.press(cx, "end");
+    assert_eq!(ui.marked(cx, &rows), [4]);
+    ui.press(cx, "home");
+    assert_eq!(ui.marked(cx, &rows), [0, 1]);
+    ui.click(cx, &rows[3]);
+    ui.press(cx, "shift-end");
+    assert_eq!(ui.marked(cx, &rows), [3, 4]);
     // Beside the column with the rows
     ui.act(cx, |window, cx| {
         window.click_at("home", gpui_kit::point(px(4.), px(400.)), cx);

@@ -38,7 +38,7 @@ use super::{
 use crate::{
     actions::{
         APP_CONTEXT, Activate, CloseTab, CloseWindow, LIST_CONTEXT, NextChange, PreviousChange, Search,
-        SelectNext, SelectPrevious,
+        SelectFirst, SelectLast, SelectNext, SelectPrevious,
     },
     commands::merge_paths,
     dialogs::{self, Confirmation},
@@ -382,6 +382,18 @@ impl PairView {
         }
     }
 
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let count = self
+            .content
+            .value
+            .as_ref()
+            .map_or(0, |content| content.files.len());
+        if count > 0 {
+            self.select(if last { count - 1 } else { 0 }, cx);
+        }
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let place = |path: &Path| path.display().to_string();
         let (old, new) = match &self.what {
@@ -576,6 +588,8 @@ impl Render for PairView {
                     .track_focus(&self.focus)
                     .key_context(LIST_CONTEXT)
                     .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
+                    .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
                     .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                         this.diff.update(cx, |diff, cx| diff.focus(window, cx));

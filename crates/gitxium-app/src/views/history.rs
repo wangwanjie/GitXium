@@ -47,8 +47,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, Dismiss, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview, SelectNext,
-        SelectPrevious, own_item, registry,
+        Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview,
+        SelectFirst, SelectLast, SelectNext, SelectPrevious, own_item, registry,
         target::{Kind, Object},
     },
     commands,
@@ -479,6 +479,22 @@ impl HistoryView {
         self.select_row(row, cx);
     }
 
+    /// Goes to the first or last row, or file while a diff is open.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        if self.diff.read(cx).target().is_some() {
+            self.detail.update(cx, |detail, cx| detail.jump_file(last, cx));
+            return;
+        }
+        let count = self.row_count(cx);
+        if count == 0 {
+            return;
+        }
+        self.marks.clear();
+        self.select_row(if last { count - 1 } else { 0 }, cx);
+        // The uncommitted changes are above the first commit
+        self.on_changes = !last && self.has_changes_row(cx);
+    }
+
     /// Selects and scrolls to a commit, leaving search and diff if they hide it.
     pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_diff(cx);
@@ -877,6 +893,14 @@ impl Render for HistoryView {
                 this.focus.focus(window, cx);
                 this.step(true, cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                this.focus.focus(window, cx);
+                this.jump(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                this.focus.focus(window, cx);
+                this.jump(true, cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 // Away from a button in some row, which would keep Space and Enter
                 this.focus.focus(window, cx);
@@ -885,6 +909,14 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &ExtendNext, window, cx| {
                 this.focus.focus(window, cx);
                 this.extend(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendFirst, window, cx| {
+                this.focus.focus(window, cx);
+                this.extend_to_end(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendLast, window, cx| {
+                this.focus.focus(window, cx);
+                this.extend_to_end(true, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendPrevious, window, cx| {
                 this.focus.focus(window, cx);

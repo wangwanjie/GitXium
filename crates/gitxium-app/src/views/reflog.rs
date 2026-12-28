@@ -25,7 +25,7 @@ use gpui_kit::{
 use super::common;
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, SelectNext, SelectPrevious, items, registry,
+        Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, items, registry,
         target::{Object, Target},
     },
     commands, format,
@@ -181,6 +181,13 @@ impl ReflogView {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
         }
+    }
+
+    /// Goes to the first or last row.
+    fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
+        let content = self.content.value.as_ref();
+        let count = content.map_or(0, |content| content.log.entries.len());
+        self.select(if last { count.saturating_sub(1) } else { 0 }, cx);
     }
 
     fn reveal(&self, cx: &mut Context<Self>) {
@@ -435,6 +442,8 @@ impl Render for ReflogView {
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
                 this.select(this.selected.map_or(0, |ix| ix + 1), cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.jump(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
                 this.select(this.selected.map_or(0, |ix| ix.saturating_sub(1)), cx);
             }))

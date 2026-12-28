@@ -10,9 +10,9 @@ mod terminal;
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -30,6 +30,7 @@ use gpui_kit::{
 pub use self::pages::first_choices;
 use self::{git::GitSettings, parts::Group, preview::Preview, programs::Installed, terminal::Shells};
 use crate::{
+    actions::keymap::list_end,
     icons::IconName,
     settings::{AppSettings, Settings, settings, update_settings},
 };
@@ -134,18 +135,26 @@ struct SettingsForm {
     git: Entity<GitSettings>,
     preview: Entity<Preview>,
     scroll: ScrollHandle,
+    /// The entries of the list, in the order of `Section::ALL`.
+    entries: [FocusHandle; Section::ALL.len()],
 }
 
 /// Opens the settings at one section.
 pub fn open(section: Section, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| SettingsForm::new(section, window, cx));
+    let shown = form.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .w(rems(58.).to_pixels(window.rem_size()))
             .margin_top(window.viewport_size().height * 0.07)
             // The list of sections reaches to the edges
             .p_0()
-            .child(form.clone())
+            .child(shown.clone())
+    });
+    // The dialog takes the keyboard when it opens; the arrow keys are to work without a click first
+    window.defer(cx, move |window, cx| {
+        let entry = form.read(cx).entries[section as usize].clone();
+        entry.focus(window, cx);
     });
 }
 
@@ -175,6 +184,7 @@ impl SettingsForm {
             git,
             preview: cx.new(Preview::new),
             scroll: ScrollHandle::new(),
+            entries: Section::ALL.map(|_| cx.focus_handle()),
         }
     }
 
@@ -187,6 +197,27 @@ impl SettingsForm {
         self.query.update(cx, |query, cx| query.set_value("", window, cx));
         self.scroll_up();
         cx.notify();
+    }
+
+    /// The keys of a list, on one of the entries.
+    fn press(&mut self, from: Section, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let end = list_end(&event.keystroke, settings(cx));
+        if end.is_none() && event.keystroke.modifiers.modified() {
+            return;
+        }
+        let (at, last) = (from as usize, Section::ALL.len() - 1);
+        let next = match event.keystroke.key.as_str() {
+            _ if end == Some(true) => last,
+            _ if end == Some(false) => 0,
+            "down" => (at + 1).min(last),
+            "up" => at.saturating_sub(1),
+            _ => return,
+        };
+        cx.stop_propagation();
+        if next != at {
+            self.entries[next].focus(window, cx);
+            self.show(Section::ALL[next], window, cx);
+        }
     }
 
     /// Goes back to the defaults of the section on show, and offers to take that back.
@@ -222,6 +253,7 @@ impl SettingsForm {
             .role(gpui_kit::Role::Tab)
             .aria_label(title.clone())
             .aria_selected(selected)
+            .track_focus(&self.entries[section as usize])
             .tab_index(0)
             .h(rems(2.))
             .w_full()
@@ -246,6 +278,7 @@ impl SettingsForm {
                 theme.muted_foreground
             }))
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .on_key_down(cx.listener(move |this, event, window, cx| this.press(section, event, window, cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.show(section, window, cx)))
             .into_any_element()
     }

@@ -831,3 +831,100 @@ async fn choosing_a_scheme_elsewhere_ends_the_explanation(cx: &mut TestAppContex
     });
     ui.wait_gone(cx, "keep-keys").await;
 }
+
+/// Dialogs are outside the shell, so the key has to be theirs as well, and it must not reach the tab behind them.
+#[gpui_kit::test]
+async fn the_key_that_closes_a_tab_closes_a_dialog_first(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "workspace").await;
+    let has_tab = |cx: &mut TestAppContext| ui.act(cx, |_, cx| ui.shell.read(cx).workspace().is_some());
+    for scheme in ["sourcetree", "jetbrains", "gitxium"] {
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.key_scheme = Some(scheme.into()));
+            keymap::apply(cx);
+        });
+        let keys = ui.act(cx, |_, cx| keymap::keys(&registry::CLOSE_TAB, settings(cx)));
+        assert!(keys.iter().any(|key| key == "secondary-w"), "{scheme}");
+        // The search in the settings and the filter of the shortcuts are text, which must not keep the key either
+        for (command, content, text) in [
+            (&registry::SETTINGS, "settings-page", Some("settings-search")),
+            (&registry::SETTINGS, "settings-page", None),
+            (&registry::ABOUT, "about", None),
+            (&registry::SHORTCUTS, "shortcut-filter", None),
+            (&registry::GUIDE, "guide", None),
+        ] {
+            for key in &keys {
+                let key = key.replace("secondary-", primary!(""));
+                ui.perform(cx, command);
+                ui.wait_for(cx, content).await;
+                if let Some(text) = text {
+                    ui.click(cx, text);
+                }
+                ui.press(cx, &key);
+                assert!(!ui.has_dialog(cx), "{scheme}: {key} in {content}");
+                ui.wait_gone(cx, "dialog").await;
+                assert!(has_tab(cx), "{scheme}: {key} in {content}");
+            }
+        }
+    }
+    ui.press(cx, primary!("w"));
+    assert!(!has_tab(cx));
+}
+
+#[gpui_kit::test]
+async fn a_dialog_closes_with_the_key_the_user_chose(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        settings
+            .keymap
+            .insert(registry::CLOSE_TAB.id.into(), vec!["secondary-shift-j".into()]);
+    })
+    .await;
+    ui.wait_for(cx, "home-open").await;
+    ui.perform(cx, &registry::ABOUT);
+    ui.wait_for(cx, "about").await;
+    ui.press(cx, primary!("w"));
+    assert!(ui.has_dialog(cx));
+    ui.press(cx, primary!("shift-j"));
+    assert!(!ui.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn arrows_go_through_the_sections_of_the_settings(cx: &mut TestAppContext) {
+    use crate::views::settings_dialog::Section;
+
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.wait_for(cx, "home-open").await;
+    ui.perform(cx, &registry::SETTINGS);
+    ui.wait_for(cx, "settings-page").await;
+    let ids = Section::ALL.map(Section::id);
+    let (first, last) = (ids[0], ids[ids.len() - 1]);
+    let is_at = |cx: &mut TestAppContext, id: &str| {
+        assert_eq!(ui.selected(cx, &ids), [id]);
+        assert!(ui.is_focused(cx, id), "{id}");
+    };
+    // Without a click first
+    is_at(cx, first);
+    for id in &ids[1..] {
+        ui.press(cx, "down");
+        is_at(cx, id);
+    }
+    ui.press(cx, "down");
+    is_at(cx, last);
+    ui.press(cx, "up");
+    is_at(cx, ids[ids.len() - 2]);
+    ui.press(cx, "home");
+    is_at(cx, first);
+    ui.press(cx, "up");
+    is_at(cx, first);
+    ui.press(cx, "end");
+    is_at(cx, last);
+    // Goes on from where the mouse was
+    ui.click(cx, ids[3]);
+    ui.press(cx, "down");
+    is_at(cx, ids[4]);
+    // Text keeps its keys
+    ui.click(cx, "settings-search");
+    ui.press(cx, "down");
+    assert_eq!(ui.selected(cx, &ids), [ids[4]]);
+}

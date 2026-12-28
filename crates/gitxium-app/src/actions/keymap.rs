@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::Instant};
 
 use gpui_kit::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem,
-    component::{input, menu::ShowContextMenu},
+    component::{dialog::Cancel, input, menu::ShowContextMenu},
 };
 
 use super::{
@@ -372,6 +372,10 @@ pub fn apply(cx: &mut App) -> bool {
         for keys in keys.iter().chain(again) {
             bindings.extend(bind(keys, command.action(), context, cx));
         }
+    }
+    for keys in keys(&registry::CLOSE_TAB, settings(cx)) {
+        // Dialogs are outside the shell. Taking the way of Escape, they can still refuse or ask first
+        bindings.extend(bind(&keys, Box::new(Cancel), Some("Dialog"), cx));
     }
     bindings.extend(preview_bindings(settings(cx), cx));
     bindings.extend(diff_bindings(settings(cx), cx));

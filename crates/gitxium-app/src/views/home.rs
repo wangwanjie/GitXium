@@ -21,19 +21,21 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-        button::Button,
+        button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
         progress::Progress,
-        scroll::Scrollbar,
         v_flex,
     },
-    div, px,
+    div, px, rems,
 };
 
 use super::{clone_form, list::RowAnchor, selection::Selection};
 use crate::{
-    actions::{perform, registry},
+    actions::{
+        perform,
+        registry::{self, Command},
+    },
     closing::Work,
     commands::pick_folder,
     dialogs,
@@ -42,6 +44,8 @@ use crate::{
     settings::AppSettings,
 };
 
+/// Of the column on the left, in the size of the text.
+const SIDE_WIDTH: f32 = 15.;
 /// Laid out beyond the window, so that the row the keyboard goes to next is known.
 const OVERDRAW: f32 = 200.;
 
@@ -302,110 +306,125 @@ fn home_relative(path: &std::path::Path) -> SharedString {
     }
 }
 
-fn card(
-    id: &'static str,
-    icon: IconName,
-    title: String,
-    text: String,
-    cx: &App,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let theme = cx.theme();
-    v_flex()
-        .id(id)
-        .test_support()
-        .role(gpui_kit::Role::Button)
-        .aria_label(title.clone())
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .gap_2()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .hover(|this| this.bg(theme.list_hover).border_color(theme.primary))
-        .child(Icon::new(icon).size_6().text_color(theme.primary))
-        .child(div().pt_1().font_medium().child(title))
-        .child(div().text_sm().text_color(theme.muted_foreground).child(text))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .into_any_element()
-}
-
 /// Localized reason a folder could not be opened, or `None` when it just is not a repository yet.
 pub fn open_failure(error: GitError) -> Option<GitError> {
     Some(error).filter(|error| error.code != ErrorCode::NotARepository)
 }
 
+/// An entry of the column on the left.
+fn side_button(id: &'static str, icon: IconName, label: String, command: &'static Command) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .icon(Icon::new(icon))
+        .accessibility_label(label.clone())
+        // A label of the button itself would be in its middle
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .on_click(move |_, window, cx| perform(command, None, window, cx))
+}
+
+fn side_group(title: String, buttons: impl IntoIterator<Item = Button>, cx: &App) -> AnyElement {
+    v_flex()
+        // Only the empty space of the page clears the selection
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .gap_0p5()
+        .child(
+            div()
+                .px_2p5()
+                .pb_1()
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
+        )
+        .children(buttons)
+        .into_any_element()
+}
+
 impl Home {
-    /// What is above the repositories.
-    fn render_top(&self, cx: &mut Context<Self>) -> AnyElement {
-        let cloning = self
-            .cloning
-            .as_ref()
-            .map(|cloning| self.render_cloning(cloning, cx));
-        let filter = self.render_filter(cx);
-        v_flex()
-            .gap_6()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_2xl().font_semibold().child(t!("app.home.title")))
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("app.home.subtitle")),
-                    ),
+    /// Everything that adds repositories or arranges them, so that the rest of the page belongs to the list.
+    fn render_side(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let start = [
+            side_button(
+                "home-open",
+                IconName::FolderOpen,
+                t!("app.home.open"),
+                &registry::OPEN,
             )
+            .tooltip(t!("app.home.open_hint")),
+            side_button(
+                "home-clone",
+                IconName::CloudDownload,
+                t!("app.home.clone"),
+                &registry::CLONE,
+            )
+            .tooltip(t!("app.home.clone_hint")),
+            side_button(
+                "home-accounts",
+                IconName::User,
+                t!("hosting.home"),
+                &registry::ACCOUNTS,
+            ),
+            side_button(
+                "home-create",
+                IconName::Plus,
+                t!("app.home.create"),
+                &registry::CREATE,
+            )
+            .tooltip(t!("app.home.create_hint")),
+        ];
+        let import = sourcetree::is_offered().then(|| {
+            side_button(
+                "home-import",
+                IconName::FolderTree,
+                t!("import.command"),
+                &registry::IMPORT_SOURCETREE,
+            )
+        });
+        let arrange = [
+            side_button(
+                "home-new-group",
+                IconName::FolderPlus,
+                t!("desktop.home.new_group_short"),
+                &registry::NEW_GROUP,
+            ),
+            side_button(
+                "home-scan",
+                IconName::FolderSearch,
+                t!("desktop.home.scan_short"),
+                &registry::SCAN_FOLDER,
+            ),
+        ];
+        v_flex()
+            .id("home-side")
+            .test_support()
+            .flex_none()
+            .w(rems(SIDE_WIDTH))
+            .h_full()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_5()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(side_group(t!("desktop.home.start"), start, cx))
+            .child(side_group(
+                t!("desktop.home.arrange"),
+                arrange.into_iter().chain(import),
+                cx,
+            ))
+            .child(div().flex_1())
             .child(
-                h_flex()
+                div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .items_stretch()
-                    .gap_3()
-                    .child(card(
-                        "home-open",
-                        IconName::FolderOpen,
-                        t!("app.home.open"),
-                        t!("app.home.open_hint"),
-                        cx,
-                        |window, cx| perform(&registry::OPEN, None, window, cx),
-                    ))
-                    .child(card(
-                        "home-clone",
-                        IconName::CloudDownload,
-                        t!("app.home.clone"),
-                        t!("app.home.clone_hint"),
-                        cx,
-                        |window, cx| perform(&registry::CLONE, None, window, cx),
-                    ))
-                    .child(card(
-                        "home-create",
-                        IconName::FolderPlus,
-                        t!("app.home.create"),
-                        t!("app.home.create_hint"),
-                        cx,
-                        |window, cx| perform(&registry::CREATE, None, window, cx),
+                    .child(side_button(
+                        "home-guide",
+                        IconName::BookOpen,
+                        registry::GUIDE.label(),
+                        &registry::GUIDE,
                     )),
             )
-            .child(
-                h_flex()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .gap_2()
-                    .child(
-                        Button::new("home-guide")
-                            .small()
-                            .icon(Icon::new(IconName::BookOpen))
-                            .label(registry::GUIDE.label())
-                            .on_click(|_, window, cx| perform(&registry::GUIDE, None, window, cx)),
-                    )
-                    .child(
-                        Button::new("home-accounts")
-                            .small()
-                            .label(t!("hosting.home"))
-                            .on_click(|_, window, cx| perform(&registry::ACCOUNTS, None, window, cx)),
-                    ),
-            )
-            .children(cloning)
-            .child(filter)
             .into_any_element()
     }
 }
@@ -413,7 +432,12 @@ impl Home {
 impl Render for Home {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anchor.clear();
-        let lines = self.render_lines(cx);
+        let side = self.render_side(cx);
+        let cloning = self
+            .cloning
+            .as_ref()
+            .map(|cloning| self.render_cloning(cloning, cx));
+        let list = self.render_list(cloning, cx);
         let theme = cx.theme();
         let highlight = theme.primary.opacity(0.08);
         div()
@@ -432,8 +456,13 @@ impl Render for Home {
                 this.focus.focus(window, cx);
                 this.clear_selection(cx);
             }))
-            .child(lines)
-            .child(Scrollbar::vertical(&self.scroll))
+            .child(
+                h_flex()
+                    .size_full()
+                    .items_start()
+                    .child(side)
+                    .child(div().flex_1().min_w_0().h_full().child(list)),
+            )
     }
 }
 

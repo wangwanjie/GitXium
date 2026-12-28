@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     WindowId,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, TitleBar, WindowExt as _,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
@@ -989,6 +989,51 @@ impl Shell {
         Some(button.into_any_element())
     }
 
+    /// The way back to the repositories. Always in the same place, however many tabs there are.
+    fn render_home_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let is_active = self.active.is_none();
+        let label: SharedString = t!("app.nav.home_page").into();
+        let name = label.clone();
+        h_flex()
+            .id("home-tab")
+            .test_support()
+            .role(gpui_kit::Role::Tab)
+            .aria_label(label.clone())
+            .aria_selected(is_active)
+            .flex_none()
+            .h_7()
+            .px_2p5()
+            .gap_1p5()
+            .rounded(theme.radius)
+            .border_1()
+            .text_sm()
+            .map(|this| {
+                if is_active {
+                    this.bg(theme.background)
+                        .border_color(theme.border)
+                        .text_color(theme.primary)
+                        .font_medium()
+                } else {
+                    this.border_color(gpui_kit::transparent_black())
+                        .text_color(theme.muted_foreground)
+                        .hover(|this| this.bg(theme.list_hover).text_color(theme.foreground))
+                }
+            })
+            .child(Icon::new(IconName::House).small().flex_none())
+            .child(label)
+            .tooltip(move |window, cx| {
+                Tooltip::new(name.clone())
+                    .action(&*registry::SHOW_PROJECTS.action(), Some(APP_CONTEXT))
+                    .build(window, cx)
+            })
+            // Neither a tab to drop something beside nor a handle of the window
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx)))
+            .into_any_element()
+    }
+
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = self
             .tabs
@@ -1011,6 +1056,7 @@ impl Shell {
                     .gap_1()
                     .when(takes_first, |this| this.bg(target))
                     .children(self.menu_bar.clone())
+                    .child(self.render_home_tab(cx))
                     .child(
                         h_flex()
                             .id("tabs")

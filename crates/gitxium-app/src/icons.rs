@@ -33,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         GitCommitHorizontal,
         GitMerge,
         GripVertical,
+        House,
         Keyboard,
         Languages,
         Maximize2,

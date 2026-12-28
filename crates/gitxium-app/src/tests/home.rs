@@ -613,3 +613,83 @@ async fn groups_are_set_in_and_open_and_close_together(cx: &mut TestAppContext) 
     }
     assert!(ui.library(cx).groups.iter().all(|group| !group.collapsed));
 }
+
+#[gpui_kit::test]
+async fn the_way_home_is_always_there(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let is_home =
+        |cx: &mut TestAppContext| ui.act(cx, |window, _| window.find("home-tab").selected() == Some(true));
+    assert!(is_home(cx));
+    ui.act(cx, |window, cx| window.double_click(id(rows[2].clone()), cx));
+    ui.wait_for(cx, "workspace").await;
+    assert!(!is_home(cx));
+    // Before all tabs
+    ui.act(cx, |window, _| {
+        let (home, tab) = (
+            window.find("home-tab").bounds(),
+            window.find(("tab", 0usize)).bounds(),
+        );
+        assert!(home.right() <= tab.left(), "{home:?} {tab:?}");
+    });
+    ui.click(cx, "home-tab");
+    ui.wait_for(cx, &rows[2]).await;
+    assert!(is_home(cx));
+    // The repository stays open, and the keyboard is in the list
+    let tabs = ui.act(cx, |_, cx| ui.shell.read(cx).tab_paths());
+    assert_eq!(tabs, [repos[1].path()]);
+    ui.press(cx, "down");
+    assert_eq!(ui.marked(cx, &rows), [3]);
+}
+
+#[gpui_kit::test]
+async fn the_header_stays_while_the_list_is_scrolled(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        let entry = |ix: usize| crate::library::Entry {
+            group: Some("Work".into()),
+            ..crate::library::Entry::at(&PathBuf::from(format!("/nowhere/{ix}")))
+        };
+        settings.desktop.library.adopt((0..60).map(entry).collect());
+    })
+    .await;
+    // The smallest window has room for the column, the filter and the names
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    ui.wait_for(cx, "head:group:Work").await;
+    ui.click(cx, "head:group:Work");
+    ui.click(cx, "head:group:Work");
+    for _ in 0..60 {
+        ui.press(cx, "down");
+    }
+    ui.wait_for(cx, "group:Work:/nowhere/59").await;
+    ui.act(cx, |window, _| {
+        let page = window.find("home").bounds();
+        let (side, filter) = (
+            window.find("home-side").bounds(),
+            window.find("home-filter").bounds(),
+        );
+        let row = window.find("group:Work:/nowhere/59").bounds();
+        assert!(side.right() <= row.left() && row.right() <= page.right());
+        assert!(filter.bottom() <= row.top() && filter.right() <= page.right());
+        let name = window
+            .within("group:Work:/nowhere/59")
+            .find("second-line")
+            .bounds();
+        assert!(name.size.width > px(120.), "{name:?}");
+    });
+}
+
+#[gpui_kit::test]
+async fn the_distance_to_the_remote_is_next_to_the_branch(cx: &mut TestAppContext) {
+    let repo = behind();
+    repo.commit("mine.txt", "mine\n", "Mine");
+    let ui = Ui::open(cx, Vec::new(), |settings| arranged(settings, "Work", &[&repo])).await;
+    let row = id(row("group:Work", &repo));
+    ui.wait(cx, |window, _| {
+        window.try_find(row.clone()).is_some() && window.within(row.clone()).try_find("behind").is_some()
+    })
+    .await;
+    ui.act(cx, |window, _| {
+        let row = window.within(row.clone());
+        assert_eq!(row.find("ahead").label().unwrap().to_string(), "1 ahead");
+        assert_eq!(row.find("behind").label().unwrap().to_string(), "1 behind");
+    });
+}

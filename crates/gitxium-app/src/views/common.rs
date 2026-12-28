@@ -266,8 +266,8 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
 }
 
-/// Circle with the author's initial; the color is stable per author.
-pub fn avatar(name: &str, cx: &App) -> impl IntoElement + use<> {
+/// One of the colors of the theme, always the same for a name.
+pub fn name_color(name: &str, cx: &App) -> Hsla {
     let theme = cx.theme();
     let colors = [
         theme.chart_1,
@@ -279,7 +279,12 @@ pub fn avatar(name: &str, cx: &App) -> impl IntoElement + use<> {
     let hash = name.bytes().fold(0usize, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(usize::from(byte))
     });
-    let color = colors[hash % colors.len()];
+    colors[hash % colors.len()]
+}
+
+/// Circle with the author's initial; the color is stable per author.
+pub fn avatar(name: &str, cx: &App) -> impl IntoElement + use<> {
+    let color = name_color(name, cx);
     let initial = name
         .chars()
         .next()

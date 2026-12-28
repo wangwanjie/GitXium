@@ -9,15 +9,17 @@ use std::{
 use gitxium_core::projects::Glance;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ListOffset, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ListOffset, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
         input::{self, Input},
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem, ShowContextMenu},
+        scroll::Scrollbar,
+        tooltip::Tooltip,
         v_flex,
     },
     div,
@@ -25,7 +27,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{Home, HomeEvent, home_relative, sourcetree};
+use super::{Home, HomeEvent, home_relative};
 use crate::{
     actions::{
         Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, InvertSelection,
@@ -72,6 +74,11 @@ const MENU: [&[&registry::Command]; 4] = [
 const ROW_HEIGHT: f32 = 56.;
 /// How far the content of a group is set in: its icons begin where the name of the group does.
 const INDENT: f32 = 1.25;
+
+/// Widths of the columns, in the size of the text. The name gets what is left.
+const BRANCH_WIDTH: f32 = 12.;
+const STATE_WIDTH: f32 = 5.;
+const FILTER_WIDTH: f32 = 16.;
 
 /// What is being dragged: all selected repositories, or the one under the pointer.
 #[derive(Clone)]
@@ -130,8 +137,6 @@ impl selection::Row for Place {
 
 /// A line of the page. Only those on screen are laid out, so a long list costs no more than a short one.
 pub(super) enum Line {
-    /// Everything above the repositories.
-    Top,
     Head {
         section: Section,
         /// Those that match the filter.
@@ -154,7 +159,6 @@ impl Line {
     /// Whether the other line is the same one before something changed.
     fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Top, Self::Top) => true,
             (Self::Head { section, .. }, Self::Head { section: other, .. })
             | (Self::Empty { section, .. }, Self::Empty { section: other, .. }) => section == other,
             (Self::Row { place, .. }, Self::Row { place: other, .. }) => place == other,
@@ -257,7 +261,7 @@ impl Home {
         let library = &settings.desktop.library;
         let all = sections(library, &settings.recent);
         let nothing = all.iter().all(|(_, rows)| rows.is_empty());
-        let mut lines = vec![Line::Top];
+        let mut lines = Vec::new();
         for (section, mut rows) in all {
             let total = rows.len();
             rows.retain(|row| row.matches(&words));
@@ -301,24 +305,24 @@ impl Home {
                 _ => None,
             })
             .collect();
-        self.show_lines(lines, cx);
+        self.show_lines(lines);
         self.selected.prune(&self.places);
         self.selection_changed(cx);
     }
 
     /// Exchanges the lines. The one at the top of the window stays there if it is still on the page.
-    fn show_lines(&mut self, lines: Vec<Line>, cx: &App) {
+    fn show_lines(&mut self, lines: Vec<Line>) {
         let mut top = self.scroll.logical_scroll_top();
-        if let Some(line) = self.lines.get(top.item_ix)
+        // At the very top the page stays there, or a first favorite would appear out of sight
+        let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
+        if is_scrolled
+            && let Some(line) = self.lines.get(top.item_ix)
             && let Some(ix) = lines.iter().position(|new| new.is_same(line))
         {
             top.item_ix = ix;
         }
         // Keeps the scroll bar steady until each line has been measured
         self.scroll.reset_with_uniform_height(lines.len(), px(ROW_HEIGHT));
-        // Stays in place while somebody types, even if it is scrolled away
-        let filter = self.filter.read(cx).focus_handle(cx);
-        self.scroll.splice_focusable(0..1, [Some(filter)]);
         self.scroll.scroll_to(top);
         self.lines = lines.into();
     }
@@ -465,78 +469,105 @@ impl Home {
             .on_click(move |_, _, cx| arrange(cx, |library| library.set_all_collapsed(collapse)))
     }
 
-    pub(super) fn render_filter(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Stays above the repositories while they are scrolled.
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_running = self.updating.is_running();
         let has_groups = !settings(cx).desktop.library.groups.is_empty();
+        let count = self.paths(cx).len();
         h_flex()
-            // Only the empty space of the page clears the selection
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .flex_none()
+            .px_6()
+            .pt_4()
+            .pb_2()
             .gap_2()
             .child(
                 div()
-                    .flex_1()
+                    .flex_none()
+                    .text_lg()
+                    .font_semibold()
+                    .child(t!("desktop.home.list")),
+            )
+            .when(count > 0, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().muted)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(count.to_string()),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    // Only the empty space of the page clears the selection
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .min_w_0()
-                    // One line has no other use for the key, and the rows are right below
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        let key = &event.keystroke;
-                        if key.key == "down" && !key.modifiers.modified() {
-                            cx.stop_propagation();
-                            this.step(true, false, window, cx);
-                        }
-                    }))
+                    .gap_1()
+                    .when(is_running, |this| {
+                        this.child(
+                            Button::new("stop-updating")
+                                .small()
+                                .label(t!("desktop.update.stop"))
+                                .on_click(cx.listener(|this, _, _, cx| this.stop_updating(cx))),
+                        )
+                    })
+                    .when(has_groups, |this| {
+                        this.child(self.fold_button(false, cx))
+                            .child(self.fold_button(true, cx))
+                    })
                     .child(
-                        Input::new(&self.filter)
-                            .id("home-filter")
-                            .aria_label(t!("desktop.home.filter"))
-                            .small()
-                            .cleanable(true),
+                        div()
+                            .w(rems(FILTER_WIDTH))
+                            .min_w_0()
+                            // One line has no other use for the key, and the rows are right below
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                let key = &event.keystroke;
+                                if key.key == "down" && !key.modifiers.modified() {
+                                    cx.stop_propagation();
+                                    this.step(true, false, window, cx);
+                                }
+                            }))
+                            .child(
+                                Input::new(&self.filter)
+                                    .id("home-filter")
+                                    .aria_label(t!("desktop.home.filter"))
+                                    .small()
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .xsmall()
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .cleanable(true),
+                            ),
                     ),
             )
-            .when(has_groups, |this| {
-                this.child(self.fold_button(false, cx))
-                    .child(self.fold_button(true, cx))
-            })
-            .child(
-                Button::new("home-scan")
-                    .small()
-                    .icon(Icon::new(IconName::FolderSearch))
-                    .label(t!("desktop.home.scan_short"))
-                    .on_click(|_, window, cx| perform(&registry::SCAN_FOLDER, None, window, cx)),
-            )
-            .when(sourcetree::is_offered(), |this| {
-                this.child(
-                    Button::new("home-import")
-                        .small()
-                        .icon(Icon::new(IconName::FolderTree))
-                        .label(t!("import.short"))
-                        .on_click(|_, window, cx| perform(&registry::IMPORT_SOURCETREE, None, window, cx)),
-                )
-            })
-            .child(
-                Button::new("home-new-group")
-                    .small()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .label(t!("desktop.home.new_group_short"))
-                    .on_click(|_, window, cx| perform(&registry::NEW_GROUP, None, window, cx)),
-            )
-            .when(is_running, |this| {
-                this.child(
-                    Button::new("stop-updating")
-                        .small()
-                        .label(t!("desktop.update.stop"))
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_updating(cx))),
-                )
-            })
             .into_any_element()
     }
 
-    /// The whole page, which has the keyboard. Text typed into the filter is left alone by the keys of lists.
-    pub(super) fn render_lines(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The repositories with their header, which have the keyboard. Text typed into the filter is left alone by the keys of lists.
+    pub(super) fn render_list(&self, notice: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let lines = gpui_kit::list(self.scroll.clone(), move |ix, _, cx| {
-            view.update(cx, |this, cx| this.render_line(ix, cx))
-        });
-        div()
+        let is_unused = self.places.is_empty()
+            && self.words(cx).is_empty()
+            && settings(cx).desktop.library.groups.is_empty();
+        let content = if is_unused {
+            common::empty(
+                IconName::FolderGit2,
+                t!("desktop.home.no_repositories"),
+                t!("app.home.no_recent"),
+                cx,
+            )
+        } else {
+            gpui_kit::list(self.scroll.clone(), move |ix, _, cx| {
+                view.update(cx, |this, cx| this.render_line(ix, cx))
+            })
+            .size_full()
+            .into_any_element()
+        };
+        v_flex()
             .id("home-list")
             .test_support()
             .size_full()
@@ -587,16 +618,22 @@ impl Home {
                     this.anchor.open_menu(window, cx);
                 }
             }))
-            .child(lines.size_full())
+            .child(self.render_header(cx))
+            .children(notice.map(|notice| div().flex_none().px_6().py_2().child(notice)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .child(Scrollbar::vertical(&self.scroll)),
+            )
             .into_any_element()
     }
 
     fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let lines = self.lines.clone();
         let content = match lines.get(ix) {
-            Some(Line::Top) => {
-                return centered(div().px_6().pt_10().child(self.render_top(cx)));
-            }
             Some(Line::Head {
                 section,
                 paths,
@@ -604,7 +641,7 @@ impl Home {
                 collapsed,
             }) => {
                 let head = self.render_head(section, paths, *total, *collapsed, cx);
-                div().pt_4().child(head)
+                div().when(ix > 0, |this| this.pt_4()).child(head)
             }
             Some(Line::Row { place, ix, row }) => div()
                 .pt_1()
@@ -628,7 +665,12 @@ impl Home {
         };
         let is_last = ix + 1 == lines.len();
         // The rows carry their own padding for the hover color
-        centered(div().px_3().when(is_last, |this| this.pb_10()).child(content))
+        div()
+            .w_full()
+            .px_3()
+            .when(is_last, |this| this.pb_6())
+            .child(content)
+            .into_any_element()
     }
 
     fn render_head(
@@ -801,27 +843,12 @@ impl Home {
             .when(is_selected, |this| this.bg(common::selection(cx)))
             .when(!is_selected, |this| this.hover(|this| this.bg(theme.list_hover)))
             .when(is_current, |this| this.child(self.anchor.mark()))
-            .child(Icon::new(IconName::FolderGit2).text_color(theme.muted_foreground))
+            .child(tile(&name, missing, cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_sm()
-                            .child(div().min_w_0().truncate().font_medium().child(name))
-                            .when_some(branch, |this, branch| {
-                                this.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(branch),
-                                )
-                            }),
-                    )
+                    .child(div().text_sm().truncate().font_medium().child(name))
                     .child(
                         div()
                             .id("second-line")
@@ -837,7 +864,15 @@ impl Home {
                             .child(second),
                     ),
             )
-            .children(badges)
+            .child(render_branch(branch, glance, cx))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .min_w(rems(STATE_WIDTH))
+                    .gap_1()
+                    .justify_end()
+                    .children(badges),
+            )
             .child(
                 common::icon_button(
                     "row-terminal",
@@ -867,8 +902,9 @@ impl Home {
                     perform(&registry::FAVORITE_PROJECT, Some(star.clone()), window, cx);
                 }),
             )
-            // Taking an arranged one off the page loses more, so that is only in its menu
-            .when(!arranged, |this| {
+            // Taking an arranged one off the page loses more, so that is only in its menu. The place stays free, so that
+            // the columns of all sections are in line
+            .child(div().flex_none().size_5().when(!arranged, |this| {
                 this.child(
                     common::icon_button("forget", IconName::Close, t!("app.home.forget"))
                         .xsmall()
@@ -877,7 +913,7 @@ impl Home {
                             perform(&registry::FORGET_PROJECT, Some(forget.clone()), window, cx);
                         }),
                 )
-            })
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_row(clicked.clone(), event, window, cx);
             }))
@@ -924,28 +960,87 @@ impl Home {
                 theme.warning,
             ));
         }
-        if glance.ahead > 0 {
-            badges.push(badge(
-                t!("desktop.home.ahead", count = glance.ahead),
-                theme.primary,
-            ));
-        }
-        if glance.behind > 0 {
-            badges.push(badge(
-                t!("desktop.home.behind", count = glance.behind),
-                theme.primary,
-            ));
-        }
         badges
     }
 }
 
-/// Puts a line into the middle of the page, where everything is.
-fn centered(content: gpui_kit::Div) -> AnyElement {
+/// The branch in a column of its own, with how far it is from the one it tracks.
+fn render_branch(branch: Option<String>, glance: Option<&Glance>, cx: &App) -> AnyElement {
+    let (ahead, behind) = glance.map_or((0, 0), |glance| (glance.ahead, glance.behind));
+    let distance = |id: &'static str, sign: &str, count: u32, label: String| {
+        let label = SharedString::from(label);
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(label.clone())
+            .flex_none()
+            .text_color(cx.theme().primary)
+            .child(format!("{sign}{count}"))
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+    };
     h_flex()
-        .w_full()
+        .flex_none()
+        .w(rems(BRANCH_WIDTH))
+        .gap_1p5()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .when_some(branch, |this, branch| {
+            this.child(Icon::new(IconName::GitBranch).xsmall().flex_none())
+                .child(div().min_w_0().truncate().child(branch))
+        })
+        .when(ahead > 0, |this| {
+            let label = t!("desktop.home.ahead", count = ahead);
+            this.child(distance("ahead", "↑", ahead, label))
+        })
+        .when(behind > 0, |this| {
+            let label = t!("desktop.home.behind", count = behind);
+            this.child(distance("behind", "↓", behind, label))
+        })
+        .into_any_element()
+}
+
+/// Up to two letters that stand for a repository: the first ones of its words, or of its only word.
+fn initials(name: &str) -> String {
+    let mut words = name
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let Some(first) = words.next() else {
+        return "?".into();
+    };
+    let mut letters = first.chars();
+    let start = letters.next();
+    // Characters of other scripts are wide, and one says as much as two letters
+    let is_wide = start.is_some_and(|letter| !letter.is_ascii());
+    let second = match words.next() {
+        _ if is_wide => None,
+        Some(word) => word.chars().next(),
+        None => letters.next(),
+    };
+    start
+        .into_iter()
+        .chain(second.filter(char::is_ascii))
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// Makes a repository easy to find again: its letters on a color that stays the same.
+fn tile(name: &str, missing: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = if missing {
+        theme.muted_foreground
+    } else {
+        common::name_color(name, cx)
+    };
+    h_flex()
+        .size_8()
+        .flex_none()
         .justify_center()
-        .child(content.w_full().max_w(rems(52.)))
+        .rounded(theme.radius)
+        .bg(color.opacity(0.16))
+        .text_xs()
+        .font_semibold()
+        .text_color(color)
+        .child(initials(name))
         .into_any_element()
 }
 
@@ -959,4 +1054,21 @@ fn badge(text: String, color: gpui_kit::Hsla) -> AnyElement {
         .text_color(color)
         .child(text)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initials;
+
+    #[test]
+    fn letters_stand_for_a_repository() {
+        assert_eq!(initials("weather-station"), "WS");
+        assert_eq!(initials("KGMusiciOS8"), "KG");
+        assert_eq!(initials(".config"), "CO");
+        assert_eq!(initials("a"), "A");
+        assert_eq!(initials("天气 station"), "天");
+        assert_eq!(initials("web-天气"), "W");
+        assert_eq!(initials("--"), "?");
+        assert_eq!(initials(""), "?");
+    }
 }

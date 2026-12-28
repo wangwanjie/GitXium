@@ -670,7 +670,14 @@ async fn each_hunk_has_buttons_of_its_own(cx: &mut TestAppContext) {
     }
     ui.act(cx, |window, _| {
         let pane = window.find("diff-lines").bounds();
-        assert!(window.find(("discard-hunk", 0usize)).bounds().right() < pane.right());
+        let right = |name: &'static str, ix: usize| window.find((name, ix)).bounds().right();
+        // On the right, and in view although the first bar is as wide as the long line
+        assert!(right("stage-hunk", 0) > pane.center().x);
+        for ix in 0..3 {
+            assert!(right("stage-hunk", ix) < right("discard-hunk", ix));
+            assert!(right("discard-hunk", ix) <= pane.right());
+            assert_eq!(right("discard-hunk", ix), right("discard-hunk", 0));
+        }
     });
     ui.act(cx, |window, cx| window.click(("stage-hunk", 0usize), cx));
     ui.wait_for(cx, "staged:file.txt").await;

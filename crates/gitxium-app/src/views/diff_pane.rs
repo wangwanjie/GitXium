@@ -26,7 +26,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
-    WeakEntity, Window,
+    WeakEntity, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -39,9 +39,9 @@ use gpui_kit::{
         notification::Notification,
         v_flex,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems, size,
 };
 
 use self::sides::SidesView;
@@ -68,6 +68,8 @@ use crate::{
 const MAX_LINES: usize = 200_000;
 /// More hunks than this lose their inline buttons; selecting lines still works.
 const MAX_MARKERS: usize = 1_000;
+/// Beside the bar of a hunk, as much as the component leaves there.
+const BAR_PADDING: Pixels = px(12.);
 /// Unchanged lines around each change while the rest is folded away. The user chooses how many; the hunks, by which
 /// changes are staged, always have as many as Git gives them.
 const CONTEXT: RangeInclusive<usize> = 0..=100;
@@ -1042,28 +1044,30 @@ impl DiffPane {
             let ix = usize::try_from(*ix).unwrap_or_default();
             let button = |name: &'static str, label: String, action: Partial| {
                 let owner = owner.clone();
-                Button::new((name, ix))
-                    .xsmall()
-                    .label(label)
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |this, cx| {
-                            this.apply(action, LineSelection::Hunks(vec![ix]), cx);
-                        });
-                    })
+                let button = Button::new((name, ix)).xsmall().label(label);
+                // What is lost and what is kept must not look alike
+                let button = match action {
+                    Partial::Stage => button.primary().outline(),
+                    Partial::Discard => button.danger().outline(),
+                    _ => button,
+                };
+                button.on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.apply(action, LineSelection::Hunks(vec![ix]), cx);
+                    });
+                })
             };
             let bar = h_flex()
-                // The component leaves more room around it than one line of commands needs
-                .my(rems(-0.5))
+                .size_full()
                 .gap_2()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                // At the start of a file the bar is as wide as the longest line, so everything stays on the left
-                .child(
-                    div()
-                        .flex_none()
-                        .child(t!("app.diff.hunk_number", number = ix + 1, count = count)),
-                );
-            if staged {
+                .child(div().flex_1().min_w_0().truncate().child(t!(
+                    "app.diff.hunk_number",
+                    number = ix + 1,
+                    count = count
+                )));
+            let bar = if staged {
                 bar.child(button(
                     "unstage-hunk",
                     t!("app.diff.unstage_hunk"),
@@ -1076,8 +1080,8 @@ impl DiffPane {
                         t!("app.diff.discard_hunk"),
                         Partial::Discard,
                     ))
-            }
-            .into_any_element()
+            };
+            in_view(bar.into_any_element()).into_any_element()
         })
     }
 
@@ -1220,6 +1224,27 @@ impl DiffPane {
         }
         div().into_any_element()
     }
+}
+
+/// Lays out a bar in the part of its place that can be seen. At the start of a file that place is as wide as the longest
+/// line and moves sideways with the text, which would take the buttons on the right out of view.
+fn in_view(mut bar: AnyElement) -> impl IntoElement {
+    canvas(
+        move |place, window, cx| {
+            let seen = window.content_mask().bounds;
+            let left = place.left().max(seen.left() + BAR_PADDING);
+            let right = place.right().min(seen.right() - BAR_PADDING).max(left);
+            let area = size(right - left, place.size.height);
+            bar.layout_as_root(area.into(), window, cx);
+            bar.prepaint_at(point(left, place.top()), window, cx);
+            bar
+        },
+        |_, mut bar, window, cx| bar.paint(window, cx),
+    )
+    // The component leaves more room around it than one line of commands needs
+    .my(rems(-0.5))
+    .w_full()
+    .h(rems(1.25))
 }
 
 #[derive(Debug, Clone, Copy)]

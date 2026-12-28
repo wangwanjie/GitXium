@@ -1644,12 +1644,13 @@ commands! {
     CLOSE_WINDOW = command("window.close", "app.command.close_window", IconName::Close, "close window",
         Run::App(|shell, _, cx| shell.close_window(cx)))
         .on(|| Box::new(CloseWindow)).keys(&["secondary-shift-w"]).reads();
+    // Menus show the first key. An arrow there would let the macOS menu take it from text, where it moves the cursor
     NEXT_TAB = command("tab.next", "app.command.next_tab", IconName::ArrowRight, "next tab",
         Run::App(|shell, window, cx| shell.step_tab(true, window, cx)))
-        .on(|| Box::new(NextTab)).keys(&["ctrl-tab"]).reads();
+        .on(|| Box::new(NextTab)).keys(&["ctrl-tab", "secondary-right"]).reads();
     PREVIOUS_TAB = command("tab.previous", "app.command.previous_tab", IconName::ArrowLeft, "previous tab",
         Run::App(|shell, window, cx| shell.step_tab(false, window, cx)))
-        .on(|| Box::new(PreviousTab)).keys(&["ctrl-shift-tab"]).reads();
+        .on(|| Box::new(PreviousTab)).keys(&["ctrl-shift-tab", "secondary-left"]).reads();
     PALETTE = command("app.palette", "app.command.palette", IconName::Search, "command palette",
         Run::App(Shell::open_palette))
         .on(|| Box::new(CommandPalette)).keys(&["secondary-k"]).reads();

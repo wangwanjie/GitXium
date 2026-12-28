@@ -203,13 +203,16 @@ static JETBRAINS: Scheme = Scheme {
         ),
         (
             &registry::NEXT_TAB,
-            Keys::by_system(&["secondary-}", "ctrl-tab"], &["alt-right", "ctrl-tab"]),
+            Keys::by_system(
+                &["secondary-}", "ctrl-tab", "secondary-right"],
+                &["alt-right", "ctrl-tab", "secondary-right"],
+            ),
         ),
         (
             &registry::PREVIOUS_TAB,
             Keys::by_system(
-                &["secondary-{", "ctrl-shift-tab"],
-                &["alt-left", "ctrl-shift-tab"],
+                &["secondary-{", "ctrl-shift-tab", "secondary-left"],
+                &["alt-left", "ctrl-shift-tab", "secondary-left"],
             ),
         ),
         // Their base keys switch between the tabs of the window

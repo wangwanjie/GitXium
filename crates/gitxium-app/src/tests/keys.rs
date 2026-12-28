@@ -535,6 +535,54 @@ async fn closed_tabs_come_back_and_the_last_one_leads_home(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn arrows_go_through_the_tabs_but_stay_in_text(cx: &mut TestAppContext) {
+    let repos = [changed_repo(), changed_repo(), changed_repo()];
+    let paths = repos.iter().map(|repo| repo.path().to_owned()).collect();
+    let ui = Ui::open(cx, paths, |_| {}).await;
+    ui.wait_for(cx, "workspace").await;
+    let open = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, cx| {
+            let workspace = ui.shell.read(cx).workspace().unwrap().read(cx);
+            let path = workspace.state.read(cx).path().to_owned();
+            repos.iter().position(|repo| repo.path() == path).unwrap()
+        })
+    };
+    for scheme in ["sourcetree", "jetbrains", "gitxium"] {
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.key_scheme = Some(scheme.into()));
+            keymap::apply(cx);
+        });
+        let start = open(cx);
+        // Pressing on goes all the way around, so no page on the way keeps the key
+        for step in 1..=3 {
+            ui.press(cx, primary!("right"));
+            assert_eq!(open(cx), (start + step) % 3, "{scheme}");
+        }
+        for step in 1..=3 {
+            ui.press(cx, primary!("left"));
+            assert_eq!(open(cx), (start + 3 - step) % 3, "{scheme}");
+        }
+    }
+
+    ui.wait_for(cx, "change:one.txt").await;
+    let shown = open(cx);
+    ui.type_message(cx, "message");
+    ui.press(cx, primary!("left"));
+    ui.press(cx, primary!("left"));
+    assert_eq!(open(cx), shown);
+    ui.act(cx, |window, cx| window.input("my ", cx));
+    assert_eq!(ui.message(cx), "my message");
+    ui.press(cx, primary!("right"));
+    ui.press(cx, primary!("right"));
+    assert_eq!(open(cx), shown);
+
+    ui.press(cx, "escape");
+    ui.click(cx, "change:one.txt");
+    ui.press(cx, primary!("right"));
+    assert_eq!(open(cx), (shown + 1) % 3);
+}
+
+#[gpui_kit::test]
 async fn simple_mode_leaves_out_professional_tools(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, true).await;

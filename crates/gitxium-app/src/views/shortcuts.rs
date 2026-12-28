@@ -255,7 +255,7 @@ impl Problem {
     }
 }
 
-fn name(command: &Command) -> String {
+pub fn name(command: &Command) -> String {
     command.label().trim_end_matches('…').to_owned()
 }
 

@@ -6,8 +6,8 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -22,6 +22,13 @@ use gpui_kit::{
 };
 
 use crate::{dialogs::git_output, format, icons::IconName};
+
+/// How wide a button with a name of any length may get: `least` in a small window, and this share of a larger one.
+pub fn name_limit(least: Rems, share: f32, window: &Window) -> Pixels {
+    least
+        .to_pixels(window.rem_size())
+        .max(window.viewport_size().width * share)
+}
 
 /// Placeholder rows for a load that takes noticeably long.
 pub fn loading_rows(cx: &App) -> AnyElement {
@@ -246,7 +253,7 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
         // Shortens its name where space is short, but keeps the icon and its border
         .flex_shrink(1.)
         .min_w(rems(1.7))
-        .max_w(rems(11.))
+        .max_w(rems(20.))
         .h(rems(1.2))
         .px_1()
         .gap_1()

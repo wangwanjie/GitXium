@@ -19,7 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems, uniform_list,
+    px, relative, rems, uniform_list,
 };
 
 use super::{
@@ -721,7 +721,7 @@ pub fn base_bar(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
             .child(
                 div()
                     .flex_none()
-                    .max_w(rems(24.))
+                    .max_w(relative(0.5))
                     .truncate()
                     .font_medium()
                     .child(title),

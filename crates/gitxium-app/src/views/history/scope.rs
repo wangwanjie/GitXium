@@ -40,7 +40,7 @@ pub fn toggle_current(repo: &Entity<RepoState>, cx: &mut App) {
 }
 
 impl HistoryView {
-    pub(super) fn render_scope(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_scope(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let scope = self.repo.read(cx).scope().clone();
         let current = scope.refs == ScopeRefs::Current;
         let (menu_repo, repo) = (self.repo.clone(), self.repo.clone());
@@ -51,7 +51,7 @@ impl HistoryView {
             .child(
                 Button::new("history-scope")
                     .small()
-                    .max_w(rems(14.))
+                    .max_w(common::name_limit(rems(14.), 0.2, window))
                     .label(label.clone())
                     .accessibility_label(label)
                     .tooltip(t!("app.scope.hint"))

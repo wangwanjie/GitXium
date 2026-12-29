@@ -28,7 +28,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems, uniform_list,
+    relative, rems, uniform_list,
 };
 
 use super::{Home, home_relative};
@@ -304,7 +304,7 @@ impl Preview {
                 .flex_1()
                 .min_w_0()
                 .gap_2()
-                .child(div().max_w(rems(18.)).truncate().child(name))
+                .child(div().max_w(relative(0.7)).truncate().child(name))
                 .child(
                     div()
                         .flex_1()

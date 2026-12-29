@@ -147,3 +147,31 @@ async fn comparing_without_a_base_has_a_whole_name(cx: &mut TestAppContext) {
     });
     assert_eq!(label, "Compare a commit with the base");
 }
+
+#[gpui_kit::test]
+async fn long_branch_names_use_the_width_of_the_window(cx: &mut TestAppContext) {
+    let branch = "feature/someone/20261229-a-long-branch-name";
+    let repo = TestRepo::new();
+    let commit = repo.commit("one.txt", "1\n", "Short");
+    repo.git(&["branch", "-m", branch]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.perform(cx, &registry::SHOW_HISTORY);
+    ui.wait_for(cx, &commit).await;
+    let badge = format!("badge:refs/heads/{branch}");
+    let mut measure = |width: f32| {
+        cx.simulate_window_resize(ui.handle, gpui_kit::size(px(width), px(700.)));
+        let row = id(commit.clone());
+        let badge = badge.clone();
+        ui.act(cx, |window, _| {
+            let button = window.find("branch").bounds();
+            assert!(button.right() <= window.find("undo").bounds().left());
+            let badge = window.within(row).find(id(badge)).bounds();
+            (button.size.width, badge.size.width)
+        })
+    };
+    let (small, wide, wider) = (measure(880.), measure(1800.), measure(2400.));
+    assert_eq!(wide, wider, "both are whole");
+    assert!(wide.0 >= small.0 && wide.1 > small.1, "{small:?} {wide:?}");
+    // More than the 11 rems that cut such a name before
+    assert!(wide.1 > px(200.), "{wide:?}");
+}

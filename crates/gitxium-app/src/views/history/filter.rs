@@ -143,7 +143,7 @@ impl HistoryView {
         Some(text.into())
     }
 
-    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let running = self.matches.is_some() && matches!(self.progress(), Progress::Running);
         let failure = match self.progress() {
             Progress::Failed(error) if self.matches.is_some() => Some(error.clone()),
@@ -158,7 +158,9 @@ impl HistoryView {
             .flex_none()
             .px_3()
             .gap_2()
-            .when(self.path.is_none(), |this| this.child(self.render_scope(cx)))
+            .when(self.path.is_none(), |this| {
+                this.child(self.render_scope(window, cx))
+            })
             .child(
                 div()
                     .flex_1()

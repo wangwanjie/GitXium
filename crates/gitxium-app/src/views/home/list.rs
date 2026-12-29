@@ -75,8 +75,11 @@ const ROW_HEIGHT: f32 = 56.;
 /// How far the content of a group is set in: its icons begin where the name of the group does.
 const INDENT: f32 = 1.25;
 
-/// Widths of the columns, in the size of the text. The name gets what is left.
+/// Widths of the columns, in the size of the text. The branch keeps its width in a narrow window, where the name gives
+/// way. Once the name has its own, both share what is left. None of it depends on the texts, so the columns are in line.
+const NAME_WIDTH: f32 = 20.;
 const BRANCH_WIDTH: f32 = 12.;
+const MAX_BRANCH_WIDTH: f32 = 36.;
 const STATE_WIDTH: f32 = 5.;
 const FILTER_WIDTH: f32 = 16.;
 
@@ -846,7 +849,9 @@ impl Home {
             .child(tile(&name, missing, cx))
             .child(
                 v_flex()
-                    .flex_1()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(rems(NAME_WIDTH))
                     .min_w_0()
                     .child(div().text_sm().truncate().font_medium().child(name))
                     .child(
@@ -979,14 +984,27 @@ fn render_branch(branch: Option<String>, glance: Option<&Glance>, cx: &App) -> A
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
     };
     h_flex()
-        .flex_none()
-        .w(rems(BRANCH_WIDTH))
+        .flex_grow(1.)
+        .flex_shrink(0.)
+        .flex_basis(rems(BRANCH_WIDTH))
+        .min_w_0()
+        .max_w(rems(MAX_BRANCH_WIDTH))
         .gap_1p5()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .when_some(branch, |this, branch| {
+            let name = SharedString::from(branch);
             this.child(Icon::new(IconName::GitBranch).xsmall().flex_none())
-                .child(div().min_w_0().truncate().child(branch))
+                .child(
+                    div()
+                        .id("branch-name")
+                        .test_support()
+                        .aria_label(name.clone())
+                        .min_w_0()
+                        .truncate()
+                        .child(name.clone())
+                        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx)),
+                )
         })
         .when(ahead > 0, |this| {
             let label = t!("desktop.home.ahead", count = ahead);

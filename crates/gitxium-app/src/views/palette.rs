@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    relative, rems,
 };
 
 use super::common;
@@ -690,7 +690,7 @@ fn row(icon: IconName, label: &str, note: String, command: Option<&'static Regis
             .when(!note.is_empty(), |this| {
                 this.child(
                     div()
-                        .max_w(rems(18.))
+                        .max_w(relative(0.6))
                         .flex_none()
                         .truncate()
                         .text_xs()

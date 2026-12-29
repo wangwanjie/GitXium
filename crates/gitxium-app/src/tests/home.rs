@@ -693,3 +693,44 @@ async fn the_distance_to_the_remote_is_next_to_the_branch(cx: &mut TestAppContex
         assert_eq!(row.find("behind").label().unwrap().to_string(), "1 behind");
     });
 }
+
+const LONG_BRANCH: &str = "feature/someone/20261229-a-branch-name-as-long-as-teams-use";
+
+#[gpui_kit::test]
+async fn a_long_branch_is_shown_whole_where_there_is_room(cx: &mut TestAppContext) {
+    let (long, short) = (behind(), committed());
+    long.git(&["branch", "-m", LONG_BRANCH]);
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        arranged(settings, "Work", &[&long, &short])
+    })
+    .await;
+    let rows = [&long, &short].map(|repo| id(row("group:Work", repo)));
+    ui.wait(cx, |window, _| {
+        rows.iter().all(|row| {
+            window.try_find(row.clone()).is_some()
+                && window.within(row.clone()).try_find("branch-name").is_some()
+        }) && window.within(rows[0].clone()).try_find("behind").is_some()
+    })
+    .await;
+    // The branch of each row, the distance of the first one, and the width of its name
+    let mut measure = |width: f32| {
+        cx.simulate_window_resize(ui.handle, gpui_kit::size(px(width), px(700.)));
+        ui.act(cx, |window, _| {
+            let [long, short] = rows
+                .clone()
+                .map(|row| window.within(row).find("branch-name").bounds());
+            let first = window.within(rows[0].clone());
+            let behind = first.find("behind").bounds();
+            let name = first.find("second-line").bounds();
+            assert!(long.right() <= behind.left() && name.right() < long.left());
+            assert!(behind.right() < first.find("row-terminal").bounds().left());
+            assert_eq!(long.left(), short.left(), "the columns are in line");
+            (long.size.width, name.size.width)
+        })
+    };
+    let whole = measure(2400.).0;
+    assert_eq!(measure(1700.).0, whole);
+    let (narrow, name) = measure(880.);
+    assert!(narrow < whole, "{narrow:?} of {whole:?}");
+    assert!(name > px(120.), "{name:?}");
+}

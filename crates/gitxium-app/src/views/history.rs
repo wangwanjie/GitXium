@@ -864,7 +864,7 @@ impl Render for HistoryView {
         } else {
             v_flex()
                 .size_full()
-                .child(self.render_search(cx))
+                .child(self.render_search(window, cx))
                 .children(self.render_selection(cx))
                 .child(self.render_header(cx))
                 .children(self.render_changes_row(cx))

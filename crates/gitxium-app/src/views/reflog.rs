@@ -196,7 +196,7 @@ impl ReflogView {
         }
     }
 
-    fn render_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let content = self.content.value.clone();
         let (owner, current) = (cx.entity().downgrade(), self.name.clone());
         let truncated = content.as_ref().is_some_and(|content| content.log.truncated);
@@ -211,7 +211,7 @@ impl ReflogView {
             .child(
                 Button::new("reflog-ref")
                     .small()
-                    .max_w(rems(20.))
+                    .max_w(common::name_limit(rems(20.), 0.33, window))
                     .label(short_ref(&self.name).to_owned())
                     .accessibility_label(t!("app.reflog.choose"))
                     .tooltip(t!("app.reflog.choose"))
@@ -448,7 +448,7 @@ impl Render for ReflogView {
                 this.select(this.selected.map_or(0, |ix| ix.saturating_sub(1)), cx);
             }))
             .on_action(cx.listener(|this, _: &Activate, _, cx| this.reveal(cx)))
-            .child(self.render_bar(cx))
+            .child(self.render_bar(window, cx))
             .child(
                 div()
                     .relative()

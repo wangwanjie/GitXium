@@ -1276,7 +1276,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A file that left the list takes its page along
         if let Some(full) = self.full.take_if(|full| !full.read(cx).is_open()) {
             cx.defer(move |cx| full.update(cx, |diff, cx| diff.set_full(false, cx)));
@@ -1320,7 +1320,7 @@ impl Render for Workspace {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 |_, window, cx| perform(&registry::GO_FORWARD, None, window, cx),
             )
-            .child(toolbar::toolbar(&self.state, steps, nav, cx))
+            .child(toolbar::toolbar(&self.state, steps, nav, window, cx))
             .children(toolbar::ongoing_banner(&self.state, cx))
             .children(sequence::panel(&self.state, cx))
             .children(flow_banner::panel(&self.state, cx))

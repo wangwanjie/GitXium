@@ -7,7 +7,7 @@ use gitxium_core::{
 use gitxium_i18n::{t, translate};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _, DropdownButton},
@@ -163,6 +163,7 @@ pub fn toolbar(
     repo: &Entity<RepoState>,
     leading: Option<AnyElement>,
     center: Option<AnyElement>,
+    window: &Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let simple = settings(cx).simple;
@@ -197,7 +198,7 @@ pub fn toolbar(
                 .icon(Icon::new(IconName::GitBranch))
                 .label(head_label(state))
                 .dropdown_caret(true)
-                .max_w(rems(18.))
+                .max_w(common::name_limit(rems(18.), 0.33, window))
                 .dropdown_menu(move |menu, _, cx| branch_menu(menu, &branch_repo, simple, cx)),
         )
         .map(|this| {

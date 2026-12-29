@@ -124,7 +124,8 @@ async fn all_folders_close_and_open_at_once(cx: &mut TestAppContext) {
     ui.wait_for(cx, &format!("refs/heads/{DEEP}")).await;
     ui.settle(cx).await;
     assert!(is_disabled(cx, "sidebar-unfold"));
-    ui.press(cx, primary!("up"));
+    // Goes to the first row on every system, the arrow with Cmd only does on macOS
+    ui.press(cx, "home");
     ui.wait_for(cx, branch).await;
     ui.open_menu(cx, "section:Branches");
     ui.choose(cx, "Collapse all");

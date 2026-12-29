@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{
-    actions::registry,
     session::{Session, TabSession, WindowSession},
     views::luggage::TabView,
     windows,
@@ -221,7 +220,7 @@ async fn a_task_that_was_open_is_read_again(cx: &mut TestAppContext) {
 async fn the_terminal_below_the_page_comes_back(cx: &mut TestAppContext) {
     let repo = furnished();
     let mut ui = Ui::repo(cx, &repo, false).await;
-    ui.perform(cx, &registry::TOGGLE_TERMINAL);
+    ui.perform(cx, &crate::actions::registry::TOGGLE_TERMINAL);
     ui.wait_for(cx, "terminal-screen").await;
     assert!(ui.view(cx).terminal_panel);
     ui.close_and_reopen(cx).await;

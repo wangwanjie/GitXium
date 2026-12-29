@@ -11,9 +11,9 @@ const WORDS = {
     copy: "复制",
     copied: "已复制",
     selected: "已选中，请手动复制",
-    mac: ["下载 macOS 版", "版本 0.3.2，Apple 芯片，30 MB。Intel 芯片请看其他版本"],
-    windows: ["下载 Windows 版", "版本 0.3.2，安装程序，26 MB"],
-    linux: ["下载 Linux 版", "版本 0.3.2，deb 软件包，31 MB。也有 AppImage"],
+    mac: ["下载 macOS 版", "版本 0.3.3，Apple 芯片，30 MB。Intel 芯片请看其他版本"],
+    windows: ["下载 Windows 版", "版本 0.3.3，安装程序，26 MB"],
+    linux: ["下载 Linux 版", "版本 0.3.3，deb 软件包，31 MB。也有 AppImage"],
     handheld: ["把网址发到电脑", "GitXium 是电脑软件，支持 macOS、Windows、Linux。在电脑上打开 gitxium.vanjay.cn 下载"],
     sent: "网址已复制，粘贴发给自己，在电脑上打开",
   },
@@ -21,9 +21,9 @@ const WORDS = {
     copy: "Copy",
     copied: "Copied",
     selected: "Selected, copy it by hand",
-    mac: ["Download for macOS", "Version 0.3.2 for Apple silicon, 30 MB. For Intel, see other versions"],
-    windows: ["Download for Windows", "Version 0.3.2, installer, 26 MB"],
-    linux: ["Download for Linux", "Version 0.3.2, deb package, 31 MB. There is an AppImage too"],
+    mac: ["Download for macOS", "Version 0.3.3 for Apple silicon, 30 MB. For Intel, see other versions"],
+    windows: ["Download for Windows", "Version 0.3.3, installer, 26 MB"],
+    linux: ["Download for Linux", "Version 0.3.3, deb package, 31 MB. There is an AppImage too"],
     handheld: ["Send the link to my computer", "GitXium runs on macOS, Windows and Linux. Open gitxium.vanjay.cn on your computer to download it"],
     sent: "Link copied. Paste it to yourself and open it on your computer",
   },
@@ -56,7 +56,9 @@ function movePlate(group) {
   const pressed = group.querySelector("[aria-pressed=true]");
   const plate = group.querySelector(".plate");
   plate.style.width = `${pressed.offsetWidth}px`;
-  plate.style.transform = `translateX(${pressed.offsetLeft}px)`;
+  plate.style.height = `${pressed.offsetHeight}px`;
+  // The theme names take several rows
+  plate.style.transform = `translate(${pressed.offsetLeft}px, ${pressed.offsetTop}px)`;
 }
 
 for (const group of document.querySelectorAll(".segments")) {

@@ -33,7 +33,7 @@ node --test website/tests/site.test.mjs
 - 截图放在 `assets/shots/zh` 和 `assets/shots/en`，用 `gitxium-app` 的 `driver` 特性在演示仓库上截取 2560 像素原图，按两倍屏裁出正在讲的部分，存为 WebP（质量 86）。整窗截图另存一份 1280 像素宽的 `-1x`。每张都要有浅色和深色两份。
 - 介绍视频是 `assets/shots/<语言>/intro.mp4`（1280×720，约 88 秒，画面里带文字），封面是同名的 `intro.webp`。只有点播放才下载。视频里的数字和界面随版本变化时要重做，时长变了要同步改页面文字和结构化数据。
 - 在手机上，首屏按钮改为「把网址发到电脑」：能分享就调系统分享，不能就复制网址。
-- 「8 套主题」用 `theme-<主题>.webp`，每种语言 8 张，1920×930，同一个演示仓库只换主题。README 里的主题拼图 `themes.webp` 和撤销动图 `undo.webp` 由这些图和 `history-0` 到 `history-5` 合成，重截后要一起更新。
+- 「16 套主题」用 `theme-<主题>.webp`，每种语言 16 张，1920×930，同一个演示仓库只换主题。README 里的主题拼图 `themes.webp` 和撤销动图 `undo.webp` 由这些图和 `history-0` 到 `history-5` 合成，重截后要一起更新。
 - 资源地址里的 `?v=dev` 在部署时换成内容哈希，避免浏览器用旧缓存。
 
 ## 部署

@@ -100,12 +100,12 @@ Simple mode has a list of changes and a "Save version" button. Professional mode
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/en/simple-dark.webp"><img src="website/assets/shots/en/simple-light.webp" alt="Simple mode: tick files and save a version"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/en/professional-dark.webp"><img src="website/assets/shots/en/professional-light.webp" alt="Professional mode: staged and unstaged files with the diff on the right"></picture> |
 
-### 8 themes
+### 16 themes
 
-Four light and four dark. Pick one of each and GitXium follows the system between them. You can also change the interface and code fonts, or write a theme file of your own that applies as soon as you save it.
+Seven light and nine dark. Pick one of each and GitXium follows the system between them. You can also change the interface and code fonts, or write a theme file of your own that applies as soon as you save it.
 
 <p align="center">
-  <img src="website/assets/shots/en/themes.webp" alt="The same repository in 8 themes: Daylight, Midnight, Paper, Pine, Neon, Solarized Light, Solarized Dark and High Contrast Light">
+  <img src="website/assets/shots/en/themes.webp" alt="The same repository in 16 themes: Daylight, Midnight, Paper, Aurora, Blossom, Ember, Matcha, Graphite, Sea Salt, Abyss, Pine, Neon, Solarized Light, Solarized Dark, High Contrast Light and High Contrast Dark">
 </p>
 
 ### Everything else
@@ -123,7 +123,7 @@ Four light and four dark. Pick one of each and GitXium follows the system betwee
 | Comparing and merging files | Any two files or folders; works as your `git mergetool` and `git difftool` |
 | Getting started | A tour on first launch where every step can be tried; import from SourceTree |
 | AI help (off by default) | Writes commit messages; explains changes, commits, conflicts and errors. Works with Claude Code, Codex, the Anthropic API or any OpenAI-compatible endpoint |
-| Appearance and language | 8 themes; English, Simplified Chinese, Traditional Chinese and Japanese |
+| Appearance and language | 16 themes; English, Simplified Chinese, Traditional Chinese and Japanese |
 
 ## Performance
 

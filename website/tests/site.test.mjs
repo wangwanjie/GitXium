@@ -145,7 +145,7 @@ for (const [language, file] of Object.entries(pages)) {
   test(`${language}: every theme button has a picture, and the first one is shown`, () => {
     const page = read(file);
     const looks = all(page, /data-look="([^"]+)"/g);
-    assert.equal(looks.length, 8);
+    assert.equal(looks.length, 16);
     for (const look of looks) {
       assert.ok(existsSync(new URL(`assets/shots/${language}/theme-${look}.webp`, root)), look);
     }

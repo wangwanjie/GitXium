@@ -24,7 +24,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
-  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/en/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.3.2", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+  {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "GitXium", "url": "https://gitxium.vanjay.cn/en/", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS 12+, Windows 10+, Linux", "softwareVersion": "0.3.3", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
   </script>
   <script type="application/ld+json">
   {"@context": "https://schema.org", "@type": "VideoObject", "name": "GitXium: the Git client that can undo", "description": "GitXium in 88 seconds: undoing commits, checking what an agent did and resolving conflicts.", "thumbnailUrl": "https://gitxium.vanjay.cn/assets/shots/en/intro.webp", "contentUrl": "https://gitxium.vanjay.cn/assets/shots/en/intro.mp4", "uploadDate": "2026-12-27T00:00:00+08:00", "duration": "PT1M28S"}
@@ -66,7 +66,7 @@
       <a href="#download">Other systems and versions</a>
       <a href="#video">Watch the 88-second tour</a>
     </div>
-    <p class="note" id="download-note">Version 0.3.2 for macOS, Windows and Linux</p>
+    <p class="note" id="download-note">Version 0.3.3 for macOS, Windows and Linux</p>
     <div class="live" data-live="history">
       <p class="note say" aria-live="polite"></p>
       <div class="shot window">
@@ -87,8 +87,8 @@
       </div>
     </div>
     <div class="shot">
-        <img class="on-light" src="../assets/shots/en/journal-light.webp" width="2118" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
-        <img class="on-dark" src="../assets/shots/en/journal-dark.webp" width="2118" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
+        <img class="on-light" src="../assets/shots/en/journal-light.webp" width="2102" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
+        <img class="on-dark" src="../assets/shots/en/journal-dark.webp" width="2102" height="572" alt="The operation record: a tag, a commit, a branch and a checkpoint, each marked as made by an agent or the command line, each with a way back to before it" loading="lazy">
     </div>
   </section>
 
@@ -100,8 +100,8 @@
       </div>
     </div>
     <div class="shot narrow">
-        <img class="on-light" src="../assets/shots/en/handover-light.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
-        <img class="on-dark" src="../assets/shots/en/handover-dark.webp" width="1668" height="1108" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
+        <img class="on-light" src="../assets/shots/en/handover-light.webp" width="1652" height="1232" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
+        <img class="on-dark" src="../assets/shots/en/handover-dark.webp" width="1652" height="1232" alt="A finished task: the agent's notes, marked as not checked by GitXium, with commits and files to tick" loading="lazy">
     </div>
     <div class="connect">
       <p>Agents connect through MCP. A snapshot is saved before each of their steps, commits with what looks like a secret are stopped, and a push has to be confirmed first.</p>
@@ -126,8 +126,8 @@
     <div class="live" data-live="merge">
         <div class="shot">
           <div class="frame">
-        <img class="on-light" src="../assets/shots/en/merge-0-light.webp" width="1472" height="1324" alt="Three-column merge: the current branch on the left, the branch being merged on the right, the result in the middle, conflicts highlighted" loading="lazy">
-        <img class="on-dark" src="../assets/shots/en/merge-0-dark.webp" width="1472" height="1324" alt="Three-column merge: the current branch on the left, the branch being merged on the right, the result in the middle, conflicts highlighted" loading="lazy">
+        <img class="on-light" src="../assets/shots/en/merge-0-light.webp" width="1462" height="1304" alt="Three-column merge: the current branch on the left, the branch being merged on the right, the result in the middle, conflicts highlighted" loading="lazy">
+        <img class="on-dark" src="../assets/shots/en/merge-0-dark.webp" width="1462" height="1304" alt="Three-column merge: the current branch on the left, the branch being merged on the right, the result in the middle, conflicts highlighted" loading="lazy">
           </div>
         </div>
         <p class="note say" aria-live="polite"></p>
@@ -172,18 +172,26 @@
 
   <section class="wrap" id="themes">
     <div class="intro">
-      <h2>8 themes</h2>
+      <h2>16 themes</h2>
       <div>
-        <p>Four light and four dark. Pick one of each and GitXium follows the system between them. The interface font, code font and language can be changed too.</p>
+        <p>Seven light and nine dark. Pick one of each and GitXium follows the system between them. The interface font, code font and language can be changed too.</p>
         <div class="segments many" role="group" aria-label="Switch the theme in the picture">
           <button type="button" data-look="daylight" aria-pressed="true">Daylight</button>
           <button type="button" data-look="midnight" aria-pressed="false">Midnight</button>
           <button type="button" data-look="paper" aria-pressed="false">Paper</button>
+          <button type="button" data-look="aurora" aria-pressed="false">Aurora</button>
+          <button type="button" data-look="blossom" aria-pressed="false">Blossom</button>
+          <button type="button" data-look="ember" aria-pressed="false">Ember</button>
+          <button type="button" data-look="matcha" aria-pressed="false">Matcha</button>
+          <button type="button" data-look="graphite" aria-pressed="false">Graphite</button>
+          <button type="button" data-look="sea-salt" aria-pressed="false">Sea Salt</button>
+          <button type="button" data-look="abyss" aria-pressed="false">Abyss</button>
           <button type="button" data-look="pine" aria-pressed="false">Pine</button>
           <button type="button" data-look="neon" aria-pressed="false">Neon</button>
           <button type="button" data-look="solarized-light" aria-pressed="false">Solarized Light</button>
           <button type="button" data-look="solarized-dark" aria-pressed="false">Solarized Dark</button>
           <button type="button" data-look="contrast-light" aria-pressed="false">High Contrast Light</button>
+          <button type="button" data-look="contrast-dark" aria-pressed="false">High Contrast Dark</button>
         </div>
       </div>
     </div>
@@ -245,17 +253,17 @@
   </section>
 
   <section class="wrap" id="download">
-    <h2>Download 0.3.2</h2>
+    <h2>Download 0.3.3</h2>
     <p>You need git 2.30 or later.</p>
     <table>
       <tbody>
-        <tr data-os="mac"><th scope="row">macOS</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_macos_arm64.dmg">Apple silicon</a> <span class="size">30 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_macos_x86_64.dmg">Intel</a> <span class="size">32 MB</span></td><td class="need">macOS 12 or later, signed and notarized</td></tr>
-        <tr data-os="windows"><th scope="row">Windows</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_windows_x64_setup.exe">Installer</a> <span class="size">26 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_windows_x64_portable.zip">Portable</a> <span class="size">33 MB</span></td><td class="need">Windows 10 1809 or later, x64</td></tr>
-        <tr data-os="linux"><th scope="row">Linux</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_linux_x64.deb">deb package</a> <span class="size">31 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/GitXium_0.3.2_x86_64.AppImage">AppImage</a> <span class="size">38 MB</span></td><td class="need">x64, needs a Vulkan driver</td></tr>
+        <tr data-os="mac"><th scope="row">macOS</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_macos_arm64.dmg">Apple silicon</a> <span class="size">30 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_macos_x86_64.dmg">Intel</a> <span class="size">33 MB</span></td><td class="need">macOS 12 or later, signed and notarized</td></tr>
+        <tr data-os="windows"><th scope="row">Windows</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_windows_x64_setup.exe">Installer</a> <span class="size">26 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_windows_x64_portable.zip">Portable</a> <span class="size">33 MB</span></td><td class="need">Windows 10 1809 or later, x64</td></tr>
+        <tr data-os="linux"><th scope="row">Linux</th><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_linux_x64.deb">deb package</a> <span class="size">31 MB</span></td><td><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/GitXium_0.3.3_x86_64.AppImage">AppImage</a> <span class="size">38 MB</span></td><td class="need">x64, needs a Vulkan driver</td></tr>
       </tbody>
     </table>
     <p class="note">The Windows installer is not code-signed yet, so SmartScreen shows a warning. The Linux and Intel Mac versions have not been fully tried on real machines; if something breaks, <a href="https://github.com/wangwanjie/GitXium/issues">tell us</a>. From 0.1.0, download the new version by hand once; later updates arrive in the app.</p>
-    <p class="note links"><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.2/SHA256SUMS.txt">SHA-256 checksums</a><a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">Changelog (Chinese)</a><a href="https://github.com/wangwanjie/GitXium/blob/main/README.en.md#build-from-source">Build from source</a></p>
+    <p class="note links"><a href="https://github.com/wangwanjie/GitXium/releases/download/v0.3.3/SHA256SUMS.txt">SHA-256 checksums</a><a href="https://github.com/wangwanjie/GitXium/blob/main/CHANGELOG.md">Changelog (Chinese)</a><a href="https://github.com/wangwanjie/GitXium/blob/main/README.en.md#build-from-source">Build from source</a></p>
   </section>
 
   <section class="wrap" id="sponsor">

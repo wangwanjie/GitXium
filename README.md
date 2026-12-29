@@ -100,12 +100,12 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/zh/simple-dark.webp"><img src="website/assets/shots/zh/simple-light.webp" alt="简洁模式：勾选文件后保存版本"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/zh/professional-dark.webp"><img src="website/assets/shots/zh/professional-light.webp" alt="专业模式：已暂存与未暂存的文件，右侧是差异"></picture> |
 
-### 8 套主题
+### 16 套主题
 
-浅色 4 套、深色 4 套，可以分别指定白天和夜里用哪一套，跟随系统切换。界面字体和代码字体也能换，还能写自己的主题文件，保存后立即生效。
+浅色 7 套、深色 9 套，可以分别指定白天和夜里用哪一套，跟随系统切换。界面字体和代码字体也能换，还能写自己的主题文件，保存后立即生效。
 
 <p align="center">
-  <img src="website/assets/shots/zh/themes.webp" alt="同一个仓库的 8 套主题：晴空、墨夜、宣纸、松林、霓虹、Solarized 浅色、Solarized 深色、高对比浅色">
+  <img src="website/assets/shots/zh/themes.webp" alt="同一个仓库的 16 套主题：晴空、墨夜、宣纸、极光、樱粉、余烬、抹茶、石墨、海盐、深海、松林、霓虹、Solarized 浅色、Solarized 深色、高对比浅色、高对比深色">
 </p>
 
 ### 功能清单
@@ -123,7 +123,7 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | 对比与合并文件 | 任意两个文件或文件夹；可作为 `git mergetool` 和 `git difftool` |
 | 上手 | 第一次启动有使用向导，每一步都能直接试；可从 SourceTree 导入 |
 | AI 辅助（默认关闭） | 写提交说明，解释改动、提交、冲突和错误；可用 Claude Code、Codex、Anthropic API 或兼容 OpenAI 的接口 |
-| 外观与语言 | 8 套主题；简体中文、繁体中文、英文、日文 |
+| 外观与语言 | 16 套主题；简体中文、繁体中文、英文、日文 |
 
 ## 性能
 

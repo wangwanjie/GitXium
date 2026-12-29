@@ -3,8 +3,8 @@
  * Boxes are [x, y, width, height] in points of the picture; `to` is the state behind the button.
  * `center` is what a phone scrolls to, if that is not the first button.
  */
-const UNDO = [1212, 44, 28, 26];
-const TOAST = [1188, 674, 46, 24];
+const UNDO = [1214, 44, 28, 28];
+const TOAST = [1185, 674, 52, 26];
 
 function history(words, dialogs) {
   const [first, second] = dialogs;
@@ -24,7 +24,7 @@ function history(words, dialogs) {
 
 function merge(labels, boxes, say) {
   const spots = labels.map((label, index) => ({ box: boxes[index], label, to: index + 1 }));
-  return { size: [736, 662], states: say.map((text) => ({ say: text, spots })) };
+  return { size: [731, 652], states: say.map((text) => ({ say: text, spots })) };
 }
 
 export const LIVE = {
@@ -44,10 +44,10 @@ export const LIVE = {
         "提交又回来了。",
       ],
     }, [
-      { confirm: [814, 238, 51, 28], cancel: [759, 238, 48, 28] },
-      { confirm: [814, 350, 51, 28], cancel: [759, 350, 48, 28] },
+      { confirm: [815, 236, 50, 33], cancel: [760, 236, 51, 33] },
+      { confirm: [815, 348, 50, 33], cancel: [760, 348, 51, 33] },
     ]),
-    merge: merge(["用当前分支", "用合入的分支", "两边都要"], [[62, 175, 84, 23], [152, 175, 97, 23], [256, 175, 71, 23]], [
+    merge: merge(["用当前分支", "用合入的分支", "两边都要"], [[66, 204, 83, 23], [156, 204, 96, 23], [260, 204, 70, 23]], [
       "第一处冲突还没有选。",
       "用了左边：250 g 面粉，350 ml 牛奶。",
       "用了右边：180 g 燕麦粉，300 ml 燕麦奶。",
@@ -70,10 +70,10 @@ export const LIVE = {
         "And the commit is back.",
       ],
     }, [
-      { confirm: [811, 257, 52, 28], cancel: [740, 257, 63, 28] },
-      { confirm: [811, 392, 52, 28], cancel: [740, 392, 63, 28] },
+      { confirm: [809, 256, 56, 34], cancel: [739, 256, 66, 34] },
+      { confirm: [809, 390, 56, 34], cancel: [739, 390, 66, 34] },
     ]),
-    merge: merge(["Use: Current branch", "Use: Branch being merged", "Use both"], [[100, 205, 141, 23], [248, 205, 180, 23], [435, 205, 73, 23]], [
+    merge: merge(["Use: Current branch", "Use: Branch being merged", "Use both"], [[102, 204, 141, 23], [251, 204, 180, 23], [438, 204, 73, 23]], [
       "The first conflict is still open.",
       "Took the left side: 250 g flour, 350 ml milk.",
       "Took the right side: 180 g oat flour, 300 ml oat milk.",

@@ -9,7 +9,7 @@ impl Ui {
         self.act(cx, |window, cx| window.input(text, cx));
     }
 
-    async fn wait_choice(&self, cx: &mut TestAppContext, ix: usize) {
+    pub(super) async fn wait_choice(&self, cx: &mut TestAppContext, ix: usize) {
         self.wait(cx, |window, _| window.try_find(("choice", ix)).is_some())
             .await;
     }

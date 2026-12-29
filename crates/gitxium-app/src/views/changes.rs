@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gitxium_core::model::{DiffSource, FileChange, Status};
+use gitxium_core::model::{ChangeKind, DiffSource, FileChange, Status};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -13,7 +13,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
-        menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
         scroll::Scrollbar,
         v_flex,
@@ -501,29 +501,45 @@ impl ChangesView {
         (!files.is_empty()).then(|| Object::Files(Files::new(group.source(), files)))
     }
 
-    fn file_menu(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
-        let Some(object) = self.selection() else {
+    /// What the menu of a row acts on: the whole selection if the row belongs to it, otherwise that file alone.
+    fn files_at(&self, key: &Key) -> Option<Files> {
+        if self.selected.contains(key)
+            && let Some(Object::Files(files)) = self.selection()
+        {
+            return Some(files);
+        }
+        let (group, path) = key;
+        let file = group.files(&self.status).iter().find(|file| file.path == *path)?;
+        Some(Files::new(group.source(), vec![file.clone()]))
+    }
+
+    fn file_menu(&self, menu: PopupMenu, key: &Key, cx: &App) -> PopupMenu {
+        let Some(files) = self.files_at(key) else {
             return menu;
         };
-        let title = match &object {
-            Object::Files(files) => files.title(),
-            _ => object.name(),
-        };
-        let menu = menu.label(title);
-        let target = Target::new(&self.repo, object);
-        let index: &[&'static Command] = match self.current {
-            Some((Group::Staged, _)) => &[
+        let menu = menu.label(files.title());
+        let is_new = files.files.iter().all(|file| file.kind == ChangeKind::Untracked);
+        let target = Target::new(&self.repo, Object::Files(files));
+        let index: &[&'static Command] = match key.0 {
+            Group::Staged => &[
                 &registry::UNSTAGE_FILES,
                 &registry::STASH_FILES,
                 &registry::EXPORT_FILES,
             ],
-            Some((Group::Unstaged, _)) => &[
+            // Discarding a new file deletes it, so the menu says that
+            Group::Unstaged if is_new => &[
+                &registry::STAGE_FILES,
+                &registry::STASH_FILES,
+                &registry::IGNORE_FILE,
+                &registry::DELETE_FILES,
+            ],
+            Group::Unstaged => &[
                 &registry::STAGE_FILES,
                 &registry::STASH_FILES,
                 &registry::EXPORT_FILES,
                 &registry::DISCARD_FILES,
             ],
-            _ => &[],
+            Group::Conflicts => &[],
         };
         let menu = items(menu, &[&registry::PREVIEW_FILES], &target, cx);
         let menu = crate::commands::with_submodule_item(menu, &target, cx).separator();
@@ -551,6 +567,37 @@ impl ChangesView {
             cx,
         );
         commands::custom_items(menu, &target, cx)
+    }
+
+    /// The button that opens the menu of a row, for those who do not think of a right click.
+    fn render_more(&self, key: Key, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let button = common::icon_button("file-more", IconName::Ellipsis, t!("app.common.more")).xsmall();
+        div()
+            .flex_none()
+            // A press on the button is no click on the row, which would reduce a selection to this file
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                button.dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, window, cx| {
+                    let Some(view) = owner.upgrade() else {
+                        return menu;
+                    };
+                    let menu = view.read(cx).file_menu(menu, &key, cx);
+                    // The menu is built while the window is drawn, when nothing can be highlighted any more
+                    let key = key.clone();
+                    window.defer(cx, move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            if !this.selected.contains(&key)
+                                && let Some(row) = this.row_of(&key)
+                            {
+                                this.click(row, Modifiers::none(), cx);
+                            }
+                        });
+                    });
+                    menu
+                }),
+            )
+            .into_any_element()
     }
 
     fn render_header(&self, group: Group, cx: &App) -> AnyElement {
@@ -597,6 +644,7 @@ impl ChangesView {
         let theme = cx.theme();
         let (hover, active) = (theme.list_hover, common::selection(cx));
         let owner = cx.entity().downgrade();
+        let menu_key = key.clone();
         let path = file.path.clone();
         let toggle_paths: Vec<String> = file.old_path.iter().chain([&file.path]).cloned().collect();
         let repo = self.repo.clone();
@@ -639,6 +687,7 @@ impl ChangesView {
                         }),
                 )
             })
+            .child(self.render_more(key.clone(), cx))
             .on_click(
                 cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
@@ -663,7 +712,7 @@ impl ChangesView {
                 }),
             )
             .context_menu(move |menu, _, cx| match owner.upgrade() {
-                Some(owner) => owner.read(cx).file_menu(menu, cx),
+                Some(owner) => owner.read(cx).file_menu(menu, &menu_key, cx),
                 None => menu,
             })
             .into_any_element()

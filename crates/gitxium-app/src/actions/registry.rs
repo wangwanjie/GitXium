@@ -1376,6 +1376,12 @@ commands! {
             with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
         }))
         .wants(Kind::Files).named("app.changes.discard_files").needs(&[Need::FromUnstaged]).advanced();
+    DELETE_FILES = command("changes.delete", "app.changes.delete", IconName::Trash, "delete remove clean untracked",
+        Run::Object(|repo, object, window, cx| {
+            with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
+        }))
+        .wants(Kind::Files).named("app.changes.delete_files").needs(&[Need::FromUnstaged, Need::Untracked])
+        .advanced().menu_only();
     IGNORE_FILE = command("file.ignore", "app.command.ignore", IconName::EyeOff, "ignore gitignore exclude",
         Run::Object(|repo, object, window, cx| with_files(object, |files| {
             if let Some(file) = files.single() {

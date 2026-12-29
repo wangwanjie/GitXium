@@ -33,6 +33,8 @@ use crate::{
 /// The split views whose sizes are only kept in the settings, each under a name of its own.
 #[derive(Debug, Clone, Copy)]
 pub enum Split {
+    /// The column on the left of the home page.
+    Home,
     Lines,
     Pair,
     Compare,

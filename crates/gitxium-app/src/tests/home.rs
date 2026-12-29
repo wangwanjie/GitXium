@@ -1,10 +1,16 @@
 //! Arranging, adding and updating repositories on the home page.
 
 use gitxium_core::runner::Git;
-use gpui_kit::{ElementId, component::WindowExt as _};
+use gpui_kit::{ElementId, component::WindowExt as _, point};
 
 use super::*;
-use crate::{actions::registry, commands, library::Library, settings::RecentRepo, views::home::Home};
+use crate::{
+    actions::registry,
+    commands,
+    library::Library,
+    settings::RecentRepo,
+    views::{common::Split, home::Home},
+};
 
 fn row(section: &str, repo: &TestRepo) -> String {
     format!("{section}:{}", repo.path().display())
@@ -733,4 +739,71 @@ async fn a_long_branch_is_shown_whole_where_there_is_room(cx: &mut TestAppContex
     let (narrow, name) = measure(880.);
     assert!(narrow < whole, "{narrow:?} of {whole:?}");
     assert!(name > px(120.), "{name:?}");
+}
+
+#[gpui_kit::test]
+async fn the_column_is_as_wide_as_it_was_dragged(cx: &mut TestAppContext) {
+    let repo = committed();
+    let ui = Ui::open(cx, Vec::new(), |settings| arranged(settings, "Work", &[&repo])).await;
+    let name = row("group:Work", &repo);
+    ui.wait_for(cx, &name).await;
+    let width = |cx: &mut TestAppContext| {
+        ui.act(cx, |_, _| {});
+        ui.act(cx, |window, _| window.find("home-side").bounds().size.width)
+    };
+    let drag_to = |cx: &mut TestAppContext, x: f32| {
+        ui.act(cx, |window, cx| {
+            let side = window.find("home-side").bounds();
+            let from = point(side.right(), side.center().y);
+            window.drag(from, point(side.left() + px(x), from.y), cx);
+        });
+    };
+    let usual = width(cx);
+    ui.click(cx, &name);
+    drag_to(cx, 260.);
+    let dragged = width(cx);
+    assert!(
+        dragged > usual && (dragged - px(260.)).abs() <= px(1.),
+        "{dragged:?}"
+    );
+    let kept = cx.update(|cx| Split::Home.chosen(cx));
+    assert_eq!(kept, Some(dragged));
+    // Dragging is no click on the empty page, which would clear the selection
+    let selected = id(name.clone());
+    ui.act(cx, |window, _| {
+        assert_eq!(window.find(selected).selected(), Some(true));
+    });
+    // The list alone takes what a window gains or loses
+    for window in [1800., 1000.] {
+        cx.simulate_window_resize(ui.handle, gpui_kit::size(px(window), px(700.)));
+        assert_eq!(width(cx), dragged);
+    }
+
+    // Neither side can be dragged away, not even in the smallest window
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    drag_to(cx, 20.);
+    assert_eq!(width(cx), px(170.));
+    drag_to(cx, 860.);
+    assert_eq!(width(cx), px(300.));
+    let row = id(name);
+    ui.act(cx, |window, _| {
+        let page = window.find("home").bounds();
+        assert!(window.find(row.clone()).bounds().right() <= page.right());
+        let name = window.within(row).find("second-line").bounds();
+        assert!(name.size.width > px(60.), "{name:?}");
+    });
+}
+
+#[gpui_kit::test]
+async fn the_column_starts_with_the_width_it_had(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        settings.splits.insert("Home:0".into(), 280.);
+    })
+    .await;
+    ui.wait_for(cx, "home-side").await;
+    ui.act(cx, |window, _| {
+        assert_eq!(window.find("home-side").bounds().size.width, px(280.));
+        // Seldom needed, so it is only in the menu and the command palette
+        assert!(window.try_find("home-import").is_none());
+    });
 }

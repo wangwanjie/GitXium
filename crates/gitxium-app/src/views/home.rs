@@ -5,7 +5,7 @@ mod scan;
 mod sourcetree;
 mod update;
 
-use std::{path::PathBuf, rc::Rc};
+use std::{ops::Range, path::PathBuf, rc::Rc};
 
 use gitxium_core::{
     ErrorCode, GitError,
@@ -17,20 +17,21 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
         progress::Progress,
+        resizable::{h_resizable, resizable_panel},
         v_flex,
     },
     div, px, rems,
 };
 
-use super::{clone_form, list::RowAnchor, selection::Selection};
+use super::{clone_form, common::Split, list::RowAnchor, selection::Selection};
 use crate::{
     actions::{
         perform,
@@ -45,8 +46,11 @@ use crate::{
     surface,
 };
 
-/// Of the column on the left, in the size of the text.
+/// Of the column on the left until the user drags its edge, in the size of the text.
 const SIDE_WIDTH: f32 = 15.;
+/// How far its edge can be dragged. The widest column and the narrowest list fit into the smallest window together.
+const SIDE_RANGE: Range<Pixels> = px(170.)..px(300.);
+const LIST_LEAST: Pixels = px(580.);
 /// Laid out beyond the window, so that the row the keyboard goes to next is known.
 const OVERDRAW: f32 = 200.;
 
@@ -383,14 +387,6 @@ impl Home {
             )
             .tooltip(t!("app.home.create_hint")),
         ];
-        let import = sourcetree::is_offered().then(|| {
-            side_button(
-                "home-import",
-                IconName::FolderTree,
-                t!("import.command"),
-                &registry::IMPORT_SOURCETREE,
-            )
-        });
         let arrange = [
             side_button(
                 "home-new-group",
@@ -408,18 +404,12 @@ impl Home {
         v_flex()
             .id("home-side")
             .test_support()
-            .flex_none()
-            .w(rems(SIDE_WIDTH))
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .p_3()
             .gap_5()
             .child(side_group(t!("desktop.home.start"), start, cx))
-            .child(side_group(
-                t!("desktop.home.arrange"),
-                arrange.into_iter().chain(import),
-                cx,
-            ))
+            .child(side_group(t!("desktop.home.arrange"), arrange, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -436,9 +426,10 @@ impl Home {
 }
 
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anchor.clear();
         let side = self.render_side(cx);
+        let side_width = Split::Home.size(rems(SIDE_WIDTH).to_pixels(window.rem_size()), cx);
         let cloning = self
             .cloning
             .as_ref()
@@ -462,15 +453,26 @@ impl Render for Home {
                 this.clear_selection(cx);
             }))
             .child(
-                h_flex().size_full().items_start().child(side).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pr_2()
-                        .pb_2()
-                        .child(surface::sheet(cx).child(list)),
-                ),
+                h_resizable("home-split")
+                    .with_handle_appearance(surface::seam())
+                    .on_resize(Split::Home.keep())
+                    .child(
+                        resizable_panel()
+                            .size(side_width)
+                            .size_range(SIDE_RANGE)
+                            // A larger window is room for the list, not for the buttons
+                            .fixed()
+                            .child(side),
+                    )
+                    .child(
+                        resizable_panel().size_range(LIST_LEAST..px(10_000.)).child(
+                            div()
+                                .size_full()
+                                .pr_2()
+                                .pb_2()
+                                .child(surface::sheet(cx).child(list)),
+                        ),
+                    ),
             )
     }
 }

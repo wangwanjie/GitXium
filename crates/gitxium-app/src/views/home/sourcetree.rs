@@ -48,11 +48,6 @@ fn folder() -> Option<PathBuf> {
     if cfg!(test) { None } else { sourcetree::folder() }
 }
 
-/// Whether SourceTree exists for this system at all.
-pub(super) fn is_offered() -> bool {
-    cfg!(any(target_os = "macos", windows))
-}
-
 enum What {
     Repository(Entry),
     Account(Account),

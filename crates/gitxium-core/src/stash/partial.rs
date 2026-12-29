@@ -28,6 +28,8 @@ impl Repository {
             let part = self.unstaged_part(path, selection, seen)?;
             let raw = Raw::from(path);
             self.refuse_unsaveable([&raw])?;
+            // Before anything is stored, since the part could not be taken out of the file afterwards
+            self.refuse_blocked(path)?;
             let committed = self.entry_in(&head, path)?;
             let staged = self.staged_id(path)?;
             // What is staged for the file stays where it is, so it must not end up in the stash as well

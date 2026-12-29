@@ -11,6 +11,7 @@ use crate::{
     diff::lossy,
     error::{ErrorCode, GitError, Result},
     index::{LITERAL, clean_paths},
+    journal::{Blockers, Raw},
     repo::Repository,
     runner::Git,
 };
@@ -235,7 +236,10 @@ impl Repository {
     }
 
     /// Which of these paths are ignored or belong to another repository inside this one.
-    fn outside_snapshots(&self, paths: Vec<&str>) -> Result<HashSet<String>> {
+    fn outside_snapshots(&self, mut paths: Vec<&str>) -> Result<HashSet<String>> {
+        // One name behind a link would make Git refuse to judge any of them. A patch never writes there
+        let mut blockers = Blockers::new(self.root());
+        paths.retain(|path| blockers.of(&Raw::from(*path)).is_none());
         // By Git's own rules, which also know whether the disk tells `.env` from `.ENV`. Tracked files are not ignored
         let output = self
             .git()

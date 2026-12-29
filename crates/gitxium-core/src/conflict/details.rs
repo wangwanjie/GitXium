@@ -374,11 +374,7 @@ impl Repository {
         kind: ConflictKind,
     ) -> Result<OnDisk> {
         let full = self.root().join(path);
-        let metadata = match fs::symlink_metadata(&full) {
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let metadata = self.file_metadata(path)?;
         let [_, ours, theirs] = stages;
         let Some(metadata) = metadata else {
             return Ok(match (ours, theirs) {
@@ -524,10 +520,7 @@ impl Repository {
                 index.push_str(&entry(stage, number, name));
             }
             update(index)?;
-            let leftover = self.root().join(other);
-            if fs::symlink_metadata(&leftover).is_ok_and(|metadata| !metadata.is_dir()) {
-                fs::remove_file(leftover)?;
-            }
+            self.delete_file(other)?;
             let merged = self.conflict(name)?;
             if merged.binary {
                 git.args(["--literal-pathspecs", "checkout", "-q", "--ours", "--", name])

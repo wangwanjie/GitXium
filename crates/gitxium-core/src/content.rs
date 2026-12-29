@@ -483,6 +483,10 @@ impl Repository {
         if !parent.starts_with(dunce::canonicalize(self.root())?) {
             return Err(GitError::invalid(format!("path leaves the worktree: {path:?}")));
         }
+        // Behind a link to another folder of the worktree is another file; for Git this one is gone
+        if crate::journal::blocker(self.root(), &crate::journal::Raw::from(path)).is_some() {
+            return Err(not_found(path));
+        }
         Ok(())
     }
 

@@ -36,7 +36,7 @@ use self::{
 pub(crate) use self::{
     inspect::{next_undo_action, traces},
     outline::{Outline, stamp},
-    raw::{Raw, nul_joined, nul_split},
+    raw::{Blockers, Raw, blocker, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::{copy_index, unsaveable},
     state::read_objects,

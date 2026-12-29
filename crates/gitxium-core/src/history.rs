@@ -219,6 +219,10 @@ impl Repository {
             if !parent.starts_with(dunce::canonicalize(self.root())?) {
                 return Ok(None);
             }
+            // Behind a link is another file
+            if crate::journal::blocker(self.root(), &crate::journal::Raw::from(path)).is_some() {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
             if full.symlink_metadata()?.is_symlink() {
                 let target = std::fs::read_link(&full)?;
                 return Ok(Some(target.into_os_string().into_encoded_bytes()));

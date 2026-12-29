@@ -143,6 +143,12 @@ impl Repository {
             return Ok(None);
         }
         let full = self.root().join(path.trim_end_matches('/'));
+        // Deleted for Git, even where the link that replaced its folder leads out of the worktree
+        if crate::journal::blocker(self.root(), &crate::journal::Raw::from(path)).is_some()
+            && self.index_entry(path)?.is_some()
+        {
+            return Ok(None);
+        }
         match self.check_inside(&full, path) {
             Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
             checked => checked?,

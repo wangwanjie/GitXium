@@ -240,13 +240,7 @@ impl Repository {
             .flat_map(names)
             .collect();
         if !from_disk.is_empty() {
-            view.git()
-                .writes()
-                .cancel(cancel)
-                .args([LITERAL, "add", "-A"])
-                .args(FROM_STDIN)
-                .stdin(nul_joined(&from_disk))
-                .run()?;
+            view.add_paths(&view.git().writes().cancel(cancel), &from_disk)?;
         }
 
         // Entries that did not change may be missing locally in a partial clone; asking for them would use the network

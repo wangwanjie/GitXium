@@ -1,6 +1,6 @@
 //! Taking a decision about a conflicted file back while the operation is still going on.
 
-use std::{collections::BTreeMap, fs};
+use std::collections::BTreeMap;
 
 use super::Stage;
 use crate::{
@@ -65,7 +65,7 @@ impl Repository {
             })?;
             let is_file = |stage: &Option<Stage>| stage.as_ref().is_some_and(|stage| stage.mode != "160000");
             if stages.iter().any(is_file) {
-                self.refuse_folder(&Raw::from(path))?;
+                self.refuse_displaced(&Raw::from(path))?;
             }
             // Mode 0 removes the decision, so that only the three sides are left
             let width = stages.iter().flatten().next().map_or(40, |stage| stage.oid.len());
@@ -93,13 +93,7 @@ impl Repository {
                 (true, true) => checkout(&["--merge"]).or_else(|_| checkout(&["--ours"])),
                 (true, false) => checkout(&["--ours"]),
                 (false, true) => checkout(&["--theirs"]),
-                (false, false) => {
-                    let full = self.root().join(path);
-                    if fs::symlink_metadata(&full).is_ok_and(|file| !file.is_dir()) {
-                        fs::remove_file(full)?;
-                    }
-                    Ok(())
-                }
+                (false, false) => self.delete_file(path),
             }
         })
     }

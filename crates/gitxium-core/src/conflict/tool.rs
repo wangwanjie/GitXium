@@ -42,11 +42,11 @@ impl Repository {
         let index = folder.path().join("index");
         let copy = files.join(path);
         fs::create_dir_all(copy.parent().unwrap_or(&files))?;
-        match fs::copy(self.root().join(path), &copy) {
-            Ok(_) => {}
+        if self.file_metadata(path)?.is_some() {
+            fs::copy(self.root().join(path), &copy)?;
+        } else {
             // Deleted on disk, although both sides are still known
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::write(&copy, "")?,
-            Err(error) => return Err(error.into()),
+            fs::write(&copy, "")?;
         }
         copy_index(&self.git_dir().join("index"), &index)?;
         let before = fs::read(&copy)?;

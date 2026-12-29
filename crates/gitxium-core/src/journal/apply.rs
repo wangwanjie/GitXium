@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{
-    raw::{Raw, nul_joined, nul_split},
+    raw::{Blockers, Raw, nul_joined, nul_split},
     shadow::{self, Shadow},
     state::{self, Captured, Special, Stashed, State},
     trash,
@@ -616,6 +616,7 @@ fn clear_way(
         .collect();
     let mut same = vec![];
     let mut blocked: Vec<Raw> = vec![];
+    let mut blockers = Blockers::new(repo.root());
     for (path, value) in files {
         let added = matches!(present.get(path), Some((None, Some(_))));
         if value.is_none() || !added {
@@ -626,16 +627,12 @@ fn clear_way(
             continue;
         }
         // A parent that is a file outside the snapshot would be replaced by a folder
-        let mut prefix = path.0.as_slice();
-        while let Some(slash) = prefix.iter().rposition(|byte| *byte == b'/') {
-            prefix = &prefix[..slash];
-            let parent = Raw::from(prefix);
-            if let Ok(metadata) = fs::symlink_metadata(parent.under(repo.root())) {
-                if !metadata.is_dir() && !matches!(present.get(&parent), Some((Some(_), None))) {
-                    blocked.push(parent);
-                }
-                break;
+        if let Some(parent) = blockers.of(path) {
+            if !matches!(present.get(&parent), Some((Some(_), None))) {
+                blocked.push(parent);
             }
+            // Whatever the disk shows here is behind a link, and not in the way
+            continue;
         }
         match fs::symlink_metadata(path.under(repo.root())) {
             Ok(metadata) if metadata.is_dir() => {

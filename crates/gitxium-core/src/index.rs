@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     error::{ErrorCode, GitError, Result},
-    journal::{Raw, nul_joined, nul_split, unsaveable},
+    journal::{Blockers, Raw, blocker, nul_joined, nul_split, unsaveable},
     model::{ChangeKind, DiffLine, DiffOptions, DiffSource, FileDiff, Hunk, LineKind, LineSelection},
     repo::Repository,
     runner::Git,
@@ -31,14 +31,70 @@ impl Repository {
     pub fn stage(&self, paths: &[String]) -> Result<()> {
         let paths = clean_paths(paths)?;
         self.mutate("stage", &summary(&paths), |git| {
-            let git = git.args([LITERAL, "add", "-A"]);
             if paths.is_empty() {
-                git.run()?;
-            } else {
-                git.args(FROM_STDIN).stdin(nul_joined(&paths)).run()?;
+                git.args([LITERAL, "add", "-A"]).run()?;
+                return Ok(());
             }
-            Ok(())
+            self.add_paths(&git, &paths)
         })
+    }
+
+    /// `git add -A` for chosen paths, into the index `git` works with. Git refuses files whose folder was replaced by a
+    /// link, although it lists them as deleted, so their removal is staged separately.
+    pub(crate) fn add_paths(&self, git: &Git, paths: &[Raw]) -> Result<()> {
+        let mut blockers = Blockers::new(self.root());
+        let (gone, mut rest): (Vec<Raw>, Vec<Raw>) = paths
+            .iter()
+            .cloned()
+            .partition(|path| blockers.of(path).is_some());
+        let mut removed = vec![];
+        if !gone.is_empty() {
+            let output = git.clone().args(["ls-files", "-z"]).run()?;
+            let mut unknown: HashSet<Vec<u8>> = gone
+                .into_iter()
+                .map(|path| path.0.strip_suffix(b"/").map(<[u8]>::to_vec).unwrap_or(path.0))
+                .collect();
+            let chosen = unknown.clone();
+            for file in nul_split(&output.stdout) {
+                // The file itself or one of its folders
+                let ends = memchr::memchr_iter(b'/', &file.0).chain([file.0.len()]);
+                let mut names = ends.map(|end| &file.0[..end]);
+                if let Some(name) = names.find(|name| chosen.contains(*name)) {
+                    unknown.remove(name);
+                    removed.push(file.clone());
+                }
+            }
+            // Git explains what is wrong with these
+            rest.extend(unknown.into_iter().map(Raw));
+        }
+        // First, because it may refuse, and then nothing has changed
+        if !rest.is_empty() {
+            git.clone()
+                .args([LITERAL, "add", "-A"])
+                .args(FROM_STDIN)
+                .stdin(nul_joined(&rest))
+                .run()?;
+        }
+        if !removed.is_empty() {
+            git.clone()
+                .args(["update-index", "--force-remove", "-z", "--stdin"])
+                .stdin(nul_joined(&removed))
+                .run()?;
+        }
+        Ok(())
+    }
+
+    /// Tracked files whose folder was replaced by a link or a file. `git ls-files -m -d` follows links, so it takes
+    /// them for present, and even for unchanged when the same content is behind the link.
+    pub(crate) fn blocked_files(&self) -> Result<Vec<(Raw, Raw)>> {
+        let output = self.git().args(["ls-files", "-t", "-z"]).run()?;
+        let mut blockers = Blockers::new(self.root());
+        // `S path` is a file left out by a sparse checkout, which is not missing
+        Ok(nul_split(&output.stdout)
+            .filter(|record| !record.0.starts_with(b"S "))
+            .filter_map(|record| record.0.get(2..).map(Raw::from))
+            .filter_map(|path| blockers.of(&path).map(|above| (path, above)))
+            .collect())
     }
 
     /// Unstages paths; an empty list means everything. Works before the first commit.
@@ -81,7 +137,8 @@ impl Repository {
                     .run()?;
                 // A folder here is another repository, which stays
                 let is_file = |path: &Raw| {
-                    fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| !entry.is_dir())
+                    blocker(self.root(), path).is_none()
+                        && fs::symlink_metadata(path.under(self.root())).is_ok_and(|entry| !entry.is_dir())
                 };
                 added = nul_split(&output.stdout)
                     .filter(|path| covers(paths, path) && is_file(path))
@@ -124,17 +181,23 @@ impl Repository {
         }
         let mut modified: HashSet<Raw> = HashSet::new();
         let mut untracked: BTreeSet<Raw> = added.into_iter().collect();
-        // `? path` for untracked files, `C path` or `R path` for changed and deleted ones
-        for record in list(&["-t", "-m", "-d", "-o", "--exclude-standard"])? {
-            let Some(path) = record
-                .0
-                .get(2..)
-                .map(Raw::from)
-                .filter(|path| covers(paths, path))
-            else {
+        let mut blockers = Blockers::new(self.root());
+        // `? path` for untracked files, `C path` or `R path` for changed and deleted ones, `H path` for all tracked ones
+        for record in list(&["-t", "-c", "-m", "-d", "-o", "--exclude-standard"])? {
+            let (Some(tag), Some(path)) = (record.0.first(), record.0.get(2..).map(Raw::from)) else {
                 continue;
             };
-            if record.0.starts_with(b"? ") {
+            let relevant = match tag {
+                // Left out by a sparse checkout
+                b'S' => false,
+                // Git follows links here and may take a file for unchanged that it lists as deleted elsewhere
+                b'H' => blockers.of(&path).is_some(),
+                _ => true,
+            };
+            if !relevant || !covers(paths, &path) {
+                continue;
+            }
+            if *tag == b'?' {
                 untracked.insert(path);
             } else {
                 modified.insert(path);
@@ -182,7 +245,7 @@ impl Repository {
             let full = path.under(self.root());
             // Restoring a tracked file has already put its folder where this file was
             if !fs::symlink_metadata(&full).is_ok_and(|entry| entry.is_dir()) {
-                remove_file(self.root(), &full)?;
+                remove_file(self.root(), path)?;
             }
         }
         Ok(())
@@ -367,12 +430,13 @@ impl Repository {
     fn edit_file(&self, path: &str, diff: &FileDiff, selected: &Selected) -> Result<()> {
         let full = self.root().join(path);
         self.refuse_unsaveable([&Raw::from(path)])?;
+        self.refuse_blocked(path)?;
         let deleted = diff.change.kind == ChangeKind::Deleted;
         let base = if deleted { vec![] } else { fs::read(&full)? };
         let content = splice(&base, diff, selected, Side::New, true)?;
         let created = matches!(diff.change.kind, ChangeKind::Added | ChangeKind::Untracked);
         if created && selected.all && content.is_empty() {
-            return remove_file(self.root(), &full);
+            return remove_file(self.root(), &Raw::from(path));
         }
         if deleted && let Some(parent) = full.parent() {
             fs::create_dir_all(parent)?;
@@ -388,7 +452,16 @@ impl Repository {
 
     /// Refuses to destroy files that snapshots leave out, since undo could not bring them back.
     pub(crate) fn refuse_unsaveable<'a>(&self, paths: impl IntoIterator<Item = &'a Raw>) -> Result<()> {
+        let mut blockers = Blockers::new(self.root());
+        let mut checked = HashSet::new();
         for path in paths {
+            // Behind a link the disk shows files that are not the ones Git means
+            if let Some(above) = blockers.of(path) {
+                if checked.insert(above.clone()) {
+                    self.refuse_above(path, &above)?;
+                }
+                continue;
+            }
             if unsaveable(&path.under(self.root())).is_some() {
                 return Err(GitError::new(
                     ErrorCode::ConfirmationRequired,
@@ -403,42 +476,70 @@ impl Repository {
             if folder && !self.is_submodule(path)? {
                 self.refuse_folder(path)?;
             }
-            self.refuse_file_above(path)?;
         }
         Ok(())
     }
 
     /// Git also replaces a file or link that stands where the folder of a tracked file belongs.
-    fn refuse_file_above(&self, path: &Raw) -> Result<()> {
-        let mut name = path.0.strip_suffix(b"/").unwrap_or(&path.0);
-        while let Some(slash) = name.iter().rposition(|byte| *byte == b'/') {
-            name = &name[..slash];
-            let above = Raw::from(name);
-            let full = above.under(self.root());
-            let Ok(entry) = fs::symlink_metadata(&full) else {
-                continue;
-            };
-            if entry.is_dir() {
-                return Ok(());
-            }
-            let ignored = self
-                .git()
-                .args(["check-ignore", "-q", "--no-index", "-z", "--stdin"])
-                .stdin(nul_joined([&above]))
-                .output()?;
-            if ignored.code == 0 || unsaveable(&full).is_some() {
-                return Err(GitError::new(
-                    ErrorCode::DirtyWorktree,
-                    format!(
-                        "{} stands where the folder of {} was, and it could not be brought back",
-                        above.text(),
-                        path.text()
-                    ),
-                )
-                .with_hint("Move this file away first; undo does not cover ignored files."));
-            }
+    fn refuse_above(&self, path: &Raw, above: &Raw) -> Result<()> {
+        let ignored = self
+            .git()
+            .args(["check-ignore", "-q", "--no-index", "-z", "--stdin"])
+            .stdin(nul_joined([above]))
+            .output()?;
+        if ignored.code == 0 || unsaveable(&above.under(self.root())).is_some() {
+            return Err(GitError::new(
+                ErrorCode::DirtyWorktree,
+                format!(
+                    "{} stands where the folder of {} was, and it could not be brought back",
+                    above.text(),
+                    path.text()
+                ),
+            )
+            .with_hint("Move this file away first; undo does not cover ignored files."));
         }
         Ok(())
+    }
+
+    /// Refuses to write a file into a folder that is a link or a file by now. The content would end up behind the link,
+    /// in a place no snapshot of this file covers.
+    pub(crate) fn refuse_blocked(&self, path: &str) -> Result<()> {
+        match blocker(self.root(), &Raw::from(path)) {
+            None => Ok(()),
+            Some(above) => Err(GitError::new(
+                ErrorCode::DirtyWorktree,
+                format!("{} stands where the folder of {path} was", above.text()),
+            )
+            .with_hint("Discard the whole file instead, or move the link or file away first.")),
+        }
+    }
+
+    /// What is on disk at this path; `None` when there is nothing, which is also true behind a link.
+    pub(crate) fn file_metadata(&self, path: &str) -> Result<Option<fs::Metadata>> {
+        if blocker(self.root(), &Raw::from(path)).is_some() {
+            return Ok(None);
+        }
+        match fs::symlink_metadata(self.root().join(path)) {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Deletes this file or link, if there is one.
+    pub(crate) fn delete_file(&self, path: &str) -> Result<()> {
+        if self.file_metadata(path)?.is_some_and(|entry| !entry.is_dir()) {
+            fs::remove_file(self.root().join(path))?;
+        }
+        Ok(())
+    }
+
+    /// Refuses when writing this file would replace something that undo could not bring back.
+    pub(crate) fn refuse_displaced(&self, path: &Raw) -> Result<()> {
+        match blocker(self.root(), path) {
+            Some(above) => self.refuse_above(path, &above),
+            None => self.refuse_folder(path),
+        }
     }
 
     /// Git replaces a folder that stands where a tracked file belongs, with everything inside. Snapshots have neither
@@ -485,7 +586,8 @@ impl Repository {
     /// Same check for all tracked files with unstaged changes.
     pub(crate) fn refuse_unsaveable_changes(&self) -> Result<()> {
         let output = self.git().args(["ls-files", "-z", "-m"]).run()?;
-        let modified: Vec<Raw> = nul_split(&output.stdout).collect();
+        let mut modified: Vec<Raw> = nul_split(&output.stdout).collect();
+        modified.extend(self.blocked_files()?.into_iter().map(|(path, _)| path));
         self.refuse_unsaveable(&modified)
     }
 
@@ -529,46 +631,55 @@ impl Repository {
             .run()?;
         let mut existing = vec![];
         let mut ignored: Vec<Raw> = vec![];
+        let mut blockers = Blockers::new(self.root());
         for path in nul_split(&output.stdout) {
             if written.as_ref().is_some_and(|written| !written.contains(&path)) {
                 continue;
             }
-            // Either the file itself or a file standing where a folder is needed
-            let mut name = path.0.as_slice();
-            loop {
-                let candidate = Raw::from(name);
-                if let Ok(metadata) = fs::symlink_metadata(candidate.under(self.root())) {
-                    if !metadata.is_dir() {
-                        existing.push(candidate);
-                    } else if name.len() == path.0.len() {
-                        // Git removes a folder standing where a file is needed, with everything inside
-                        let inside = self
-                            .git()
-                            .args([LITERAL, "ls-files", "-z", "-o", "-i", "--exclude-standard"])
-                            .arg("--")
-                            .arg(candidate.text())
-                            .run()?;
-                        ignored.extend(nul_split(&inside.stdout));
-                        // Nor does any snapshot have the history of a repository in there
-                        if find_repository(&candidate.under(self.root())).is_some() {
-                            ignored.push(candidate);
-                        }
-                    }
-                    break;
+            // Either a file standing where a folder is needed or the file itself. Git refuses to judge names behind a
+            // link, so only the link itself may be asked about
+            if let Some(above) = blockers.of(&path) {
+                if existing.last() != Some(&above) {
+                    existing.push(above);
                 }
-                match name.iter().rposition(|byte| *byte == b'/') {
-                    Some(slash) => name = &name[..slash],
-                    None => break,
-                }
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(path.under(self.root())) else {
+                continue;
+            };
+            if !metadata.is_dir() {
+                existing.push(path);
+                continue;
+            }
+            // Git removes a folder standing where a file is needed, with everything inside
+            let inside = self
+                .git()
+                .args([LITERAL, "ls-files", "-z", "-o", "-i", "--exclude-standard"])
+                .arg("--")
+                .arg(path.text())
+                .run()?;
+            ignored.extend(nul_split(&inside.stdout));
+            // Nor does any snapshot have the history of a repository in there
+            if find_repository(&path.under(self.root())).is_some() {
+                ignored.push(path);
             }
         }
         if !existing.is_empty() {
             let output = self
                 .git()
-                .args(["check-ignore", "-z", "--stdin"])
+                // With the index, a link counts as tracked while files of the folder it replaced still are
+                .args(["check-ignore", "--no-index", "-z", "--stdin"])
                 .stdin(nul_joined(&existing))
                 .output()?;
-            ignored.extend(nul_split(&output.stdout));
+            let mut found: HashSet<Raw> = nul_split(&output.stdout).collect();
+            if !found.is_empty() {
+                // Snapshots do have tracked files, whatever the rules say
+                let tracked = self.git().args(["ls-files", "-z"]).run()?;
+                for path in nul_split(&tracked.stdout) {
+                    found.remove(&path);
+                }
+            }
+            ignored.extend(existing.into_iter().filter(|path| found.contains(path)));
         }
         if ignored.is_empty() {
             return Ok(());
@@ -585,9 +696,13 @@ impl Repository {
     }
 }
 
-/// Deletes a file and the folders it leaves empty.
-pub(crate) fn remove_file(root: &Path, path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
+/// Deletes a file and the folders it leaves empty. Behind a link it is another file, which stays.
+pub(crate) fn remove_file(root: &Path, path: &Raw) -> Result<()> {
+    if blocker(root, path).is_some() {
+        return Ok(());
+    }
+    let path = path.under(root);
+    match fs::remove_file(&path) {
         // "Not a directory": a file has taken the place of the folder it was in
         Err(error)
             if !matches!(
@@ -877,6 +992,9 @@ fn splice(base: &[u8], diff: &FileDiff, selected: &Selected, side: Side, on_disk
     }
     Ok(out.concat())
 }
+
+#[cfg(all(test, unix))]
+mod links;
 
 #[cfg(test)]
 mod tests {

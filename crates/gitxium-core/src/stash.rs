@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{
     error::{ErrorCode, GitError, Result},
     index::{FROM_STDIN, LITERAL, clean_paths, covers, remove_file},
-    journal::{Raw, nul_joined, nul_split},
+    journal::{Blockers, Raw, nul_joined, nul_split},
     model::{DiffSource, FileChange, Oid, Stash},
     repo::Repository,
 };
@@ -114,11 +114,17 @@ impl Repository {
                     .with_hint("Include untracked files if only new files exist.")
             };
             if !paths.is_empty() {
-                return if self.stash_files_only(&paths, message, options.keep_index)? {
+                return if self.stash_files_only(&paths, message, options.keep_index, true)? {
                     Ok(())
                 } else {
                     Err(nothing())
                 };
+            }
+            // `git stash` itself fails for files whose folder was replaced by a link
+            let behind_link = |(_, above): &(Raw, Raw)| above.under(self.root()).is_symlink();
+            if self.blocked_files()?.iter().any(behind_link) {
+                self.stash_files_only(&paths, message, options.keep_index, options.include_untracked)?;
+                return Ok(());
             }
             let before = self.stash_tip()?;
             let mut git = git.args(["stash", "push", "-q"]);
@@ -142,7 +148,13 @@ impl Repository {
 
     /// Builds the stash from exactly these files. `git stash push -- <paths>` would also record whatever else is
     /// staged, and bring it back when the stash is applied. Returns `false` when none of the files has changes.
-    fn stash_files_only(&self, paths: &[Raw], message: Option<&str>, keep_index: bool) -> Result<bool> {
+    fn stash_files_only(
+        &self,
+        paths: &[Raw],
+        message: Option<&str>,
+        keep_index: bool,
+        include_untracked: bool,
+    ) -> Result<bool> {
         let Some(head) = self.head_commit()? else {
             return Err(
                 GitError::new(ErrorCode::NotFound, "there is no commit to stash against")
@@ -155,11 +167,16 @@ impl Repository {
                     .with_hint("Resolve the conflicts first."),
             );
         }
-        let list = |args: &[&str]| -> Result<BTreeSet<Raw>> {
+        let list_all = |args: &[&str]| -> Result<BTreeSet<Raw>> {
             let output = self.git().args(args).run()?;
             Ok(nul_split(&output.stdout)
-                .filter(|path| covers(paths, path) && !path.0.ends_with(b"/"))
+                .filter(|path| !path.0.ends_with(b"/"))
                 .collect())
+        };
+        let list = |args: &[&str]| -> Result<BTreeSet<Raw>> {
+            let mut files = list_all(args)?;
+            files.retain(|path| covers(paths, path));
+            Ok(files)
         };
         let names = [
             "diff",
@@ -170,8 +187,13 @@ impl Repository {
         ];
         let mut changed = list(&[&names[..], &[&head, "--"]].concat())?;
         changed.extend(list(&[&names[..], &["--cached", &head, "--"]].concat())?);
-        let mut new = list(&["ls-files", "-z", "--others", "--exclude-standard"])?;
-        new.retain(|path| !changed.contains(path));
+        let mut blockers = Blockers::new(self.root());
+        // Bringing a file back removes the link or file that took the place of its folder, so that has to be saved too
+        let displaced: BTreeSet<Raw> = changed.iter().filter_map(|path| blockers.of(path)).collect();
+        let mut new = list_all(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        new.retain(|path| {
+            !changed.contains(path) && (displaced.contains(path) || include_untracked && covers(paths, path))
+        });
         if changed.is_empty() && new.is_empty() {
             return Ok(false);
         }
@@ -187,11 +209,19 @@ impl Repository {
             .stdin(self.staged_entries(&changed, head.len())?)
             .run()?;
         let staged = tree("tracked")?;
-        let add = |name: &str, paths: &BTreeSet<Raw>| {
-            scratch(name)
-                .args(["update-index", "--add", "--remove", "-z", "--stdin"])
-                .stdin(nul_joined(paths))
-                .run()
+        let mut add = |name: &str, paths: &BTreeSet<Raw>| -> Result<()> {
+            // Git refuses these instead of taking them for deleted
+            let (gone, rest): (Vec<&Raw>, Vec<&Raw>) =
+                paths.iter().partition(|path| blockers.of(path).is_some());
+            for (option, paths) in [("--force-remove", gone), ("--remove", rest)] {
+                if !paths.is_empty() {
+                    scratch(name)
+                        .args(["update-index", "--add", option, "-z", "--stdin"])
+                        .stdin(nul_joined(paths))
+                        .run()?;
+                }
+            }
+            Ok(())
         };
         add("tracked", &changed)?;
         let on_disk = tree("tracked")?;
@@ -236,22 +266,25 @@ impl Repository {
     fn staged_entries(&self, paths: &BTreeSet<Raw>, id_length: usize) -> Result<Vec<u8>> {
         let output = self.git().args(["ls-files", "-s", "-z"]).run()?;
         let mut missing: BTreeSet<&Raw> = paths.iter().collect();
-        let mut entries = vec![];
+        let mut present = vec![];
         for record in output.stdout.split(|byte| *byte == 0) {
             let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
                 continue;
             };
             let path = Raw::from(&record[tab + 1..]);
             if missing.remove(&path) {
-                entries.extend_from_slice(record);
-                entries.push(0);
+                present.extend_from_slice(record);
+                present.push(0);
             }
         }
+        // Removals come first so a file or link can take the place of a folder
+        let mut entries = vec![];
         for path in missing {
             entries.extend_from_slice(format!("0 {}\t", "0".repeat(id_length)).as_bytes());
             entries.extend_from_slice(&path.0);
             entries.push(0);
         }
+        entries.extend(present);
         Ok(entries)
     }
 
@@ -295,10 +328,7 @@ impl Repository {
                 .run()?;
         }
         for path in gone.into_iter().chain(new) {
-            let full = path.under(self.root());
-            if full.symlink_metadata().is_ok() {
-                remove_file(self.root(), &full)?;
-            }
+            remove_file(self.root(), path)?;
         }
         if back.is_empty() {
             return Ok(());
@@ -504,10 +534,8 @@ impl Repository {
 
     /// The file as Git would store it now.
     fn file_on_disk(&self, path: &Raw) -> Result<Option<Entry>> {
-        let metadata = match fs::symlink_metadata(path.under(self.root())) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(metadata) = self.file_metadata(&path.text())? else {
+            return Ok(None);
         };
         if !metadata.is_file() {
             return Err(GitError::new(

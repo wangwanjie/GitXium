@@ -159,6 +159,7 @@ impl Repository {
         self.mutate("file.edit", &file.path, |_| {
             self.check_may_edit(&file.path)?;
             self.check_unchanged(file)?;
+            self.refuse_blocked(&file.path)?;
             Ok(disk::replace(&self.root().join(&file.path), &data)?)
         })?;
         EditableFile::new(&file.path, &data, Some(file.encoding))

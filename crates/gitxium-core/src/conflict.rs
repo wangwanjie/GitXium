@@ -109,18 +109,17 @@ impl Repository {
             data.extend_from_slice(line.as_bytes());
         }
         let full = self.root().join(path);
-        match fs::symlink_metadata(&full) {
-            Ok(meta) if meta.is_symlink() => {
+        match self.file_metadata(path)? {
+            Some(meta) if meta.is_symlink() => {
                 data.extend_from_slice(b"link\n");
                 data.extend_from_slice(fs::read_link(&full)?.as_os_str().as_encoded_bytes());
             }
-            Ok(meta) if meta.is_file() => {
+            Some(meta) if meta.is_file() => {
                 data.extend_from_slice(b"file\n");
                 data.extend(fs::read(&full)?);
             }
-            Ok(_) => data.extend_from_slice(b"folder"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => data.extend_from_slice(b"absent"),
-            Err(error) => return Err(error.into()),
+            Some(_) => data.extend_from_slice(b"folder"),
+            None => data.extend_from_slice(b"absent"),
         }
         Ok(self
             .git()
@@ -331,8 +330,7 @@ impl Repository {
                 Resolution::Theirs => theirs,
                 Resolution::Delete => None,
                 Resolution::Worktree => {
-                    git.args(["--literal-pathspecs", "add", "-A", "--", path]).run()?;
-                    return Ok(());
+                    return self.add_paths(&git, &[Raw::from(path)]);
                 }
                 Resolution::Content(text) => {
                     let mode = merged_mode(&base, &ours, &theirs);
@@ -351,15 +349,12 @@ impl Repository {
             };
             let Some(Stage { mode, oid }) = chosen else {
                 git.args(["update-index", "--force-remove", "--", path]).run()?;
-                let full = self.root().join(path);
-                if fs::symlink_metadata(&full).is_ok_and(|metadata| !metadata.is_dir()) {
-                    fs::remove_file(full)?;
-                }
+                self.delete_file(path)?;
                 return Ok(());
             };
             if mode != "160000" {
                 // For example a submodule on the other side, with work in it that no snapshot has
-                self.refuse_folder(&Raw::from(path))?;
+                self.refuse_displaced(&Raw::from(path))?;
             }
             git.args(["update-index", "--add", "-z", "--index-info"])
                 .stdin(format!("{mode} {oid} 0\t{path}\0"))

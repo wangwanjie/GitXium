@@ -14,7 +14,7 @@ use std::{
 use super::{
     files::{IndexKey, index_key, parse_index},
     known::Known,
-    raw::{Raw, nul_joined, nul_split},
+    raw::{Blockers, Raw, blocker, nul_joined, nul_split},
     state::{IndexEntry, Omitted, Stamp},
 };
 use crate::{error::Result, model::Oid, repo::Repository, runner::Git};
@@ -208,12 +208,19 @@ impl<'a> Shadow<'a> {
         let mut add = vec![];
         let mut omitted = Omitted::new();
         let mut seen = HashSet::new();
-        for path in changed
-            .iter()
-            .chain(tracked_ignored.iter().filter(|path| !present.contains(path)))
-        {
+        let mut blockers = Blockers::new(self.repo.root());
+        let listed = changed.iter().map(|path| (path, true));
+        let others = tracked_ignored.iter().filter(|path| !present.contains(path));
+        for (path, own) in listed.chain(others.map(|path| (path, false))) {
             // A trailing slash marks a nested repository, which has its own history
             if path.0.ends_with(b"/") || dropped.contains(path) || !seen.insert(path) {
+                continue;
+            }
+            // Gone for Git, although the disk may show a file behind a link. Adding it would fail
+            if blockers.of(path).is_some() {
+                if own {
+                    drop.push(path.clone());
+                }
                 continue;
             }
             match unsaveable(&path.under(self.repo.root())) {
@@ -258,7 +265,9 @@ impl<'a> Shadow<'a> {
             if gone.as_ref().is_some_and(|dir| path.0.starts_with(dir)) {
                 continue;
             }
-            if fs::symlink_metadata(path.under(self.repo.root())).is_ok() {
+            if let Some(above) = blocker(self.repo.root(), path) {
+                gone = Some([&above.0[..], b"/"].concat());
+            } else if fs::symlink_metadata(path.under(self.repo.root())).is_ok() {
                 // A trailing slash marks a repository, such as a submodule, that no rule covers
                 let mut folder = path.clone();
                 folder.0.push(b'/');
@@ -339,8 +348,12 @@ impl<'a> Shadow<'a> {
 /// Size and time of a file that cannot be put into a snapshot.
 pub(crate) fn unsaveable(path: &Path) -> Option<Stamp> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() {
+    if metadata.is_dir() || metadata.is_symlink() {
         return None;
+    }
+    // Git cannot store a pipe or a socket, and opening one could wait forever
+    if !metadata.is_file() {
+        return stamp(path);
     }
     let readable = fs::File::open(path)
         .err()

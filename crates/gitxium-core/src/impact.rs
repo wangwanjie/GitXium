@@ -16,7 +16,7 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     index::{LITERAL, clean_paths, covers, summary},
     integrate::OngoingKind,
-    journal::{Raw, nul_split, stamp},
+    journal::{Blockers, Raw, blocker, nul_split, stamp},
     model::{JournalEntry, Oid},
     publish::PushCommit,
     repo::Repository,
@@ -448,6 +448,8 @@ impl Repository {
         let affected: Vec<Raw> = affected.into_iter().collect();
         self.refuse_unsaveable(&affected)?;
         impact.target = summary(&affected);
+        // Named only for the preview: discarding a link would take back everything that was in its place
+        self.add_displaced(&mut changed)?;
         let files = changed
             .iter()
             .map(|(path, effect)| FileImpact {
@@ -525,15 +527,7 @@ impl Repository {
 
     /// A file, or a link, where the path needs a folder.
     fn file_in_the_way(&self, path: &Raw) -> Option<Raw> {
-        let mut name = path.0.as_slice();
-        while let Some(slash) = name.iter().rposition(|byte| *byte == b'/') {
-            name = &name[..slash];
-            let parent = Raw::from(name);
-            if let Ok(metadata) = fs::symlink_metadata(parent.under(self.root())) {
-                return (!metadata.is_dir()).then_some(parent);
-            }
-        }
-        None
+        blocker(self.root(), path)
     }
 
     /// The version, and mode and object of one file in it.
@@ -605,10 +599,8 @@ impl Repository {
 
     fn survey_file(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
         let (target, raw, mode, object) = self.recorded(revision, path)?;
-        let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
         let tracked = self.listed(&["-c"])?.contains(&raw);
-        let full = raw.under(self.root());
-        let present = fs::symlink_metadata(&full).ok();
+        let present = self.file_metadata(path)?;
         if present.as_ref().is_some_and(fs::Metadata::is_dir) {
             return Err(
                 GitError::new(ErrorCode::AlreadyExists, format!("{path} is a folder now"))
@@ -622,6 +614,7 @@ impl Repository {
             )
             .with_hint("Rename that file first."));
         }
+        let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
         if present.is_some() && ignored && !tracked {
             return Err(GitError::new(
                 ErrorCode::DirtyWorktree,
@@ -869,11 +862,17 @@ impl Repository {
         let output = git.arg("--").run()?;
         let mut fields = nul_split(&output.stdout);
         let mut changed = Changed::new();
+        let mut blockers = Blockers::new(self.root());
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
             let effect = match status.0.first() {
                 Some(b'A') => FileEffect::Deleted,
                 // Missing for git, which also applies to a file that is only not tracked any more
-                Some(b'D') if fs::symlink_metadata(path.under(self.root())).is_err() => FileEffect::Added,
+                Some(b'D')
+                    if blockers.of(&path).is_some()
+                        || fs::symlink_metadata(path.under(self.root())).is_err() =>
+                {
+                    FileEffect::Added
+                }
                 _ => FileEffect::Overwritten,
             };
             changed.insert(path, effect);

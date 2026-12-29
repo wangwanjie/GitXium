@@ -812,7 +812,10 @@ impl Repository {
                 (None, false) => HashMap::new(),
             };
             let ours = self.hashes(&paths)?;
-            let exists = |path: &str| self.root().join(path).symlink_metadata().is_ok();
+            let exists = |path: &str| {
+                journal::blocker(self.root(), &journal::Raw::from(path)).is_none()
+                    && self.root().join(path).symlink_metadata().is_ok()
+            };
             for (ix, file) in files.iter().enumerate() {
                 let old_is_gone = file.old_path.as_ref().is_none_or(|old| !exists(old));
                 // Without changed lines it is about the mode or the type, which the content does not show
@@ -866,10 +869,13 @@ impl Repository {
 
     /// Object IDs the files on disk would get.
     fn hashes<'a>(&self, paths: &[&'a str]) -> Result<HashMap<&'a str, Oid>> {
+        let mut blockers = journal::Blockers::new(self.root());
         let paths: Vec<&str> = paths
             .iter()
             .copied()
             .filter(|path| !path.contains('\n') && !path.starts_with('"'))
+            // Behind a link is another file
+            .filter(|path| blockers.of(&journal::Raw::from(*path)).is_none())
             .filter(|path| {
                 let found = self.root().join(path).symlink_metadata();
                 found.is_ok_and(|found| found.is_file() && found.len() <= CAPTURED_BYTES)

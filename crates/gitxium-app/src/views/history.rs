@@ -155,6 +155,7 @@ impl HistoryView {
                             .update(cx, |detail, cx| detail.step_file(*forward, cx));
                     }
                 }
+                DiffPaneEvent::Looked => cx.notify(),
             }),
             cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
@@ -256,6 +257,9 @@ impl HistoryView {
         view.search_content = self.search.in_content;
         view.search_regex = self.search.regex;
         view.conditions = self.search.form.clone();
+        let diff = self.diff.read(cx);
+        view.commit_file = diff.target().map(|target| target.path.clone());
+        view.history_diff = diff.look(cx);
     }
 
     pub fn unpack(&mut self, view: &TabView, window: &mut Window, cx: &mut Context<Self>) {
@@ -264,6 +268,8 @@ impl HistoryView {
         self.search.in_content = view.search_content;
         self.search.regex = view.search_regex;
         self.search.form = view.conditions.clone();
+        self.diff
+            .update(cx, |diff, cx| diff.unpack(&view.history_diff, cx));
         self.confirm_typed(cx);
         if !view.search.trim().is_empty() || !view.conditions.is_empty() {
             // Nothing is shown until the search has an answer, instead of commits that do not belong to it
@@ -275,6 +281,9 @@ impl HistoryView {
             self.returning = true;
             self.detail
                 .update(cx, |detail, cx| detail.show(Some(commit.clone()), cx));
+            if let Some(path) = &view.commit_file {
+                self.open_file(commit.clone(), path.clone(), cx);
+            }
         }
         self.on_rows_changed(cx);
     }
@@ -417,6 +426,7 @@ impl HistoryView {
             } else if !self.list(cx).is_loading() {
                 self.returning = false;
                 self.selected = None;
+                self.close_diff(cx);
             }
         }
         if self.selected.is_none()

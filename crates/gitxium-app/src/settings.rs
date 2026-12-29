@@ -111,6 +111,8 @@ pub struct Settings {
     pub wrap_diff: bool,
     /// Shows both versions of a conflict above the result instead of beside it.
     pub stacked_conflicts: bool,
+    /// Shows the common ancestor of a conflict as well.
+    pub conflict_base: bool,
     /// What is looked for before a commit.
     pub checks: CheckOptions,
     pub diff_emphasis: Emphasis,
@@ -138,6 +140,8 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub detail_width: f32,
     pub files_width: f32,
+    /// Sizes of the first parts of the other split views, in pixels, by `views::common::Split`.
+    pub splits: BTreeMap<String, f32>,
     pub ai: AiSettings,
     /// Minutes between background fetches; 0 switches them off.
     pub auto_fetch_minutes: u32,
@@ -167,6 +171,7 @@ impl Default for Settings {
             split_diff: false,
             wrap_diff: false,
             stacked_conflicts: false,
+            conflict_base: false,
             checks: CheckOptions::default(),
             diff_emphasis: Emphasis::default(),
             diff_overview: true,
@@ -182,6 +187,7 @@ impl Default for Settings {
             sidebar_width: 220.,
             detail_width: 380.,
             files_width: 320.,
+            splits: BTreeMap::new(),
             ai: AiSettings::default(),
             auto_fetch_minutes: 10,
             identities: Vec::new(),

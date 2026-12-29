@@ -14,9 +14,12 @@ use gpui_kit::{
         resizable::{h_resizable, resizable_panel},
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 
+use super::super::common::Split;
 use super::{ConflictView, HEAD_HEIGHT, sides};
 use crate::{
     state::{ConflictDraft, resolution::ShownSides},
@@ -259,11 +262,19 @@ impl ConflictView {
                 cx.listener(|this, _, _, cx| this.pick(RESULT, cx)),
             )
             .child(self.render_result(draft, window, cx));
-        let panel = |content: AnyElement| resizable_panel().size_range(px(140.)..px(10_000.)).child(content);
+        let panel = |part: usize, content: AnyElement| {
+            resizable_panel()
+                .when_some(Split::ConflictColumns.chosen_part(part, cx), |this, size| {
+                    this.size(size)
+                })
+                .size_range(px(140.)..px(10_000.))
+                .child(content)
+        };
         h_resizable("conflict-columns")
-            .child(panel(ours.into_any_element()))
-            .child(panel(result.into_any_element()))
-            .child(panel(theirs.into_any_element()))
+            .on_resize(Split::ConflictColumns.keep())
+            .child(panel(0, ours.into_any_element()))
+            .child(panel(1, result.into_any_element()))
+            .child(panel(2, theirs.into_any_element()))
             .into_any_element()
     }
 

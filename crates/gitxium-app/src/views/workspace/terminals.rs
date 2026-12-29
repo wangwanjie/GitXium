@@ -40,6 +40,10 @@ impl Workspace {
     /// The terminals are part of the repository, so they may already be there when its tab arrives in a window.
     pub(super) fn follow_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let terminals = self.terminals(cx);
+        // The shells of the last session are gone; a new one takes their place
+        if self.luggage.view.terminal_panel && !terminals.read(cx).is_visible() {
+            terminals.update(cx, |terminals, cx| terminals.show(cx));
+        }
         if self.luggage.view.terminal {
             terminals.update(cx, |terminals, cx| terminals.fill(cx));
         }

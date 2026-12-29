@@ -26,6 +26,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     rems, uniform_list,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     common,
@@ -46,8 +47,10 @@ use crate::{
 };
 
 /// Which entries are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Filter {
+    #[default]
     All,
     By(Actor),
     /// Failed or interrupted.
@@ -100,6 +103,17 @@ pub struct JournalView {
     find: Finder,
 }
 
+/// What is listed on both tabs, and which of them is open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JournalLook {
+    filter: Filter,
+    period: Period,
+    tasks: bool,
+    task: Option<String>,
+    tasks_period: Period,
+}
+
 /// The tab, and the task selected there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalPlace {
@@ -117,8 +131,11 @@ impl EventEmitter<JournalEvent> for JournalView {}
 impl JournalView {
     pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&repo, |_, _, cx| cx.notify()).detach();
+        let tasks = cx.new(|cx| HandoverView::new(repo.clone(), cx));
+        // Whoever remembers what is selected there only follows this view
+        cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
         Self {
-            tasks: cx.new(|cx| HandoverView::new(repo.clone(), cx)),
+            tasks,
             filter: Filter::All,
             period: Period::Any,
             since: Period::Any.start(),
@@ -145,6 +162,28 @@ impl JournalView {
         self.shows_tasks = show;
         self.set_active(self.active, cx);
         cx.notify();
+    }
+
+    pub fn look(&self, cx: &App) -> JournalLook {
+        let tasks = self.tasks.read(cx);
+        JournalLook {
+            filter: self.filter,
+            period: self.period,
+            tasks: self.shows_tasks,
+            task: tasks.selected(),
+            tasks_period: tasks.period(),
+        }
+    }
+
+    /// Before the page is first shown, which is when the tasks are read.
+    pub fn unpack(&mut self, look: &JournalLook, cx: &mut Context<Self>) {
+        self.filter = look.filter;
+        self.period = look.period;
+        self.since = look.period.start();
+        self.shows_tasks = look.tasks;
+        self.tasks.update(cx, |tasks, _| {
+            tasks.unpack(look.task.clone(), look.tasks_period);
+        });
     }
 
     /// What is on screen, to come back to it.

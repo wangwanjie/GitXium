@@ -22,8 +22,14 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
+use serde::{Deserialize, Serialize};
 
-use self::{bisect::BisectView, commits::CommitsView, storage::StorageView, worktrees::WorktreesView};
+use self::{
+    bisect::BisectView,
+    commits::{CommitsLook, CommitsView},
+    storage::StorageView,
+    worktrees::WorktreesView,
+};
 use super::common;
 use crate::{
     actions::ShowJournal,
@@ -32,8 +38,10 @@ use crate::{
     state::{Load, RepoEvent, RepoState},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Section {
+    #[default]
     Commits,
     Bisect,
     Worktrees,
@@ -51,6 +59,14 @@ impl Section {
             Self::Storage => t!("app.storage.title"),
         }
     }
+}
+
+/// The open section and what is listed among the lost commits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RescueLook {
+    section: Section,
+    commits: CommitsLook,
 }
 
 pub enum RescueEvent {
@@ -85,11 +101,13 @@ impl RescueView {
         cx.subscribe(&bisect, Self::forward).detach();
         let worktrees = cx.new(|cx| WorktreesView::new(repo.clone(), cx));
         cx.subscribe(&worktrees, Self::forward).detach();
+        let commits = cx.new(|cx| CommitsView::new(repo.clone(), cx));
+        cx.observe(&commits, |_, _, cx| cx.notify()).detach();
         Self {
             focus: cx.focus_handle(),
             active: false,
             section: Section::Commits,
-            commits: cx.new(|cx| CommitsView::new(repo.clone(), cx)),
+            commits,
             bisect,
             worktrees,
             storage: cx.new(|cx| StorageView::new(repo, cx)),
@@ -105,6 +123,19 @@ impl RescueView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    pub fn look(&self, cx: &App) -> RescueLook {
+        RescueLook {
+            section: self.section,
+            commits: self.commits.read(cx).look(),
+        }
+    }
+
+    pub fn unpack(&mut self, look: &RescueLook, cx: &mut Context<Self>) {
+        self.section = look.section;
+        self.commits
+            .update(cx, |commits, cx| commits.unpack(&look.commits, cx));
     }
 
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {

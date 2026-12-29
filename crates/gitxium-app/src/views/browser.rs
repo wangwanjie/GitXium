@@ -597,9 +597,10 @@ impl BrowserView {
             return common::empty(IconName::Folder, t!("app.browse.empty"), "", cx);
         }
         h_resizable("browse-split")
+            .on_resize(common::Split::Browse.keep())
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).files_width))
+                    .size(common::Split::Browse.size(px(settings(cx).files_width), cx))
                     .size_range(px(240.)..px(640.))
                     .child(
                         v_flex()

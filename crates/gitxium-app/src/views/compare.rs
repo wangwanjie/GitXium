@@ -98,6 +98,7 @@ impl CompareView {
             }),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
+                DiffPaneEvent::Looked => {}
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -647,9 +648,10 @@ impl CompareView {
             );
         }
         h_resizable("compare-split")
+            .on_resize(common::Split::Compare.keep())
             .child(
                 resizable_panel()
-                    .size(px(settings(cx).files_width))
+                    .size(common::Split::Compare.size(px(settings(cx).files_width), cx))
                     .size_range(px(240.)..px(640.))
                     .child(
                         v_flex()

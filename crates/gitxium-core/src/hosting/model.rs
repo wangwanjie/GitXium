@@ -1,7 +1,7 @@
 //! What is known about pull requests, issues and repositories on a platform. All text in here was written by others:
 //! it is shown as plain text and never interpreted.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{ChangeKind, FileChange, FileDiff, Oid};
 
@@ -34,7 +34,7 @@ pub struct RemoteRepo {
     pub updated: i64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PullState {
     #[default]

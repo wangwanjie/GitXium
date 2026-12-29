@@ -2,6 +2,8 @@
 
 use gitxium_core::{compare::CompareSide, line_history::LineHistoryQuery};
 
+use serde::{Deserialize, Serialize};
+
 use super::*;
 use crate::{
     actions::target::Object,
@@ -22,7 +24,7 @@ pub enum Navigate {
 }
 
 /// One side of a comparison and what to call it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompareEnd {
     pub side: CompareSide,
     pub label: String,

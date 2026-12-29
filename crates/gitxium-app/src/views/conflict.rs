@@ -62,7 +62,6 @@ pub struct ConflictView {
     draft: Option<Entity<ConflictDraft>>,
     /// The conflict "next" and "previous" start from, counted from 0.
     current: usize,
-    show_base: bool,
     /// The versions beside the result; only while they are shown that way.
     panes: Option<Panes>,
     /// The window is large enough for columns.
@@ -83,7 +82,6 @@ impl ConflictView {
             content: Load::default(),
             draft: None,
             current: 0,
-            show_base: false,
             panes: None,
             has_room: true,
             tool: None,
@@ -548,9 +546,9 @@ impl ConflictView {
                     Button::new("show-base")
                         .small()
                         .label(t!("app.conflict.show_base"))
-                        .selected(self.show_base)
+                        .selected(settings(cx).conflict_base)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_base = !this.show_base;
+                            update_settings(cx, |settings| settings.conflict_base ^= true);
                             this.list.remeasure();
                             cx.notify();
                         })),
@@ -875,7 +873,7 @@ impl ConflictView {
                 .child(render_lines(text, Some(color.opacity(0.07)), cx))
         };
         let line = || div().w(px(1.)).flex_none().bg(cx.theme().border);
-        let base = base.filter(|_| self.show_base);
+        let base = base.filter(|_| settings(cx).conflict_base);
         div()
             .px_3()
             .py_2()
@@ -982,7 +980,9 @@ impl ConflictView {
         let count = draft.read(cx).count();
         let part = draft.read(cx).part_of(self.current);
         let base = match part.and_then(|part| details.file.parts.get(part)) {
-            Some(ConflictPart::Conflict { base: Some(base), .. }) if self.show_base => Some(base.clone()),
+            Some(ConflictPart::Conflict { base: Some(base), .. }) if settings(cx).conflict_base => {
+                Some(base.clone())
+            }
             _ => None,
         };
         v_flex()
@@ -999,7 +999,7 @@ impl ConflictView {
                         number = self.current + 1,
                         count = count
                     )))
-                    .child(self.render_choices(part, draft, &details, self.show_base, cx))
+                    .child(self.render_choices(part, draft, &details, settings(cx).conflict_base, cx))
                     .children(self.render_combine(draft, cx))
             }))
             .children(base.map(|base| {
@@ -1043,7 +1043,13 @@ impl ConflictView {
             )
             .child(Scrollbar::vertical(&self.list));
         v_resizable("conflict-split")
-            .child(resizable_panel().size_range(px(90.)..px(10_000.)).child(parts))
+            .on_resize(common::Split::Conflict.keep())
+            .child(
+                resizable_panel()
+                    .when_some(common::Split::Conflict.chosen(cx), |this, size| this.size(size))
+                    .size_range(px(90.)..px(10_000.))
+                    .child(parts),
+            )
             .child(
                 resizable_panel()
                     .size_range(px(90.)..px(10_000.))

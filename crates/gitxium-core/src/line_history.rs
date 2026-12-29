@@ -1,6 +1,6 @@
 //! The history of some lines or of one function, across renames of the file.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     blame::unquote,
@@ -12,7 +12,7 @@ use crate::{
     runner::Cancel,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineRange {
     /// One-based, both ends included.
@@ -21,7 +21,7 @@ pub enum LineRange {
     Function { name: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LineHistoryQuery {
     pub path: String,
     pub range: LineRange,

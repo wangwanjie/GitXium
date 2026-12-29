@@ -38,6 +38,8 @@ use gpui_kit::{
 };
 
 pub use self::patch::PatchView;
+use serde::{Deserialize, Serialize};
+
 use super::{common, connections};
 use crate::{
     format,
@@ -46,8 +48,10 @@ use crate::{
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
+    #[default]
     Pulls,
     Issues,
 }
@@ -82,18 +86,48 @@ enum Opened {
     Issue(OpenIssue),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Chosen {
     Pull(u64),
     Issue(String),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Part {
     #[default]
     Talk,
     Commits,
     Files,
+}
+
+/// What is listed, and what is open next to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostingLook {
+    kind: Kind,
+    /// `None` lists all states.
+    state: Option<PullState>,
+    search: String,
+    remote: Option<String>,
+    chosen: Option<Chosen>,
+    part: Part,
+    source: bool,
+}
+
+impl Default for HostingLook {
+    fn default() -> Self {
+        Self {
+            kind: Kind::default(),
+            state: Some(PullState::Open),
+            search: String::new(),
+            remote: None,
+            chosen: None,
+            part: Part::default(),
+            source: false,
+        }
+    }
 }
 
 pub struct HostingView {
@@ -111,6 +145,8 @@ pub struct HostingView {
     list: Load<Listing>,
     listing: Cancel,
     chosen: Option<Chosen>,
+    /// What is chosen comes from the last session and has to be read once the project is known.
+    returning: bool,
     open: Load<Opened>,
     opening: Cancel,
     part: Part,
@@ -123,10 +159,16 @@ pub struct HostingView {
 }
 
 impl HostingView {
-    pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        repo: Entity<RepoState>,
+        look: &HostingLook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("hosting.search"))
+                .default_value(look.search.clone())
                 .clean_on_escape()
         });
         let subscriptions = vec![
@@ -150,22 +192,35 @@ impl HostingView {
             repo,
             focus: cx.focus_handle(),
             active: false,
-            kind: Kind::Pulls,
-            state: Some(PullState::Open),
+            kind: look.kind,
+            state: look.state,
             search,
             places: Load::default(),
-            remote: None,
+            remote: look.remote.clone(),
             client: None,
             list: Load::default(),
             listing: Cancel::new(),
-            chosen: None,
+            returning: look.chosen.is_some(),
+            chosen: look.chosen.clone(),
             open: Load::default(),
             opening: Cancel::new(),
-            part: Part::default(),
+            part: look.part,
             patch,
-            source: false,
+            source: look.source,
             sending: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn look(&self, cx: &App) -> HostingLook {
+        HostingLook {
+            kind: self.kind,
+            state: self.state,
+            search: self.search.read(cx).value().to_string(),
+            remote: self.remote.clone(),
+            chosen: self.chosen.clone(),
+            part: self.part,
+            source: self.source,
         }
     }
 
@@ -224,6 +279,7 @@ impl HostingView {
     fn forget_open(&mut self) {
         self.opening.cancel();
         self.chosen = None;
+        self.returning = false;
         self.open.clear();
     }
 
@@ -253,6 +309,9 @@ impl HostingView {
                 cx.notify();
                 if this.place().is_some() {
                     this.load_list(1, cx);
+                    if std::mem::take(&mut this.returning) {
+                        this.load_open(cx);
+                    }
                 }
             });
         })
@@ -399,6 +458,7 @@ impl HostingView {
             return;
         }
         self.part = Part::default();
+        self.returning = false;
         self.open.clear();
         self.patch.update(cx, |patch, cx| patch.show(None, cx));
         self.chosen = Some(chosen);

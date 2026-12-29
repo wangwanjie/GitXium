@@ -66,6 +66,7 @@ mod objects;
 mod past;
 mod preview;
 mod recovery;
+mod reopen;
 mod repo_tools;
 mod rescue;
 mod rewrite;

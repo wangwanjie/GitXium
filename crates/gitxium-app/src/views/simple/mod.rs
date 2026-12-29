@@ -5,4 +5,4 @@ mod compare;
 pub mod timeline;
 
 pub use changes::{Include, SimpleChanges};
-pub use timeline::TimelineView;
+pub use timeline::{OpenVersion, TimelineView};

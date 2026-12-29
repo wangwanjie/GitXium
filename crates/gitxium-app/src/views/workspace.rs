@@ -22,6 +22,7 @@ use gpui_kit::{
     },
     div, px,
 };
+use serde::{Deserialize, Serialize};
 
 use places::Places;
 pub use places::Trail;
@@ -89,12 +90,15 @@ struct OpenFile {
     _subscriptions: Rc<Vec<Subscription>>,
 }
 
-/// What a page about a file is made from, in any window.
-struct FileSpec {
+/// What a page about a file is made from, in any window or session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileSpec {
     path: String,
     subject: Subject,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Subject {
     /// Without a commit, the file on disk is shown.
     Blame {
@@ -198,11 +202,16 @@ impl Workspace {
         })
         .detach();
         let journal = cx.new(|cx| JournalView::new(state.clone(), cx));
+        journal.update(cx, |journal, cx| journal.unpack(&luggage.view.journal, cx));
+        cx.observe(&journal, |_, _, cx| cx.emit(SelectionChanged))
+            .detach();
         cx.subscribe(&journal, |this, _, event: &JournalEvent, cx| match event {
             JournalEvent::Moved(place) => this.left_journal(place.clone(), cx),
         })
         .detach();
         let rescue = cx.new(|cx| RescueView::new(state.clone(), cx));
+        rescue.update(cx, |rescue, cx| rescue.unpack(&luggage.view.rescue, cx));
+        cx.observe(&rescue, |_, _, cx| cx.emit(SelectionChanged)).detach();
         cx.subscribe_in(
             &rescue,
             window,
@@ -215,7 +224,9 @@ impl Workspace {
             },
         )
         .detach();
-        let hosting = cx.new(|cx| HostingView::new(state.clone(), window, cx));
+        let hosting = cx.new(|cx| HostingView::new(state.clone(), &luggage.view.hosting, window, cx));
+        cx.observe(&hosting, |_, _, cx| cx.emit(SelectionChanged))
+            .detach();
         let mut this = Self {
             state,
             page: luggage.view.page,
@@ -235,10 +246,14 @@ impl Workspace {
         };
         this.ensure_mode(window, cx);
         let trail = std::mem::take(&mut this.luggage.trail);
+        let over = this.luggage.view.over.take();
         if !this.simple_shown {
-            this.unpack_trail(trail, window, cx);
+            this.unpack_trail(trail, over, window, cx);
         }
         this.follow_terminals(window, cx);
+        this.journal.update(cx, |journal, cx| {
+            journal.set_active(this.page == Page::Journal, cx)
+        });
         this.rescue
             .update(cx, |rescue, cx| rescue.set_active(this.page == Page::Rescue, cx));
         this.hosting.update(cx, |hosting, cx| {
@@ -257,18 +272,28 @@ impl Workspace {
         let mut view = self.luggage.view.clone();
         view.page = self.page;
         view.terminal = self.is_terminal(cx);
+        view.terminal_panel = self.state.read(cx).terminals.read(cx).has_panel();
+        view.over = self
+            .file
+            .as_ref()
+            .map(|file| FileSpec::clone(&file.current_spec(cx)));
+        view.journal = self.journal.read(cx).look(cx);
+        view.rescue = self.rescue.read(cx).look(cx);
+        view.hosting = self.hosting.read(cx).look(cx);
         view.widths = self.state.read(cx).widths;
         view.scope = self.state.read(cx).scope().clone();
         if let Some(views) = &self.professional {
-            views.history.read(cx).describe(&mut view, cx);
+            view.sidebar = views.sidebar.read(cx).look().clone();
         }
         // Both modes list the changes, and the one in use knows which file is meant
         if settings(cx).simple {
             if let Some(simple) = &self.simple {
                 simple.changes.read(cx).describe(&mut view, cx);
+                simple.timeline.read(cx).describe(&mut view, cx);
             }
         } else if let Some(views) = &self.professional {
-            views.changes.read(cx).describe(&mut view);
+            views.changes.read(cx).describe(&mut view, cx);
+            views.history.read(cx).describe(&mut view, cx);
         }
         view
     }
@@ -371,6 +396,7 @@ impl Workspace {
                 let (view, work) = (self.luggage.view.clone(), self.luggage.simple.take());
                 changes.update(cx, |changes, cx| changes.unpack(&view, work, window, cx));
                 let timeline = cx.new(|cx| TimelineView::new(self.state.clone(), cx));
+                timeline.update(cx, |timeline, cx| timeline.unpack(&view, cx));
                 let subscriptions = [
                     cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
                     cx.observe(&timeline, |_, _, cx| cx.emit(SelectionChanged)),
@@ -382,7 +408,8 @@ impl Workspace {
                 });
             }
         } else if self.professional.is_none() {
-            let sidebar = cx.new(|cx| Sidebar::new(self.state.clone(), cx));
+            let look = self.luggage.view.sidebar.clone();
+            let sidebar = cx.new(|cx| Sidebar::new(self.state.clone(), look, cx));
             sidebar.update(cx, |sidebar, cx| sidebar.set_page(self.page, cx));
             let changes = cx.new(|cx| ChangesView::new(self.state.clone(), window, cx));
             let history = cx.new(|cx| HistoryView::new(self.state.clone(), None, window, cx));
@@ -628,7 +655,8 @@ impl Workspace {
                             CompareEvent::Close => this.dismiss(window, cx),
                         },
                     );
-                    (FilePage::Compare(view), vec![subscription])
+                    let changed = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
+                    (FilePage::Compare(view), vec![subscription, changed])
                 }
                 Subject::Browser { commit, name } => {
                     let view = cx.new(|cx| BrowserView::new(repo, commit.clone(), name.clone(), window, cx));

@@ -22,13 +22,14 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
+use super::timeline::OpenVersion;
 use crate::{
     actions::{LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious},
     commands,
     icons::IconName,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
     views::{
-        common,
+        common::{self, Split},
         diff_pane::{DiffPane, DiffTarget},
     },
 };
@@ -66,6 +67,13 @@ impl CompareView {
         };
         this.load(cx);
         this
+    }
+
+    pub fn version(&self) -> OpenVersion {
+        OpenVersion::Compared {
+            id: self.id.clone(),
+            subject: self.subject.clone(),
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -304,9 +312,10 @@ impl Render for CompareView {
         v_flex().size_full().child(heading).child(
             div().flex_1().min_h_0().child(
                 h_resizable("compare-split")
+                    .on_resize(Split::VersionCompare.keep())
                     .child(
                         resizable_panel()
-                            .size(px(360.))
+                            .size(Split::VersionCompare.size(px(360.), cx))
                             .size_range(px(260.)..px(640.))
                             .child(list),
                     )

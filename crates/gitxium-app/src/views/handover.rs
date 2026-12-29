@@ -180,6 +180,17 @@ impl HandoverView {
         self.selected.clone()
     }
 
+    pub fn period(&self) -> Period {
+        self.period
+    }
+
+    /// Goes back to a task, which is read together with the list.
+    pub fn unpack(&mut self, selected: Option<String>, period: Period) {
+        self.selected = selected;
+        self.period = period;
+        self.since = period.start();
+    }
+
     /// Finds in the open diff. Returns whether there is one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.open.is_some() {

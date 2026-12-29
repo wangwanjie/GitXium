@@ -63,6 +63,8 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     /// `None` shows the home page.
     pub active: Option<usize>,
+    /// What the repositories on the home page are searched for.
+    pub home_filter: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,6 +299,19 @@ fn push_closed(store: &mut SessionStore, closed: Closed) {
 pub fn remember_closed(tab: TabSession, cx: &mut App) {
     push_closed(cx.global_mut::<SessionStore>(), Closed::Tab(Box::new(tab)));
     save_later(cx);
+}
+
+/// How a repository was shown when it was closed last.
+pub fn last_view(path: &Path, cx: &App) -> Option<TabView> {
+    let closed = &cx.try_global::<SessionStore>()?.kept.closed;
+    closed.iter().rev().find_map(|closed| {
+        let tabs = match closed {
+            Closed::Tab(tab) => std::slice::from_ref(&**tab),
+            Closed::Window(window) => &window.tabs,
+        };
+        let tab = tabs.iter().find(|tab| tab.path == path)?;
+        Some(tab.view.clone())
+    })
 }
 
 /// Tabs and windows that can be opened again.

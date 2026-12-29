@@ -37,6 +37,7 @@ use gpui_kit::{
 
 use self::{columns::Columns, saving::Problem};
 use super::common;
+use crate::settings::{settings, update_settings};
 use crate::{
     actions::{
         APP_CONTEXT, CloseTab, CloseWindow, NextChange, PreviousChange, RedoOperation, SaveFile, Search,
@@ -67,7 +68,6 @@ pub struct MergeView {
     columns: Option<Columns>,
     /// The difference that choices are about, counted from 0.
     current: usize,
-    show_base: bool,
     saving: bool,
     problem: Option<Problem>,
     done: Option<Done>,
@@ -209,7 +209,6 @@ impl MergeView {
             slot: None,
             columns: None,
             current: 0,
-            show_base: false,
             saving: false,
             problem: None,
             done,
@@ -592,9 +591,9 @@ impl MergeView {
                     Button::new("merge-show-base")
                         .small()
                         .label(t!("app.conflict.show_base"))
-                        .selected(self.show_base)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_base = !this.show_base;
+                        .selected(settings(cx).conflict_base)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            update_settings(cx, |settings| settings.conflict_base ^= true);
                             cx.notify();
                         })),
                 )
@@ -749,7 +748,10 @@ impl MergeView {
             .columns
             .as_ref()
             .map(|columns| columns.render(&self.request.titles, cx));
-        let base = self.show_base.then(|| self.render_base(draft, cx)).flatten();
+        let base = settings(cx)
+            .conflict_base
+            .then(|| self.render_base(draft, cx))
+            .flatten();
         v_flex()
             .size_full()
             .child(self.render_toolbar(draft, cx))
@@ -757,8 +759,10 @@ impl MergeView {
             .child(
                 div().flex_1().min_h_0().child(
                     v_resizable("merge-split")
+                        .on_resize(common::Split::Merge.keep())
                         .child(
                             resizable_panel()
+                                .when_some(common::Split::Merge.chosen(cx), |this, size| this.size(size))
                                 .size_range(px(120.)..px(10_000.))
                                 .children(sides),
                         )

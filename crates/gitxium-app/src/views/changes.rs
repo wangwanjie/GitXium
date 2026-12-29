@@ -136,6 +136,7 @@ impl ChangesView {
             }),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
+                DiffPaneEvent::Looked => cx.notify(),
             }),
         ];
         let mut this = Self {
@@ -163,7 +164,8 @@ impl ChangesView {
         self.focus.focus(window, cx);
     }
 
-    pub fn describe(&self, view: &mut TabView) {
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        view.changes_diff = self.diff.read(cx).look(cx);
         view.file = self.current.as_ref().map(|(_, path)| path.clone());
         view.staged = matches!(self.current, Some((Group::Staged, _)));
     }
@@ -190,6 +192,8 @@ impl ChangesView {
             self.commit_box
                 .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
         }
+        self.diff
+            .update(cx, |diff, cx| diff.unpack(&view.changes_diff, cx));
         if let Some(path) = &view.file {
             self.wanted = Some((view.staged, path.clone()));
             self.on_status(cx);

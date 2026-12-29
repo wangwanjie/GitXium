@@ -81,8 +81,12 @@ pub struct Home {
 impl EventEmitter<HomeEvent> for Home {}
 
 impl Home {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("desktop.home.filter")));
+    pub fn new(filter: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("desktop.home.filter"))
+                .default_value(filter)
+        });
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.rebuild(cx),
             InputEvent::PressEnter { .. } => this.open_found(cx),
@@ -122,6 +126,11 @@ impl Home {
             )
         });
         cloning.into_iter().chain(self.updating.at_stake()).collect()
+    }
+
+    /// What the repositories are searched for.
+    pub fn filter(&self, cx: &App) -> String {
+        self.filter.read(cx).value().to_string()
     }
 
     pub fn is_cloning(&self) -> bool {

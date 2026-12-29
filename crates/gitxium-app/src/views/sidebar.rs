@@ -30,6 +30,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use listing::Look as SidebarLook;
 use listing::{Look, Source};
 
 use super::{
@@ -65,7 +66,8 @@ pub enum Page {
     Hosting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Section {
     Recent,
     Branches,
@@ -229,14 +231,8 @@ pub struct Sidebar {
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(repo: Entity<RepoState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(repo: Entity<RepoState>, look: SidebarLook, cx: &mut Context<Self>) -> Self {
         cx.observe(&repo, |this, _, cx| this.follow(cx)).detach();
-        let look = Look {
-            collapsed: HashSet::from([Section::Tags]),
-            folded: false,
-            toggled: HashSet::new(),
-            query: String::new(),
-        };
         let source = Source::of(repo.read(cx));
         // The pages and headings are there from the first frame on
         let rows = Arc::new(listing::rows(&Source::default(), &look));
@@ -264,6 +260,11 @@ impl Sidebar {
         this
     }
 
+    /// What is folded and searched for, to have it again in another window or session.
+    pub fn look(&self) -> &SidebarLook {
+        &self.look
+    }
+
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         cx.notify();
@@ -287,6 +288,8 @@ impl Sidebar {
         {
             self.rebuilds += 1;
         }
+        // Whoever remembers what is folded must not have to wait for the rows
+        cx.notify();
         let (source, look) = (self.source.clone(), self.look.clone());
         let (current, wanted) = (self.current.clone(), self.wanted.clone());
         let rows = cx.background_spawn(async move {
@@ -855,8 +858,13 @@ impl Sidebar {
     /// The filter above the list. Escape clears it.
     fn render_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let label = t!("repo.sidebar.filter");
+        let query = &self.look.query;
         let input = self.filter.get_or_insert_with(|| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(label.clone()));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(label.clone())
+                    .default_value(query.clone())
+            });
             cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let query = input.read(cx).value().to_string();

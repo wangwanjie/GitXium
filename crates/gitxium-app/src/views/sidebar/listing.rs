@@ -1,12 +1,13 @@
 //! Works out the rows of the sidebar. A repository may have tens of thousands of branches and tags, so this happens in
 //! the background, and only when something that is listed has changed.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 
 use gitxium_core::{
     model::{RefInfo, RefKind, Remote, Stash, Worktree},
     submodule::Submodule,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     super::ref_tree::{self, Node},
@@ -82,18 +83,37 @@ impl Source {
     }
 }
 
-/// How it is listed.
-#[derive(Clone)]
-pub(super) struct Look {
-    pub collapsed: HashSet<Section>,
+/// How it is listed. Stored with the session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub(super) collapsed: BTreeSet<Section>,
     /// Whether folders are closed unless they were opened, so that new ones follow what was chosen for all.
-    pub folded: bool,
+    pub(super) folded: bool,
     /// Keys of the folders that are the other way round.
-    pub toggled: HashSet<String>,
-    pub query: String,
+    pub(super) toggled: BTreeSet<String>,
+    pub(super) query: String,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            collapsed: BTreeSet::from([Section::Tags]),
+            folded: false,
+            toggled: BTreeSet::new(),
+            query: String::new(),
+        }
+    }
 }
 
 impl Look {
+    pub fn without_search(&self) -> Self {
+        Self {
+            query: String::new(),
+            ..self.clone()
+        }
+    }
+
     pub fn is_closed(&self, key: &str) -> bool {
         self.folded != self.toggled.contains(key)
     }
@@ -306,7 +326,7 @@ mod tests {
 
     fn look(query: &str, closed: &[&str]) -> Look {
         Look {
-            collapsed: HashSet::from([Section::Tags]),
+            collapsed: BTreeSet::from([Section::Tags]),
             folded: false,
             toggled: closed.iter().map(|key| (*key).to_owned()).collect(),
             query: query.into(),
@@ -479,7 +499,7 @@ mod tests {
             let shown = rows(
                 &source,
                 &Look {
-                    collapsed: HashSet::new(),
+                    collapsed: BTreeSet::new(),
                     ..look("", &[])
                 },
             );

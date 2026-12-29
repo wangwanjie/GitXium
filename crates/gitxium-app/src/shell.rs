@@ -66,6 +66,34 @@ enum Content {
     Failed(GitError),
 }
 
+/// What a repository that is opened begins with.
+#[derive(Clone)]
+enum Start {
+    /// As the user arranged it the last time, on its first page or in a terminal.
+    Fresh { terminal: bool },
+    /// Exactly where it was left.
+    Again(Box<TabView>),
+}
+
+impl Start {
+    fn terminal(&self) -> bool {
+        match self {
+            Self::Fresh { terminal } => *terminal,
+            Self::Again(view) => view.terminal,
+        }
+    }
+
+    fn view(self, path: &Path, cx: &App) -> TabView {
+        match self {
+            Self::Fresh { terminal } => TabView {
+                terminal,
+                ..session::last_view(path, cx).unwrap_or_default().arrangement()
+            },
+            Self::Again(view) => *view,
+        }
+    }
+}
+
 struct Tab {
     path: PathBuf,
     /// Tells worktrees apart whatever path they were opened by. The path itself until the repository is open.
@@ -144,19 +172,21 @@ impl Shell {
             })
             .collect();
         let (tabs, active) = arranging::pinned_first(tabs, session.active);
-        let mut this = Self::with_tabs(tabs, window, cx);
+        let mut this = Self::with_tabs(tabs, session.home_filter, window, cx);
         if let Some(active) = active {
             this.activate(active, window, cx);
         }
         this
     }
 
-    fn with_tabs(tabs: Vec<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_tabs(tabs: Vec<Tab>, home_filter: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         windows::register(cx.weak_entity(), window, cx);
         window.on_window_should_close(cx, |window, cx| {
             closing::may_close(window.window_handle().window_id(), cx)
         });
-        let home = cx.new(|cx| Home::new(window, cx));
+        let home = cx.new(|cx| Home::new(home_filter, window, cx));
+        cx.observe_in(&home, window, |this, _, window, cx| this.record(window, cx))
+            .detach();
         cx.subscribe_in(
             &home,
             window,
@@ -377,27 +407,27 @@ impl Shell {
     /// Opens the repository containing a path, or offers to start one there. The command line, dropped folders, the
     /// recent list and other worktrees all come through here, so a worktree that is open anywhere is shown there.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_at(path, TabView::default(), window, cx);
+        self.open_at(path, Start::Fresh { terminal: false }, window, cx);
     }
 
     /// Opens projects as terminals: each gets a tab that is filled by a shell, and its history is only read once
     /// somebody looks at it. A project that is open already keeps its tab and its shells.
     pub fn open_terminals(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let view = TabView {
-            terminal: true,
-            ..TabView::default()
-        };
-        let tabs = paths.into_iter().map(|path| (path, view.clone()));
+        let tabs = paths
+            .into_iter()
+            .map(|path| (path, Start::Fresh { terminal: true }));
         self.open_in_order(tabs.collect(), window, cx);
     }
 
-    fn open_at(&mut self, path: PathBuf, view: TabView, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_in_order(vec![(path, view)], window, cx);
+    fn open_at(&mut self, path: PathBuf, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_in_order(vec![(path, start)], window, cx);
     }
 
     /// Opens several repositories as tabs in this order, so that the last one is in front however long each takes.
     pub fn open_all(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let tabs = paths.into_iter().map(|path| (path, TabView::default()));
+        let tabs = paths
+            .into_iter()
+            .map(|path| (path, Start::Fresh { terminal: false }));
         self.open_in_order(tabs.collect(), window, cx);
     }
 
@@ -405,13 +435,13 @@ impl Shell {
         self.open_all(dropped.paths().to_vec(), window, cx);
     }
 
-    fn open_in_order(&mut self, tabs: Vec<(PathBuf, TabView)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_in_order(&mut self, tabs: Vec<(PathBuf, Start)>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            for (path, view) in tabs {
+            for (path, start) in tabs {
                 let opening = path.clone();
                 let result = cx.background_spawn(async move { open_worktree(&opening) }).await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok((repo, key)) => this.add(repo, key, view, window, cx),
+                    Ok((repo, key)) => this.add(repo, key, start, window, cx),
                     Err(error) => match open_failure(error) {
                         Some(error) => dialogs::show_error(error, window, cx),
                         None => this.offer_init(path, window, cx),
@@ -426,7 +456,7 @@ impl Shell {
         &mut self,
         repo: Repository,
         key: PathBuf,
-        view: TabView,
+        start: Start,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -434,7 +464,7 @@ impl Shell {
         if let Some((id, tab)) = windows::elsewhere(&key, &path, self.window, cx) {
             windows::later(id, cx, move |shell, window, cx| {
                 window.activate_window();
-                shell.ask_for_terminal(&tab, view.terminal, window, cx);
+                shell.ask_for_terminal(&tab, start.terminal(), window, cx);
                 shell.show_key(&tab, window, cx);
             });
             return;
@@ -445,11 +475,11 @@ impl Shell {
             .position(|tab| tab.key == key || tab.path == path);
         if let Some(ix) = known {
             let key = self.tabs[ix].key.clone();
-            self.ask_for_terminal(&key, view.terminal, window, cx);
+            self.ask_for_terminal(&key, start.terminal(), window, cx);
         }
         let ix = known.unwrap_or_else(|| {
             self.tabs.push(Tab {
-                view,
+                view: start.view(&path, cx),
                 ..Tab::new(path)
             });
             self.tabs.len() - 1
@@ -727,7 +757,7 @@ impl Shell {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((repo, key)) => this.add(repo, key, TabView::default(), window, cx),
+                Ok((repo, key)) => this.add(repo, key, Start::Fresh { terminal: false }, window, cx),
                 Err(error) => dialogs::show_error(error, window, cx),
             });
         })

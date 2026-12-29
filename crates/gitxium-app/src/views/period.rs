@@ -10,12 +10,14 @@ use gpui_kit::{
     },
 };
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::icons::IconName;
 
 const DAY: i64 = 86_400;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Period {
     #[default]
     Any,

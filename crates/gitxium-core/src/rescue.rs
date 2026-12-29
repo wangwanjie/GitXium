@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
@@ -24,7 +24,7 @@ const LINES: usize = 1000;
 /// The newest candidates reported per source.
 const CANDIDATES: usize = 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RescueSource {
     /// Git's own record of where HEAD and the branches have been.

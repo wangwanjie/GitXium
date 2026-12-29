@@ -124,6 +124,11 @@ impl Terminals {
         self.shown != Shown::Hidden
     }
 
+    /// Whether they are below the page, or will be again once they give way.
+    pub fn has_panel(&self) -> bool {
+        matches!(self.shown, Shown::Panel | Shown::Full { panel: true })
+    }
+
     pub fn is_full(&self) -> bool {
         matches!(self.shown, Shown::Full { .. })
     }

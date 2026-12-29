@@ -350,9 +350,10 @@ impl Render for LineHistoryView {
                 .get(self.selected)
                 .map(|entry| self.render_change(entry, cx));
             h_resizable("lines-split")
+                .on_resize(common::Split::Lines.keep())
                 .child(
                     resizable_panel()
-                        .size(px(settings(cx).files_width))
+                        .size(common::Split::Lines.size(px(settings(cx).files_width), cx))
                         .size_range(px(240.)..px(640.))
                         .child(
                             div()

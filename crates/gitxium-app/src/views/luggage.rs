@@ -1,12 +1,24 @@
 //! What a tab takes along when it moves to another window. Views belong to the window they were made for, so they are
 //! made again there and get back what the user had chosen and written.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use gitxium_core::model::FileChange;
 use serde::{Deserialize, Serialize};
 
-use super::{commit_box::CommitDraft, sidebar::Page, workspace::Trail};
+use super::{
+    commit_box::CommitDraft,
+    diff_pane::DiffLook,
+    hosting::HostingLook,
+    journal::JournalLook,
+    rescue::RescueLook,
+    sidebar::{Page, SidebarLook},
+    simple::OpenVersion,
+    workspace::{FileSpec, Trail},
+};
 use crate::state::{HistoryScope, filter::FilterForm, repo::Widths};
 
 /// Where the user was in a tab. Holds nothing that was written.
@@ -29,6 +41,34 @@ pub struct TabView {
     pub widths: Widths,
     /// The terminals are shown instead of the repository.
     pub terminal: bool,
+    /// The terminals are shown below the page, or were before they took its place.
+    pub terminal_panel: bool,
+    pub sidebar: SidebarLook,
+    /// Folders closed in the list of changes of simple mode.
+    pub closed_folders: BTreeSet<String>,
+    /// The file of the selected commit whose diff is open.
+    pub commit_file: Option<String>,
+    /// The version that is open in simple mode.
+    pub version: Option<OpenVersion>,
+    /// The page about a file that is open over the page.
+    pub over: Option<FileSpec>,
+    pub journal: JournalLook,
+    pub rescue: RescueLook,
+    pub hosting: HostingLook,
+    /// How the diffs next to the changes and next to the history are shown.
+    pub changes_diff: DiffLook,
+    pub history_diff: DiffLook,
+}
+
+impl TabView {
+    /// For a repository that is opened anew: how the user arranged it, but not what they were looking at.
+    pub fn arrangement(&self) -> Self {
+        Self {
+            sidebar: self.sidebar.without_search(),
+            closed_folders: self.closed_folders.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Work of the simple view of changes that is not saved anywhere.
@@ -37,7 +77,6 @@ pub struct SimpleWork {
     pub excluded: HashSet<String>,
     pub settled: bool,
     pub arrived: HashSet<String>,
-    pub collapsed: HashSet<String>,
     /// The files the choices were made for; others are new to the user.
     pub files: Arc<Vec<FileChange>>,
     pub message: CommitDraft,

@@ -22,6 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     rems, uniform_list,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{load, pending};
 use crate::{
@@ -38,6 +39,22 @@ const SOURCES: [Option<RescueSource>; 4] = [
     Some(RescueSource::Journal),
     Some(RescueSource::Checkpoint),
 ];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitsLook {
+    source: Option<RescueSource>,
+    lost_only: bool,
+}
+
+impl Default for CommitsLook {
+    fn default() -> Self {
+        Self {
+            source: None,
+            lost_only: true,
+        }
+    }
+}
 
 pub struct CommitsView {
     repo: Entity<RepoState>,
@@ -61,6 +78,19 @@ impl CommitsView {
             shown: Arc::default(),
             scroll: UniformListScrollHandle::new(),
         }
+    }
+
+    pub fn look(&self) -> CommitsLook {
+        CommitsLook {
+            source: self.source,
+            lost_only: self.lost_only,
+        }
+    }
+
+    pub fn unpack(&mut self, look: &CommitsLook, cx: &mut Context<Self>) {
+        self.source = look.source;
+        self.lost_only = look.lost_only;
+        self.filter(cx);
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {

@@ -6,22 +6,77 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        resizable::ResizableState,
         skeleton::Skeleton,
         tooltip::Tooltip,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
-use crate::{dialogs::git_output, format, icons::IconName};
+use crate::{
+    dialogs::git_output,
+    format,
+    icons::IconName,
+    settings::{settings, update_settings},
+};
+
+/// The split views whose sizes are only kept in the settings, each under a name of its own.
+#[derive(Debug, Clone, Copy)]
+pub enum Split {
+    Lines,
+    Pair,
+    Compare,
+    Browse,
+    Version,
+    VersionCompare,
+    /// Both versions above the result.
+    Conflict,
+    /// Both versions beside the result.
+    ConflictColumns,
+    Merge,
+}
+
+impl Split {
+    fn name(self, part: usize) -> String {
+        format!("{self:?}:{part}")
+    }
+
+    /// The size of the first part, where the user has changed it.
+    pub fn chosen(self, cx: &App) -> Option<Pixels> {
+        self.chosen_part(0, cx)
+    }
+
+    pub fn chosen_part(self, part: usize, cx: &App) -> Option<Pixels> {
+        let size = settings(cx).splits.get(&self.name(part)).copied()?;
+        (size.is_finite() && size > 0.).then(|| px(size))
+    }
+
+    pub fn size(self, usual: Pixels, cx: &App) -> Pixels {
+        self.chosen(cx).unwrap_or(usual)
+    }
+
+    /// Remembers the sizes once a divider was dragged. The last part takes what is left, so it has none of its own.
+    pub fn keep(self) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
+        move |state, _, cx| {
+            let sizes = state.read(cx).sizes().clone();
+            let count = sizes.len().saturating_sub(1);
+            update_settings(cx, |settings| {
+                for (part, size) in sizes.into_iter().take(count).enumerate() {
+                    settings.splits.insert(self.name(part), f32::from(size));
+                }
+            });
+        }
+    }
+}
 
 /// How wide a button with a name of any length may get: `least` in a small window, and this share of a larger one.
 pub fn name_limit(least: Rems, share: f32, window: &Window) -> Pixels {

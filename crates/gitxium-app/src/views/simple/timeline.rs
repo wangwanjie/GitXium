@@ -27,6 +27,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems, uniform_list,
 };
+use serde::{Deserialize, Serialize};
 
 use self::days::{Days, Grouper, Row};
 use super::compare::CompareView;
@@ -41,10 +42,11 @@ use crate::{
     state::{CommitList, RepoEvent, RepoState},
     views::{
         commit_detail::{CommitDetailEvent, CommitDetailView},
-        common,
-        diff_pane::{DiffPane, DiffTarget},
+        common::{self, Split},
+        diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
+        luggage::TabView,
         preview::{Items, PreviewList},
     },
 };
@@ -52,6 +54,21 @@ use crate::{
 /// Rows loaded past the viewport before a refreshed list may replace the shown one.
 const READ_AHEAD: usize = 200;
 const ROW_HEIGHT: f32 = 4.4;
+
+/// What is shown instead of the list of versions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenVersion {
+    Changes {
+        id: String,
+        file: Option<String>,
+    },
+    /// Next to the files as they are now.
+    Compared {
+        id: String,
+        subject: String,
+    },
+}
 
 pub struct TimelineView {
     repo: Entity<RepoState>,
@@ -101,6 +118,11 @@ impl TimelineView {
                 }
                 CommitDetailEvent::SelectCommit(id) => this.view(id.clone(), cx),
             }),
+            cx.subscribe(&diff, |_, _, event: &DiffPaneEvent, cx| {
+                if matches!(event, DiffPaneEvent::Looked) {
+                    cx.notify();
+                }
+            }),
             // The first file opens by itself, so "view changes" really shows changes
             cx.observe(&detail, |this, detail, cx| {
                 if this.viewing.is_some()
@@ -136,6 +158,36 @@ impl TimelineView {
         };
         this.rebuild(cx);
         this
+    }
+
+    pub fn describe(&self, view: &mut TabView, cx: &App) {
+        let diff = self.diff.read(cx);
+        view.history_diff = diff.look(cx);
+        view.version = match (&self.comparing, &self.viewing) {
+            (Some(compare), _) => Some(compare.read(cx).version()),
+            (None, Some(id)) => Some(OpenVersion::Changes {
+                id: id.clone(),
+                file: diff.target().map(|target| target.path.clone()),
+            }),
+            (None, None) => None,
+        };
+    }
+
+    pub fn unpack(&mut self, view: &TabView, cx: &mut Context<Self>) {
+        self.diff
+            .update(cx, |diff, cx| diff.unpack(&view.history_diff, cx));
+        match view.version.clone() {
+            Some(OpenVersion::Changes { id, file }) => {
+                self.view(id.clone(), cx);
+                if let Some(file) = file {
+                    self.open_file(id, file, cx);
+                }
+            }
+            Some(OpenVersion::Compared { id, subject }) => {
+                self.comparing = Some(cx.new(|cx| CompareView::new(self.repo.clone(), id, subject, cx)));
+            }
+            None => {}
+        }
     }
 
     /// Where the current version is among the versions, without the headings.
@@ -335,6 +387,7 @@ impl TimelineView {
         let source = DiffSource::Commit { id: commit };
         self.diff
             .update(cx, |diff, cx| diff.show(Some(DiffTarget { source, path }), cx));
+        cx.notify();
     }
 
     /// Reads the file counts of cards that just became visible, in one background task.
@@ -557,7 +610,7 @@ impl TimelineView {
     fn render_viewing(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = match &self.comparing {
             Some(compare) => compare.clone().into_any_element(),
-            None => self.render_version_detail(),
+            None => self.render_version_detail(cx),
         };
         v_flex()
             .size_full()
@@ -581,11 +634,12 @@ impl TimelineView {
             .into_any_element()
     }
 
-    fn render_version_detail(&self) -> AnyElement {
+    fn render_version_detail(&self, cx: &App) -> AnyElement {
         h_resizable("version-split")
+            .on_resize(Split::Version.keep())
             .child(
                 resizable_panel()
-                    .size(px(340.))
+                    .size(Split::Version.size(px(340.), cx))
                     .size_range(px(260.)..px(640.))
                     .child(self.detail.clone()),
             )

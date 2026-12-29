@@ -136,6 +136,7 @@ impl PairView {
                         this.step(*forward, cx);
                     }
                 }
+                DiffPaneEvent::Looked => {}
             }),
             cx.on_release(|this, _| this.cancel.cancel()),
         ];
@@ -513,9 +514,10 @@ impl PairView {
             })
         });
         h_resizable("pair-split")
+            .on_resize(common::Split::Pair.keep())
             .child(
                 resizable_panel()
-                    .size(px(320.))
+                    .size(common::Split::Pair.size(px(320.), cx))
                     .size_range(px(200.)..px(640.))
                     .child(
                         v_flex()

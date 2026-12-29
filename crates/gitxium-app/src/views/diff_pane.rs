@@ -43,6 +43,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems, size,
 };
+use serde::{Deserialize, Serialize};
 
 use self::sides::SidesView;
 use super::{
@@ -95,6 +96,18 @@ pub struct Elsewhere {
 pub enum DiffPaneEvent {
     /// Past the last change, or before the first one: go on with a neighbouring file.
     Leave { forward: bool },
+    /// Something in `DiffLook` was chosen.
+    Looked,
+}
+
+/// What was chosen in a diff and stays for the files that follow. The settings hold what diffs begin with.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffLook {
+    /// All unchanged lines are shown.
+    unfolded: bool,
+    /// Only where it is another one than in the settings.
+    whitespace: Option<Whitespace>,
 }
 
 pub struct DiffPane {
@@ -467,6 +480,7 @@ impl DiffPane {
     fn set_whitespace(&mut self, whitespace: Whitespace, cx: &mut Context<Self>) {
         self.whitespace = whitespace;
         self.reload(cx);
+        cx.emit(DiffPaneEvent::Looked);
         cx.notify();
     }
 
@@ -603,7 +617,24 @@ impl DiffPane {
                 diff.collapse_unchanged(cx);
             }
         });
+        cx.emit(DiffPaneEvent::Looked);
         cx.notify();
+    }
+
+    pub fn look(&self, cx: &App) -> DiffLook {
+        DiffLook {
+            unfolded: self.is_unfolded(cx),
+            whitespace: (self.whitespace != self.usual_whitespace).then_some(self.whitespace),
+        }
+    }
+
+    pub fn unpack(&mut self, look: &DiffLook, cx: &mut Context<Self>) {
+        if look.unfolded {
+            self.set_unfolded(true, cx);
+        }
+        if let Some(whitespace) = look.whitespace {
+            self.set_whitespace(whitespace, cx);
+        }
     }
 
     fn is_staged(&self) -> Option<bool> {

@@ -82,6 +82,28 @@ fn push(places: &mut Vec<Place>, place: Place) {
     places.drain(..extra);
 }
 
+impl OpenFile {
+    /// What the page shows now, which may differ from what it was opened with.
+    pub(super) fn current_spec(&self, cx: &App) -> Rc<FileSpec> {
+        match &self.view {
+            // The user may have swapped its sides
+            FilePage::Compare(view) => {
+                let (from, to) = view.read(cx).ends();
+                Rc::new(FileSpec {
+                    path: self.spec.path.clone(),
+                    subject: Subject::Compare(from, to),
+                })
+            }
+            // Another branch may have been chosen
+            FilePage::Reflog(view) => Rc::new(FileSpec {
+                path: self.spec.path.clone(),
+                subject: Subject::Reflog(view.read(cx).name().to_owned()),
+            }),
+            _ => self.spec.clone(),
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn shown_history(&self) -> Option<Entity<HistoryView>> {
         match (&self.file, self.page) {
@@ -226,22 +248,7 @@ impl Workspace {
             if let Some((_, spec)) = turned.iter().find(|(old, _)| Rc::ptr_eq(old, &file.spec)) {
                 return spec.clone();
             }
-            let spec = match &file.view {
-                // The user may have swapped its sides
-                FilePage::Compare(view) => {
-                    let (from, to) = view.read(cx).ends();
-                    Rc::new(FileSpec {
-                        path: file.spec.path.clone(),
-                        subject: Subject::Compare(from, to),
-                    })
-                }
-                // Another branch may have been chosen
-                FilePage::Reflog(view) => Rc::new(FileSpec {
-                    path: file.spec.path.clone(),
-                    subject: Subject::Reflog(view.read(cx).name().to_owned()),
-                }),
-                _ => file.spec.clone(),
-            };
+            let spec = file.current_spec(cx);
             turned.push((file.spec.clone(), spec.clone()));
             spec
         };
@@ -274,10 +281,18 @@ impl Workspace {
         }
     }
 
-    /// Professional mode only: the other one has no places.
-    pub(super) fn unpack_trail(&mut self, trail: Trail, window: &mut Window, cx: &mut Context<Self>) {
+    /// Professional mode only: the other one has no places. After a restart there is no trail, only the page about a
+    /// file that was open last.
+    pub(super) fn unpack_trail(
+        &mut self,
+        trail: Trail,
+        over: Option<FileSpec>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.places = trail.places;
-        if let Some((spec, history)) = trail.file {
+        let file = trail.file.or_else(|| Some((Rc::new(over?), None)));
+        if let Some((spec, history)) = file {
             let file = self.unpack_file(spec, window, cx);
             if let (FilePage::History(view), Some(place)) = (&file.view, history) {
                 view.update(cx, |view, cx| view.restore(place, window, cx));

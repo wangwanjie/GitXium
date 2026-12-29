@@ -1,7 +1,7 @@
 //! "My changes": one list with check marks, a preview and one button to save a version.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -88,7 +88,7 @@ pub struct SimpleChanges {
     settled: bool,
     /// Files that turned up after that; they stay out until the user takes them in.
     arrived: HashSet<String>,
-    collapsed: HashSet<String>,
+    collapsed: BTreeSet<String>,
     filter: Entity<InputState>,
     /// New files worth a second look before they are saved.
     notes: HashMap<String, FindingKind>,
@@ -127,6 +127,7 @@ impl SimpleChanges {
             }),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
+                DiffPaneEvent::Looked => cx.notify(),
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -142,7 +143,7 @@ impl SimpleChanges {
             excluded: HashSet::new(),
             settled: false,
             arrived: HashSet::new(),
-            collapsed: HashSet::new(),
+            collapsed: BTreeSet::new(),
             filter,
             notes: HashMap::new(),
             noting: None,
@@ -168,6 +169,8 @@ impl SimpleChanges {
         view.file = self.current.clone();
         view.staged = false;
         view.filter = self.filter.read(cx).value().to_string();
+        view.closed_folders = self.collapsed.clone();
+        view.changes_diff = self.diff.read(cx).look(cx);
     }
 
     /// A decision about a conflict is being checked, which only this view can finish.
@@ -180,7 +183,6 @@ impl SimpleChanges {
             excluded: self.excluded.clone(),
             settled: self.settled,
             arrived: self.arrived.clone(),
-            collapsed: self.collapsed.clone(),
             files: self.files.clone(),
             message: self.commit_box.read(cx).pack(cx),
         }
@@ -196,13 +198,15 @@ impl SimpleChanges {
         self.filter.update(cx, |filter, cx| {
             filter.set_value(view.filter.clone(), window, cx);
         });
+        self.collapsed = view.closed_folders.clone();
+        self.diff
+            .update(cx, |diff, cx| diff.unpack(&view.changes_diff, cx));
         if let Some(work) = work {
             self.commit_box
                 .update(cx, |commit_box, cx| commit_box.unpack(work.message, window, cx));
             self.excluded = work.excluded;
             self.settled = work.settled;
             self.arrived = work.arrived;
-            self.collapsed = work.collapsed;
             // Known to the user already, so they do not count as new when the list is compared
             self.files = work.files;
         }

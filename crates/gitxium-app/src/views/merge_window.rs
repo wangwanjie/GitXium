@@ -2,6 +2,7 @@
 //! result, which can be edited, is below.
 
 mod columns;
+mod outside;
 mod saving;
 mod whole;
 
@@ -11,7 +12,7 @@ use gitxium_core::{
     GitError,
     merge::{
         Choice, HunkState,
-        files::{Opened, Slot, Unfit},
+        files::{Inputs, Opened, Slot, Unfit, version_on_disk},
     },
 };
 use gitxium_i18n::t;
@@ -70,6 +71,12 @@ pub struct MergeView {
     current: usize,
     saving: bool,
     problem: Option<Problem>,
+    /// Grows whenever the files are read, which makes a look at the disk from before worthless.
+    loads: u64,
+    /// The result was compared with the conflicted file on disk.
+    has_looked: bool,
+    /// That is still to be done, once there is something on show.
+    look_due: bool,
     done: Option<Done>,
     focus: FocusHandle,
     _draft: Option<Subscription>,
@@ -87,7 +94,16 @@ fn open_window(
 ) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let options = windows::options(None, cx);
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        let view = cx.new(|cx| MergeView::new(request, done, cx));
+        let view = cx.new(|cx| {
+            // The user may come back from an editor
+            cx.observe_window_activation(window, |this: &mut MergeView, window, cx| {
+                if window.is_window_active() {
+                    this.look_outside(window, cx);
+                }
+            })
+            .detach();
+            MergeView::new(request, done, cx)
+        });
         window.set_window_title(&view.read(cx).title());
         view.read(cx).focus.clone().focus(window, cx);
         let id = window.window_handle().window_id();
@@ -211,6 +227,9 @@ impl MergeView {
             current: 0,
             saving: false,
             problem: None,
+            loads: 0,
+            has_looked: false,
+            look_due: false,
             done,
             focus: cx.focus_handle(),
             _draft: None,
@@ -243,6 +262,7 @@ impl MergeView {
     /// `renew` asks Git for the versions of a conflict again.
     fn load_with(&mut self, renew: bool, cx: &mut Context<Self>) {
         let generation = self.content.begin();
+        self.loads += 1;
         let mut request = self.request.clone();
         let is_begun = request.begun.is_some();
         cx.spawn(async move |this, cx| {
@@ -279,6 +299,9 @@ impl MergeView {
                 this.columns = None;
                 this.unfit = None;
                 this.draft = None;
+                // Work that comes along was begun knowing the file as it is
+                this.has_looked = is_begun;
+                this.look_due = !is_begun && matches!(this.request.goal, Goal::Conflict { .. });
                 match MergeDraft::new(prepared, &this.request.name, is_begun) {
                     Ok(draft) => this.install(draft, cx),
                     Err((opened, reason)) => this.unfit = Some((opened, reason)),
@@ -814,6 +837,9 @@ impl MergeView {
 
 impl Render for MergeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.look_due) {
+            self.look_outside(window, cx);
+        }
         let body = self.render_body(window, cx);
         let title: SharedString = self.title().into();
         let owner = cx.entity().downgrade();

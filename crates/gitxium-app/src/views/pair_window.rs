@@ -93,7 +93,16 @@ pub fn open_pair(pair: Pair, cx: &mut App) {
 fn open(what: What, cx: &mut App) {
     let options = windows::options(None, cx);
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-        let view = cx.new(|cx| PairView::new(what, cx));
+        let view = cx.new(|cx| {
+            // The user may come back from an editor
+            cx.observe_window_activation(window, |this: &mut PairView, window, cx| {
+                if window.is_window_active() && !this.busy && !this.content.is_loading() {
+                    this.load(cx);
+                }
+            })
+            .detach();
+            PairView::new(what, cx)
+        });
         window.set_window_title(&view.read(cx).title());
         let focus = view.read(cx).focus.clone();
         focus.focus(window, cx);
@@ -184,14 +193,17 @@ impl PairView {
                 .background_spawn(async move { pairs::compare_folders(&old, &new, &cancel).map(Arc::new) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let before = this.selected_file().map(|file| file.path.clone());
                 if this.content.finish(generation, result) {
-                    // Whatever follows the file that was just dealt with
-                    let last = this
+                    let files = this
                         .content
                         .value
                         .as_ref()
-                        .map_or(0, |content| content.files.len());
-                    this.select(this.selected.unwrap_or(0).min(last.saturating_sub(1)), cx);
+                        .map_or(&[][..], |content| &content.files);
+                    // Other files may have come before it. Otherwise whatever follows the file that was just dealt with
+                    let same = files.iter().position(|file| Some(&file.path) == before.as_ref());
+                    let next = this.selected.unwrap_or(0).min(files.len().saturating_sub(1));
+                    this.select(same.unwrap_or(next), cx);
                     cx.notify();
                 }
             });

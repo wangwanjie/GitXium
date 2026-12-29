@@ -319,6 +319,11 @@ impl DiffPane {
 
     /// Compares two files that need not belong to a repository.
     pub fn show_pair(&mut self, pair: Option<Pair>, cx: &mut Context<Self>) {
+        if pair.is_some() && self.pair == pair {
+            // Keeps the place in the text
+            self.reload(cx);
+            return;
+        }
         self.target = None;
         self.pair = pair;
         self.pair_encoding = None;

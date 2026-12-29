@@ -532,6 +532,7 @@
   "app.conflict.outside_deleted": "磁碟上已經沒有這個檔案。",
   "app.conflict.outside_first": "先決定如何處理外部的修改",
   "app.conflict.outside_keep": "保留這裡的結果",
+  "app.conflict.outside_loaded": "已更新為磁碟上的最新內容",
   "app.conflict.outside_other": "磁碟上的檔案已被換成非文字內容。",
   "app.conflict.outside_take": "採用外部的修改",
   "app.conflict.previous": "上一處衝突",

@@ -7,7 +7,7 @@ use super::*;
 use crate::{commands, views::rework::Wish};
 
 impl Ui {
-    async fn wait_said(&self, cx: &mut TestAppContext, name: &str, text: &str) {
+    pub(super) async fn wait_said(&self, cx: &mut TestAppContext, name: &str, text: &str) {
         let name = id(name.to_owned());
         self.wait(cx, |window, _| {
             window

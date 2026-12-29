@@ -23,7 +23,7 @@ use crate::{
     format,
     icons::IconName,
     settings::settings,
-    state::{Load, RepoState, repo::SLOW_AFTER},
+    state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
 
 pub enum BlameEvent {
@@ -50,6 +50,8 @@ pub struct BlameView {
     /// The line that was asked about.
     line: Option<u32>,
     content: Load<Arc<Lines>>,
+    /// The file on disk may have changed. Read again when it is drawn, which never happens for one kept for going back.
+    outdated: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
@@ -65,12 +67,22 @@ impl BlameView {
         line: Option<u32>,
         cx: &mut Context<Self>,
     ) -> Self {
+        if revision.is_none() {
+            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| {
+                if matches!(event, RepoEvent::Status) {
+                    this.outdated = true;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         let mut this = Self {
             repo,
             path,
             revision,
             line,
             content: Load::default(),
+            outdated: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         };
@@ -87,6 +99,8 @@ impl BlameView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        // Later the user may have scrolled elsewhere
+        let is_first = self.content.value.is_none();
         let generation = self.content.begin();
         let repo = self.repo.read(cx).repo.clone();
         let (path, revision) = (self.path.clone(), self.revision.clone());
@@ -107,7 +121,7 @@ impl BlameView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.content.finish(generation, result) {
-                    if let (Some(line), Some(content)) = (this.line, &this.content.value) {
+                    if let (Some(line), Some(content), true) = (this.line, &this.content.value, is_first) {
                         // The file may have been shorter before
                         let ix = (line.max(1) as usize - 1).min(content.lines.len().saturating_sub(1));
                         this.scroll.scroll_to_item_strict(ix, ScrollStrategy::Center);
@@ -301,6 +315,11 @@ fn render_line(
 
 impl Render for BlameView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // One after the other, so that a folder that keeps changing does not hold up the lines
+        if self.outdated && !self.content.is_loading() {
+            self.outdated = false;
+            self.load(cx);
+        }
         let body = if let Some(content) = self.content.value.clone() {
             self.render_lines(content, cx)
         } else if let Some(error) = self.content.error.clone() {

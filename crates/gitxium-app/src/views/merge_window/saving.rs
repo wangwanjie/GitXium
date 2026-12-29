@@ -8,8 +8,27 @@ use super::*;
 /// Why the last attempt to save wrote nothing.
 pub struct Problem {
     text: String,
+    offer: Offer,
+}
+
+/// The ways to go on.
+pub enum Offer {
+    Nothing,
     /// The file changed on disk: the user can agree to replace it.
-    place: Option<Place>,
+    Replace(Place),
+    /// Someone worked on the conflicted file. Its text, if it still has one, and its version.
+    Outside {
+        text: Option<SharedString>,
+        version: String,
+    },
+    /// The files that are merged are other ones by now.
+    Reload,
+}
+
+impl Problem {
+    pub fn new(text: String, offer: Offer) -> Self {
+        Self { text, offer }
+    }
 }
 
 /// What came out of looking at a result before it is saved.
@@ -153,24 +172,25 @@ impl MergeView {
 
     /// Tells about an error without a way to go on.
     pub(super) fn explain_text(&mut self, error: &GitError) {
-        self.problem = Some(Problem {
-            text: describe(error),
-            place: None,
-        });
+        self.problem = Some(Problem::new(describe(error), Offer::Nothing));
     }
 
     fn explain(&mut self, error: GitError, place: Place) {
         let is_stale = error.code == ErrorCode::StalePlan;
-        // A conflict that moved on is no longer the same question, so it cannot be answered anyway
-        let can_replace = is_stale && !matches!(self.request.goal, Goal::Conflict { .. });
-        self.problem = Some(Problem {
-            text: if is_stale {
-                t!("merging.changed_outside")
-            } else {
-                describe(&error)
-            },
-            place: can_replace.then_some(place),
-        });
+        let is_conflict = matches!(self.request.goal, Goal::Conflict { .. });
+        // What became of a conflict has to be seen before there is something to choose
+        self.look_due = is_conflict && matches!(error.code, ErrorCode::StalePlan | ErrorCode::NotFound);
+        let text = if is_stale {
+            t!("merging.changed_outside")
+        } else {
+            describe(&error)
+        };
+        let offer = if is_stale && !is_conflict {
+            Offer::Replace(place)
+        } else {
+            Offer::Nothing
+        };
+        self.problem = Some(Problem::new(text, offer));
     }
 
     /// The window goes once its goal is reached; otherwise it tells what was done.
@@ -198,14 +218,50 @@ impl MergeView {
 
     pub(super) fn render_problem(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let problem = self.problem.as_ref()?;
-        let replace = problem.place.clone().map(|place| {
-            Button::new("merge-replace")
-                .small()
-                .label(t!("merging.replace_anyway"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.save(place.clone(), true, window, cx);
-                }))
-        });
+        let button = |id: &'static str, label: String| Button::new(id).small().label(label);
+        let mut buttons = vec![];
+        match &problem.offer {
+            Offer::Nothing => {}
+            Offer::Replace(place) => {
+                let place = place.clone();
+                buttons.push(
+                    button("merge-replace", t!("merging.replace_anyway")).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.save(place.clone(), true, window, cx);
+                        },
+                    )),
+                );
+            }
+            Offer::Outside { text, version } => {
+                if let Some(text) = text.clone() {
+                    let version = version.clone();
+                    buttons.push(
+                        button("merge-take-outside", t!("app.conflict.outside_take")).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.accept_version(version.clone());
+                                this.with_result(window, cx, |draft, window, cx| {
+                                    draft.result.replace_all(text.clone(), window, cx);
+                                });
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+                let version = version.clone();
+                buttons.push(
+                    button("merge-keep-mine", t!("app.conflict.outside_keep")).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.accept_version(version.clone());
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+            Offer::Reload => buttons.push(
+                button("merge-read-again", t!("merging.reload"))
+                    .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+            ),
+        }
         Some(
             h_flex()
                 .id("merge-problem")
@@ -222,7 +278,7 @@ impl MergeView {
                 .bg(cx.theme().warning.opacity(0.12))
                 .text_sm()
                 .child(div().flex_1().min_w(px(240.)).child(problem.text.clone()))
-                .children(replace)
+                .children(buttons)
                 .child(
                     Button::new("merge-dismiss")
                         .small()
@@ -242,6 +298,8 @@ impl MergeView {
         let open = undecided.unwrap_or(0);
         let text = if let Some(line) = shown.result.leftover {
             t!("app.conflict.marker_line", line = line)
+        } else if open == 0 && shown.result.is_loaded() {
+            t!("app.conflict.outside_loaded")
         } else if undecided.is_none() {
             t!("app.conflict.unlocated")
         } else if open > 0 {

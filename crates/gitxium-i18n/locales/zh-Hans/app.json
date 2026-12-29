@@ -532,6 +532,7 @@
   "app.conflict.outside_deleted": "磁盘上已经没有这个文件。",
   "app.conflict.outside_first": "先决定如何处理外面的修改",
   "app.conflict.outside_keep": "保留这里的结果",
+  "app.conflict.outside_loaded": "已更新为磁盘上的最新内容",
   "app.conflict.outside_other": "磁盘上的文件已被换成非文本内容。",
   "app.conflict.outside_take": "采用外面的修改",
   "app.conflict.previous": "上一处冲突",

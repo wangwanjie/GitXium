@@ -169,6 +169,15 @@ impl MergeDraft {
         known.find(|(known, _)| known == place).map(|(_, target)| target)
     }
 
+    /// Both sides as they were last read or written, where they are files that stay.
+    pub fn side_targets(&self) -> Vec<Target> {
+        let sides = [Place::Left, Place::Right];
+        sides
+            .iter()
+            .filter_map(|place| self.known(place).cloned())
+            .collect()
+    }
+
     /// Whether a result can be saved over a side: only over a file that stays.
     pub fn has_target(&self, place: &Place) -> bool {
         self.known(place).is_some()

@@ -128,6 +128,10 @@ pub struct ResultText {
     text: SharedString,
     /// The user did something that would be missed.
     pub touched: bool,
+    /// The text was taken from the file on disk without the user doing anything, so nothing would be lost.
+    pub followed: bool,
+    /// The next edit is the text from the disk, which nobody typed.
+    following: bool,
     /// Grows with every edit, so a check can tell whether it is still about the same text.
     pub revision: u64,
     /// The line where the last attempt to save found a marker.
@@ -176,6 +180,8 @@ impl ResultText {
             editor: None,
             text,
             touched: false,
+            followed: false,
+            following: false,
             revision: 0,
             leftover: None,
             known: vec![],
@@ -270,7 +276,7 @@ impl ResultText {
         let Some((_, latest)) = event.edits().last() else {
             return;
         };
-        self.touched = true;
+        self.touched |= !std::mem::take(&mut self.following);
         self.revision += 1;
         self.undone = match self.replaying.take() {
             Some(true) => self.undone.saturating_sub(1),
@@ -378,6 +384,41 @@ impl ResultText {
         let Beginning { draft, text, rope } = self.beginning.clone();
         self.replace_all(text, window, cx);
         self.known.push((rope, draft));
+    }
+
+    /// Goes along with the file on disk: its text, or `None` when it is back to how Git left it. Unlike the other edits
+    /// this does not count as work of the user, but undo brings back the text from before all the same.
+    pub fn follow<O: HasResult>(
+        &mut self,
+        text: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<O>,
+    ) {
+        self.followed = text.is_some();
+        let wanted = text.as_ref().unwrap_or(&self.beginning.text);
+        // Without a difference there is no edit that would take the note back
+        if self.text(cx) == wanted.as_ref() {
+            return;
+        }
+        let editor = self.editor(window, cx);
+        let cursor = editor.read(cx).cursor_position();
+        self.following = true;
+        match text {
+            Some(text) => self.replace_all(text, window, cx),
+            None => self.start_over(window, cx),
+        }
+        // Stays about where the user was looking instead of jumping to the end
+        editor.update(cx, |editor, cx| editor.set_cursor_position(cursor, window, cx));
+    }
+
+    /// Whether the text is the one on disk, with nothing left to find out about it.
+    pub fn is_loaded(&self) -> bool {
+        self.followed && !self.touched && !self.is_resuming()
+    }
+
+    /// Whether the text is another one than at the beginning, so that there is something to go back from.
+    pub fn is_begun(&self) -> bool {
+        self.touched || self.followed
     }
 
     /// Decides a section. Choosing the same again takes the choice back.

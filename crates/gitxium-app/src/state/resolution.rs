@@ -28,7 +28,8 @@ pub struct ConflictDraft {
     pub details: Arc<ConflictDetails>,
     pub sides: Arc<ShownSides>,
     pub result: ResultText,
-    /// Someone else changed the file; nothing is written until the user has decided about it.
+    /// Someone else changed the file. Nothing is written until the result followed it or, when there is work here that
+    /// would be lost, the user has decided about it.
     pub outside: Option<Outside>,
     /// The version of the file that saving may replace.
     version: String,
@@ -109,7 +110,8 @@ impl ConflictDraft {
         let details = &self.details;
         // The other kinds offer the file on disk next to the two sides, so it is always in view
         let ignored = !is_textual(details)
-            || details.on_disk == OnDisk::AsGitLeftIt
+            // A result that followed the file has to follow it back
+            || details.on_disk == OnDisk::AsGitLeftIt && (self.result.touched || !self.result.followed)
             || !first && details.version == self.version;
         self.outside = (!ignored).then(|| Outside {
             on_disk: details.on_disk.clone(),
@@ -129,6 +131,35 @@ impl ConflictDraft {
         if let Some(outside) = self.outside.take() {
             self.version = outside.version;
             cx.notify();
+        }
+    }
+
+    /// Whether the result goes along with the file on disk without asking, because nothing was done here yet.
+    pub fn follows(&self) -> bool {
+        self.outside
+            .as_ref()
+            .is_some_and(|outside| match &outside.on_disk {
+                OnDisk::Changed(Some(_)) => !self.result.touched,
+                OnDisk::AsGitLeftIt => true,
+                OnDisk::Changed(None) | OnDisk::Deleted => false,
+            })
+    }
+
+    /// Shows what someone did to the file elsewhere, for example in an editor, ready to be marked as resolved.
+    pub fn follow_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.follows() {
+            return;
+        }
+        let text = match &self.outside {
+            Some(Outside {
+                on_disk: OnDisk::Changed(Some(text)),
+                ..
+            }) => Some(text.clone().into()),
+            _ => None,
+        };
+        self.keep_mine(cx);
+        if !self.result.touched {
+            self.result.follow(text, window, cx);
         }
     }
 

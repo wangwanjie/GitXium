@@ -190,6 +190,74 @@ async fn a_file_changed_elsewhere_is_never_overwritten(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+async fn a_file_resolved_in_an_editor_only_needs_to_be_marked(cx: &mut TestAppContext) {
+    for simple in [false, true] {
+        let repo = diverged();
+        stops(&repo, &["merge", "topic"]);
+        let markers = repo.read("a.txt");
+        let ui = Ui::repo(cx, &repo, simple).await;
+        ui.wait_text(cx, "conflict-state", "2 of 2").await;
+        let start = ui.result(cx, "a.txt");
+
+        // Half done: the other conflict can still be decided here
+        let half = markers.replacen(
+            "<<<<<<< HEAD\nmain one\n=======\ntopic one\n>>>>>>> topic\n",
+            "both one\n",
+            1,
+        );
+        assert_ne!(half, markers);
+        repo.write("a.txt", &half);
+        ui.press(cx, primary!("r"));
+        ui.wait_text(cx, "conflict-state", "1 of 2").await;
+        assert!(!ui.exists(cx, "conflict-outside"));
+
+        // Back to how Git left it
+        repo.write("a.txt", &markers);
+        ui.press(cx, primary!("r"));
+        ui.wait_text(cx, "conflict-state", "2 of 2").await;
+        assert_eq!(ui.result(cx, "a.txt"), start);
+
+        let done = text("mine one\n", "mine two\n");
+        repo.write("a.txt", &done);
+        ui.press(cx, primary!("r"));
+        ui.wait_text(cx, "conflict-state", "Updated").await;
+        assert_eq!(ui.result(cx, "a.txt"), done);
+        assert!(!ui.exists(cx, "conflict-outside"));
+        ui.draft(cx, "a.txt", |draft, _| assert!(!draft.is_written()));
+
+        // The choices are one undo away
+        ui.click(cx, "result-undo");
+        assert_eq!(ui.result(cx, "a.txt"), start);
+        ui.click(cx, "result-redo");
+        assert_eq!(ui.result(cx, "a.txt"), done);
+        ui.click(cx, "save-resolution");
+        ui.wait(cx, |_, _| repo.git(&["ls-files", "-u", "a.txt"]).is_empty())
+            .await;
+        assert_eq!(repo.git(&["show", ":a.txt"]), done.trim_end());
+        assert_eq!(repo.read("a.txt"), done);
+    }
+}
+
+#[gpui_kit::test]
+async fn a_file_resolved_before_it_is_shown_can_be_marked(cx: &mut TestAppContext) {
+    let repo = diverged();
+    stops(&repo, &["merge", "topic"]);
+    // Nothing is left of the lines between the conflicts, so they cannot be told apart
+    repo.write("a.txt", "rewritten\n<<<<<<< HEAD\n");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_text(cx, "conflict-state", "Updated").await;
+    ui.click(cx, "save-resolution");
+    ui.wait_text(cx, "conflict-state", "Line 2 ").await;
+    assert_ne!(repo.git(&["ls-files", "-u", "a.txt"]), "");
+    repo.write("a.txt", "rewritten\n");
+    ui.press(cx, primary!("r"));
+    ui.wait_text(cx, "conflict-state", "Updated").await;
+    ui.click(cx, "save-resolution");
+    ui.wait_gone(cx, "conflict:a.txt").await;
+    assert_eq!(repo.git(&["show", ":a.txt"]), "rewritten");
+}
+
+#[gpui_kit::test]
 async fn an_unsaved_result_survives_other_files_and_the_other_mode(cx: &mut TestAppContext) {
     let repo = diverged();
     stops(&repo, &["merge", "topic"]);

@@ -51,6 +51,10 @@ pub fn open(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
     let view = cx.new(|cx| {
         cx.subscribe(&repo, |this: &mut LfsView, _, event: &RepoEvent, cx| {
+            // The rules are files that can be edited elsewhere
+            if matches!(event, RepoEvent::Status) {
+                this.load(cx);
+            }
             if let RepoEvent::Finished(done) = event {
                 this.load(cx);
                 if done.op.name.starts_with("lfs.") && done.error.is_none() && this.locks.value.is_some() {

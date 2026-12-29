@@ -248,3 +248,20 @@ async fn lines_and_files_are_followed_across_renames(cx: &mut TestAppContext) {
     ui.click(cx, "follow-renames");
     ui.wait_rows(cx, &[&two], &[&one]).await;
 }
+
+#[gpui_kit::test]
+async fn blame_of_the_file_on_disk_follows_it(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("note", "one\nsame\n", "One");
+    repo.write("note", "new\none\nsame\n");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:note").await;
+    ui.click(cx, "unstaged:note");
+    ui.wait_for(cx, "diff-more").await;
+    ui.choose_in(cx, "diff-more", "Blame").await;
+    let line = |number: usize| ("blame-before", number);
+    ui.wait(cx, |window, _| window.try_find(line(2)).is_some()).await;
+    repo.write("note", "one\nsame\nnew\n");
+    ui.press(cx, primary!("r"));
+    ui.wait(cx, |window, _| window.try_find(line(3)).is_some()).await;
+}

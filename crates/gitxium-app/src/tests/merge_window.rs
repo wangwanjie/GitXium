@@ -515,3 +515,107 @@ async fn a_conflict_is_read_again_and_the_result_goes_along(cx: &mut TestAppCont
     window.gone(&ui, cx).await;
     assert_eq!(repo.read("note.txt"), "theirs\n");
 }
+
+/// Away to an editor and back.
+fn come_back(ui: &Ui, window: Merge, cx: &mut TestAppContext) {
+    ui.act(cx, |window, _| window.activate_window());
+    cx.run_until_parked();
+    window.act(cx, |window, _| window.activate_window());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn a_conflict_resolved_in_an_editor_arrives_in_the_window(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "merge-window").await;
+    ui.click(cx, "merge-window");
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-state", "1 of 1").await;
+    window.settle(cx).await;
+    repo.write("note.txt", "by hand\n");
+    come_back(&ui, window, cx);
+    window.wait_label(cx, "merge-state", "Updated").await;
+    window.act(cx, |window, _| {
+        assert!(window.try_find("merge-problem").is_none())
+    });
+
+    // With work of its own the window asks
+    window.click(cx, "merge-undo");
+    window.wait_label(cx, "merge-state", "1 of 1").await;
+    window.click(cx, "merge-take-left");
+    window.wait_label(cx, "merge-state", "ready").await;
+    repo.write("note.txt", "by hand again\n");
+    come_back(&ui, window, cx);
+    window.wait_for(cx, "merge-take-outside").await;
+    window.click(cx, "merge-take-outside");
+    window.settle(cx).await;
+    window.click(cx, "merge-save");
+    window.gone(&ui, cx).await;
+    assert_eq!(repo.git(&["show", ":note.txt"]), "by hand again");
+}
+
+#[gpui_kit::test]
+async fn the_window_starts_with_what_is_on_disk_and_notices_the_end(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    repo.write("note.txt", "by hand\n");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_said(cx, "conflict-state", "Updated").await;
+    ui.click(cx, "merge-window");
+    let window = ui.other_window(cx).await;
+    window.wait_label(cx, "merge-state", "Updated").await;
+    repo.git(&["add", "note.txt"]);
+    come_back(&ui, window, cx);
+    window.wait_label(cx, "merge-problem", "resolved elsewhere").await;
+    // Nothing would be lost
+    window.press(cx, primary!("w"));
+    window.gone(&ui, cx).await;
+}
+
+#[gpui_kit::test]
+async fn sides_that_change_are_read_again(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    // Within a repository, as files in the folder for temporary ones count as copies
+    let repo = TestRepo::new();
+    let left = write(repo.path(), "left.txt", "1\nleft\n3\n4\n5\n6\n");
+    let right = write(repo.path(), "right.txt", "1\nright\n3\n4\n5\n6\n");
+    let request = commands::merge_paths(None, left.clone(), right, Goal::Choose);
+    let window = ui.merge(cx, request).await;
+    window.wait_label(cx, "merge-place", "1 of 1").await;
+    fs::write(&left, "1\nleft\n3\n4\n5\nsix\n").unwrap();
+    come_back(&ui, window, cx);
+    window.wait_label(cx, "merge-place", "1 of 2").await;
+    window.click(cx, "merge-take-left");
+    fs::write(&left, "1\nleft\n3\n4\n5\n6\n").unwrap();
+    come_back(&ui, window, cx);
+    // Work is only dropped after asking
+    window.wait_for(cx, "merge-read-again").await;
+    window.click(cx, "merge-read-again");
+    window.wait_for(cx, "ok").await;
+    window.click(cx, "ok");
+    window.wait_label(cx, "merge-place", "1 of 1").await;
+}
+
+#[gpui_kit::test]
+async fn compared_folders_are_read_again(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = (folder.path().join("a"), folder.path().join("b"));
+    write(&a, "m.txt", "old\n");
+    write(&b, "m.txt", "new\n");
+    ui.act(cx, |_, cx| pair_window::open_paths(a.clone(), b.clone(), cx));
+    let window = ui.other_window(cx).await;
+    window.wait_for(cx, "pair-file:m.txt").await;
+    write(&b, "a.txt", "1\n");
+    come_back(&ui, window, cx);
+    window.wait_for(cx, "pair-file:a.txt").await;
+    // The same file stays on show, although another one comes first now
+    window.act(cx, |window, _| {
+        assert_eq!(window.find("pair-file:m.txt").selected(), Some(true));
+    });
+    write(&b, "m.txt", "old\n");
+    come_back(&ui, window, cx);
+    window
+        .wait(cx, |window, _| window.try_find("pair-file:m.txt").is_none())
+        .await;
+}

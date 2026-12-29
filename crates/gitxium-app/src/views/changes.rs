@@ -166,8 +166,14 @@ impl ChangesView {
 
     pub fn describe(&self, view: &mut TabView, cx: &App) {
         view.changes_diff = self.diff.read(cx).look(cx);
-        view.file = self.current.as_ref().map(|(_, path)| path.clone());
-        view.staged = matches!(self.current, Some((Group::Staged, _)));
+        // The file to come back to is not found before the status is read, but must not be forgotten until then
+        let (staged, path) = match (&self.wanted, &self.current) {
+            (Some((staged, path)), _) => (*staged, Some(path)),
+            (None, Some((group, path))) => (*group == Group::Staged, Some(path)),
+            (None, None) => (false, None),
+        };
+        view.file = path.cloned();
+        view.staged = staged;
     }
 
     /// A decision about a conflict is being checked, which only this view can finish.

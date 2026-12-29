@@ -371,7 +371,8 @@ impl ConflictView {
         let Some(draft) = self.draft.as_ref().map(|draft| draft.read(cx)) else {
             return false;
         };
-        if self.busy || !is_textual(&draft.details) {
+        // The window would take the file as it is by now for the one that was decided about
+        if self.busy || draft.outside.is_some() || !is_textual(&draft.details) {
             return false;
         }
         let begun = Begun {
@@ -587,7 +588,7 @@ impl ConflictView {
                 .children(buttons)
                 .into_any_element()
         };
-        if let Some(outside) = &draft.outside {
+        if let Some(outside) = draft.outside.as_ref().filter(|_| !draft.follows()) {
             let keep = Button::new("keep-mine")
                 .small()
                 .label(t!("app.conflict.outside_keep"))
@@ -666,9 +667,9 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editor = draft.update(cx, |draft, cx| draft.editor(window, cx));
-        let (touched, can_redo) = {
+        let (is_begun, can_redo) = {
             let result = &draft.read(cx).result;
-            (result.touched, result.can_redo())
+            (result.is_begun(), result.can_redo())
         };
         // At the end of the history of this text, undo must not go on with the repository
         watch_history(v_flex(), draft)
@@ -694,7 +695,7 @@ impl ConflictView {
                     .children(self.render_combine(draft, cx).filter(|_| self.panes.is_none()))
                     .child(
                         common::icon_button("result-undo", IconName::Undo2, t!("app.conflict.undo"))
-                            .disabled(!touched)
+                            .disabled(!is_begun)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.edit_history(false, window, cx)),
                             ),
@@ -709,7 +710,7 @@ impl ConflictView {
                             .small()
                             .ghost()
                             .label(t!("app.conflict.start_over"))
-                            .disabled(!touched)
+                            .disabled(!is_begun)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(draft) = &this.draft {
                                     draft.update(cx, |draft, cx| draft.result.start_over(window, cx));
@@ -736,6 +737,7 @@ impl ConflictView {
             t!("app.conflict.marker_line", line = line)
         } else {
             match undecided {
+                Some(0) | None if draft.result.is_loaded() => t!("app.conflict.outside_loaded"),
                 Some(0) => t!("app.conflict.ready"),
                 Some(open) => t!("app.conflict.remaining", count = open, total = count),
                 None => t!("app.conflict.unlocated"),
@@ -1142,6 +1144,13 @@ impl Render for ConflictView {
         let root = root.child(self.render_header(&details, cx));
         if !is_textual(&details) {
             return root.child(self.render_decision(&details, cx));
+        }
+        // Not while a decision is under way, which is about the file as it was
+        if !self.busy && draft.read(cx).follows() {
+            let draft = draft.clone();
+            window.defer(cx, move |window, cx| {
+                draft.update(cx, |draft, cx| draft.follow_outside(window, cx));
+            });
         }
         self.has_room = {
             let window = window.viewport_size();

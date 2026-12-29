@@ -532,6 +532,7 @@
   "app.conflict.outside_deleted": "The file no longer exists on disk.",
   "app.conflict.outside_first": "First decide about the change made outside",
   "app.conflict.outside_keep": "Keep the result here",
+  "app.conflict.outside_loaded": "Updated from the file on disk",
   "app.conflict.outside_other": "The file on disk was replaced by something that is not text.",
   "app.conflict.outside_take": "Use that version",
   "app.conflict.previous": "Previous conflict",

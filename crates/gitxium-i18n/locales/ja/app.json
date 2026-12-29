@@ -532,6 +532,7 @@
   "app.conflict.outside_deleted": "このファイルはディスク上にありません。",
   "app.conflict.outside_first": "先に外部の変更の扱いを決めてください",
   "app.conflict.outside_keep": "ここの結果を残す",
+  "app.conflict.outside_loaded": "ディスク上の最新の内容に更新しました",
   "app.conflict.outside_other": "ディスク上のファイルがテキスト以外に置き換えられました。",
   "app.conflict.outside_take": "外部の変更を使う",
   "app.conflict.previous": "前の競合",

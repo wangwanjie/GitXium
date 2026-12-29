@@ -936,10 +936,10 @@ commands! {
         .advanced();
     RESET_MIXED = command("commit.reset_mixed", "app.history.reset_mixed", IconName::Undo2, "reset mixed",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Mixed, window, cx)))
-        .advanced();
+        .needs(&[Need::Worktree]).advanced();
     RESET_HARD = command("commit.reset_hard", "app.history.reset_hard", IconName::Undo2, "reset hard",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Hard, window, cx)))
-        .danger().advanced();
+        .needs(&[Need::Worktree]).danger().advanced();
     RESTORE_VERSION = command("commit.restore_version", "app.history.restore_version", IconName::ArchiveRestore,
         "restore version checkout files",
         Run::Commit(commands::restore_version))

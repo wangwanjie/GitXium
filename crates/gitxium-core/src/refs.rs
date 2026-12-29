@@ -35,6 +35,9 @@ impl Repository {
     /// Creates a branch; starts from HEAD when `start` is empty.
     pub fn create_branch(&self, name: &str, start: Option<&str>, checkout: bool) -> Result<()> {
         self.check_ref_name("refs/heads/", name)?;
+        if checkout {
+            self.require_worktree()?;
+        }
         let start = start.filter(|start| !start.is_empty());
         if let Some(start) = start {
             let target = self.resolve(start)?;
@@ -153,6 +156,7 @@ impl Repository {
     /// Switches branches; a remote branch name creates a tracking branch with the same name.
     pub fn switch(&self, name: &str) -> Result<()> {
         check_revision(name)?;
+        self.require_worktree()?;
         let exists = |full: &str| -> Result<bool> {
             let output = self
                 .git()
@@ -233,6 +237,7 @@ impl Repository {
 
     /// Checks out a commit with a detached HEAD.
     pub fn checkout_detached(&self, revision: &str) -> Result<()> {
+        self.require_worktree()?;
         let target = self.resolve(revision)?;
         self.guard_ignored(&target)?;
         self.mutate("checkout.detached", revision, |git| {
@@ -505,6 +510,31 @@ mod tests {
         assert_eq!(refs[4].target, first, "annotated tags are peeled");
         repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         assert!(repo.repo.refs().unwrap()[0].upstream_gone);
+    }
+
+    #[test]
+    fn a_bare_repository_refuses_to_check_out() {
+        let repo = TestRepo::new();
+        let first = repo.commit("a", "a", "one");
+        repo.git(&["branch", "topic"]);
+        // What a server stores, copied to this computer
+        let path = repo.sibling("copy.git");
+        repo.git(&["clone", "-q", "--bare", ".", &path.to_string_lossy()]);
+        let bare = Repository::open(&path).unwrap();
+        for result in [
+            bare.switch("topic"),
+            bare.checkout_detached(&first),
+            bare.create_branch("new", None, true),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::NoWorktree);
+            assert!(error.hint.is_some());
+        }
+        assert_eq!(bare.current_branch().unwrap().as_deref(), Some("main"));
+        assert!(bare.journal(10).unwrap().is_empty(), "a refusal was recorded");
+        // Needs no files
+        bare.create_branch("new", Some("topic"), false).unwrap();
+        assert_eq!(bare.resolve("refs/heads/new").unwrap(), first);
     }
 
     #[test]

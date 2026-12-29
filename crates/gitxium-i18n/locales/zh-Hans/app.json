@@ -1046,6 +1046,7 @@
   "app.reason.already_committed": "这些文件属于某个提交",
   "app.reason.already_recorded": "只能忽略从未保存过的文件",
   "app.reason.already_staged": "已经暂存",
+  "app.reason.bare": "这是裸仓库，没有工作区文件；请克隆到其他文件夹后再操作",
   "app.reason.branches_only": "仅适用于分支",
   "app.reason.busy": "另一个传输还在进行",
   "app.reason.changed": "对象已经变化，没有执行任何操作，请重试。",

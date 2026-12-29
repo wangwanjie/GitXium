@@ -95,6 +95,10 @@
     "git_too_old": {
       "title": "Git is too old",
       "hint": "Update Git to 2.30 or later, then restart GitXium."
+    },
+    "no_worktree": {
+      "title": "No working files",
+      "hint": "This is a bare repository, such as one copied from a server. Clone it into another folder and work there."
     }
   }
 }

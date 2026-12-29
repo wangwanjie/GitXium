@@ -1046,6 +1046,7 @@
   "app.reason.already_committed": "These files belong to a commit",
   "app.reason.already_recorded": "Only files that were never saved can be ignored",
   "app.reason.already_staged": "Already staged",
+  "app.reason.bare": "This is a bare repository without working files. Clone it into another folder to work on it",
   "app.reason.branches_only": "Only for branches",
   "app.reason.busy": "Another transfer is still running",
   "app.reason.changed": "It has changed in the meantime. Nothing was done; please try again.",

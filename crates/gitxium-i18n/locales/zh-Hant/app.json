@@ -1046,6 +1046,7 @@
   "app.reason.already_committed": "這些檔案屬於某個提交",
   "app.reason.already_recorded": "只能忽略從未儲存過的檔案",
   "app.reason.already_staged": "已經暫存",
+  "app.reason.bare": "這是裸儲存庫，沒有工作區檔案；請複製（clone）到其他資料夾後再操作",
   "app.reason.branches_only": "僅適用於分支",
   "app.reason.busy": "另一個傳輸仍在進行",
   "app.reason.changed": "對象已經變更，沒有執行任何操作，請重試。",

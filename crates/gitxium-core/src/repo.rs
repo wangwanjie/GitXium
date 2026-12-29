@@ -197,6 +197,14 @@ impl Repository {
         self.inner.bare
     }
 
+    /// For operations that check files out. Asked before anything is recorded, so a refusal leaves no journal entry.
+    pub(crate) fn require_worktree(&self) -> Result<()> {
+        if self.is_bare() {
+            return Err(GitError::no_worktree());
+        }
+        Ok(())
+    }
+
     pub fn name(&self) -> String {
         self.root()
             .file_name()

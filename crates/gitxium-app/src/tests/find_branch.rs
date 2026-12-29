@@ -248,3 +248,35 @@ async fn the_branch_menu_acts_on_what_the_sidebar_has_selected(cx: &mut TestAppC
     assert!(!enabled && label.contains("just one"), "{label}");
     assert_eq!(ui.state_of(cx, &registry::REFS_FETCH).0, "Fetch selected");
 }
+
+#[gpui_kit::test]
+async fn a_bare_repository_says_why_it_cannot_switch(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let first = repo.commit("a", "1", "First");
+    repo.git(&["branch", "side"]);
+    // What a server stores, copied to this computer
+    let path = repo.sibling("copy.git");
+    repo.git(&["clone", "-q", "--bare", ".", &path.to_string_lossy()]);
+    let ui = Ui::open(cx, vec![path.clone()], |settings| settings.simple = false).await;
+    ui.wait_for(cx, "refs/heads/side").await;
+    ui.settle(cx).await;
+    ui.open_menu(cx, "refs/heads/side");
+    let (label, enabled) = ui.menu_entry(cx, "Switch");
+    assert!(!enabled && label.contains("bare repository"), "{label}");
+    ui.press(cx, "escape");
+
+    // Creating one needs no files, and the dialog does not offer to switch to it
+    ui.act(cx, |window, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::create_branch(&state, None, window, cx);
+    });
+    ui.act(cx, |window, cx| window.input("new", cx));
+    ui.press(cx, "enter");
+    ui.wait(cx, |_, _| {
+        let found = gitxium_core::runner::Git::at(&path)
+            .args(["rev-parse", "--verify", "-q", "refs/heads/new"])
+            .output();
+        found.is_ok_and(|output| output.line() == first)
+    })
+    .await;
+}

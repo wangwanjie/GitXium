@@ -37,7 +37,9 @@ pub enum Need {
     /// No synchronization or other long operation is running.
     Idle,
     NoConflicts,
-    /// Neither conflicts nor an unfinished merge, rebase and so on.
+    /// The repository has files; a bare one, such as a copy from a server, has none.
+    Worktree,
+    /// Files to work on, and neither conflicts nor an unfinished merge, rebase and so on.
     Settled,
     Commits,
     OnBranch,
@@ -163,7 +165,9 @@ impl<'a> Scene<'a> {
                 t!("app.reason.busy")
             }),
             Need::NoConflicts => self.no_conflicts(),
+            Need::Worktree => self.worktree(),
             Need::Settled => {
+                self.worktree()?;
                 self.no_conflicts()?;
                 require(self.status()?.ongoing.is_none(), || t!("app.reason.ongoing"))
             }
@@ -262,6 +266,13 @@ impl<'a> Scene<'a> {
             .value
             .as_ref()
             .map(|entries| entries.as_slice())
+    }
+
+    fn worktree(&self) -> Result<(), String> {
+        if self.repo.is_some_and(|repo| repo.repo.is_bare()) {
+            return Err(t!("app.reason.bare"));
+        }
+        Ok(())
     }
 
     fn no_conflicts(&self) -> Result<(), String> {

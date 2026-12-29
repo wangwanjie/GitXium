@@ -37,6 +37,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::OutcomeUnknown => 22,
         ErrorCode::NotPermitted => 23,
         ErrorCode::GitTooOld => 24,
+        ErrorCode::NoWorktree => 25,
     }
 }
 

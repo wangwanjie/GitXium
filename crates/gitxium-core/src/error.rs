@@ -35,7 +35,11 @@ pub enum ErrorCode {
     /// The policy of this session forbids it, or the person who has to approve it did not.
     NotPermitted,
     GitTooOld,
+    /// A bare repository has no files, so nothing can be checked out in it.
+    NoWorktree,
 }
+
+const NO_WORKTREE_HINT: &str = "Clone this repository into another folder and work there.";
 
 #[derive(Debug, Clone, Serialize, thiserror::Error)]
 #[error("{message}")]
@@ -76,6 +80,14 @@ impl GitError {
         Self::new(ErrorCode::InvalidArgument, message)
     }
 
+    pub(crate) fn no_worktree() -> Self {
+        Self::new(
+            ErrorCode::NoWorktree,
+            "this is a bare repository, which has no working files",
+        )
+        .with_hint(NO_WORKTREE_HINT)
+    }
+
     /// Classifies git stderr. Git runs with `LC_ALL=C`, so its wording is stable.
     pub fn from_output(args: &str, output: &str) -> Self {
         let text = output.to_ascii_lowercase();
@@ -85,6 +97,11 @@ impl GitError {
                 ErrorCode::NotARepository,
                 "Open a folder that contains a Git repository, or create one.",
             )
+        } else if has(&[
+            "must be run in a work tree",
+            "is not allowed in a bare repository",
+        ]) {
+            (ErrorCode::NoWorktree, NO_WORKTREE_HINT)
         } else if has(&["index.lock", "cannot lock ref"]) {
             (
                 ErrorCode::Locked,
@@ -292,6 +309,14 @@ mod tests {
                 ErrorCode::AuthFailed,
             ),
             ("CONFLICT (content): Merge conflict in a", ErrorCode::Conflict),
+            (
+                "fatal: this operation must be run in a work tree",
+                ErrorCode::NoWorktree,
+            ),
+            (
+                "fatal: mixed reset is not allowed in a bare repository",
+                ErrorCode::NoWorktree,
+            ),
             ("weird", ErrorCode::CommandFailed),
         ];
         for (text, code) in cases {

@@ -1046,6 +1046,7 @@
   "app.reason.already_committed": "これらはコミット済みのファイルです",
   "app.reason.already_recorded": "一度も保存していないファイルだけを無視できます",
   "app.reason.already_staged": "すでにステージ済みです",
+  "app.reason.bare": "作業ファイルのないベアリポジトリです。別のフォルダーにクローンしてから操作してください",
   "app.reason.branches_only": "ブランチのみ",
   "app.reason.busy": "別の転送が実行中",
   "app.reason.changed": "対象が変更されたため、何も行いませんでした。もう一度お試しください。",

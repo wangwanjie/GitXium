@@ -41,12 +41,18 @@ pub fn checkout_commit(repo: &Entity<RepoState>, id: String, cx: &mut App) {
 /// `start` is the commit or branch to start from; empty means the current commit.
 pub fn create_branch(repo: &Entity<RepoState>, start: Option<String>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
+    // Nothing can be checked out in a bare repository, so the question is left out there
+    let toggles = if repo.read(cx).repo.is_bare() {
+        Vec::new()
+    } else {
+        vec![(t!("app.branch.switch_after"), true)]
+    };
     prompt(
         Prompt {
             title: t!("app.branch.create_title"),
             note: Some(t!("app.branch.create_note")),
             fields: vec![Field::new(t!("app.branch.name")).placeholder("feature/login")],
-            toggles: vec![(t!("app.branch.switch_after"), true)],
+            toggles,
             submit: t!("app.common.create"),
         },
         window,

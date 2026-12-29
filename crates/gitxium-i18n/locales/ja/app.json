@@ -275,7 +275,7 @@
   "app.branch.switch": "このブランチに切り替え",
   "app.branch.switch_after": "作成後に切り替える",
   "app.branch.upstream": "上流ブランチ",
-  "app.branch.upstream_note": "プルとプッシュの相手となるブランチです。空欄で関連付けを解除します。",
+  "app.branch.upstream_note": "プルとプッシュの相手となるブランチです。空欄で関連付けを解除します。リモートにまだない場合は、確認後にアップロードして関連付けます。",
   "app.branch.upstream_title": "{name} の上流ブランチ",
   "app.browse.commit": "コミットのファイルを見る",
   "app.browse.empty": "このバージョンにはファイルがありません",

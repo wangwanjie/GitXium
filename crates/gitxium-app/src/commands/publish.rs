@@ -131,7 +131,7 @@ pub(super) fn publish(repo: &Entity<RepoState>, options: PushOptions, window: &m
     .detach();
 }
 
-fn confirm_plan(repo: &Entity<RepoState>, options: PushOptions, plan: PushPlan, cx: &mut App) {
+pub(super) fn confirm_plan(repo: &Entity<RepoState>, options: PushOptions, plan: PushPlan, cx: &mut App) {
     if plan.is_up_to_date() {
         let text = t!("app.publish.nothing", name = plan.remote);
         windows::tell(repo, Notification::info(text), cx);
@@ -146,6 +146,10 @@ fn confirm_plan(repo: &Entity<RepoState>, options: PushOptions, plan: PushPlan, 
     let mut effect = t!("app.publish.effect", url = plan.urls.join(", "));
     if plan.force {
         effect = format!("{} {effect}", t!("app.force_push.effect"));
+    }
+    if let Some(name) = &options.destination {
+        let name = format!("{}/{name}", plan.remote);
+        effect = format!("{} {effect}", t!("app.sync.publish_effect", name = name));
     }
     let repo = repo.clone();
     let shown = repo.clone();

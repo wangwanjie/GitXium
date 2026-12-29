@@ -16,7 +16,7 @@ impl Ui {
         self.wait_for(cx, "prompt-submit").await;
     }
 
-    fn fill(&self, cx: &mut TestAppContext, fields: &[(usize, &str)]) {
+    pub(super) fn fill(&self, cx: &mut TestAppContext, fields: &[(usize, &str)]) {
         for (field, text) in fields {
             self.act(cx, |window, cx| {
                 window.click(("prompt-field", *field), cx);

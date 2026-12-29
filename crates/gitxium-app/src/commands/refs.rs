@@ -99,10 +99,14 @@ pub fn set_upstream(repo: &Entity<RepoState>, info: &RefInfo, window: &mut Windo
         window,
         cx,
         move |answers, _, cx| {
-            let (name, upstream) = (name.clone(), answers.optional(0).map(str::to_owned));
-            run(&repo, Op::new("branch.set_upstream"), cx, move |repo| {
-                repo.set_upstream(&name, upstream.as_deref())
-            });
+            let name = name.clone();
+            if let Some(upstream) = answers.optional(0) {
+                track(&repo, name, upstream.to_owned(), cx);
+            } else {
+                run(&repo, Op::new("branch.set_upstream"), cx, move |repo| {
+                    repo.set_upstream(&name, None)
+                });
+            }
         },
     );
 }

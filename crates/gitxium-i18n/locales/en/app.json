@@ -275,7 +275,7 @@
   "app.branch.switch": "Switch to this branch",
   "app.branch.switch_after": "Switch to it",
   "app.branch.upstream": "Upstream branch",
-  "app.branch.upstream_note": "The branch to pull from and push to. Leave empty to remove it.",
+  "app.branch.upstream_note": "The branch to pull from and push to. Leave empty to remove it. If the remote does not have it yet, you can upload to create it.",
   "app.branch.upstream_title": "Upstream of {name}",
   "app.browse.commit": "Browse files of a commit",
   "app.browse.empty": "This version has no files",

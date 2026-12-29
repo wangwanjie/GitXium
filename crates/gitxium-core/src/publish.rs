@@ -52,6 +52,9 @@ pub struct PushPlan {
     pub updates: Vec<PushUpdate>,
     /// The branch starts tracking its new remote branch.
     pub sets_upstream: bool,
+    /// The remote and full ref it tracks until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces_upstream: Upstream,
     /// Commits on the remote branch may be replaced (always with a lease).
     pub force: bool,
     /// Commits that no known branch of this remote contains yet, newest first; at most `MAX_COMMITS`.
@@ -89,6 +92,7 @@ impl PushPlan {
         self.remote == other.remote
             && self.urls == other.urls
             && self.sets_upstream == other.sets_upstream
+            && self.replaces_upstream == other.replaces_upstream
             && self.force == other.force
             && self.updates.len() == other.updates.len()
             && self.updates.iter().zip(&other.updates).all(same_ref)
@@ -96,7 +100,7 @@ impl PushPlan {
 }
 
 /// The remote and the full ref there that a branch tracks.
-type Upstream = Option<(String, String)>;
+pub(crate) type Upstream = Option<(String, String)>;
 
 impl Repository {
     /// Works out what `push` would send, from what is known locally.
@@ -422,6 +426,7 @@ impl Repository {
             (None, Some(branch)) => (self.remote_names()?, self.upstream_of(branch)?),
             (None, None) => (self.remote_names()?, None),
         };
+        let tracked_now = upstream.clone();
         let upstream = upstream.filter(|(remote, _)| remote != ".");
         let remote = match (given(&options.remote), &upstream) {
             (Some(remote), _) => remote,
@@ -449,12 +454,17 @@ impl Repository {
         self.check_remote_in(&remote, &remotes)?;
         // The checked out branch only helped to find the remote; it must not be published with the tags
         let branch = branch.filter(|_| !options.tags_only && tag.is_none());
+        let renamed = given(&options.destination).filter(|_| branch.is_some());
+        if let Some(name) = &renamed {
+            self.check_ref_name("refs/heads/", name)?;
+        }
 
         let mut updates = vec![];
         if let Some(branch) = &branch {
             let source = format!("refs/heads/{branch}");
-            let destination = match &upstream {
-                Some((tracked, merge)) if *tracked == remote => merge.clone(),
+            let destination = match (&renamed, &upstream) {
+                (Some(name), _) => format!("refs/heads/{name}"),
+                (None, Some((tracked, merge))) if *tracked == remote => merge.clone(),
                 _ => source.clone(),
             };
             let object = self.object_of(&source)?;
@@ -511,7 +521,8 @@ impl Repository {
         let (commits, commit_count) = self.unpublished(&remote, &updates)?;
         let plan = PushPlan {
             urls,
-            sets_upstream: branch.is_some() && upstream.is_none(),
+            sets_upstream: branch.is_some() && (upstream.is_none() || renamed.is_some()),
+            replaces_upstream: tracked_now.filter(|_| renamed.is_some()),
             force: options.force && branch.is_some(),
             commits,
             commit_count,
@@ -575,6 +586,7 @@ impl Repository {
         let plan = PushPlan {
             urls: self.push_urls(&remote)?,
             sets_upstream: untracked && !elsewhere,
+            replaces_upstream: None,
             force: false,
             commits,
             commit_count,
@@ -783,6 +795,43 @@ mod tests {
         let plan = repo.repo.push_plan(&options).unwrap();
         assert_eq!(plan.commit_count, 2);
         push(&plan).unwrap();
+    }
+
+    #[test]
+    fn a_new_name_on_the_remote_replaces_the_tracked_branch() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let origin = repo.add_origin();
+        repo.git(&["checkout", "-q", "-b", "topic", "--track", "origin/main"]);
+        let latest = repo.commit("a", "b", "two");
+        let before = Git::at(&origin).args(["rev-parse", "main"]).run().unwrap().line();
+        let options = |name: &str| PushOptions {
+            remote: Some("origin".into()),
+            branch: Some("topic".into()),
+            destination: Some(name.into()),
+            ..PushOptions::default()
+        };
+        assert!(repo.repo.push_plan(&options("bad..name")).is_err());
+        let options = options("me/topic");
+        let plan = repo.repo.inspect_push(&options, &Cancel::new()).unwrap();
+        assert_eq!(plan.updates[0].destination, "refs/heads/me/topic");
+        assert_eq!(plan.updates[0].effect, PushEffect::Create);
+        assert!(plan.sets_upstream);
+        // Looking changes nothing
+        let tracked = |name: &str| Some(("origin".to_owned(), format!("refs/heads/{name}")));
+        assert_eq!(repo.repo.upstream_of("topic").unwrap(), tracked("main"));
+        assert_eq!(plan.replaces_upstream, tracked("main"));
+        repo.repo
+            .push_planned(&options, &plan, &Cancel::new(), &mut quiet)
+            .unwrap();
+        assert_eq!(repo.repo.upstream_of("topic").unwrap(), tracked("me/topic"));
+        let at = |name: &str| Git::at(&origin).args(["rev-parse", name]).run().unwrap().line();
+        assert_eq!((at("me/topic"), at("main")), (latest, before));
+        // Following a local branch counts as well
+        repo.git(&["branch", "-q", "--set-upstream-to=main", "topic"]);
+        let plan = repo.repo.push_plan(&options).unwrap();
+        let local = Some((".".to_owned(), "refs/heads/main".to_owned()));
+        assert_eq!(plan.replaces_upstream, local);
     }
 
     #[test]

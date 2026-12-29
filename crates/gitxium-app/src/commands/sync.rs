@@ -1,7 +1,11 @@
 //! Synchronizing step by step: ask the remote, say what is where, integrate, and upload only what was confirmed.
 //! Every step is an operation of its own, so whatever already happened stays visible when a later one fails.
 
-use gitxium_core::sync::{Commits, PushOutcome, SyncPlan, SyncState};
+use gitxium_core::{
+    publish::PushEffect,
+    refs::UpstreamChoice,
+    sync::{Commits, PushOutcome, SyncPlan, SyncState},
+};
 use gpui_kit::{AsyncApp, component::notification::Notification};
 
 use super::*;
@@ -68,6 +72,61 @@ fn asking(name: &'static str) -> Op {
         quiet: true,
         ..Op::network(name)
     }
+}
+
+/// Makes `branch` track what was typed. When the remote has no such branch yet, offers to create it with an upload
+/// that also moves the upstream, so nothing changes if that is declined.
+pub(super) fn track(repo: &Entity<RepoState>, branch: String, upstream: String, cx: &mut App) {
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        let name = branch.clone();
+        let choice = step(&repo, Op::quiet(PLANNING), cx, move |repo, _, _| {
+            repo.upstream_choice(&name, &upstream)
+        })
+        .await?;
+        let (remote, destination) = match choice {
+            UpstreamChoice::Known(full) => {
+                return step(&repo, Op::new("branch.set_upstream"), cx, move |repo, _, _| {
+                    repo.set_upstream(&branch, Some(&full))
+                })
+                .await;
+            }
+            UpstreamChoice::Unknown { remote, branch } => (remote, branch),
+        };
+        let options = PushOptions {
+            remote: Some(remote.clone()),
+            branch: Some(branch.clone()),
+            destination: Some(destination.clone()),
+            ..PushOptions::default()
+        };
+        let asked = options.clone();
+        let plan = step(
+            &repo,
+            asking("app.publish.checking"),
+            cx,
+            move |repo, cancel, _| repo.inspect_push(&asked, cancel),
+        )
+        .await?;
+        if plan
+            .updates
+            .iter()
+            .all(|update| update.effect == PushEffect::Create)
+        {
+            cx.update(|cx| confirm_plan(&repo, options, plan, cx));
+            return Some(());
+        }
+        // Someone created it since the last fetch, so it can be tracked as it was asked for
+        let op = Op {
+            long: true,
+            ..Op::new("branch.set_upstream")
+        };
+        step(&repo, op, cx, move |repo, cancel, progress| {
+            repo.fetch(Some(&remote), cancel, progress)?;
+            repo.set_upstream(&branch, Some(&format!("refs/remotes/{remote}/{destination}")))
+        })
+        .await
+    })
+    .detach();
 }
 
 /// Asks the remotes what became of uploads whose connection broke. Sends nothing.

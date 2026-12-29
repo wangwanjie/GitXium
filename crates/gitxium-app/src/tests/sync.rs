@@ -293,3 +293,70 @@ async fn a_rebase_stopped_by_a_conflict_shows_its_progress_and_is_continued(cx: 
     ui.wait_label(cx, "sync", "Upload 2 to origin/main").await;
     assert_eq!(published(&origin), theirs);
 }
+
+impl Ui {
+    /// Types an upstream for the branch into its dialog and saves it.
+    async fn set_upstream(&self, cx: &mut TestAppContext, branch: &str, upstream: &str) {
+        let row = format!("refs/heads/{branch}");
+        self.wait_for(cx, &row).await;
+        self.open_menu(cx, &row);
+        self.choose(cx, "Set upstream…");
+        self.wait_for(cx, "prompt-submit").await;
+        self.fill(cx, &[(0, upstream)]);
+        self.click(cx, "prompt-submit");
+    }
+}
+
+#[gpui_kit::test]
+async fn an_upstream_the_remote_lacks_is_created_in_one_go(cx: &mut TestAppContext) {
+    let (repo, origin, _) = ahead();
+    let old = published(&origin);
+    // As left by `git switch -c me/topic origin/main`
+    repo.git(&["switch", "-q", "-c", "me/topic", "--track", "origin/main"]);
+    let latest = repo.commit("two.txt", "2\n", "Mine");
+    let tracked = || repo.git(&["config", "branch.me/topic.merge"]);
+    let there = |name: &str| repo.git(&["ls-remote", "origin", &format!("refs/heads/{name}")]);
+    let ui = Ui::repo(cx, &repo, false).await;
+
+    // Declining leaves everything as it was
+    ui.set_upstream(cx, "me/topic", "me/topic").await;
+    ui.wait_for(cx, "cancel").await;
+    ui.click(cx, "cancel");
+    ui.wait_gone(cx, "cancel").await;
+    ui.settle(cx).await;
+    assert_eq!(
+        (tracked().as_str(), there("me/topic").as_str()),
+        ("refs/heads/main", "")
+    );
+
+    ui.set_upstream(cx, "me/topic", "origin/me/topic").await;
+    ui.wait_for(cx, "ok").await;
+    ui.click(cx, "ok");
+    ui.wait(cx, |_, _| tracked() == "refs/heads/me/topic").await;
+    assert!(there("me/topic").starts_with(&latest));
+    assert_eq!(published(&origin), old);
+}
+
+#[gpui_kit::test]
+async fn an_upstream_created_by_others_is_only_linked(cx: &mut TestAppContext) {
+    let (repo, origin, _) = ahead();
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    // Nobody fetched it yet
+    Git::at(&origin)
+        .writes()
+        .args(["branch", "topic", "main"])
+        .run()
+        .unwrap();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.set_upstream(cx, "topic", "origin/topic").await;
+    ui.wait(cx, |_, _| {
+        let output = Git::at(repo.path())
+            .args(["config", "branch.topic.merge"])
+            .output();
+        output.unwrap().line() == "refs/heads/topic"
+    })
+    .await;
+    ui.settle(cx).await;
+    let there = Git::at(&origin).args(["rev-parse", "topic"]).run().unwrap();
+    assert_eq!(there.line(), published(&origin), "nothing was uploaded");
+}

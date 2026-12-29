@@ -275,7 +275,7 @@
   "app.branch.switch": "切換到此分支",
   "app.branch.switch_after": "建立後切換過去",
   "app.branch.upstream": "上游分支",
-  "app.branch.upstream_note": "拉取與推送的對應分支，留空則取消關聯。",
+  "app.branch.upstream_note": "拉取與推送的對應分支，留空則取消關聯。遠端還沒有這個分支時，確認後會直接上傳並關聯。",
   "app.branch.upstream_title": "{name} 的上游分支",
   "app.browse.commit": "瀏覽某次提交的所有檔案",
   "app.browse.empty": "這個版本沒有檔案",

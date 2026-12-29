@@ -62,6 +62,8 @@ pub struct PushOptions {
     /// When empty, pushes the current branch to its upstream; without one, pushes to the same name on the first remote and tracks it.
     pub remote: Option<String>,
     pub branch: Option<String>,
+    /// Name of the branch on the remote. The branch tracks it afterwards, whatever it tracked before.
+    pub destination: Option<String>,
     /// Uses `--force-with-lease`; unprotected force pushes are not offered.
     pub force: bool,
     /// Sends all tags along with the branch.

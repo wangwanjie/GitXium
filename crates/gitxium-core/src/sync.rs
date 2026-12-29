@@ -14,7 +14,7 @@ use crate::{
     integrate::MergeMode,
     journal,
     model::Oid,
-    publish::{PushCommit, PushEffect, PushPlan, PushUpdate},
+    publish::{PushCommit, PushEffect, PushPlan, PushUpdate, Upstream},
     remote::{Progress, PullMode, PushOptions},
     repo::Repository,
     runner::Cancel,
@@ -65,6 +65,9 @@ pub struct PendingPush {
     pub urls: Vec<String>,
     pub updates: Vec<PushUpdate>,
     pub sets_upstream: bool,
+    /// What the branch tracked before; only that may be replaced once the push turns out to have arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces_upstream: Upstream,
     /// Seconds since the Unix epoch.
     pub time: i64,
 }
@@ -76,6 +79,7 @@ impl PendingPush {
             urls: plan.urls.clone(),
             updates: plan.updates.clone(),
             sets_upstream: plan.sets_upstream,
+            replaces_upstream: plan.replaces_upstream.clone(),
             time: now(),
         }
     }
@@ -385,7 +389,12 @@ impl Repository {
                 // Someone sent the same commits already; only our record of it is missing
                 self.fetch(Some(remote), cancel, on_progress)?;
                 self.forget_incomplete(remote, std::slice::from_ref(update))?;
-                return self.track(plan.branch.as_deref(), push.sets_upstream, plan.target.as_deref());
+                return self.track(
+                    plan.branch.as_deref(),
+                    push.sets_upstream,
+                    &push.replaces_upstream,
+                    plan.target.as_deref(),
+                );
             }
             if let Some(previous) = &update.previous
                 && plan.target_id == plan.head
@@ -587,15 +596,31 @@ impl Repository {
                 .destination
                 .strip_prefix("refs/heads/")
                 .map(|name| format!("{}/{name}", pending.remote));
-            self.track(branch, pending.sets_upstream, target.as_deref())?;
+            self.track(
+                branch,
+                pending.sets_upstream,
+                &pending.replaces_upstream,
+                target.as_deref(),
+            )?;
         }
         Ok(Arrival::Everywhere)
     }
 
     /// Finishes what an interrupted first push would have configured. `target` is a remote and its branch.
-    fn track(&self, branch: Option<&str>, wanted: bool, target: Option<&str>) -> Result<()> {
+    fn track(
+        &self,
+        branch: Option<&str>,
+        wanted: bool,
+        replaced: &Upstream,
+        target: Option<&str>,
+    ) -> Result<()> {
         match (branch, target) {
-            (Some(branch), Some(target)) if wanted && self.upstream_of(branch)?.is_none() => {
+            (Some(branch), Some(target)) if wanted => {
+                let current = self.upstream_of(branch)?;
+                // Someone may have chosen another one in the meantime
+                if current.is_some() && current != *replaced {
+                    return Ok(());
+                }
                 // Git refuses the short name when a tag or local branch has it as well
                 self.set_upstream(branch, Some(&format!("refs/remotes/{target}")))
             }
@@ -848,8 +873,19 @@ mod tests {
         assert_eq!(plan(&repo).state, SyncState::SameName);
         repo.git(&["tag", "origin/topic", "main"]);
         repo.repo
-            .track(Some("topic"), true, Some("origin/topic"))
+            .track(Some("topic"), true, &None, Some("origin/topic"))
             .unwrap();
+        // One that was chosen meanwhile stays; the one that was to be replaced does not
+        let track = |replaced: &Upstream, target: &str| {
+            let track = repo.repo.track(Some("topic"), true, replaced, Some(target));
+            track.unwrap();
+            repo.repo.upstream_of("topic").unwrap().unwrap().1
+        };
+        assert_eq!(track(&None, "origin/main"), "refs/heads/topic");
+        let old = repo.repo.upstream_of("topic").unwrap();
+        assert_eq!(track(&old, "origin/main"), "refs/heads/main");
+        let old = repo.repo.upstream_of("topic").unwrap();
+        assert_eq!(track(&old, "origin/topic"), "refs/heads/topic");
         repo.git(&["tag", "-d", "origin/topic"]);
         assert_eq!(plan(&repo).state, SyncState::UpToDate);
         at(&origin, &["branch", "-D", "topic"]);

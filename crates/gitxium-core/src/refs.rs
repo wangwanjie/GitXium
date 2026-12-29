@@ -12,6 +12,15 @@ use crate::{
 /// shorten each one, which takes longer than everything else.
 const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(taggerdate:unix)%00%(symref)";
 
+/// What `Repository::upstream_choice` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamChoice {
+    /// Full name of a ref that can be tracked right away.
+    Known(String),
+    /// Not known here. The remote may have it since the last fetch, or it is still to be created.
+    Unknown { remote: String, branch: String },
+}
+
 impl Repository {
     /// All branches and tags, excluding internal snapshot refs.
     pub fn refs(&self) -> Result<Vec<RefInfo>> {
@@ -33,15 +42,111 @@ impl Repository {
                 self.guard_ignored(&target)?;
             }
         }
+        let own = match start {
+            Some(start) => self.is_work_of_its_own(name, start)?,
+            None => false,
+        };
         self.mutate("branch.create", name, |git| {
-            // The name of the start point is passed on, so starting from a remote branch also tracks it
+            // The name of the start point is passed on, so starting from the remote branch of this name also tracks it
+            let track: &[&str] = if own { &["--no-track"] } else { &[] };
             let git = if checkout {
-                git.args(["switch", "-q", "--no-overwrite-ignore", "-c", name])
+                git.args(["switch", "-q", "--no-overwrite-ignore"])
+                    .args(track)
+                    .args(["-c", name])
             } else {
-                git.args(["branch", "--", name])
+                git.arg("branch").args(track).args(["--", name])
             };
             git.args(start).run()?;
             Ok(())
+        })
+    }
+
+    /// Whether the new branch only starts at a remote branch of another name. Git would track that one, and the first
+    /// push would then go to `origin/release` instead of a branch of its own. An explicit setting is left to git.
+    fn is_work_of_its_own(&self, name: &str, start: &str) -> Result<bool> {
+        // Every short name of a remote branch has one
+        if !start.contains('/') {
+            return Ok(false);
+        }
+        let full = self
+            .git()
+            .args(["rev-parse", "--verify", "-q", "--symbolic-full-name", start])
+            .output()?;
+        let full = full.line();
+        let Some(remote) = full.strip_prefix("refs/remotes/") else {
+            return Ok(false);
+        };
+        if self.strip_remote(remote)? == name {
+            return Ok(false);
+        }
+        let setting = self
+            .git()
+            .args(["config", "--get", "branch.autoSetupMerge"])
+            .output()?;
+        Ok(setting.code != 0)
+    }
+
+    /// What a typed upstream stands for: a branch that is known here, or one that a remote may not have yet.
+    pub fn upstream_choice(&self, branch: &str, text: &str) -> Result<UpstreamChoice> {
+        self.check_ref_name("refs/heads/", branch)?;
+        check_revision(text)?;
+        let text = text.strip_prefix("refs/remotes/").unwrap_or(text);
+        let exists = |full: &str| -> Result<bool> {
+            let output = self
+                .git()
+                .args(["show-ref", "--verify", "--quiet", full])
+                .output()?;
+            Ok(output.code == 0)
+        };
+        let tracked = format!("refs/remotes/{text}");
+        if exists(&tracked)? {
+            return Ok(UpstreamChoice::Known(tracked));
+        }
+        if text.starts_with("refs/") {
+            return Ok(UpstreamChoice::Known(text.to_owned()));
+        }
+        let remotes = self.remote_names()?;
+        // Remote names may contain slashes, so the longest match wins
+        let named = remotes
+            .iter()
+            .filter_map(|remote| Some((remote, text.strip_prefix(remote.as_str())?.strip_prefix('/')?)))
+            .min_by_key(|(_, name)| name.len());
+        let (remote, name) = if let Some((remote, name)) = named {
+            (remote.clone(), name)
+        } else {
+            // A branch cannot follow itself, so its own name means the one on the remote
+            let local = format!("refs/heads/{text}");
+            if text != branch && exists(&local)? {
+                return Ok(UpstreamChoice::Known(local));
+            }
+            let current = self.upstream_of(branch)?.map(|(remote, _)| remote);
+            let remote = match (current.filter(|name| remotes.contains(name)), &remotes[..]) {
+                (Some(remote), _) => remote,
+                (None, [only]) => only.clone(),
+                (None, []) => {
+                    return Err(
+                        GitError::new(ErrorCode::NoUpstream, "this repository has no remote")
+                            .with_hint("Add a remote first."),
+                    );
+                }
+                (None, _) => {
+                    return Err(GitError::new(
+                        ErrorCode::NoUpstream,
+                        format!("several remotes could have {text}"),
+                    )
+                    .with_hint(format!("Name the remote as well, such as {}/{text}.", remotes[0])));
+                }
+            };
+            let tracked = format!("refs/remotes/{remote}/{text}");
+            if exists(&tracked)? {
+                return Ok(UpstreamChoice::Known(tracked));
+            }
+            (remote, text)
+        };
+        self.check_ref_name("refs/heads/", name)?;
+        Ok(UpstreamChoice::Unknown {
+            remote,
+            branch: name.to_owned(),
         })
     }
 
@@ -400,6 +505,68 @@ mod tests {
         assert_eq!(refs[4].target, first, "annotated tags are peeled");
         repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         assert!(repo.repo.refs().unwrap()[0].upstream_gone);
+    }
+
+    #[test]
+    fn only_a_branch_of_the_same_name_tracks_its_start() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        repo.add_origin();
+        repo.git(&[
+            "push",
+            "-q",
+            "origin",
+            "main:team/release",
+            "main:same",
+            "main:here",
+        ]);
+        repo.git(&["fetch", "-q"]);
+        let create = |name: &str, start: &str, checkout: bool| {
+            repo.repo.create_branch(name, Some(start), checkout).unwrap();
+            repo.repo.upstream_of(name).unwrap().map(|(_, merge)| merge)
+        };
+        assert_eq!(create("mine", "origin/team/release", true), None);
+        assert_eq!(create("quiet", "refs/remotes/origin/team/release", false), None);
+        assert_eq!(create("same", "origin/same", false).unwrap(), "refs/heads/same");
+        assert_eq!(create("here", "origin/here", true).unwrap(), "refs/heads/here");
+        assert_eq!(create("local/a", "main", false), None);
+        assert_eq!(create("local/b", "local/a", false), None);
+        repo.git(&["config", "branch.autoSetupMerge", "true"]);
+        let asked = create("asked", "origin/team/release", false);
+        assert_eq!(asked.unwrap(), "refs/heads/team/release");
+    }
+
+    #[test]
+    fn a_typed_upstream_may_not_exist_yet() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let choice = |text: &str| repo.repo.upstream_choice("me/topic", text);
+        assert_eq!(choice("me/topic").unwrap_err().code, ErrorCode::NoUpstream);
+        repo.add_origin();
+        repo.git(&["branch", "me/topic"]);
+        let known = |name: &str| UpstreamChoice::Known(name.into());
+        let unknown = |remote: &str, branch: &str| UpstreamChoice::Unknown {
+            remote: remote.into(),
+            branch: branch.into(),
+        };
+        for text in ["origin/main", "refs/remotes/origin/main"] {
+            assert_eq!(choice(text).unwrap(), known("refs/remotes/origin/main"));
+        }
+        assert_eq!(choice("main").unwrap(), known("refs/heads/main"));
+        // The own name with and without the remote
+        assert_eq!(choice("me/topic").unwrap(), unknown("origin", "me/topic"));
+        assert_eq!(choice("origin/me/topic").unwrap(), unknown("origin", "me/topic"));
+        assert_eq!(choice("other").unwrap(), unknown("origin", "other"));
+        for text in ["-x", "origin/", "a..b", ""] {
+            assert!(choice(text).is_err(), "{text}");
+        }
+        // With several remotes only the tracked one may be assumed
+        // Newer versions of git refuse to add such a name, but it may be configured already
+        repo.git(&["config", "remote.origin/me.url", "."]);
+        assert_eq!(choice("origin/me/topic").unwrap(), unknown("origin/me", "topic"));
+        assert_eq!(choice("me/topic").unwrap_err().code, ErrorCode::NoUpstream);
+        repo.git(&["branch", "-q", "--set-upstream-to=origin/main", "me/topic"]);
+        assert_eq!(choice("me/topic").unwrap(), unknown("origin", "me/topic"));
     }
 
     #[test]

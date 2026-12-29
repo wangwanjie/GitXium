@@ -1,39 +1,42 @@
-/* Colors follow the Daylight and Midnight themes of the application. */
+/* Colors are those of the application icon: graphite, ivory and terracotta. */
 :root {
   color-scheme: light;
-  --bg: #fff;
-  --side: #f6f7f9;
-  --fg: #1d2430;
-  --muted: #5f6b7c;
-  --line: #e3e7ed;
-  --blue: #1f6feb;
-  --blue-hover: #1a60cd;
-  --on-blue: #fff;
+  --bg: #fbfaf8;
+  --side: #f1efeb;
+  --fg: #1d222e;
+  --muted: #5a6170;
+  --line: #e2dfd9;
+  --accent: #a54a31;
+  --fill: #a54a31;
+  --fill-hover: #8c3c26;
+  --on-fill: #fffaf6;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #15181e;
-  --side: #1b1f27;
-  --fg: #e1e6ee;
-  --muted: #93a0b2;
-  --line: #2b323d;
-  --blue: #5b9dff;
-  --blue-hover: #7bb0ff;
-  --on-blue: #0e1014;
+  --bg: #171b24;
+  --side: #212734;
+  --fg: #eceef3;
+  --muted: #9ea7b8;
+  --line: #313949;
+  --accent: #e09473;
+  --fill: #ad5038;
+  --fill-hover: #b55439;
+  --on-fill: #fffaf6;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #15181e;
-    --side: #1b1f27;
-    --fg: #e1e6ee;
-    --muted: #93a0b2;
-    --line: #2b323d;
-    --blue: #5b9dff;
-    --blue-hover: #7bb0ff;
-    --on-blue: #0e1014;
+    --bg: #171b24;
+    --side: #212734;
+    --fg: #eceef3;
+    --muted: #9ea7b8;
+    --line: #313949;
+    --accent: #e09473;
+    --fill: #ad5038;
+    --fill-hover: #b55439;
+    --on-fill: #fffaf6;
   }
 }
 
@@ -90,7 +93,7 @@ p + p {
 }
 
 a {
-  color: var(--blue);
+  color: var(--accent);
   text-underline-offset: 3px;
 }
 
@@ -129,7 +132,7 @@ button {
 }
 
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -212,13 +215,13 @@ section {
 .button {
   padding: 9px 20px;
   border-radius: 7px;
-  background: var(--blue);
-  color: var(--on-blue);
+  background: var(--fill);
+  color: var(--on-fill);
   font-weight: 500;
 }
 
 .button:hover {
-  background: var(--blue-hover);
+  background: var(--fill-hover);
   text-decoration: none;
 }
 
@@ -267,7 +270,7 @@ section {
 
 .window {
   border-radius: 10px;
-  box-shadow: 0 12px 32px rgb(20 30 50 / 8%);
+  box-shadow: 0 12px 32px rgb(29 34 46 / 10%);
 }
 
 .narrow {
@@ -410,7 +413,7 @@ section {
 }
 
 .spot:hover {
-  box-shadow: 0 0 0 2px var(--blue);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .spot.hint::after {
@@ -418,7 +421,7 @@ section {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 0 2px var(--blue);
+  box-shadow: 0 0 0 2px var(--accent);
   opacity: 0;
   animation: hint 1.6s ease-out .6s 3;
 }
@@ -450,7 +453,7 @@ section {
   padding: 4px 6px;
   border: 0;
   background: none;
-  color: var(--blue);
+  color: var(--accent);
   white-space: nowrap;
 }
 
@@ -527,7 +530,7 @@ section {
 }
 
 .slider:has(:focus-visible) {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -564,7 +567,7 @@ figcaption button {
   padding: 10px 16px;
   border: 0;
   background: none;
-  color: var(--blue);
+  color: var(--accent);
   font-size: 14px;
 }
 

@@ -150,6 +150,8 @@ pub struct Desktop {
     pub light_code: Option<String>,
     pub dark_code: Option<String>,
     pub motion: Motion,
+    /// The bars and the side bar let the desktop shimmer through, where the system can blur it.
+    pub frosted: bool,
     /// Pressing Shift twice opens the command palette.
     pub double_shift: bool,
     pub terminal_height: f32,
@@ -183,6 +185,7 @@ impl Default for Desktop {
             light_code: None,
             dark_code: None,
             motion: Motion::System,
+            frosted: true,
             double_shift: true,
             terminal_height: 260.,
             terminal: Terminal::default(),

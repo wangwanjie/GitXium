@@ -177,6 +177,8 @@
   "desktop.settings.editor_hint": "“在编辑器中打开”使用的程序。",
   "desktop.settings.font_name": "字体名称",
   "desktop.settings.font_note": "输入已安装字体的名称。找不到时使用系统替代字体。",
+  "desktop.settings.frosted": "磨砂玻璃",
+  "desktop.settings.frosted_hint": "标题栏和侧栏隐约透出桌面。高对比主题始终不透明。",
   "desktop.settings.light_code": "浅色时的代码配色",
   "desktop.settings.motion": "动态效果",
   "desktop.settings.motion_full": "全部显示",

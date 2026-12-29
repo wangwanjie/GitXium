@@ -177,6 +177,8 @@
   "desktop.settings.editor_hint": "「エディターで開く」で使います。",
   "desktop.settings.font_name": "フォント名",
   "desktop.settings.font_note": "インストール済みのフォント名を入力します。見つからないときは代わりのフォントになります。",
+  "desktop.settings.frosted": "すりガラス効果",
+  "desktop.settings.frosted_hint": "タイトルバーとサイドバーにデスクトップがぼんやり透けます。ハイコントラストのテーマでは透けません。",
   "desktop.settings.light_code": "ライト時のコード配色",
   "desktop.settings.motion": "アニメーション",
   "desktop.settings.motion_full": "すべて表示",

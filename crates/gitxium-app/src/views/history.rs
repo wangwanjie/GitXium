@@ -558,7 +558,7 @@ impl HistoryView {
                 .flex_none()
                 .h(rems(settings(cx).history.row_height()))
                 .w_full()
-                .px_2()
+                .px_4()
                 .gap_2()
                 .text_sm()
                 .border_b_1()
@@ -783,6 +783,7 @@ impl HistoryView {
                     let (press_owner, menu_owner) = (owner.clone(), owner.clone());
                     let (repo, id, path) = (repo.clone(), item.commit.id.clone(), path.clone());
                     let dimmed = dim && !item.in_head;
+                    let lane = graph.as_ref().map(|row| graph::lane_color(row.color, cx));
                     let graph = graph.map(|row| graph::cell(row, lanes, is_head).into_any_element());
                     render_row(&item, &refs, selected, dimmed, height, cx)
                         .child(render_columns(
@@ -790,6 +791,7 @@ impl HistoryView {
                             &refs,
                             &columns,
                             graph,
+                            lane,
                             dimmed && !selected,
                             cx,
                         ))
@@ -829,6 +831,7 @@ impl HistoryView {
                 .collect()
         })
         .size_full()
+        .px_2()
         .track_scroll(&self.scroll)
         .into_any_element()
     }

@@ -18,10 +18,17 @@ pub const DEFAULT_LIGHT: &str = "GitXium Daylight";
 pub const DEFAULT_DARK: &str = "GitXium Midnight";
 
 /// `(translation id, file)`; the order is the order in the theme picker.
-const BUILT_IN: [(&str, &str); 8] = [
+const BUILT_IN: [(&str, &str); 16] = [
     ("daylight", include_str!("../../../assets/themes/daylight.json")),
     ("midnight", include_str!("../../../assets/themes/midnight.json")),
     ("paper", include_str!("../../../assets/themes/paper.json")),
+    ("aurora", include_str!("../../../assets/themes/aurora.json")),
+    ("blossom", include_str!("../../../assets/themes/blossom.json")),
+    ("ember", include_str!("../../../assets/themes/ember.json")),
+    ("matcha", include_str!("../../../assets/themes/matcha.json")),
+    ("graphite", include_str!("../../../assets/themes/graphite.json")),
+    ("sea_salt", include_str!("../../../assets/themes/sea-salt.json")),
+    ("abyss", include_str!("../../../assets/themes/abyss.json")),
     ("pine", include_str!("../../../assets/themes/pine.json")),
     ("neon", include_str!("../../../assets/themes/neon.json")),
     (
@@ -35,6 +42,10 @@ const BUILT_IN: [(&str, &str); 8] = [
     (
         "contrast_light",
         include_str!("../../../assets/themes/contrast-light.json"),
+    ),
+    (
+        "contrast_dark",
+        include_str!("../../../assets/themes/contrast-dark.json"),
     ),
 ];
 
@@ -200,6 +211,8 @@ pub fn apply(cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Swatch {
     pub background: Hsla,
+    /// The two ends of the gradient behind everything.
+    pub title_bar: Hsla,
     pub sidebar: Hsla,
     pub border: Hsla,
     pub selection: Hsla,
@@ -222,6 +235,7 @@ pub fn swatch(name: &str, dark: bool, cx: &App) -> Option<Swatch> {
     let primary = color(&colors.primary, theme.primary);
     Some(Swatch {
         background,
+        title_bar: color(&colors.title_bar, background),
         sidebar: color(&colors.sidebar, background),
         border: color(&colors.border, theme.border),
         selection: color(&colors.sidebar_accent, theme.sidebar_accent),
@@ -267,9 +281,14 @@ mod tests {
 
     #[test]
     fn built_in_themes_parse_and_define_every_lane_color() {
+        let mut names = std::collections::HashSet::new();
         for (id, text) in BUILT_IN {
             let set: ThemeSet = serde_json::from_str(text).unwrap_or_else(|error| panic!("{id}: {error}"));
             assert_eq!(set.themes.len(), 1, "{id}");
+            // Settings refer to a theme by its name, people by the translation
+            assert!(names.insert(set.themes[0].name.clone()), "{id}");
+            let key = format!("app.theme.{id}");
+            assert_ne!(translate(&key, &[]), key);
             let value: serde_json::Value = serde_json::from_str(text).expect("json");
             for lane in 1..=5 {
                 assert!(

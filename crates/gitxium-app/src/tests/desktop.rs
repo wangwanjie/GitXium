@@ -5,8 +5,8 @@ use gpui_kit::component::ActiveTheme as _;
 
 use super::*;
 use crate::{
-    actions::registry, desktop::Motion, instance::Request, links, session::Session,
-    views::settings_dialog::Section, windows,
+    actions::registry, desktop::Motion, instance::Request, links, session::Session, settings::Appearance,
+    surface, views::settings_dialog::Section, windows,
 };
 
 fn link(repo: &TestRepo, commit: Option<&str>) -> Request {
@@ -80,6 +80,28 @@ async fn sizes_fonts_and_code_colors_apply_at_once_and_go_back(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn windows_are_frosted_unless_the_theme_or_the_user_objects(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| settings.appearance = Appearance::Light).await;
+    let is_frosted = |cx: &mut TestAppContext| cx.update(|cx| surface::is_frosted(cx));
+    let choose = |cx: &mut TestAppContext, theme: &'static str, frosted: bool| {
+        ui.act(cx, |_, cx| {
+            update_settings(cx, |settings| {
+                settings.light_theme = theme.into();
+                settings.desktop.frosted = frosted;
+            });
+        });
+    };
+    assert_eq!(is_frosted(cx), surface::CAN_BLUR);
+    choose(cx, "GitXium High Contrast Light", true);
+    assert!(!is_frosted(cx));
+    // The flat look must not stay behind
+    choose(cx, "GitXium Sea Salt", true);
+    assert_eq!(is_frosted(cx), surface::CAN_BLUR);
+    choose(cx, "GitXium Sea Salt", false);
+    assert!(!is_frosted(cx));
+}
+
+#[gpui_kit::test]
 async fn motion_follows_the_choice(cx: &mut TestAppContext) {
     let ui = Ui::open(cx, Vec::new(), |settings| {
         settings.desktop.motion = Motion::Reduced
@@ -115,6 +137,8 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-appearance",
                 "setting-light-theme",
                 "setting-dark-theme",
+                #[cfg(target_os = "macos")]
+                "setting-frosted",
                 "open-themes",
                 "setting-text-font",
                 "setting-text-size",

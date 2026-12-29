@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use crate::{
     settings::{Settings, update_settings},
+    surface,
     themes::Swatch,
 };
 
@@ -314,17 +315,14 @@ fn picture(colors: Swatch, first: bool, last: bool, radius: Pixels) -> impl Into
         .overflow_hidden()
         .when(first, |this| this.rounded_l(radius))
         .when(last, |this| this.rounded_r(radius))
-        .bg(colors.background)
+        .bg(surface::wash(colors.title_bar, colors.sidebar))
         .child(
             v_flex()
                 .flex_none()
-                .w(rems(1.9))
+                .w(rems(1.8))
                 .p_1()
+                .pt_1p5()
                 .gap_1()
-                .when(first, |this| this.rounded_l(radius))
-                .bg(colors.sidebar)
-                .border_r_1()
-                .border_color(colors.border)
                 .child(div().h(rems(0.5)).w_full().rounded_sm().bg(colors.selection))
                 .child(line(colors.quiet.opacity(0.7), 1.1))
                 .child(line(colors.quiet.opacity(0.7), 0.8)),
@@ -333,7 +331,14 @@ fn picture(colors: Swatch, first: bool, last: bool, radius: Pixels) -> impl Into
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .p_1p5()
+                .mt_1p5()
+                .mr_1()
+                .mb_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.background)
+                .p_1()
                 .gap_1p5()
                 .child(commit(one, 3.2))
                 .child(commit(two, 2.2))

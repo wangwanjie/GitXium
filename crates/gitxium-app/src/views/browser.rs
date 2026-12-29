@@ -707,12 +707,7 @@ impl Render for BrowserView {
             _ if self.tree.is_slow() => common::loading_rows(cx),
             _ => div().into_any_element(),
         };
-        div()
-            .id("browser")
-            .test_support()
-            .size_full()
-            .bg(cx.theme().background)
-            .child(body)
+        div().id("browser").test_support().size_full().child(body)
     }
 }
 

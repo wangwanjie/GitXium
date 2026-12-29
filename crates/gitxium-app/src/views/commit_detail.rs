@@ -348,7 +348,7 @@ impl CommitDetailView {
         let badges: Vec<_> = refs
             .iter()
             .flat_map(|refs| refs.at(&detail.id))
-            .map(|info| common::ref_badge(info, cx).into_any_element())
+            .map(|info| common::ref_badge(info, None, cx).into_any_element())
             .collect();
         let target = Target::new(&self.repo, Object::Commit(detail.id.clone()));
         v_flex()
@@ -653,10 +653,6 @@ impl Render for CommitDetailView {
         } else {
             div().into_any_element()
         };
-        div()
-            .id("commit-detail")
-            .size_full()
-            .bg(cx.theme().background)
-            .child(body)
+        div().id("commit-detail").size_full().child(body)
     }
 }

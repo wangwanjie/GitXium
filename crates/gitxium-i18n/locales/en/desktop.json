@@ -177,6 +177,8 @@
   "desktop.settings.editor_hint": "Used by “Open in editor”.",
   "desktop.settings.font_name": "Font name",
   "desktop.settings.font_note": "Enter the name of an installed font. The system picks a substitute when it is missing.",
+  "desktop.settings.frosted": "Frosted window",
+  "desktop.settings.frosted_hint": "The title bar and the side bar let the desktop shimmer through. High contrast themes stay opaque.",
   "desktop.settings.light_code": "Code colors when light",
   "desktop.settings.motion": "Animations",
   "desktop.settings.motion_full": "Full",

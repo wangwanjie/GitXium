@@ -1359,7 +1359,6 @@ impl Render for DiffPane {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(cx.theme().background)
             .child(self.render_header(cx))
             .children(self.render_drafts(cx))
             .when(!is_editing, |this| {

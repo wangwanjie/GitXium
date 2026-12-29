@@ -48,6 +48,7 @@ use crate::{
     commands::custom_items,
     icons::IconName,
     state::{RepoState, discard},
+    surface,
 };
 
 /// Branch names longer than this may be cut off at the default width.
@@ -519,28 +520,37 @@ impl Sidebar {
             Page::Changes => self.repo.read(cx).change_count(),
             _ => 0,
         };
-        row_base(
-            SharedString::from(format!("page:{page:?}")),
-            label.clone(),
-            selected,
-            cx,
-        )
-        .role(gpui_kit::Role::Tab)
-        .child(Icon::new(icon).small())
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .when(count > 0, |this| {
-            this.child(
-                div()
-                    .px_1p5()
-                    .rounded_full()
-                    .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
-                    .text_xs()
-                    .child(count.to_string()),
+        let id = SharedString::from(format!("page:{page:?}"));
+        let row = if selected {
+            // Raised like the open tab above: both lead to the sheet
+            row_frame(id, label.clone(), true, cx)
+                .bg(surface::raised_fill(cx))
+                .shadow(surface::raised(cx))
+                .text_color(theme.tab_active_foreground)
+                .font_medium()
+        } else {
+            row_base(id, label.clone(), false, cx)
+        };
+        row.role(gpui_kit::Role::Tab)
+            .child(
+                Icon::new(icon)
+                    .small()
+                    .when(selected, |this| this.text_color(theme.primary)),
             )
-        })
-        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(page))))
-        .into_any_element()
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when(count > 0, |this| {
+                this.child(
+                    div()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .text_xs()
+                        .child(count.to_string()),
+                )
+            })
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Open(page))))
+            .into_any_element()
     }
 
     fn render_section(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1092,7 +1102,7 @@ fn lead_to_current(row: RowElement, cx: &App) -> RowElement {
 fn current_row(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
     let theme = cx.theme();
     row_frame(id, label, selected, cx)
-        .bg(theme.primary)
+        .bg(surface::lit(theme.primary, cx))
         .text_color(theme.primary_foreground)
         .hover(|this| this.bg(theme.primary_hover))
         .when(selected, |this| this.border_2().border_color(theme.foreground))
@@ -1341,12 +1351,7 @@ impl Render for Sidebar {
             )
             .child(Scrollbar::vertical(&self.scroll));
         // Outside the list, whose keys would otherwise take letters away from the text
-        v_flex()
-            .size_full()
-            .bg(cx.theme().sidebar)
-            .child(filter)
-            .children(head)
-            .child(list)
+        v_flex().size_full().child(filter).children(head).child(list)
     }
 }
 

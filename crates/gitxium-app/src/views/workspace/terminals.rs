@@ -24,6 +24,7 @@ use crate::{
         target::{Object, Target},
     },
     settings::{settings, update_settings},
+    surface,
     terminal::{
         Part, Terminals,
         layout::{Axis, Toward},
@@ -258,7 +259,13 @@ impl Workspace {
             .id("full-terminal")
             .test_support()
             .size_full()
-            .child(div().flex_1().min_h_0().child(panel))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .child(surface::sheet(cx).child(panel)),
+            )
             .child(toolbar::status_bar(&self.state, cx))
             .into_any_element()
     }
@@ -269,6 +276,7 @@ impl Workspace {
             return place.child(body).into_any_element();
         };
         let split = v_resizable("terminal-split")
+            .with_handle_appearance(surface::seam())
             .on_resize(|state, _, cx| {
                 if let Some(height) = state.read(cx).sizes().get(1).copied() {
                     update_settings(cx, |settings| {
@@ -281,7 +289,13 @@ impl Workspace {
                 resizable_panel()
                     .size(px(settings(cx).desktop.terminal_height))
                     .size_range(px(90.)..px(1200.))
-                    .child(panel.clone()),
+                    .child(
+                        div()
+                            .size_full()
+                            .px_2()
+                            .pt_2()
+                            .child(surface::sheet(cx).child(panel.clone())),
+                    ),
             );
         place.child(split).into_any_element()
     }

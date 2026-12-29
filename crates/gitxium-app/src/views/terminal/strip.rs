@@ -92,7 +92,7 @@ impl TerminalPanel {
             .text_xs()
             .map(|this| {
                 if active {
-                    this.bg(theme.tab_active).text_color(theme.tab_active_foreground)
+                    this.bg(theme.muted).text_color(theme.foreground)
                 } else {
                     this.text_color(theme.muted_foreground)
                         .hover(|this| this.bg(theme.list_hover))
@@ -211,7 +211,6 @@ impl TerminalPanel {
             .flex_none()
             .px_2()
             .gap_1()
-            .bg(cx.theme().tab_bar)
             .when(full, |this| {
                 this.child(
                     Button::new("terminal-leave")

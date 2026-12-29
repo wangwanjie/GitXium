@@ -874,7 +874,6 @@ impl Render for HostingView {
             .test_support()
             .size_full()
             .track_focus(&self.focus)
-            .bg(cx.theme().background)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
     }

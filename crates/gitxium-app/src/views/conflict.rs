@@ -1120,12 +1120,7 @@ fn render_lines(text: &str, background: Option<Hsla>, cx: &App) -> impl IntoElem
 
 impl Render for ConflictView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = v_flex()
-            .id("conflict-view")
-            .test_support()
-            .size_full()
-            .min_w_0()
-            .bg(cx.theme().background);
+        let root = v_flex().id("conflict-view").test_support().size_full().min_w_0();
         let Some(draft) = self.draft.clone() else {
             if let Some(error) = self.content.error.clone() {
                 let owner = cx.entity().downgrade();

@@ -313,8 +313,6 @@ impl Render for TerminalPanel {
             .test_support()
             .track_focus(&self.focus)
             .size_full()
-            .when(!full, |this| this.border_t_1().border_color(cx.theme().border))
-            .bg(cx.theme().background)
             // Goes on while the pointer is ahead of the divider
             .on_mouse_move(cx.listener(Self::drag_divider))
             .child(self.render_strip(full, cx))

@@ -40,6 +40,7 @@ use crate::{
     icons::IconName,
     library::{Entry, Library},
     settings::{RecentRepo, settings},
+    surface,
     views::{
         common, list,
         selection::{self, Selection},
@@ -1054,10 +1055,10 @@ fn tile(name: &str, missing: bool, cx: &App) -> AnyElement {
         .flex_none()
         .justify_center()
         .rounded(theme.radius)
-        .bg(color.opacity(0.16))
+        .bg(surface::lit(color, cx))
         .text_xs()
         .font_semibold()
-        .text_color(color)
+        .text_color(common::on_color(cx))
         .child(initials(name))
         .into_any_element()
 }

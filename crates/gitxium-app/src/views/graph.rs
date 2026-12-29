@@ -11,7 +11,7 @@ pub const MAX_LANES: u16 = 14;
 /// Width of one lane, in rems.
 pub const LANE_WIDTH: f32 = 0.9;
 
-fn lane_color(index: u16, cx: &App) -> Hsla {
+pub fn lane_color(index: u16, cx: &App) -> Hsla {
     let theme = cx.theme();
     let palette = [
         theme.chart_1,
@@ -61,7 +61,7 @@ fn paint(row: &GraphRow, bounds: Bounds<Pixels>, is_head: bool, window: &mut Win
         if row.lane < MAX_LANES {
             let color = lane_color(row.color, cx);
             // Dots snap to the lane line; the checked-out commit is a ring so it stands out without color
-            let radius = lane_width * if is_head { 0.36 } else { 0.28 };
+            let radius = lane_width * if is_head { 0.42 } else { 0.31 };
             let dot = |radius: Pixels| Bounds {
                 origin: point(x(row.lane) - radius, middle - radius),
                 size: size(radius * 2., radius * 2.),
@@ -82,7 +82,7 @@ fn paint(row: &GraphRow, bounds: Bounds<Pixels>, is_head: bool, window: &mut Win
 /// A straight line within a lane, or an S-curve between lanes.
 fn stroke(ends: &[gpui_kit::Point<Pixels>; 2], color: Hsla, window: &mut Window) {
     let [from, to] = *ends;
-    let mut path = PathBuilder::stroke(px(1.5));
+    let mut path = PathBuilder::stroke(px(2.));
     path.move_to(from);
     if from.x == to.x {
         path.line_to(to);

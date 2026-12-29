@@ -20,6 +20,7 @@ use crate::{
     dialogs::{self, Field, Prompt, prompt},
     settings::{AppSettings, Appearance, Emphasis, Settings, SpaceKey, settings, update_settings},
     state::history_layout::{Column, DetailPlace},
+    surface,
     themes::{self, Swatch},
     views::{connections, crash_reports, shortcuts, updates},
 };
@@ -41,6 +42,7 @@ pub fn copy(section: Section, from: &Settings, to: &mut Settings) {
             new.text_font.clone_from(&old.text_font);
             new.text_size = old.text_size;
             new.motion = old.motion;
+            new.frosted = old.frosted;
             new.exact_time = old.exact_time;
         }
         Section::Code => {
@@ -327,34 +329,44 @@ fn theme_cards(dark: bool, current: &Settings, cx: &App) -> Vec<Card> {
 
 fn appearance(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
     let desktop = &current.desktop;
+    let mut theme = Group::new(
+        t!("app.settings.group.theme"),
+        vec![
+            look(current, cx),
+            cards(
+                "setting-light-theme",
+                t!("app.settings.light_theme"),
+                t!("app.settings.light_theme_hint"),
+                theme_cards(false, current, cx),
+                cx,
+            ),
+            cards(
+                "setting-dark-theme",
+                t!("app.settings.dark_theme"),
+                t!("app.settings.dark_theme_hint"),
+                theme_cards(true, current, cx),
+                cx,
+            ),
+        ],
+    );
+    if surface::CAN_BLUR {
+        theme.push(switch(
+            "setting-frosted",
+            t!("desktop.settings.frosted"),
+            t!("desktop.settings.frosted_hint"),
+            desktop.frosted,
+            |settings, frosted| settings.desktop.frosted = frosted,
+        ));
+    }
+    theme.push(button(
+        "open-themes",
+        t!("app.settings.own_themes"),
+        t!("app.settings.user_themes"),
+        t!("app.settings.open_folder"),
+        |_, cx| open_folder("themes", cx),
+    ));
     vec![
-        Group::new(
-            t!("app.settings.group.theme"),
-            vec![
-                look(current, cx),
-                cards(
-                    "setting-light-theme",
-                    t!("app.settings.light_theme"),
-                    t!("app.settings.light_theme_hint"),
-                    theme_cards(false, current, cx),
-                    cx,
-                ),
-                cards(
-                    "setting-dark-theme",
-                    t!("app.settings.dark_theme"),
-                    t!("app.settings.dark_theme_hint"),
-                    theme_cards(true, current, cx),
-                    cx,
-                ),
-                button(
-                    "open-themes",
-                    t!("app.settings.own_themes"),
-                    t!("app.settings.user_themes"),
-                    t!("app.settings.open_folder"),
-                    |_, cx| open_folder("themes", cx),
-                ),
-            ],
-        ),
+        theme,
         Group::new(
             t!("app.settings.group.text"),
             vec![

@@ -23,6 +23,7 @@ mod session;
 mod settings;
 mod shell;
 mod state;
+mod surface;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -96,6 +97,7 @@ fn prepare(loaded: AppSettings, session: session::SessionStore, cx: &mut App) {
                 settings.light_theme.clone(),
                 settings.dark_theme.clone(),
                 themes::Code::of(settings),
+                settings.desktop.frosted,
             )
         };
         if look(&now) != look(&applied) {

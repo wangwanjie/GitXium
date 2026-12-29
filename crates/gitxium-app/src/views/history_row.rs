@@ -2,8 +2,8 @@
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, h_flex, menu::PopupMenu},
     div,
     prelude::FluentBuilder as _,
@@ -59,17 +59,19 @@ pub fn render_row(
         .w_full()
         .px_2()
         .gap_2()
+        .rounded(theme.radius)
         .text_sm()
         .when(selected, |this| this.bg(common::selection(cx)))
         .when(!selected, |this| this.hover(|this| this.bg(theme.list_hover)))
 }
 
-/// `graph` goes in front of the message, wherever that column is.
+/// `graph` goes in front of the message, wherever that column is, and `lane` is the color the commit has in it.
 pub fn render_columns(
     item: &HistoryRow,
     refs: &RefIndex,
     columns: &[ColumnLayout],
     graph: Option<AnyElement>,
+    lane: Option<Hsla>,
     dimmed: bool,
     cx: &App,
 ) -> impl IntoElement {
@@ -82,6 +84,7 @@ pub fn render_columns(
                 refs,
                 known,
                 graph.take_if(|_| known.column == Column::Subject),
+                lane,
                 dimmed,
                 cx,
             )
@@ -110,6 +113,7 @@ fn render_cell(
     refs: &RefIndex,
     known: &ColumnLayout,
     graph: Option<AnyElement>,
+    lane: Option<Hsla>,
     dimmed: bool,
     cx: &App,
 ) -> AnyElement {
@@ -120,7 +124,7 @@ fn render_cell(
         .truncate()
         .text_color(theme.muted_foreground);
     match known.column {
-        Column::Subject => render_subject(item, refs, known, graph, dimmed, cx),
+        Column::Subject => render_subject(item, refs, known, graph, lane, dimmed, cx),
         Column::Author => cell.child(commit.author.to_string()).into_any_element(),
         Column::Date => cell
             .id("commit-time")
@@ -142,6 +146,7 @@ fn render_subject(
     refs: &RefIndex,
     known: &ColumnLayout,
     graph: Option<AnyElement>,
+    lane: Option<Hsla>,
     dimmed: bool,
     cx: &App,
 ) -> AnyElement {
@@ -150,7 +155,7 @@ fn render_subject(
     let badges: Vec<_> = refs
         .at(&commit.id)
         .take(3)
-        .map(|info| common::ref_badge(info, cx))
+        .map(|info| common::ref_badge(info, lane, cx))
         .collect();
     let has_names = !badges.is_empty();
     let hidden = refs.at(&commit.id).count().saturating_sub(3);

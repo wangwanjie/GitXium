@@ -436,7 +436,6 @@ impl Render for ReflogView {
             .id("reflog-view")
             .test_support()
             .size_full()
-            .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {

@@ -201,7 +201,7 @@ impl HistoryView {
             .flex_none()
             .h(rems(1.6))
             .w_full()
-            .px_2()
+            .px_4()
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)

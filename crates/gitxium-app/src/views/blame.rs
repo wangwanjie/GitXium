@@ -325,7 +325,6 @@ impl Render for BlameView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
-            .bg(cx.theme().background)
             .child(body)
     }
 }

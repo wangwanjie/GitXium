@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     WindowId,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, Theme, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
@@ -42,7 +42,7 @@ use crate::{
     session::{self, Place, TabSession, WindowSession},
     settings::{AppSettings, Appearance, settings},
     state::{RepoEvent, RepoState},
-    themes,
+    surface, themes,
     views::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
@@ -198,6 +198,10 @@ impl Shell {
         .detach();
         cx.observe_global_in::<AppSettings>(window, |this, window, cx| this.on_settings(window, cx))
             .detach();
+        cx.observe_global_in::<Theme>(window, |_, window, cx| surface::dress(window, cx))
+            .detach();
+        // The window has no root before this view is made
+        window.defer(cx, surface::dress);
         cx.observe_window_appearance(window, |_, _, cx| {
             if settings(cx).appearance == Appearance::System {
                 themes::apply(cx);
@@ -917,10 +921,10 @@ impl Shell {
             .text_sm()
             .map(|this| {
                 if active {
-                    this.bg(theme.background).border_1().border_color(theme.border)
+                    this.bg(surface::raised_fill(cx)).shadow(surface::raised(cx))
                 } else {
                     this.text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.list_hover))
+                        .hover(|this| this.bg(theme.foreground.opacity(0.06)))
                 }
             })
             .when(waiting, |this| {
@@ -1036,18 +1040,18 @@ impl Shell {
             .px_2p5()
             .gap_1p5()
             .rounded(theme.radius)
-            .border_1()
             .text_sm()
             .map(|this| {
                 if is_active {
-                    this.bg(theme.background)
-                        .border_color(theme.border)
+                    this.bg(surface::raised_fill(cx))
+                        .shadow(surface::raised(cx))
                         .text_color(theme.primary)
                         .font_medium()
                 } else {
-                    this.border_color(gpui_kit::transparent_black())
-                        .text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.list_hover).text_color(theme.foreground))
+                    this.text_color(theme.muted_foreground).hover(|this| {
+                        this.bg(theme.foreground.opacity(0.06))
+                            .text_color(theme.foreground)
+                    })
                 }
             })
             .child(Icon::new(IconName::House).small().flex_none())
@@ -1079,6 +1083,8 @@ impl Shell {
             // Only drawn, and only called, where the system does not have a close button of its own
             .on_close_window(move |_, _, cx| closing::request(What::Window(id), cx))
             .h_10()
+            .bg(gpui_kit::transparent_black())
+            .border_b_0()
             .child(
                 h_flex()
                     .flex_1()
@@ -1091,6 +1097,8 @@ impl Shell {
                         h_flex()
                             .id("tabs")
                             .min_w_0()
+                            // Room for the edge and the shadow of the open tab, which scrolling would cut off
+                            .p_1()
                             .gap_1()
                             .overflow_x_scroll()
                             .track_scroll(&self.tab_scroll)
@@ -1192,7 +1200,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)
             .capture_key_up(|_, _, cx| actions::keymap::released(cx))
-            .bg(cx.theme().background)
+            .bg(surface::base(cx))
             .text_color(cx.theme().foreground);
         let root = actions::attach(root);
         let root = match self.active_workspace() {

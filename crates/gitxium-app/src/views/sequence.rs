@@ -54,8 +54,10 @@ pub fn panel(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> {
             .px_3()
             .py_1()
             .gap_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .mx_2()
+            .mb_2()
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().foreground.opacity(0.06))
             .text_xs()
             .child(div().flex_1().min_w_0().child(parts.join(" · ")))
             .child(

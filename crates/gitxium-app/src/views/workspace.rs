@@ -63,7 +63,7 @@ use crate::{
     icons::IconName,
     settings::{AppSettings, settings},
     state::{HistoryScope, RepoEvent, RepoState, filter::SavedFilter},
-    windows,
+    surface, windows,
 };
 
 /// The files or the commit that commands act on by default are no longer the same.
@@ -1261,6 +1261,7 @@ impl Workspace {
         let repo = self.state.clone();
         let sidebar_width = repo.read(cx).widths.sidebar.unwrap_or(settings(cx).sidebar_width);
         h_resizable("workspace-split")
+            .with_handle_appearance(surface::seam())
             .on_resize(move |state, _, cx| {
                 if let Some(width) = state.read(cx).sizes().first().copied() {
                     let width = f32::from(width);
@@ -1279,7 +1280,11 @@ impl Workspace {
                     .size_range(px(170.)..px(420.))
                     .child(views.sidebar.clone()),
             )
-            .child(resizable_panel().size_range(px(500.)..px(10_000.)).child(main))
+            .child(
+                resizable_panel()
+                    .size_range(px(500.)..px(10_000.))
+                    .child(div().size_full().pr_2().child(surface::sheet(cx).child(main))),
+            )
             .into_any_element()
     }
 
@@ -1339,7 +1344,11 @@ impl Render for Workspace {
         let nav = simple.then(|| self.render_simple_nav(cx));
         let steps = (!simple).then(|| self.render_steps(cx));
         let body = match (&self.simple, &self.professional) {
-            (Some(views), _) if simple => self.render_simple(views),
+            (Some(views), _) if simple => div()
+                .size_full()
+                .px_2()
+                .child(surface::sheet(cx).child(self.render_simple(views)))
+                .into_any_element(),
             (_, Some(views)) if !simple => self.render_professional(views, cx),
             _ => div().into_any_element(),
         };
@@ -1349,7 +1358,13 @@ impl Render for Workspace {
                 .test_support()
                 .size_full()
                 .relative()
-                .child(full.clone())
+                .child(
+                    div()
+                        .size_full()
+                        .px_2()
+                        .pb_2()
+                        .child(surface::sheet(cx).child(full.clone())),
+                )
                 .children(self.preview.as_ref().map(|preview| preview.view.clone()))
                 .into_any_element();
         }

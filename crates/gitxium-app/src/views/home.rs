@@ -42,6 +42,7 @@ use crate::{
     icons::IconName,
     overview::{self, Overviews},
     settings::AppSettings,
+    surface,
 };
 
 /// Of the column on the left, in the size of the text.
@@ -353,7 +354,6 @@ fn side_group(title: String, buttons: impl IntoIterator<Item = Button>, cx: &App
 impl Home {
     /// Everything that adds repositories or arranges them, so that the rest of the page belongs to the list.
     fn render_side(&self, cx: &App) -> AnyElement {
-        let theme = cx.theme();
         let start = [
             side_button(
                 "home-open",
@@ -414,9 +414,6 @@ impl Home {
             .overflow_y_scroll()
             .p_3()
             .gap_5()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             .child(side_group(t!("desktop.home.start"), start, cx))
             .child(side_group(
                 t!("desktop.home.arrange"),
@@ -454,7 +451,6 @@ impl Render for Home {
             .test_support()
             .relative()
             .size_full()
-            .bg(theme.background)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(highlight))
             .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
                 for path in paths.paths() {
@@ -466,11 +462,15 @@ impl Render for Home {
                 this.clear_selection(cx);
             }))
             .child(
-                h_flex()
-                    .size_full()
-                    .items_start()
-                    .child(side)
-                    .child(div().flex_1().min_w_0().h_full().child(list)),
+                h_flex().size_full().items_start().child(side).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pr_2()
+                        .pb_2()
+                        .child(surface::sheet(cx).child(list)),
+                ),
             )
     }
 }

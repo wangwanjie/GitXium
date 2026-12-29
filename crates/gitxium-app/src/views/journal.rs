@@ -641,11 +641,7 @@ impl Render for JournalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anchor.clear();
         let tabs = self.render_tabs(cx).into_any_element();
-        let page = v_flex()
-            .id("journal-view")
-            .test_support()
-            .size_full()
-            .bg(cx.theme().background);
+        let page = v_flex().id("journal-view").test_support().size_full();
         if self.shows_tasks {
             let bar = h_flex()
                 .flex_none()

@@ -177,6 +177,8 @@
   "desktop.settings.editor_hint": "「在編輯器中開啟」使用的程式。",
   "desktop.settings.font_name": "字型名稱",
   "desktop.settings.font_note": "輸入已安裝字型的名稱。找不到時使用系統替代字型。",
+  "desktop.settings.frosted": "磨砂玻璃",
+  "desktop.settings.frosted_hint": "標題列和側邊欄隱約透出桌面。高對比主題始終不透明。",
   "desktop.settings.light_code": "淺色時的程式碼配色",
   "desktop.settings.motion": "動態效果",
   "desktop.settings.motion_full": "全部顯示",

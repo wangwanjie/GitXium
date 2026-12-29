@@ -27,6 +27,7 @@ use crate::{
     format,
     icons::IconName,
     settings::{settings, update_settings},
+    surface,
 };
 
 /// The split views whose sizes are only kept in the settings, each under a name of its own.
@@ -328,11 +329,12 @@ pub fn current_bar(cx: &App) -> impl IntoElement + use<> {
         .bg(cx.theme().primary)
 }
 
-/// Branch or tag marker in the history. The checked-out branch is filled and has a check mark.
-pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
+/// Branch or tag marker in the history. The checked-out branch is filled and has a check mark. Other branches take the
+/// color of their `lane`, so that the eye finds the line that belongs to a name.
+pub fn ref_badge(info: &RefInfo, lane: Option<Hsla>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let color = match info.kind {
-        RefKind::LocalBranch => theme.primary,
+        RefKind::LocalBranch => lane.unwrap_or(theme.primary),
         RefKind::RemoteBranch => theme.muted_foreground,
         RefKind::Tag => theme.warning,
     };
@@ -345,19 +347,20 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
         .min_w(rems(1.7))
         .max_w(rems(20.))
         .h(rems(1.2))
-        .px_1()
+        .px_1p5()
         .gap_1()
-        .rounded(theme.radius / 2.)
-        .border_1()
-        .border_color(color.opacity(0.55))
+        .rounded_full()
         .text_xs()
         .map(|this| {
             if info.is_head {
-                this.bg(theme.primary)
+                this.bg(surface::lit(theme.primary, cx))
                     .text_color(theme.primary_foreground)
                     .font_semibold()
             } else {
-                this.text_color(color)
+                // A stronger tone than the tint behind it, which keeps small letters readable
+                this.bg(color.opacity(0.13))
+                    .when(!theme.shadow, |this| this.border_1().border_color(color))
+                    .text_color(surface::blend(color, theme.foreground, 0.25))
             }
         })
         .child(Icon::new(marked_icon(info)).size_3().flex_none())
@@ -375,10 +378,16 @@ pub fn name_color(name: &str, cx: &App) -> Hsla {
         theme.chart_4,
         theme.chart_5,
     ];
-    let hash = name.bytes().fold(0usize, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+    // FNV-1a. The upper half goes in as well, because the lower bits alone put most short names on two or three colors
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
-    colors[hash % colors.len()]
+    colors[(hash ^ (hash >> 16)) as usize % colors.len()]
+}
+
+/// What is written on a color of the theme. Those colors are made to stand out from the background, so it does as well.
+pub fn on_color(cx: &App) -> Hsla {
+    cx.theme().primary_foreground
 }
 
 /// Circle with the author's initial; the color is stable per author.
@@ -393,8 +402,8 @@ pub fn avatar(name: &str, cx: &App) -> impl IntoElement + use<> {
         .flex_none()
         .justify_center()
         .rounded_full()
-        .bg(color.opacity(0.16))
-        .text_color(color)
+        .bg(surface::lit(color, cx))
+        .text_color(on_color(cx))
         .text_sm()
         .font_semibold()
         .child(initial)

@@ -772,7 +772,6 @@ impl Render for ContentPane {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(cx.theme().background)
             // Also while the file is still being read: a field that is not on screen loses the keyboard
             .children(self.find.iter().map(|(bar, _)| bar.clone()));
         let body = match (&self.content.value, &self.content.error) {

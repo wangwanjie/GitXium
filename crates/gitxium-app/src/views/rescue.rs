@@ -256,7 +256,6 @@ impl Render for RescueView {
             .test_support()
             .size_full()
             .track_focus(&self.focus)
-            .bg(cx.theme().background)
             .child(
                 h_flex()
                     .h_10()

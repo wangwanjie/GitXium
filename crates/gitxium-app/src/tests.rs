@@ -48,6 +48,7 @@ mod custom;
 mod desktop;
 mod diffs;
 mod ends;
+mod find_branch;
 mod first_use;
 mod guide;
 mod handover;

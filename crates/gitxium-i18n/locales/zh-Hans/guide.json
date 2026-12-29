@@ -126,7 +126,7 @@
   "guide.sync.merge_simple": "把分支合到一起",
   "guide.sync.merge_text": "可以选合并、压缩或变基。执行前会先预览哪些提交会进来、有没有冲突。",
   "guide.sync.merge_text_simple": "把另一个分支的版本合入当前分支。执行前会先预览有哪些版本、有没有冲突。",
-  "guide.sync.merge_where": "右键侧栏里的分支，选「把 … 整合到 …」",
+  "guide.sync.merge_where": "右键侧栏里的分支，选「把 … 合并到 …」",
   "guide.sync.merge_where_simple": "「分支」菜单，或在命令面板里搜「合并」",
   "guide.sync.name": "同步与分支",
   "guide.sync.requests": "处理合并请求和议题",

@@ -326,6 +326,12 @@ fn urgency(branch: &BranchPull) -> u8 {
 pub fn push_refs(repo: &Entity<RepoState>, refs: &[RefInfo], window: &mut Window, cx: &mut App) {
     let names: Vec<String> = refs.iter().map(|info| info.full_name.clone()).collect();
     let mut remotes = remote_names(repo, cx).unwrap_or_default();
+    let tracked = by_remote(repo, refs, cx);
+    let is_tracked = |info: &RefInfo| info.upstream.is_some() && !info.upstream_gone;
+    if tracked.len() == 1 && refs.iter().all(is_tracked) {
+        // They have said where they belong, so there is nothing to ask
+        remotes = tracked.into_keys().collect();
+    }
     let send = move |repo: &Entity<RepoState>, remote: String, window: &mut Window, cx: &mut App| {
         let options = PushOptions {
             remote: Some(remote),

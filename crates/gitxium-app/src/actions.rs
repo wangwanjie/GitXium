@@ -280,6 +280,13 @@ fn entry(command: &'static Command, label: String, check: &Result<(), String>) -
     }
 }
 
+/// A menu entry that asks for the object once it is chosen.
+pub fn asking_item(command: &'static Command, repo: &Entity<RepoState>, cx: &App) -> PopupMenuItem {
+    let scene = Scene::of(Some(repo.read(cx)), cx);
+    let check = command.check_offer(&scene, None);
+    entry(command, command.label(), &check).on_click(move |_, window, cx| perform(command, None, window, cx))
+}
+
 /// A menu entry for what only the view with the menu can do, such as commands for selected lines.
 pub fn own_item(
     label: String,

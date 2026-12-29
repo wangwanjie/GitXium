@@ -297,6 +297,8 @@ impl Command {
         match (self.named, object) {
             // Without a base its name would leave a gap in the text
             (Some("app.compare.with_base"), Some(_)) if scene.compare_base().is_none() => self.label(),
+            // Several have no name in common
+            (_, Some(Object::Refs(refs))) if refs.len() != 1 => self.label(),
             (Some(key), Some(object)) => {
                 let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
                 let base = scene
@@ -524,6 +526,18 @@ commands! {
     SHOW_HEAD = command("view.head", "app.command.show_head", IconName::GitCommitHorizontal, "go to head current",
         Run::Workspace(Workspace::reveal_head))
         .needs(&[Need::Commits]).reads().advanced();
+    LOCATE_BRANCH = command("view.locate_branch", "repo.sidebar.locate", IconName::LocateFixed,
+        "locate reveal find current branch head sidebar",
+        Run::Workspace(Workspace::locate_branch))
+        .keys(&["secondary-shift-g"]).needs(&[Need::Commits, Need::OnBranch]).reads().professional();
+    FOLD_BRANCHES = command("view.fold_branches", "repo.sidebar.fold", IconName::FoldVertical,
+        "fold collapse all folders branches sidebar",
+        Run::Workspace(|view, _, cx| view.fold_branches(true, cx)))
+        .reads().professional();
+    UNFOLD_BRANCHES = command("view.unfold_branches", "repo.sidebar.unfold", IconName::UnfoldVertical,
+        "unfold expand all folders branches sidebar",
+        Run::Workspace(|view, _, cx| view.fold_branches(false, cx)))
+        .reads().professional();
     SHOW_COMMIT = command("commit.show", "app.command.show_commit", IconName::GitCommitHorizontal, "go to commit",
         Run::Page(|view, object, window, cx| {
             if let Object::Commit(id) = object {
@@ -1169,28 +1183,37 @@ commands! {
                 commands::pull_refs(repo, refs, cx);
             }
         }))
-        .wants(Kind::Refs).needs(&[Need::LocalBranch, Need::Idle]).professional().menu_only();
+        .wants(Kind::Refs).named("repo.refs.pull_named").needs(&[Need::LocalBranch, Need::OnRemotes, Need::Idle])
+        .professional().menu_only();
     REFS_PUSH = command("refs.push", "repo.refs.push", IconName::ArrowUpToLine, "push branches tags",
         Run::Object(|repo, object, window, cx| {
             if let Object::Refs(refs) = object {
                 commands::push_refs(repo, refs, window, cx);
             }
         }))
-        .wants(Kind::Refs).needs(&[Need::Local, Need::Idle]).danger().professional().menu_only();
+        .wants(Kind::Refs).named("repo.refs.push_named").needs(&[Need::Local, Need::Idle]).danger().professional().menu_only();
     REFS_FETCH = command("refs.fetch", "repo.refs.fetch", IconName::CloudDownload, "fetch branches",
         Run::Object(|repo, object, _, cx| {
             if let Object::Refs(refs) = object {
                 commands::fetch_refs(repo, refs, cx);
             }
         }))
-        .wants(Kind::Refs).needs(&[Need::OnRemotes, Need::Idle]).professional().menu_only();
+        .wants(Kind::Refs).named("app.remote.fetch").needs(&[Need::OnRemotes, Need::Idle]).professional().menu_only();
+    REFS_INTEGRATE = command("refs.integrate", "repo.refs.integrate", IconName::GitMerge, "merge rebase squash branch",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Refs(refs) = object && let [info] = &refs[..] {
+                commands::integrate(repo, info.full_name.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Refs).named("app.branch.integrate_named")
+        .needs(&[Need::OneRef, Need::NotHead, Need::Settled, Need::Commits]).professional().menu_only();
     REFS_DELETE = command("refs.delete", "repo.refs.delete", IconName::Trash, "delete branches tags",
         Run::Object(|repo, object, _, cx| {
             if let Object::Refs(refs) = object {
                 commands::delete_refs(repo, refs, cx);
             }
         }))
-        .wants(Kind::Refs).needs(&[Need::OneSide, Need::Idle]).danger().professional().menu_only();
+        .wants(Kind::Refs).named("app.branch.delete_named").needs(&[Need::OneSide, Need::Idle]).danger().professional().menu_only();
     DELETE_REMOTE_TAG = command("tag.delete_remote", "repo.tag.delete_remote", IconName::Trash,
         "delete remote tag push --delete",
         Run::Object(|repo, object, window, cx| {

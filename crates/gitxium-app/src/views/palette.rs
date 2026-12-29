@@ -320,7 +320,12 @@ impl Palette {
                         )
                     }
                     Object::Ref { info, .. } => {
-                        (info.name.clone(), String::new(), common::ref_icon(info.kind))
+                        let note = if info.is_head {
+                            t!("repo.sidebar.current")
+                        } else {
+                            String::new()
+                        };
+                        (info.name.clone(), note, common::marked_icon(info))
                     }
                     Object::Files(files) => {
                         let path = files.single().map_or("", |file| file.path.as_str());

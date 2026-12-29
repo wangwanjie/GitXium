@@ -126,7 +126,7 @@
   "guide.sync.merge_simple": "ブランチをまとめる",
   "guide.sync.merge_text": "マージ、スカッシュ、リベースから選べます。取り込むコミットと競合の有無を事前に確認できます。",
   "guide.sync.merge_text_simple": "別のブランチのバージョンを現在のブランチに取り込みます。内容と競合の有無を事前に確認できます。",
-  "guide.sync.merge_where": "サイドバーのブランチを右クリックし、「… を … に取り込む」を選択",
+  "guide.sync.merge_where": "サイドバーのブランチを右クリックして「… を … にマージ」",
   "guide.sync.merge_where_simple": "「ブランチ」メニュー、またはコマンドパレット",
   "guide.sync.name": "同期とブランチ",
   "guide.sync.requests": "プルリクエストと Issue",

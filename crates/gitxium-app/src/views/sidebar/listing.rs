@@ -61,9 +61,42 @@ impl Source {
 #[derive(Clone)]
 pub(super) struct Look {
     pub collapsed: HashSet<Section>,
-    /// Closed folders by key.
-    pub closed: HashSet<String>,
+    /// Whether folders are closed unless they were opened, so that new ones follow what was chosen for all.
+    pub folded: bool,
+    /// Keys of the folders that are the other way round.
+    pub toggled: HashSet<String>,
     pub query: String,
+}
+
+impl Look {
+    pub fn is_closed(&self, key: &str) -> bool {
+        self.folded != self.toggled.contains(key)
+    }
+
+    /// Closes or opens all folders.
+    pub fn fold_all(&mut self, folded: bool) {
+        self.folded = folded;
+        self.toggled.clear();
+    }
+
+    /// Makes sure that a local branch is listed: no search, and everything around it open.
+    pub fn uncover(&mut self, branch: &str) {
+        self.query.clear();
+        self.collapsed.remove(&Section::Branches);
+        for (slash, _) in branch.match_indices('/') {
+            let key = folder_key(BRANCHES, "", &branch[..=slash]);
+            if self.is_closed(&key) && !self.toggled.remove(&key) {
+                self.toggled.insert(key);
+            }
+        }
+    }
+}
+
+/// Tells folders of local branches from those of remotes and tags.
+const BRANCHES: &str = "heads";
+
+fn folder_key(kind: &str, prefix: &str, path: &str) -> String {
+    format!("{kind}:{prefix}{path}")
 }
 
 pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
@@ -112,7 +145,7 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
     };
     let branches = of(RefKind::LocalBranch);
     add(Section::Branches, branches.len(), false, &mut |rows| {
-        add_tree(rows, look, "heads", "", &branches, 0);
+        add_tree(rows, look, BRANCHES, "", &branches, 0);
     });
 
     let remote_branches = of(RefKind::RemoteBranch);
@@ -191,8 +224,8 @@ fn add_tree(
         }));
         return;
     }
-    let key = |path: &str| format!("{kind}:{prefix}{path}");
-    let nodes = ref_tree::build(&names, &|path| look.closed.contains(&key(path)));
+    let key = |path: &str| folder_key(kind, prefix, path);
+    let nodes = ref_tree::build(&names, &|path| look.is_closed(&key(path)));
     rows.extend(nodes.into_iter().map(|node| match node {
         Node::Leaf {
             ix,
@@ -215,6 +248,7 @@ fn add_tree(
             label,
             depth: depth + below,
             open,
+            has_head: members.iter().any(|ix| refs[*ix].is_head),
             refs: members.into_iter().map(|ix| Arc::clone(refs[ix])).collect(),
         },
     }));
@@ -248,7 +282,8 @@ mod tests {
     fn look(query: &str, closed: &[&str]) -> Look {
         Look {
             collapsed: HashSet::from([Section::Tags]),
-            closed: closed.iter().map(|key| (*key).to_owned()).collect(),
+            folded: false,
+            toggled: closed.iter().map(|key| (*key).to_owned()).collect(),
             query: query.into(),
         }
     }
@@ -341,6 +376,71 @@ mod tests {
         assert_eq!(leaves(&open), 20_000 + 4);
         let closed = rows(&source, &look("", &["remotes:origin/team0/"]));
         assert!(leaves(&closed) < leaves(&open));
+    }
+
+    #[test]
+    fn all_folders_fold_and_the_way_to_one_branch_opens() {
+        let names = ["a/b/one", "a/b/two", "a/c", "main", "z/1", "z/2"];
+        let refs = names.map(|name| info(RefKind::LocalBranch, name)).into();
+        let source = Source {
+            refs: Arc::new(RefIndex::new(refs)),
+            ..Source::default()
+        };
+        let branches = |look: &Look| -> Vec<String> {
+            let keys = keys(&rows(&source, look)).into_iter();
+            keys.filter(|key| !key.starts_with("section:")).collect()
+        };
+        let mut look = look("", &["heads:z/"]);
+        look.fold_all(true);
+        let folded = ["folder:heads:a/", "refs/heads/main", "folder:heads:z/"];
+        assert_eq!(branches(&look), folded);
+        // Opening one of them still works, and so does closing it again
+        look.toggled.insert("heads:z/".into());
+        assert_eq!(branches(&look).len(), 5);
+
+        look.fold_all(true);
+        look.collapsed.insert(Section::Branches);
+        look.query = "nothing".into();
+        look.uncover("a/b/two");
+        let uncovered = [
+            "folder:heads:a/",
+            "folder:heads:a/b/",
+            "refs/heads/a/b/one",
+            "refs/heads/a/b/two",
+            "refs/heads/a/c",
+            "refs/heads/main",
+            "folder:heads:z/",
+        ];
+        assert_eq!(branches(&look), uncovered);
+        // What is open already stays open
+        look.uncover("a/b/two");
+        assert_eq!(branches(&look), uncovered);
+
+        look.fold_all(false);
+        assert_eq!(branches(&look).len(), names.len() + 3);
+        look.toggled.insert("heads:a/".into());
+        look.uncover("a/b/one");
+        assert_eq!(branches(&look).len(), names.len() + 3);
+    }
+
+    #[test]
+    fn folders_tell_whether_the_current_branch_is_inside() {
+        let mut refs = ["a/1", "a/2", "b/1", "b/2"].map(|name| info(RefKind::LocalBranch, name));
+        refs[1].is_head = true;
+        let source = Source {
+            refs: Arc::new(RefIndex::new(refs.into())),
+            ..Source::default()
+        };
+        let mut look = look("", &[]);
+        look.fold_all(true);
+        let marks: Vec<bool> = rows(&source, &look)
+            .iter()
+            .filter_map(|row| match row {
+                Row::Folder { has_head, .. } => Some(*has_head),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks, [true, false]);
     }
 
     #[test]

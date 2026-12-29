@@ -38,7 +38,7 @@ fn find(entries: &[Entry], wanted: &Command) -> Option<(String, bool)> {
 }
 
 impl Ui {
-    fn state_of(&self, cx: &mut TestAppContext, command: &Command) -> (String, bool) {
+    pub(super) fn state_of(&self, cx: &mut TestAppContext, command: &Command) -> (String, bool) {
         let menus = menus(self, cx);
         let found = menus.iter().find_map(|(_, entries)| find(entries, command));
         found.unwrap_or_else(|| panic!("{command:?} is not in the menu bar"))

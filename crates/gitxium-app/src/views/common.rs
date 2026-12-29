@@ -230,6 +230,15 @@ pub fn path_label(path: &str, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
+/// The branch that is checked out has a check mark instead.
+pub fn marked_icon(info: &RefInfo) -> IconName {
+    if info.is_head {
+        IconName::Check
+    } else {
+        ref_icon(info.kind)
+    }
+}
+
 pub fn ref_icon(kind: RefKind) -> IconName {
     match kind {
         RefKind::LocalBranch => IconName::GitBranch,
@@ -238,7 +247,33 @@ pub fn ref_icon(kind: RefKind) -> IconName {
     }
 }
 
-/// Branch or tag marker in the history. The checked-out branch is filled.
+/// Says in words that a row is the current one, for lists where filling the row would look like a selection.
+pub fn current_mark(cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .bg(theme.primary)
+        .text_color(theme.primary_foreground)
+        .text_xs()
+        .font_semibold()
+        .child(t!("repo.sidebar.current"))
+}
+
+/// A thick line at the start of a row that leads to the current one. The row must be positioned.
+pub fn current_bar(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .absolute()
+        .left_0()
+        .top(rems(0.2))
+        .bottom(rems(0.2))
+        .w(rems(0.25))
+        .rounded_full()
+        .bg(cx.theme().primary)
+}
+
+/// Branch or tag marker in the history. The checked-out branch is filled and has a check mark.
 pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let color = match info.kind {
@@ -263,12 +298,14 @@ pub fn ref_badge(info: &RefInfo, cx: &App) -> impl IntoElement + use<> {
         .text_xs()
         .map(|this| {
             if info.is_head {
-                this.bg(theme.primary).text_color(theme.primary_foreground)
+                this.bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .font_semibold()
             } else {
                 this.text_color(color)
             }
         })
-        .child(Icon::new(ref_icon(info.kind)).size_3().flex_none())
+        .child(Icon::new(marked_icon(info)).size_3().flex_none())
         .child(div().min_w_0().truncate().child(name.clone()))
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
 }

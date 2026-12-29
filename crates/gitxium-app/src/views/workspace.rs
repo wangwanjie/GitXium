@@ -398,6 +398,7 @@ impl Workspace {
                         SidebarEvent::Reveal(id) => this.reveal(id, window, cx),
                     },
                 ),
+                cx.observe(&sidebar, |_, _, cx| cx.emit(SelectionChanged)),
                 cx.observe(&changes, |_, _, cx| cx.emit(SelectionChanged)),
                 cx.observe(&history, |_, _, cx| cx.emit(SelectionChanged)),
                 self.follow_steps(&history, window, cx),
@@ -518,6 +519,25 @@ impl Workspace {
         if let Some(head) = head {
             self.reveal(&head, window, cx);
         }
+    }
+
+    /// Shows the branch that is checked out in the sidebar.
+    pub fn locate_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_sidebar(cx, |sidebar, cx| sidebar.locate_head(window, cx));
+    }
+
+    pub fn fold_branches(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.in_sidebar(cx, |sidebar, cx| sidebar.fold_all(folded, cx));
+    }
+
+    /// A terminal or a diff that fills the window would hide what happens there.
+    fn in_sidebar(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Sidebar, &mut Context<Sidebar>)) {
+        self.show_repository(cx);
+        self.leave_full(cx);
+        if let Some(professional) = &self.professional {
+            professional.sidebar.update(cx, act);
+        }
+        cx.notify();
     }
 
     pub fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1101,6 +1121,9 @@ impl Workspace {
         // What the terminal covers is still selected, but nobody sees that a key would act on it
         if self.is_terminal(cx) {
             return None;
+        }
+        if kind == Kind::Refs && !settings(cx).simple {
+            return self.professional.as_ref()?.sidebar.read(cx).selection(cx);
         }
         let object = if settings(cx).simple {
             let simple = self.simple.as_ref()?;

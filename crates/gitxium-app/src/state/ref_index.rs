@@ -17,6 +17,8 @@ pub struct RefIndex {
     branches: Range<usize>,
     remote_branches: Range<usize>,
     tags: Range<usize>,
+    /// The branch that is checked out. Asked for in every frame, so it is not searched for.
+    head: Option<usize>,
     by_commit: HashMap<Oid, Vec<usize>>,
     commits: u64,
 }
@@ -46,8 +48,10 @@ impl RefIndex {
             let count = refs[start..].partition_point(|info| info.full_name.starts_with(prefix));
             start..start + count
         };
+        let branches = below("refs/heads/");
         Self {
-            branches: below("refs/heads/"),
+            head: branches.clone().find(|ix| refs[*ix].is_head),
+            branches,
             remote_branches: below("refs/remotes/"),
             tags: below("refs/tags/"),
             commits: hasher.finish(),
@@ -90,8 +94,8 @@ impl RefIndex {
         self.shared(kind).iter().map(|info| &**info)
     }
 
-    pub fn head(&self) -> Option<&RefInfo> {
-        self.of_kind(RefKind::LocalBranch).find(|info| info.is_head)
+    pub fn head(&self) -> Option<&Arc<RefInfo>> {
+        self.refs.get(self.head?)
     }
 
     /// Identifies the commits all of them lead to, whatever their names. A history of everything starts there.

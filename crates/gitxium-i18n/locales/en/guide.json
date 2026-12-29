@@ -126,7 +126,7 @@
   "guide.sync.merge_simple": "Bring branches together",
   "guide.sync.merge_text": "Merge, squash or rebase. A preview shows which commits come in and whether there are conflicts.",
   "guide.sync.merge_text_simple": "Bring the versions of another branch into the current one. A preview shows them and any conflicts first.",
-  "guide.sync.merge_where": "Right-click a branch in the sidebar and choose “Bring … into …”",
+  "guide.sync.merge_where": "Right-click a branch in the sidebar and choose “Merge … into …”",
   "guide.sync.merge_where_simple": "The Branch menu, or search for “merge” in the command palette",
   "guide.sync.name": "Sync and branches",
   "guide.sync.requests": "Pull requests and issues",

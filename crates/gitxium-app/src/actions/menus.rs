@@ -83,6 +83,8 @@ enum Title {
     Plain(&'static str),
     /// Names the selected commit, so that it is clear what the entries act on.
     Commit,
+    /// Names the branch or tag selected in the sidebar, or says how many there are.
+    Refs,
 }
 
 use Node::{Command as C, Separator, Text};
@@ -145,10 +147,14 @@ const VIEW: &[Node] = &[
     C(&all::ANNOTATIONS),
     Separator,
     C(&all::SHOW_HEAD),
+    C(&all::LOCATE_BRANCH),
     C(&all::SHOW_REF),
     C(&all::SHOW_COMMIT),
     C(&all::GO_BACK),
     C(&all::GO_FORWARD),
+    Separator,
+    C(&all::FOLD_BRANCHES),
+    C(&all::UNFOLD_BRANCHES),
     Separator,
     C(&all::CURRENT_BRANCH),
     C(&all::DETAIL_PLACE),
@@ -295,6 +301,24 @@ const REPOSITORY: &[Node] = &[
 const BRANCH: &[Node] = &[
     C(&all::CREATE_BRANCH),
     C(&all::SWITCH),
+    Separator,
+    // Also in the repository menu, but this is where they are looked for
+    C(&all::PULL),
+    C(&all::PUSH),
+    C(&all::FETCH),
+    C(&all::INTEGRATE),
+    Node::Group(
+        Title::Refs,
+        &[
+            C(&all::REFS_PULL),
+            C(&all::REFS_PUSH),
+            C(&all::REFS_FETCH),
+            C(&all::REFS_INTEGRATE),
+            Separator,
+            C(&all::REFS_DELETE),
+        ],
+    ),
+    Separator,
     C(&all::SET_UPSTREAM),
     C(&all::RENAME_BRANCH),
     C(&all::DELETE_REF),
@@ -302,7 +326,6 @@ const BRANCH: &[Node] = &[
     C(&all::DELETE_GONE),
     C(&all::BRANCH_TERMINAL),
     Separator,
-    C(&all::INTEGRATE),
     Node::Group(
         Title::Plain("repo.flow.title"),
         &[
@@ -548,6 +571,9 @@ fn entries<'a>(
                         Some(commit) => t!("app.menu.commit_named", name = commit.name()),
                         None => t!("app.menu.commit"),
                     },
+                    Title::Refs => {
+                        selection(Kind::Refs).map_or_else(|| t!("app.menu.refs"), |refs| refs.name())
+                    }
                 };
                 out.push(Entry::Group(title, entries(nodes.iter(), scene, selection)));
             }

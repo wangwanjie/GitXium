@@ -18,7 +18,9 @@ use gpui_kit::{
         scroll::Scrollbar,
         v_flex,
     },
-    div, rems, uniform_list,
+    div,
+    prelude::FluentBuilder as _,
+    rems, uniform_list,
 };
 
 use super::{super::common, HistoryView};
@@ -182,7 +184,7 @@ impl Picker {
                             RefKind::RemoteBranch => 1,
                             RefKind::Tag => 2,
                         };
-                        (!chosen.contains(&info.full_name), kind)
+                        (!chosen.contains(&info.full_name), !info.is_head, kind)
                     });
                     rows
                 })
@@ -241,7 +243,7 @@ impl Render for Picker {
                                         .px_3()
                                         .gap_2()
                                         .child(
-                                            Icon::new(common::ref_icon(info.kind))
+                                            Icon::new(common::marked_icon(info))
                                                 .small()
                                                 .text_color(cx.theme().muted_foreground),
                                         )
@@ -260,6 +262,7 @@ impl Render for Picker {
                                                     });
                                                 }),
                                         )
+                                        .when(info.is_head, |this| this.child(common::current_mark(cx)))
                                 })
                                 .collect::<Vec<_>>()
                         })

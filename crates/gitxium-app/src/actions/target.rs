@@ -201,6 +201,7 @@ impl Object {
             Self::Commit(id) => format::short_id(id).to_owned(),
             Self::Commits(ids) => t!("app.history.selected", count = ids.len()),
             Self::Ref { info, .. } => info.name.clone(),
+            Self::Refs(refs) if refs.len() == 1 => refs[0].name.clone(),
             Self::Refs(refs) => t!("repo.refs.selected", count = refs.len()),
             Self::Remote(remote) => remote.name.clone(),
             Self::Files(files) => match files.single() {

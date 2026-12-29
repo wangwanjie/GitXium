@@ -15,7 +15,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+        button::Button,
+        h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         scroll::Scrollbar,
@@ -37,8 +39,8 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious, item,
-        perform, plain_item,
+        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+        asking_item, item, perform, plain_item,
         registry::{self, Command},
         target::{Object, Target},
     },
@@ -104,13 +106,17 @@ impl Section {
     fn menu(self) -> &'static [&'static [&'static Command]] {
         match self {
             Self::Branches => BRANCHES_MENU,
+            Self::Remotes | Self::Tags => &[FOLD_MENU],
             _ => &[],
         }
     }
 }
 
+const FOLD_MENU: &[&Command] = &[&registry::FOLD_BRANCHES, &registry::UNFOLD_BRANCHES];
+
 const BRANCHES_MENU: &[&[&Command]] = &[
-    &[&registry::CREATE_BRANCH],
+    &[&registry::CREATE_BRANCH, &registry::LOCATE_BRANCH],
+    FOLD_MENU,
     &[&registry::PULL_BRANCHES],
     &[&registry::TIDY_BRANCHES, &registry::DELETE_GONE],
 ];
@@ -132,6 +138,8 @@ enum Row {
         label: String,
         depth: usize,
         open: bool,
+        /// Whether the branch that is checked out is inside.
+        has_head: bool,
         /// Everything inside, for commands on all of it.
         refs: Arc<[Arc<RefInfo>]>,
     },
@@ -202,6 +210,10 @@ pub struct Sidebar {
     /// What the rows are made from, or will be when that is done.
     source: Source,
     rows: Arc<Vec<Row>>,
+    /// Whether there is anything to fold.
+    has_folders: bool,
+    /// The row to go to once the rows are worked out.
+    wanted: Option<SharedString>,
     rebuilding: Task<()>,
     #[cfg(test)]
     pub rebuilds: usize,
@@ -221,7 +233,8 @@ impl Sidebar {
         cx.observe(&repo, |this, _, cx| this.follow(cx)).detach();
         let look = Look {
             collapsed: HashSet::from([Section::Tags]),
-            closed: HashSet::new(),
+            folded: false,
+            toggled: HashSet::new(),
             query: String::new(),
         };
         let source = Source::of(repo.read(cx));
@@ -236,6 +249,8 @@ impl Sidebar {
             filter: None,
             source,
             rows,
+            has_folders: false,
+            wanted: None,
             rebuilding: Task::ready(()),
             #[cfg(test)]
             rebuilds: 0,
@@ -272,17 +287,27 @@ impl Sidebar {
         {
             self.rebuilds += 1;
         }
-        let (source, look, current) = (self.source.clone(), self.look.clone(), self.current.clone());
+        let (source, look) = (self.source.clone(), self.look.clone());
+        let (current, wanted) = (self.current.clone(), self.wanted.clone());
         let rows = cx.background_spawn(async move {
             let rows = listing::rows(&source, &look);
             let current = current.and_then(|key| place_of(&rows, &key));
-            (rows, current)
+            let wanted = wanted.and_then(|key| place_of(&rows, &key));
+            let has_folders = rows.iter().any(|row| matches!(row, Row::Folder { .. }));
+            (rows, current, wanted, has_folders)
         });
         self.rebuilding = cx.spawn(async move |this, cx| {
-            let (rows, current) = rows.await;
+            let (rows, current, wanted, has_folders) = rows.await;
             let _ = this.update(cx, |this, cx| {
                 discard(std::mem::replace(&mut this.rows, Arc::new(rows)), cx);
+                this.has_folders = has_folders;
                 this.current_place.set(current.unwrap_or_default());
+                this.wanted = None;
+                if let Some(ix) = wanted {
+                    this.go_to(ix, cx);
+                    // With its neighbours around it, not at the very edge
+                    this.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+                }
                 // What is gone cannot stay chosen
                 let refs = this.source.refs();
                 this.chosen.retain(|name| refs.find(name).is_some());
@@ -292,10 +317,43 @@ impl Sidebar {
     }
 
     fn toggle_folder(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.look.closed.remove(key) {
-            self.look.closed.insert(key.to_owned());
+        if !self.look.toggled.remove(key) {
+            self.look.toggled.insert(key.to_owned());
         }
         self.rebuild(cx);
+    }
+
+    /// Closes or opens the folders of branches, remotes and tags all at once.
+    pub fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.look.fold_all(folded);
+        self.rebuild(cx);
+    }
+
+    /// Scrolls to the branch that is checked out, whatever hides it, and gives its row the keyboard.
+    pub fn locate_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(head) = self.source.refs().head().cloned() else {
+            return;
+        };
+        self.look.uncover(&head.name);
+        if let Some(filter) = &self.filter {
+            filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+        }
+        self.wanted = Some(head.full_name.clone().into());
+        self.focus.focus(window, cx);
+        self.rebuild(cx);
+    }
+
+    /// The chosen branches and tags, for the menu bar.
+    pub fn selection(&self, cx: &App) -> Option<Object> {
+        let refs = self.chosen_refs(cx);
+        (!refs.is_empty()).then(|| Object::Refs(refs.into()))
+    }
+
+    /// Chooses this one alone.
+    fn choose_only(&mut self, key: SharedString, info: &RefInfo, cx: &mut Context<Self>) {
+        self.chosen = HashSet::from([info.full_name.clone()]);
+        self.pivot = Some(key);
+        cx.notify();
     }
 
     fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -401,7 +459,10 @@ impl Sidebar {
                 self.toggle(*section, cx);
             }
             Some(Row::Folder { key, .. }) => self.toggle_folder(key, cx),
-            Some(Row::Ref { info, .. }) => cx.emit(SidebarEvent::Reveal(info.target.clone())),
+            Some(row @ Row::Ref { info, .. }) => {
+                self.choose_only(row.key(), info, cx);
+                cx.emit(SidebarEvent::Reveal(info.target.clone()));
+            }
             Some(_) => self.open_menu(window, cx),
             None => {}
         }
@@ -549,26 +610,26 @@ impl Sidebar {
         let (menu_info, clicked, commit) = (info.clone(), info.clone(), info.target.clone());
         let switchable = (info.kind != RefKind::Tag && !info.is_head)
             .then(|| Target::new(&self.repo, Object::of_ref(info)));
-        let icon = if info.is_head {
-            Icon::new(IconName::Check).text_color(theme.primary)
+        let muted = if info.is_head {
+            theme.primary_foreground
         } else {
-            Icon::new(common::ref_icon(info.kind)).text_color(muted)
+            muted
         };
-        let tracking = match (info.ahead, info.behind) {
-            _ if info.upstream_gone => t!("app.branch.gone"),
-            (0, 0) => String::new(),
-            (ahead, 0) => format!("↑{ahead}"),
-            (0, behind) => format!("↓{behind}"),
-            (ahead, behind) => format!("↑{ahead} ↓{behind}"),
-        };
+        let icon = Icon::new(common::marked_icon(info)).text_color(muted);
+        let tracking = tracking(info);
         let tooltip: SharedString = info.name.clone().into();
         // The menu key right-clicks as well, so the row under it decides what the menu is about
-        row_base(
-            key.clone(),
-            info.name.clone(),
-            self.chosen.contains(&info.full_name),
-            cx,
-        )
+        let label_text = if info.is_head {
+            t!("repo.sidebar.current_named", name = info.name)
+        } else {
+            info.name.clone()
+        };
+        let chosen = self.chosen.contains(&info.full_name);
+        if info.is_head {
+            current_row(key.clone(), label_text, chosen, cx)
+        } else {
+            row_base(key.clone(), label_text, chosen, cx)
+        }
         .pl(indent(*depth))
         .child(icon.xsmall())
         .child(
@@ -597,9 +658,7 @@ impl Sidebar {
                     this.choose_range(&key, cx);
                     return;
                 }
-                this.chosen.clear();
-                this.pivot = Some(key.clone());
-                cx.notify();
+                this.choose_only(key.clone(), &clicked, cx);
                 // One click looks, two clicks switch: switching rewrites the working tree
                 if event.click_count() == 2 {
                     if let Some(target) = &switchable {
@@ -629,15 +688,24 @@ impl Sidebar {
             label,
             depth,
             open,
+            has_head,
             refs,
         } = row
         else {
             return div().into_any_element();
         };
         let muted = cx.theme().muted_foreground;
+        // Once it is open, the branch itself is there to be seen
+        let hides_head = *has_head && !*open;
         let (repo, refs, key) = (self.repo.clone(), refs.clone(), key.clone());
-        row_base(row.key(), label.clone(), false, cx)
+        let label_text = if hides_head {
+            t!("repo.sidebar.current_inside", name = label)
+        } else {
+            label.clone()
+        };
+        row_base(row.key(), label_text, false, cx)
             .aria_expanded(*open)
+            .when(hides_head, |this| lead_to_current(this, cx))
             .pl(indent(*depth))
             .child(
                 Icon::new(if *open {
@@ -648,7 +716,17 @@ impl Sidebar {
                 .xsmall()
                 .text_color(muted),
             )
-            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(hides_head, |this| this.font_semibold())
+                    .child(label.clone()),
+            )
+            .when(hides_head, |this| {
+                this.child(Icon::new(IconName::Check).xsmall().text_color(cx.theme().primary))
+            })
             .child(
                 div()
                     .flex_none()
@@ -659,7 +737,10 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(&key, cx)))
             .context_menu(move |menu, _, cx| {
                 let refs = refs.iter().map(|info| RefInfo::clone(info));
-                refs_menu(menu, &repo, refs.collect(), cx)
+                let menu = refs_menu(menu, &repo, refs.collect(), cx).separator();
+                FOLD_MENU
+                    .iter()
+                    .fold(menu, |menu, command| menu.item(plain_item(command, &repo, cx)))
             })
             .into_any_element()
     }
@@ -719,6 +800,58 @@ impl Sidebar {
         .into_any_element()
     }
 
+    /// The branch that is checked out. Stays in place while the list below is scrolled, and leads to its row there.
+    fn render_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let info = self.source.refs().head()?.clone();
+        let theme = cx.theme();
+        let tracking = tracking(&info);
+        let tooltip: SharedString = format!("{}\n{}", info.name, t!("repo.sidebar.locate_hint")).into();
+        let repo = self.repo.clone();
+        let label = t!("repo.sidebar.current_named", name = info.name);
+        let row = row_base("current-branch".into(), label, false, cx)
+            .role(gpui_kit::Role::Button)
+            .map(|this| lead_to_current(this, cx))
+            .child(Icon::new(IconName::Check).xsmall().text_color(theme.primary))
+            // The end of a long name tells branches apart, so it comes first
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .font_semibold()
+                    .child(common::path_label(&info.name, cx)),
+            )
+            .when(!tracking.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tracking),
+                )
+            })
+            .child(Icon::new(IconName::LocateFixed).small().flex_none())
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .on_click(|_, window, cx| perform(&registry::LOCATE_BRANCH, None, window, cx))
+            .context_menu(move |menu, window, cx| ref_menu(menu, &repo, &info, window, cx));
+        Some(div().flex_none().px_2().py_1().child(row).into_any_element())
+    }
+
+    fn fold_button(&self, folded: bool) -> Button {
+        let (id, icon, command) = if folded {
+            ("sidebar-fold", IconName::FoldVertical, &registry::FOLD_BRANCHES)
+        } else {
+            (
+                "sidebar-unfold",
+                IconName::UnfoldVertical,
+                &registry::UNFOLD_BRANCHES,
+            )
+        };
+        let has_effect = self.look.folded != folded || !self.look.toggled.is_empty();
+        common::icon_button(id, icon, command.label())
+            .disabled(!self.has_folders || !has_effect)
+            .on_click(move |_, window, cx| perform(command, None, window, cx))
+    }
+
     /// The filter above the list. Escape clears it.
     fn render_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let label = t!("repo.sidebar.filter");
@@ -733,17 +866,19 @@ impl Sidebar {
             .detach();
             input
         });
-        div()
+        let input = Input::new(input)
+            .id("sidebar-filter")
+            .small()
+            .cleanable(true)
+            .aria_label(label);
+        h_flex()
             .flex_none()
             .px_2()
             .pt_2()
-            .child(
-                Input::new(input)
-                    .id("sidebar-filter")
-                    .small()
-                    .cleanable(true)
-                    .aria_label(label),
-            )
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(input))
+            .child(self.fold_button(true))
+            .child(self.fold_button(false))
             .into_any_element()
     }
 
@@ -836,7 +971,19 @@ impl Sidebar {
         let target = Target::new(&self.repo, Object::Worktree(worktree.clone()));
         let open = target.clone();
         let tooltip: SharedString = worktree.path.display().to_string().into();
-        row_base(format!("worktree:{tooltip}").into(), name.clone(), false, cx)
+        let label = if here {
+            t!("repo.sidebar.current_named", name = name)
+        } else {
+            name.clone()
+        };
+        let key = format!("worktree:{tooltip}").into();
+        let color = if here {
+            cx.theme().primary
+        } else {
+            cx.theme().muted_foreground
+        };
+        row_base(key, label, false, cx)
+            .when(here, |this| lead_to_current(this, cx))
             .pl_5()
             .child(
                 Icon::new(if here {
@@ -845,9 +992,16 @@ impl Sidebar {
                     IconName::FolderTree
                 })
                 .xsmall()
-                .text_color(cx.theme().muted_foreground),
+                .text_color(color),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(here, |this| this.font_semibold())
+                    .child(name),
+            )
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(!here, |this| {
                 this.on_click(move |event, window, cx| {
@@ -903,13 +1057,52 @@ fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Arc<[RefInfo]>, cx
     add(menu.separator(), &target, &[&registry::REFS_DELETE], cx)
 }
 
-fn row_base(
-    id: SharedString,
-    label: impl Into<SharedString>,
-    selected: bool,
-    cx: &App,
-) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+/// How far a branch is from its upstream; empty when there is nothing to say.
+fn tracking(info: &RefInfo) -> String {
+    match (info.ahead, info.behind) {
+        _ if info.upstream_gone => t!("app.branch.gone"),
+        (0, 0) => String::new(),
+        (ahead, 0) => format!("↑{ahead}"),
+        (0, behind) => format!("↓{behind}"),
+        (ahead, behind) => format!("↑{ahead} ↓{behind}"),
+    }
+}
+
+type RowElement = gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>;
+
+/// Points out what leads to the current branch: a line at the start and a tint. Weight is left to the label, because the
+/// menu of a row would take it over.
+fn lead_to_current(row: RowElement, cx: &App) -> RowElement {
+    row.relative()
+        .bg(cx.theme().primary.opacity(0.14))
+        .child(common::current_bar(cx))
+}
+
+/// The row of the current branch. Filled, so that it is the one with the reversed contrast: that is seen while
+/// scrolling, and also by those who cannot tell the colors apart.
+fn current_row(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
     let theme = cx.theme();
+    row_frame(id, label, selected, cx)
+        .bg(theme.primary)
+        .text_color(theme.primary_foreground)
+        .hover(|this| this.bg(theme.primary_hover))
+        .when(selected, |this| this.border_2().border_color(theme.foreground))
+}
+
+fn row_base(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
+    let theme = cx.theme();
+    row_frame(id, label, selected, cx)
+        .when(selected, |this| {
+            this.bg(theme.sidebar_accent)
+                .text_color(theme.sidebar_accent_foreground)
+                .font_medium()
+        })
+        .when(!selected, |this| {
+            this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.6)))
+        })
+}
+
+fn row_frame(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
     h_flex()
         .id(id)
         .test_support()
@@ -920,16 +1113,8 @@ fn row_base(
         .w_full()
         .px_3()
         .gap_2()
-        .rounded(theme.radius)
+        .rounded(cx.theme().radius)
         .text_sm()
-        .when(selected, |this| {
-            this.bg(theme.sidebar_accent)
-                .text_color(theme.sidebar_accent_foreground)
-                .font_medium()
-        })
-        .when(!selected, |this| {
-            this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.6)))
-        })
 }
 
 fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App) -> PopupMenu {
@@ -957,11 +1142,21 @@ fn ref_menu(
         &registry::COMPARE_REF,
         &registry::COMPARE_REF_FOLDER,
     ];
-    let menu = menu.label(info.name.clone());
+    // By default half of the window, which would cut off the end
+    let menu = menu
+        .max_h(window.viewport_size().height * 0.9)
+        .label(info.name.clone());
+    let menu = add(menu, &target, &[checkout], cx).separator();
+    let menu = transfer_menu(menu, repo, info, cx).separator();
+    let menu = if info.is_head {
+        // It cannot be merged into itself, so this asks which one to bring in
+        menu.item(asking_item(&registry::INTEGRATE, repo, cx))
+    } else {
+        add(menu, &target, &[&registry::INTEGRATE], cx)
+    };
+    let menu = add(menu, &target, &[&registry::REF_BRANCH], cx).separator();
     let menu = add(menu, &target, look, cx);
     let menu = compare_menu(menu, compare, &target, window, cx).separator();
-    let menu = add(menu, &target, &[checkout, &registry::REF_BRANCH], cx).separator();
-    let menu = add(menu, &target, &[&registry::INTEGRATE], cx).separator();
     let menu = match info.kind {
         RefKind::LocalBranch => add(
             menu,
@@ -997,6 +1192,28 @@ fn ref_menu(
         menu
     };
     custom_items(menu, &target, cx)
+}
+
+/// Pulling, pushing and fetching just this branch. A tag has its own entries, one per remote.
+fn transfer_menu(menu: PopupMenu, repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> PopupMenu {
+    let target = Target::new(repo, Object::Refs(Arc::new([info.clone()])));
+    match info.kind {
+        // The same commands as in the toolbar, which also merge what does not fast-forward
+        RefKind::LocalBranch if info.is_head => {
+            let menu = [&registry::PULL, &registry::PULL_REBASE, &registry::PUSH]
+                .into_iter()
+                .fold(menu, |menu, command| menu.item(plain_item(command, repo, cx)));
+            add(menu, &target, &[&registry::REFS_FETCH], cx)
+        }
+        RefKind::LocalBranch => add(
+            menu,
+            &target,
+            &[&registry::REFS_PULL, &registry::REFS_PUSH, &registry::REFS_FETCH],
+            cx,
+        ),
+        RefKind::RemoteBranch => add(menu, &target, &[&registry::REFS_FETCH], cx),
+        RefKind::Tag => menu,
+    }
 }
 
 fn is_flow_branch(repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> bool {
@@ -1037,6 +1254,7 @@ impl Render for Sidebar {
             .then(|| self.rows.get(self.current_ix()).map(Row::key))
             .flatten();
         let filter = self.render_filter(window, cx);
+        let head = self.render_head(cx);
         let list = v_flex()
             .id("sidebar")
             .test_support()
@@ -1118,6 +1336,7 @@ impl Render for Sidebar {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(filter)
+            .children(head)
             .child(list)
     }
 }

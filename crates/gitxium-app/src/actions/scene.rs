@@ -108,6 +108,8 @@ pub enum Need {
     OnRemotes,
     /// The refs are branches and tags here.
     Local,
+    /// Just one branch or tag is chosen.
+    OneRef,
     /// Git Flow is set up.
     Flow,
     /// The branch belongs to Git Flow.
@@ -322,6 +324,11 @@ impl<'a> Scene<'a> {
                     t!("repo.reason.not_flow_branch"),
                 )
             }
+            (Need::OneRef, Object::Refs(refs)) => require(refs.len() == 1, t!("repo.reason.one_ref")),
+            (Need::NotHead, Object::Refs(refs)) => require(
+                refs.iter().all(|info| !info.is_head),
+                t!("app.reason.current_branch"),
+            ),
             (Need::OneSide, Object::Refs(refs)) => {
                 let remote = refs
                     .iter()

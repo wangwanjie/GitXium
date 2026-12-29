@@ -39,6 +39,7 @@ gpui_kit::assets::icon_assets!(
         Maximize2,
         Minimize2,
         Link,
+        LocateFixed,
         Pencil,
         Pin,
         RotateCcw,

@@ -52,6 +52,31 @@ impl Source {
             && same(&self.submodules, &other.submodules)
     }
 
+    /// Whether any names share a folder, listed right now or not. They are sorted, so those that do are neighbours.
+    pub fn has_folders(&self) -> bool {
+        let below_remote = |name: &str| {
+            let prefixes = self.remotes.iter().filter_map(|remote| {
+                let rest = name.strip_prefix(&remote.name)?.strip_prefix('/')?;
+                Some(name.len() - rest.len())
+            });
+            prefixes.max().unwrap_or_default()
+        };
+        [RefKind::LocalBranch, RefKind::RemoteBranch, RefKind::Tag]
+            .into_iter()
+            .any(|kind| {
+                self.refs.shared(kind).windows(2).any(|pair| {
+                    let (one, other) = (&pair[0].name, &pair[1].name);
+                    let start = if kind == RefKind::RemoteBranch {
+                        below_remote(one)
+                    } else {
+                        0
+                    };
+                    let slash = one[start..].find('/');
+                    slash.is_some_and(|slash| other.starts_with(&one[..=start + slash]))
+                })
+            })
+    }
+
     pub fn refs(&self) -> &RefIndex {
         &self.refs
     }
@@ -441,6 +466,40 @@ mod tests {
             })
             .collect();
         assert_eq!(marks, [true, false]);
+    }
+
+    #[test]
+    fn only_shared_folders_can_be_folded() {
+        let has = |kind: RefKind, names: &[&str]| {
+            let refs = names.iter().map(|name| info(kind, name)).collect();
+            let source = Source {
+                refs: Arc::new(RefIndex::new(refs)),
+                ..source(0)
+            };
+            let shown = rows(
+                &source,
+                &Look {
+                    collapsed: HashSet::new(),
+                    ..look("", &[])
+                },
+            );
+            let any = shown.iter().any(|row| matches!(row, Row::Folder { .. }));
+            assert_eq!(source.has_folders(), any, "{names:?}");
+            any
+        };
+        assert!(!has(RefKind::LocalBranch, &["main", "feature/only", "fix/only"]));
+        assert!(has(RefKind::LocalBranch, &["main", "feature/a", "feature/b"]));
+        // The remote itself is not a folder
+        assert!(!has(
+            RefKind::RemoteBranch,
+            &["origin/a", "origin/b", "origin/x/c"]
+        ));
+        assert!(has(
+            RefKind::RemoteBranch,
+            &["origin/a", "origin/x/b", "origin/x/c"]
+        ));
+        assert!(has(RefKind::Tag, &["v/1", "v/2"]));
+        assert!(!has(RefKind::Tag, &[]));
     }
 
     #[test]

@@ -210,7 +210,7 @@ pub struct Sidebar {
     /// What the rows are made from, or will be when that is done.
     source: Source,
     rows: Arc<Vec<Row>>,
-    /// Whether there is anything to fold.
+    /// Whether any names form folders. Without them there is nothing to fold, and no buttons for it.
     has_folders: bool,
     /// The row to go to once the rows are worked out.
     wanted: Option<SharedString>,
@@ -293,7 +293,7 @@ impl Sidebar {
             let rows = listing::rows(&source, &look);
             let current = current.and_then(|key| place_of(&rows, &key));
             let wanted = wanted.and_then(|key| place_of(&rows, &key));
-            let has_folders = rows.iter().any(|row| matches!(row, Row::Folder { .. }));
+            let has_folders = source.has_folders();
             (rows, current, wanted, has_folders)
         });
         self.rebuilding = cx.spawn(async move |this, cx| {
@@ -848,7 +848,7 @@ impl Sidebar {
         };
         let has_effect = self.look.folded != folded || !self.look.toggled.is_empty();
         common::icon_button(id, icon, command.label())
-            .disabled(!self.has_folders || !has_effect)
+            .disabled(!has_effect || !self.look.query.trim().is_empty())
             .on_click(move |_, window, cx| perform(command, None, window, cx))
     }
 
@@ -877,8 +877,9 @@ impl Sidebar {
             .pt_2()
             .gap_1()
             .child(div().flex_1().min_w_0().child(input))
-            .child(self.fold_button(true))
-            .child(self.fold_button(false))
+            .when(self.has_folders, |this| {
+                this.child(self.fold_button(true)).child(self.fold_button(false))
+            })
             .into_any_element()
     }
 

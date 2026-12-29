@@ -119,9 +119,34 @@ async fn all_folders_close_and_open_at_once(cx: &mut TestAppContext) {
     assert!(!is_disabled(cx, "sidebar-fold"));
     ui.click(cx, "sidebar-unfold");
     ui.wait_for(cx, branch).await;
+    // Going to the current branch leaves the other folders as they are
+    ui.click(cx, "current-branch");
+    ui.wait_for(cx, &format!("refs/heads/{DEEP}")).await;
+    ui.settle(cx).await;
+    assert!(is_disabled(cx, "sidebar-unfold"));
+    ui.press(cx, primary!("up"));
+    ui.wait_for(cx, branch).await;
     ui.open_menu(cx, "section:Branches");
     ui.choose(cx, "Collapse all");
     ui.wait_gone(cx, branch).await;
+}
+
+#[gpui_kit::test]
+async fn without_folders_there_are_no_buttons_for_them(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", "1\n", "one");
+    repo.git(&["branch", "feature/only"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "refs/heads/feature/only").await;
+    let has_buttons = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            window.try_find("sidebar-fold").is_some() || window.try_find("sidebar-unfold").is_some()
+        })
+    };
+    assert!(!has_buttons(cx));
+    repo.git(&["branch", "feature/second"]);
+    ui.perform(cx, &registry::REFRESH);
+    ui.wait_for(cx, "sidebar-fold").await;
 }
 
 #[gpui_kit::test]

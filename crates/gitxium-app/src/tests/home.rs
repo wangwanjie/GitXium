@@ -1089,6 +1089,7 @@ async fn the_list_scrolls_while_something_is_held_at_its_end(cx: &mut TestAppCon
     })
     .await;
     ui.wait_for(cx, "head:group:Work").await;
+    let head = ui.middle(cx, "head:group:Work");
     let (top, bottom) = ui.act(cx, |window, _| {
         let list = window.find("home-list").bounds();
         (
@@ -1109,7 +1110,7 @@ async fn the_list_scrolls_while_something_is_held_at_its_end(cx: &mut TestAppCon
         window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
     });
     assert_eq!(ui.recent(cx).len(), 26);
-    // A row of the page, held at the upper edge of the window until the group comes back
+    // A row of the page, held at the upper edge of the window until the group is back
     let from = ui.act(cx, |window, _| window.find(("recent", 20usize)).bounds().center());
     let drag = |cx: &mut TestAppContext, to: Point<Pixels>| {
         ui.act(cx, |window, cx| {
@@ -1133,8 +1134,12 @@ async fn the_list_scrolls_while_something_is_held_at_its_end(cx: &mut TestAppCon
     });
     drag(cx, from + point(px(0.), px(-20.)));
     drag(cx, top);
-    ui.wait_for(cx, "head:group:Work").await;
-    let head = ui.middle(cx, "head:group:Work");
+    // All the way: on its way back it is still below the header of the page, where nothing can be dropped on it
+    ui.wait(cx, |window, _| {
+        let group = window.try_find(id("head:group:Work".to_owned()));
+        group.is_some_and(|group| group.bounds().center() == head)
+    })
+    .await;
     drag(cx, head);
     ui.act(cx, |window, cx| {
         let up = gpui_kit::MouseUpEvent {

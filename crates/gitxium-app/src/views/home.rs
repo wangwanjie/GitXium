@@ -35,11 +35,11 @@ use gpui_kit::{
 use super::{clone_form, common::Split, list::RowAnchor, selection::Selection};
 use crate::{
     actions::{
-        perform,
+        UndoOperation, perform,
         registry::{self, Command},
     },
     closing::Work,
-    commands::pick_folder,
+    commands::{self, pick_folder},
     dialogs,
     icons::IconName,
     overview::{self, Overviews},
@@ -443,6 +443,12 @@ impl Render for Home {
         Self::attach_drop(root, cx)
             .relative()
             .size_full()
+            // The entry of the repository menu and its key. Here they are about the list, as no repository is open
+            .on_action(|_: &UndoOperation, window, cx| {
+                if !commands::restore_projects(window, cx) {
+                    cx.propagate();
+                }
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.clear_selection(cx);

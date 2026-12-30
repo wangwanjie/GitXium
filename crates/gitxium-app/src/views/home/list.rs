@@ -34,8 +34,9 @@ use super::{
 };
 use crate::{
     actions::{
-        Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, InvertSelection,
-        LIST_CONTEXT, SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectPrevious, item,
+        Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, FavoriteProjects,
+        ForgetProjects, InvertSelection, LIST_CONTEXT, SelectAllRows, SelectFirst, SelectLast, SelectNext,
+        SelectPrevious, item,
         keymap::is_repeat,
         perform, registry,
         target::{Object, Target},
@@ -611,6 +612,29 @@ impl Home {
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
                 if !is_repeat(&registry::LIST_INVERT, cx) {
                     this.select(|selected, places| selected.invert(places), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ForgetProjects, window, cx| {
+                // Nothing is selected afterwards, so holding the key does not take off more
+                if let Some(object) = this.selection() {
+                    perform(
+                        &registry::FORGET_PROJECT,
+                        Some(Target::outside(object)),
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FavoriteProjects, window, cx| {
+                if !is_repeat(&registry::FAVORITE_PROJECT, cx)
+                    && let Some(object) = this.selection()
+                {
+                    perform(
+                        &registry::FAVORITE_PROJECT,
+                        Some(Target::outside(object)),
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &Activate, window, cx| {

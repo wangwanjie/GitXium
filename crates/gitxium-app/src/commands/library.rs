@@ -3,12 +3,15 @@
 use std::path::Path;
 
 use gitxium_core::tools::ToolKind;
-use gpui_kit::Context;
+use gpui_kit::{
+    Context, Global,
+    component::{Sizable as _, WindowExt as _, button::Button, notification::Notification},
+};
 
 use super::*;
 use crate::{
     dialogs::ask,
-    library::Library,
+    library::{Entry, Library, Removed},
     settings::{RecentRepo, settings, update_settings},
     shell::Shell,
 };
@@ -103,32 +106,84 @@ fn ask_if_many(
     );
 }
 
-/// Takes repositories off the home page. Asks first when a group, a name or the like would be lost with them.
+/// What was taken off the home page since the start, the latest last. All windows show the same page.
+#[derive(Default)]
+struct Removals {
+    latest: usize,
+    kept: Vec<(usize, Removed)>,
+}
+
+impl Global for Removals {}
+
+/// Marks notices about the list, so that a new one replaces the one it makes obsolete.
+struct ListNotice;
+
+/// Names one repository, or says how many there are.
+fn projects_name(paths: &[PathBuf], cx: &App) -> String {
+    match paths {
+        [path] => project_name(path, cx),
+        _ => t!("desktop.home.selected", count = paths.len()),
+    }
+}
+
+/// Takes repositories off the home page and offers to put them back.
 pub fn forget_projects(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    let arranged = settings(cx).desktop.library.count_arranged(&paths);
-    let count = paths.len();
-    let forget = move |_: &mut Window, cx: &mut App| {
-        update_settings(cx, |settings| {
-            settings.recent.retain(|recent| !paths.contains(&recent.path));
-            settings.desktop.library.forget(&paths);
-        });
-    };
-    if arranged == 0 {
-        forget(window, cx);
+    let name = projects_name(&paths, cx);
+    let mut removed = Removed::default();
+    update_settings(cx, |settings| {
+        removed = Removed::take(&mut settings.recent, &mut settings.desktop.library, &paths);
+    });
+    if removed.is_empty() {
         return;
     }
-    confirm(
-        Confirmation {
-            title: t!("desktop.home.forget_title"),
-            effect: t!("desktop.home.forget_effect", count = arranged),
-            scope: t!("desktop.home.selected", count = count),
-            undo: t!("desktop.home.forget_undo"),
-            confirm: t!("desktop.home.forget_confirm"),
-        },
-        window,
-        cx,
-        forget,
-    );
+    let removals = cx.default_global::<Removals>();
+    removals.latest += 1;
+    let id = removals.latest;
+    removals.kept.push((id, removed));
+    let notice = Notification::success(t!("desktop.home.forgotten", name = name))
+        .id::<ListNotice>()
+        .action(move |_, _, cx| {
+            Button::new("notice-undo")
+                .small()
+                .label(t!("app.common.undo"))
+                .on_click(cx.listener(move |notice, _, window, cx| {
+                    notice.dismiss(window, cx);
+                    // The one this notice is about, which may have been put back in another window
+                    let kept = &mut cx.default_global::<Removals>().kept;
+                    if let Some(ix) = kept.iter().position(|(known, _)| *known == id) {
+                        let (_, removed) = kept.remove(ix);
+                        put_back(removed, window, cx);
+                    }
+                }))
+        })
+        // An action normally pins a notice, but the key for undo goes on working
+        .autohide(true);
+    window.push_notification(notice, cx);
+}
+
+/// Puts back what was taken off the home page last. Returns `false` when there is nothing.
+pub fn restore_projects(window: &mut Window, cx: &mut App) -> bool {
+    let Some((_, removed)) = cx.default_global::<Removals>().kept.pop() else {
+        return false;
+    };
+    put_back(removed, window, cx);
+    true
+}
+
+fn put_back(removed: Removed, window: &mut Window, cx: &mut App) {
+    let paths = removed.paths();
+    update_settings(cx, |settings| {
+        removed.put_back(&mut settings.recent, &mut settings.desktop.library);
+    });
+    let text = t!("desktop.home.restored", name = projects_name(&paths, cx));
+    window.push_notification(Notification::success(text).id::<ListNotice>(), cx);
+    // The page may be the caller
+    window.defer(cx, move |window, cx| {
+        if let Some(shell) = windows::shell_of(window.window_handle().window_id(), cx) {
+            let home = shell.read(cx).home();
+            home.update(cx, |home, cx| home.show_restored(&paths, cx));
+        }
+    });
 }
 
 pub fn arrange(cx: &mut App, edit: impl FnOnce(&mut Library)) {
@@ -153,9 +208,25 @@ pub fn folder_name(path: &Path) -> String {
 }
 
 /// Makes all of them favorites, or none when all are already.
-pub fn toggle_favorites(paths: &[PathBuf], cx: &mut App) {
-    let favorite = !settings(cx).desktop.library.are_favorites(paths);
-    arrange(cx, |library| library.set_favorites(paths, favorite));
+pub fn toggle_favorites(paths: &[PathBuf], window: &mut Window, cx: &mut App) {
+    let known = settings(cx);
+    if !known.desktop.library.are_favorites(paths) {
+        arrange(cx, |library| library.set_favorites(paths, true));
+        return;
+    }
+    // Those that nothing else keeps on the page would vanish, so that has to be undoable
+    let (leaving, staying): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|path| {
+        let only_favorite = Entry {
+            favorite: true,
+            ..Entry::at(path)
+        };
+        known.desktop.library.find(path) == Some(&only_favorite)
+            && known.recent.iter().all(|recent| recent.path != *path)
+    });
+    arrange(cx, |library| library.set_favorites(&staying, false));
+    if !leaving.is_empty() {
+        forget_projects(leaving, window, cx);
+    }
 }
 
 pub fn describe_project(path: PathBuf, window: &mut Window, cx: &mut App) {

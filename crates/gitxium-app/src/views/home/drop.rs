@@ -387,16 +387,27 @@ impl Home {
         window.push_notification(Notification::success(text).id::<Added>(), cx);
         self.rebuild(cx);
         self.look(cx);
-        self.show_added(&section, &roots, cx);
+        self.show_added(Some(&section), &roots, cx);
     }
 
-    /// Selects what was added, so that Enter opens it, and scrolls there if it is out of sight.
-    fn show_added(&mut self, section: &Section, roots: &[PathBuf], cx: &mut Context<Self>) {
+    /// Shows what was put back after it had been taken off the page.
+    pub fn show_restored(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.rebuild(cx);
+        self.look(cx);
+        self.show_added(None, paths, cx);
+    }
+
+    /// Selects what was added, so that Enter opens it, and scrolls there if it is out of sight. Without a section it
+    /// is looked for in all of them.
+    fn show_added(&mut self, section: Option<&Section>, roots: &[PathBuf], cx: &mut Context<Self>) {
         let is_added = |path: &PathBuf| roots.contains(path);
-        let here = self
-            .places
-            .iter()
-            .filter(|place| place.section == *section && is_added(&place.path));
+        // A favorite may be in a group as well, and selecting it twice would undo it
+        let mut seen = HashSet::new();
+        let here = self.places.iter().filter(|place| {
+            section.is_none_or(|section| place.section == *section)
+                && is_added(&place.path)
+                && seen.insert(&place.path)
+        });
         let mut added: Vec<_> = here.cloned().collect();
         if added.is_empty() {
             // It has a place in another section already

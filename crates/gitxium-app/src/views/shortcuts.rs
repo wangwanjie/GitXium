@@ -277,7 +277,9 @@ impl Render for Shortcuts {
             let commands: Vec<&'static Command> = registry::ALL
                 .iter()
                 .copied()
-                .filter(|command| command.scope == scope && !command.menu_only && matches(command))
+                // One that is only in menus can still have keys, which work where its objects are listed
+                .filter(|command| !command.menu_only || command.has_list_keys())
+                .filter(|command| command.scope == scope && matches(command))
                 .collect();
             (title, commands)
         });

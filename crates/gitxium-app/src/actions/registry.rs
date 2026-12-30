@@ -1597,6 +1597,7 @@ commands! {
         .needs(&[Need::Tab, Need::OtherWindows]).reads();
     FORGET_PROJECT = command("project.forget", "app.home.forget", IconName::Close, "forget recent",
         Run::Tabs(|_, object, window, cx| commands::forget_projects(object.projects().to_vec(), window, cx)))
+        .on(|| Box::new(ForgetProjects)).keys(&["secondary-backspace"]).keys_in_lists()
         .many("desktop.home.forget_many").reads().menu_only();
     UPDATE_PROJECT = command("project.update", "desktop.home.update", IconName::ArrowDownToLine,
         "pull fast-forward ff-only",
@@ -1607,7 +1608,8 @@ commands! {
         .many("desktop.home.update_many").menu_only();
 
     FAVORITE_PROJECT = command("project.favorite", "desktop.home.favorite", IconName::Star, "favorite star pin",
-        Run::Tabs(|_, object, _, cx| commands::toggle_favorites(object.projects(), cx)))
+        Run::Tabs(|_, object, window, cx| commands::toggle_favorites(object.projects(), window, cx)))
+        .on(|| Box::new(FavoriteProjects)).keys(&["secondary-b"]).keys_in_lists()
         .many("desktop.home.favorite").reads();
     DESCRIBE_PROJECT = command("project.describe", "desktop.home.describe", IconName::Pencil, "alias note rename",
         Run::Tabs(|_, object, window, cx| {

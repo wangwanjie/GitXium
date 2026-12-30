@@ -1,11 +1,14 @@
 //! What the home page lists, and changes to it that can be sent to whoever holds the settings.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Library, line};
+use super::{Entry, Library, line};
 use crate::{ErrorCode, GitError, Result, config::write_atomically};
 
 pub const MAX_RECENT: usize = 20;
@@ -49,6 +52,69 @@ pub fn list_first(recent: &mut Vec<RecentRepo>, paths: &[PathBuf]) {
     *recent = listed.chain(others).collect();
     // All that were added at once are shown, even if they are many
     recent.truncate(MAX_RECENT.max(paths.len()));
+}
+
+/// What was taken off the home page, with its places, so that it can be put back as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removed {
+    recent: Vec<(usize, RecentRepo)>,
+    entries: Vec<(usize, Entry)>,
+}
+
+impl Removed {
+    /// Takes repositories off the page.
+    pub fn take(recent: &mut Vec<RecentRepo>, library: &mut Library, paths: &[PathBuf]) -> Self {
+        let paths: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        Self {
+            recent: take_where(recent, |repo| paths.contains(repo.path.as_path())),
+            entries: take_where(&mut library.entries, |entry| paths.contains(entry.path.as_path())),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.recent.is_empty() && self.entries.is_empty()
+    }
+
+    /// The repositories, each once.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let entries = self.entries.iter().map(|(_, entry)| &entry.path);
+        let recent = self.recent.iter().map(|(_, repo)| &repo.path);
+        let mut seen = HashSet::new();
+        entries
+            .chain(recent)
+            .filter(|path| seen.insert(*path))
+            .cloned()
+            .collect()
+    }
+
+    /// Puts them back. Whatever is known about one that was listed again in the meantime is newer and stays.
+    pub fn put_back(self, recent: &mut Vec<RecentRepo>, library: &mut Library) {
+        for (ix, repo) in self.recent {
+            if recent.iter().all(|known| known.path != repo.path) {
+                recent.insert(ix.min(recent.len()), repo);
+            }
+        }
+        for (ix, entry) in self.entries {
+            if library.find(&entry.path).is_some() {
+                continue;
+            }
+            // Without its group it would be on no list
+            if let Some(group) = &entry.group {
+                library.add_group(group);
+            }
+            library.entries.insert(ix.min(library.entries.len()), entry);
+        }
+    }
+}
+
+/// Removes items, with their positions in ascending order.
+fn take_where<T>(items: &mut Vec<T>, is_taken: impl Fn(&T) -> bool) -> Vec<(usize, T)> {
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(items)
+        .into_iter()
+        .enumerate()
+        .partition(|(_, item)| is_taken(item));
+    *items = kept.into_iter().map(|(_, item)| item).collect();
+    taken
 }
 
 /// Everything the home page shows.
@@ -392,6 +458,49 @@ mod tests {
         let mut shelf = Shelf::default();
         shelf.apply(edits).unwrap();
         shelf
+    }
+
+    #[test]
+    fn what_was_taken_off_goes_back_to_its_places() {
+        let mut shelf = shelf(&[
+            create("Work"),
+            add("/a", Some("Work")),
+            add("/b", Some("Work")),
+            add("/c", Some("Work")),
+            add("/x", None),
+            add("/y", None),
+        ]);
+        let before = shelf.clone();
+        let paths = ["/a", "/c", "/y"].map(PathBuf::from);
+        let take = |shelf: &mut Shelf, paths: &[PathBuf]| {
+            Removed::take(&mut shelf.recent, &mut shelf.library, paths)
+        };
+        assert!(take(&mut shelf, &["/unknown".into()]).is_empty());
+        let removed = take(&mut shelf, &paths);
+        assert_eq!(removed.paths(), paths);
+        assert!(paths.iter().all(|path| !shelf.lists(path)));
+        removed.clone().put_back(&mut shelf.recent, &mut shelf.library);
+        assert_eq!(shelf, before);
+
+        // In the meantime one was arranged anew and the group of the others is gone
+        take(&mut shelf, &paths);
+        shelf
+            .apply(&[
+                Edit::RemoveGroup {
+                    name: "Work".into(),
+                    repositories: true,
+                },
+                create("New"),
+                add("/a", Some("New")),
+                add("/y", None),
+            ])
+            .unwrap();
+        removed.put_back(&mut shelf.recent, &mut shelf.library);
+        let group = |path: &str| shelf.library.find(Path::new(path)).unwrap().group.clone();
+        assert_eq!(group("/a").as_deref(), Some("New"));
+        assert_eq!(group("/c").as_deref(), Some("Work"));
+        assert!(shelf.group("Work").is_ok());
+        assert_eq!(recent(&shelf), ["/y", "/x"]);
     }
 
     fn recent(shelf: &Shelf) -> Vec<&str> {

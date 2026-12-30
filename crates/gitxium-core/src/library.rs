@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use shelf::{Edit, RecentRepo, Shelf};
+pub use shelf::{Edit, RecentRepo, Removed, Shelf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

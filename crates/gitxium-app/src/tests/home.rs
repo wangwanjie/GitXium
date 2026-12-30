@@ -391,16 +391,104 @@ async fn the_menu_acts_on_the_whole_selection(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "dialog").await;
     assert_eq!(ui.group(cx, "Work"), [path(0), path(1), path(2), path(3)]);
 
-    // Taking them off the page loses their group, which is asked about
     ui.press(cx, primary!("a"));
     ui.perform(cx, &registry::FORGET_PROJECT);
-    ui.wait_for(cx, "ok").await;
-    assert_eq!(ui.library(cx).entries.len(), 4);
-    ui.click(cx, "ok");
     ui.wait(cx, |_, cx| settings(cx).desktop.library.entries.is_empty())
         .await;
     ui.act(cx, |_, cx| assert!(settings(cx).recent.is_empty()));
     assert!(repos.iter().all(|repo| repo.path().join("a.txt").exists()));
+}
+
+#[gpui_kit::test]
+async fn repositories_are_taken_off_by_key_and_put_back(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let path = |ix: usize| repos[ix].path().to_owned();
+    let shelf = |cx: &mut TestAppContext| {
+        cx.update(|cx| (settings(cx).recent.clone(), settings(cx).desktop.library.clone()))
+    };
+    let before = shelf(cx);
+    // Without a selection there is nothing to take off
+    ui.press(cx, primary!("backspace"));
+    assert_eq!(shelf(cx), before);
+
+    ui.click(cx, &rows[1]);
+    ui.click_with(cx, &rows[3], gpui_kit::Modifiers::shift());
+    ui.press(cx, primary!("backspace"));
+    ui.wait_gone(cx, &rows[2]).await;
+    assert!(!ui.has_dialog(cx));
+    assert_eq!(ui.group(cx, "Home"), [path(3)]);
+    // The key held down does not take off the next one
+    ui.press(cx, primary!("backspace"));
+    assert_eq!(ui.library(cx).entries.len(), 1);
+    ui.click(cx, &rows[4]);
+    ui.press(cx, primary!("backspace"));
+    ui.wait_gone(cx, &rows[4]).await;
+
+    // One step after the other, each with its places, and selected again
+    ui.press(cx, primary!("z"));
+    ui.wait_for(cx, &rows[4]).await;
+    assert_eq!(ui.library(cx).entries.len(), 1);
+    ui.press(cx, primary!("z"));
+    ui.wait_for(cx, &rows[2]).await;
+    assert_eq!(shelf(cx), before);
+    assert_eq!(ui.marked(cx, &rows), [0, 1, 2, 3]);
+
+    // The notice does the same
+    ui.press(cx, primary!("backspace"));
+    ui.wait_visible(cx, "notice-undo").await;
+    ui.click(cx, "notice-undo");
+    ui.wait_for(cx, &rows[2]).await;
+    assert_eq!(shelf(cx), before);
+    ui.press(cx, primary!("z"));
+    assert_eq!(shelf(cx), before);
+
+    // In the filter the key belongs to the text
+    ui.click(cx, "home-filter");
+    ui.press(cx, primary!("backspace"));
+    assert_eq!(shelf(cx), before);
+}
+
+#[gpui_kit::test]
+async fn favorites_are_switched_by_key(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let path = |ix: usize| repos[ix].path().to_owned();
+    let release = |cx: &mut TestAppContext| cx.update(crate::actions::keymap::released);
+    ui.click(cx, &rows[1]);
+    ui.click_with(cx, &rows[2], gpui_kit::Modifiers::shift());
+    // One of them is a favorite already
+    ui.press(cx, primary!("b"));
+    assert!(ui.library(cx).are_favorites(&[path(0), path(1)]));
+    release(cx);
+    ui.press(cx, primary!("b"));
+    let library = ui.library(cx);
+    assert!(library.entries.iter().all(|entry| !entry.favorite));
+
+    // Nothing but the star keeps this one on the page, so losing it can be undone
+    let alone = PathBuf::from("/nowhere/alone");
+    let star = alone.clone();
+    cx.update(|cx| commands::arrange(cx, |library| library.set_favorites(&[star], true)));
+    let row = format!("favorite:{}", alone.display());
+    ui.wait_for(cx, &row).await;
+    ui.click(cx, &row);
+    release(cx);
+    ui.press(cx, primary!("b"));
+    ui.wait_gone(cx, &row).await;
+    ui.press(cx, primary!("z"));
+    ui.wait_for(cx, &row).await;
+    assert!(ui.library(cx).are_favorites(&[alone]));
+}
+
+#[gpui_kit::test]
+async fn the_keys_of_the_list_leave_an_open_repository_alone(cx: &mut TestAppContext) {
+    let (ui, repos, rows) = four(cx).await;
+    let before = ui.library(cx);
+    ui.act(cx, |window, cx| window.double_click(id(rows[4].clone()), cx));
+    ui.wait_for(cx, "workspace").await;
+    ui.press(cx, primary!("backspace"));
+    ui.press(cx, primary!("b"));
+    cx.run_until_parked();
+    assert_eq!(ui.library(cx), before);
+    assert!(repos[3].path().exists());
 }
 
 #[gpui_kit::test]

@@ -70,6 +70,8 @@ gpui_kit::actions!(
         ExtendLast,
         SelectAllRows,
         InvertSelection,
+        ForgetProjects,
+        FavoriteProjects,
         MoveItemUp,
         MoveItemDown,
         ToggleStage,

@@ -126,7 +126,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
 | sourcetree | 读取 SourceTree 的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
-| hosting | 托管平台：识别与网页地址（`address`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
+| hosting | 托管平台：识别与网页地址（`address`、`web_only`）、自托管服务器的识别（`detect`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
 | annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
 | update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
@@ -150,6 +150,8 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 
 ## 托管平台
 
+- 识别远端所在平台的顺序：已登录的账号、域名与路径、`servers.json` 里记住的结果、提交说明里 GitLab 写的 `See merge request 项目!编号`（项目须与远端一致）。`Repository::hosted` 只做到这里，不联网。
+- `Repository::find_hosted` 在排在最前的远端仍未识别时，再匿名询问服务器（只发 GET、不带令牌、每次最多 5 秒），认出后写入 `servers.json`。服务器没有回答时，才按 `/scm/` 路径和 `.gitlab-ci.yml` 推断，推断不保存。
 - 令牌只在系统钥匙串里，按「平台@地址@账号」存放；`accounts.json` 只有地址和账号名。`Token` 的调试输出是 `***`，平台返回的文字先去掉令牌和控制字符再进入错误信息。
 - 请求带超时、取消、大小上限；重定向只在同一服务内跟随，且只限读取。限流后到期前不再发请求。
 - 写操作分两步：`Client::preview` 只读并给出 `state`，`Client::perform` 重新核对 `state` 后只发一次。连接中断或平台报 5xx 时返回 `outcome_unknown`，绝不自动重发。

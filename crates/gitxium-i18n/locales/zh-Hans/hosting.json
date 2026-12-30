@@ -142,7 +142,7 @@
   "hosting.proxy.custom_title": "{name} 的代理",
   "hosting.proxy.custom_note": "不要包含密码：Git 会以明文保存此地址。",
   "hosting.proxy.login_note": "已保存的地址含有登录信息，此处不显示。不改地址直接保存会保留它，改成其他地址则会替换。Git 以明文保存此地址。",
-  "hosting.web.no_platform": "无法识别此远端所在的平台。自托管服务器请先登录账号。",
+  "hosting.web.no_platform": "无法识别此远端所在的平台。请确认能连上该服务器，或先登录账号。",
   "hosting.web.not_uploaded": "此提交尚未推送，因此没有对应网页。",
   "hosting.explain.title": "AI 解释",
   "hosting.explain.off": "请先选择 AI 服务。在此之前不会发送任何内容。",

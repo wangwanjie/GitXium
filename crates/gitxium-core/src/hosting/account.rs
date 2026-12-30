@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     address::{Platform, Project, RemoteAddress, check_base},
+    detect::Servers,
     http::Token,
 };
 use crate::{
@@ -60,11 +61,20 @@ impl Account {
 #[serde(default)]
 pub struct Accounts {
     pub accounts: Vec<Account>,
+    /// What servers without an account were found to run.
+    #[serde(skip)]
+    pub(super) servers: Servers,
 }
 
 impl Accounts {
     /// A missing file means no accounts. A damaged one is reported: writing over it would lose the list.
     pub fn load(dir: &Path) -> Result<Self> {
+        let mut all = Self::read(dir)?;
+        all.servers = Servers::load(dir);
+        Ok(all)
+    }
+
+    fn read(dir: &Path) -> Result<Self> {
         let data = match std::fs::read(dir.join(FILE)) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -135,17 +145,15 @@ impl Accounts {
                 path,
             });
         }
-        let platform = Platform::guess(&address.host)?;
-        let scheme = if address.plain_http && platform.public_host() != Some(address.host.as_str()) {
-            "http"
+        // Azure DevOps on a private server is recognized by its paths, whatever the server is called
+        let platform = if address.path.split('/').any(|part| part == "_git") {
+            Platform::AzureDevops
+        } else if let Some(platform) = Platform::guess(&address.host) {
+            platform
         } else {
-            "https"
+            return self.servers.project(address);
         };
-        Some(Project {
-            platform,
-            base: format!("{scheme}://{}", address.host),
-            path: address.path,
-        })
+        Some(address.on(platform))
     }
 }
 

@@ -138,7 +138,7 @@ pub fn verdicts(platform: Platform) -> &'static [Verdict] {
         // Asking for changes is only possible on the page
         Platform::GitLab => &[Verdict::Comment, Verdict::Approve],
         Platform::Gitee => &[Verdict::Comment, Verdict::Approve],
-        Platform::Bitbucket | Platform::AzureDevops => &[],
+        _ => &[],
     }
 }
 

@@ -523,7 +523,7 @@ impl Server {
                 line: p.line,
                 remote: p.remote,
             };
-            data(hosting::web(&repo, &target))
+            data(hosting::web(&repo, &target, false))
         })
         .await
     }

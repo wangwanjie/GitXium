@@ -142,7 +142,7 @@
   "hosting.proxy.custom_title": "Proxy for {name}",
   "hosting.proxy.custom_note": "Leave a password out: Git stores this address as plain text.",
   "hosting.proxy.login_note": "The stored address contains a login, which is not shown here. It is kept if you save without changing the address; another address replaces it. Git stores this as plain text.",
-  "hosting.web.no_platform": "This remote is not on a known platform. Sign in to your server first.",
+  "hosting.web.no_platform": "This remote is not on a known platform. Check that its server can be reached, or sign in to it.",
   "hosting.web.not_uploaded": "This commit has not been pushed yet, so it has no page.",
   "hosting.explain.title": "Explain with AI",
   "hosting.explain.off": "Choose an AI provider first. Nothing is sent before that.",

@@ -118,6 +118,7 @@ Agent 做完任务后，「任务交接」会列出它的说明、提交、改�
 | 分支与同步 | 合并、变基、拣选、还原、储藏、标签、工作树、子模块、Git LFS、Git Flow、稀疏检出 |
 | 差异 | 并排或合并显示、语法高亮、图片对比、十六进制、在差异里直接编辑、行批注 |
 | 合并请求与议题 | GitHub、GitLab、Gitee、Gitea / Forgejo，支持自托管地址 |
+| 打开网页 | 提交、分支、文件直达网页；另支持极狐 GitLab、Bitbucket、Azure DevOps、GitCode、CNB、Codeup、CODING、腾讯工蜂、Gogs、Gerrit、SourceHut、AWS CodeCommit，自托管服务器自动识别 |
 | 找回与排查 | 找回不在任何分支上的提交、二分定位出错的提交 |
 | 效率 | 命令面板、可改键的快捷键、可分屏的内置终端、多标签与多窗口、批量拉取分支、自定义操作 |
 | 对比与合并文件 | 任意两个文件或文件夹；可作为 `git mergetool` 和 `git difftool` |

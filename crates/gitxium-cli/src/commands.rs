@@ -860,7 +860,7 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Pr { remote, command } => hosting::pr(cli, &repo, remote.as_deref(), command),
         Command::Issue { remote, command } => hosting::issue(cli, &repo, remote.as_deref(), command),
-        Command::Web(target) => hosting::web(&repo, target),
+        Command::Web(target) => hosting::web(&repo, target, true),
         Command::Proxy { remote, value } => hosting::proxy(cli, &repo, remote, value.as_deref()),
         Command::Explain { command } => explain::run(cli, &repo, command),
         Command::Annotations { command: None } => explain::annotations(&repo),

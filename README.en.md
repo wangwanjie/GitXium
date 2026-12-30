@@ -118,6 +118,7 @@ Seven light and nine dark. Pick one of each and GitXium follows the system betwe
 | Branches and sync | Merge, rebase, cherry-pick, revert, stash, tags, worktrees, submodules, Git LFS, Git Flow, sparse checkout |
 | Diffs | Side by side or unified, syntax highlighting, image comparison, hex view, editing inside the diff, line notes |
 | Pull requests and issues | GitHub, GitLab, Gitee and Gitea / Forgejo, including self-hosted servers |
+| Web pages | Open commits, branches and files in the browser; also for JiHu GitLab, Bitbucket, Azure DevOps, GitCode, CNB, Codeup, CODING, Tencent Code, Gogs, Gerrit, SourceHut and AWS CodeCommit. Self-hosted servers are recognized |
 | Recovery and debugging | Find commits that are no longer on any branch; bisect to the commit that broke something |
 | Working faster | Command palette, customizable shortcuts, built-in terminal with split panes, tabs and multiple windows, pulling many branches at once, custom actions |
 | Comparing and merging files | Any two files or folders; works as your `git mergetool` and `git difftool` |

@@ -88,9 +88,14 @@ enum Found {
     NotUploaded,
 }
 
-fn find(repo: &Repository, dir: &std::path::Path, place: &Place, remote: Option<&str>) -> Result<Found> {
-    let mut all = repo.hosted(&Accounts::load(dir)?)?;
-    all.retain(|hosted| remote.is_none_or(|remote| hosted.remote == remote));
+fn find(
+    repo: &Repository,
+    dir: &std::path::Path,
+    place: &Place,
+    remote: Option<&str>,
+    cancel: &Cancel,
+) -> Result<Found> {
+    let all = repo.find_hosted(dir, remote, cancel)?;
     let Some(Hosted { remote, project }) = all.into_iter().next() else {
         return Ok(Found::NoPlatform);
     };
@@ -130,8 +135,8 @@ fn find(repo: &Repository, dir: &std::path::Path, place: &Place, remote: Option<
 pub fn open_place(repo: &Entity<RepoState>, place: Place, remote: Option<String>, cx: &mut App) {
     let dir = config_dir(cx);
     let work = repo.update(cx, |state, cx| {
-        state.run(Op::quiet("hosting.web.checking"), cx, move |repo, _, _| {
-            find(repo, &dir, &place, remote.as_deref())
+        state.run(Op::quiet("hosting.web.checking"), cx, move |repo, cancel, _| {
+            find(repo, &dir, &place, remote.as_deref(), cancel)
         })
     });
     let repo = repo.clone();

@@ -384,6 +384,28 @@ async fn pages_open_only_for_commits_that_were_pushed(cx: &mut TestAppContext) {
     });
 }
 
+/// The name of a private server says nothing, but it tells when it is asked.
+#[gpui_kit::test]
+async fn pages_open_on_a_server_nobody_signed_in_to(cx: &mut TestAppContext) {
+    let server = TestServer::start(|asked| match asked.path.as_str() {
+        "/api/v4/version" => Answer::new(401, json!({ "message": "401 Unauthorized" })),
+        _ => Answer::new(404, ""),
+    });
+    let repo = changed_repo();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let url = format!("{}/iOS/app.git", server.url);
+    repo.git(&["remote", "add", "origin", &url]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let state = ui.state(cx);
+    let place = hosting::Place::Commit(head.clone());
+    ui.act(cx, |_, cx| hosting::open_place(&state, place, None, cx));
+    ui.wait(cx, |_, cx| !cx.default_global::<hosting::Opened>().0.is_empty())
+        .await;
+    let opened = ui.act(cx, |_, cx| cx.default_global::<hosting::Opened>().0.clone());
+    assert_eq!(opened, [format!("{}/iOS/app/-/commit/{head}", server.url)]);
+}
+
 #[gpui_kit::test]
 async fn an_explanation_is_sent_only_after_a_click(cx: &mut TestAppContext) {
     let model = TestServer::start(|_| {

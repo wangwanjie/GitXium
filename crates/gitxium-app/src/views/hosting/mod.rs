@@ -12,8 +12,8 @@ use gitxium_core::{
     ErrorCode, GitError, Result,
     annotate::Origin,
     hosting::{
-        Accounts, Check, Client, Filter, Hosted, Issue, Pull, PullCommit, PullDetail, PullFile, PullState,
-        Remark, WebPage,
+        Check, Client, Filter, Hosted, Issue, Pull, PullCommit, PullDetail, PullFile, PullState, Remark,
+        WebPage,
     },
     runner::Cancel,
 };
@@ -300,7 +300,7 @@ impl HostingView {
         let (repo, dir) = (self.repo.read(cx).repo.clone(), hosting::config_dir(cx));
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { repo.hosted(&Accounts::load(&dir)?) })
+                .background_spawn(async move { repo.find_hosted(&dir, None, &Cancel::new()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if !this.places.finish(generation, result) {

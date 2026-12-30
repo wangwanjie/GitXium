@@ -16,16 +16,37 @@ pub enum Platform {
     Gitea,
     Bitbucket,
     AzureDevops,
+    Gogs,
+    #[serde(rename = "gitcode")]
+    GitCode,
+    Cnb,
+    Codeup,
+    Coding,
+    TencentCode,
+    #[serde(rename = "sourcehut")]
+    SourceHut,
+    Gerrit,
+    #[serde(rename = "codecommit")]
+    CodeCommit,
 }
 
 impl Platform {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 15] = [
         Self::GitHub,
         Self::GitLab,
         Self::Gitee,
         Self::Gitea,
         Self::Bitbucket,
         Self::AzureDevops,
+        Self::Gogs,
+        Self::GitCode,
+        Self::Cnb,
+        Self::Codeup,
+        Self::Coding,
+        Self::TencentCode,
+        Self::SourceHut,
+        Self::Gerrit,
+        Self::CodeCommit,
     ];
 
     pub fn id(self) -> &'static str {
@@ -36,6 +57,15 @@ impl Platform {
             Self::Gitea => "gitea",
             Self::Bitbucket => "bitbucket",
             Self::AzureDevops => "azure_devops",
+            Self::Gogs => "gogs",
+            Self::GitCode => "gitcode",
+            Self::Cnb => "cnb",
+            Self::Codeup => "codeup",
+            Self::Coding => "coding",
+            Self::TencentCode => "tencent_code",
+            Self::SourceHut => "sourcehut",
+            Self::Gerrit => "gerrit",
+            Self::CodeCommit => "codecommit",
         }
     }
 
@@ -52,6 +82,15 @@ impl Platform {
             Self::Gitea => "Gitea / Forgejo",
             Self::Bitbucket => "Bitbucket",
             Self::AzureDevops => "Azure DevOps",
+            Self::Gogs => "Gogs",
+            Self::GitCode => "GitCode",
+            Self::Cnb => "CNB",
+            Self::Codeup => "Codeup",
+            Self::Coding => "CODING",
+            Self::TencentCode => "Tencent Code",
+            Self::SourceHut => "SourceHut",
+            Self::Gerrit => "Gerrit",
+            Self::CodeCommit => "AWS CodeCommit",
         }
     }
 
@@ -69,18 +108,44 @@ impl Platform {
             Self::Gitea => None,
             Self::Bitbucket => Some("bitbucket.org"),
             Self::AzureDevops => Some("dev.azure.com"),
+            Self::GitCode => Some("gitcode.com"),
+            Self::Cnb => Some("cnb.cool"),
+            Self::Codeup => Some("codeup.aliyun.com"),
+            Self::TencentCode => Some("git.code.tencent.com"),
+            Self::SourceHut => Some("git.sr.ht"),
+            // Every team or region has an address of its own
+            Self::Coding | Self::CodeCommit => None,
+            Self::Gogs | Self::Gerrit => None,
         }
     }
 
-    /// Recognizes public services, and private ones whose name says what they run. Anything else needs an account,
-    /// which records the platform.
+    /// Recognizes public services, and private ones whose name says what they run. For the others see `detect`.
     pub fn guess(host: &str) -> Option<Self> {
         let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
         if host == "dev.azure.com" || host.ends_with(".visualstudio.com") {
             return Some(Self::AzureDevops);
         }
-        if host == "codeberg.org" {
-            return Some(Self::Gitea);
+        if host.ends_with(".coding.net") {
+            return Some(Self::Coding);
+        }
+        if host.ends_with(".console.aws.amazon.com") || host.ends_with(".console.amazonaws.cn") {
+            return Some(Self::CodeCommit);
+        }
+        if host.ends_with(".googlesource.com") {
+            return Some(Self::Gerrit);
+        }
+        match host.as_str() {
+            "codeberg.org" => return Some(Self::Gitea),
+            "jihulab.com" | "salsa.debian.org" | "invent.kde.org" | "framagit.org" | "0xacab.org" => {
+                return Some(Self::GitLab);
+            }
+            _ => {}
+        }
+        let public = Self::ALL
+            .into_iter()
+            .find(|platform| platform.public_host() == Some(host.as_str()));
+        if public.is_some() {
+            return public;
         }
         let labels: Vec<&str> = host.split('.').collect();
         let names = |wanted: &str| {
@@ -91,9 +156,12 @@ impl Platform {
         [
             ("github", Self::GitHub),
             ("gitlab", Self::GitLab),
+            ("jihulab", Self::GitLab),
             ("gitee", Self::Gitee),
             ("gitea", Self::Gitea),
             ("forgejo", Self::Gitea),
+            ("gogs", Self::Gogs),
+            ("gerrit", Self::Gerrit),
             ("bitbucket", Self::Bitbucket),
         ]
         .into_iter()
@@ -105,7 +173,7 @@ impl Platform {
         match self {
             Self::GitHub | Self::Gitee | Self::Gitea => Some(format!("refs/pull/{number}/head")),
             Self::GitLab => Some(format!("refs/merge-requests/{number}/head")),
-            Self::Bitbucket | Self::AzureDevops => None,
+            _ => None,
         }
     }
 }
@@ -174,6 +242,27 @@ impl RemoteAddress {
     }
 }
 
+impl RemoteAddress {
+    /// The address of the web pages, as far as the remote tells.
+    pub(super) fn base(&self) -> String {
+        let scheme = if self.plain_http { "http" } else { "https" };
+        format!("{scheme}://{}", self.host)
+    }
+
+    pub(super) fn on(self, platform: Platform) -> Project {
+        let base = if platform.public_host() == Some(self.host.as_str()) {
+            format!("https://{}", self.host)
+        } else {
+            self.base()
+        };
+        Project {
+            platform,
+            base,
+            path: self.path,
+        }
+    }
+}
+
 /// Some services take SSH connections under another name than their web pages.
 fn web_place(host: &str, path: &str) -> (String, String) {
     match host {
@@ -190,8 +279,39 @@ fn web_place(host: &str, path: &str) -> (String, String) {
                 _ => ("dev.azure.com".into(), path.into()),
             }
         }
-        _ => (host.into(), path.into()),
+        // The web pages of a team are under its own name
+        "e.coding.net" => {
+            let parts: Vec<&str> = path.split('/').collect();
+            match parts[..] {
+                [team, project, repository] => (
+                    format!("{team}.coding.net"),
+                    format!("p/{project}/d/{repository}"),
+                ),
+                [team, project] => (format!("{team}.coding.net"), format!("p/{project}/d/{project}")),
+                _ => (host.into(), path.into()),
+            }
+        }
+        _ => {
+            if let Some(organization) = host.strip_suffix(".codeup.aliyun.com") {
+                return ("codeup.aliyun.com".into(), format!("{organization}/{path}"));
+            }
+            if let Some(place) = code_commit(host, path) {
+                return place;
+            }
+            (host.into(), path.into())
+        }
     }
+}
+
+/// AWS shows the repositories of a region in its console.
+fn code_commit(host: &str, path: &str) -> Option<(String, String)> {
+    let rest = host.strip_prefix("git-codecommit.")?;
+    let name = path.strip_prefix("v1/repos/")?;
+    let host = match rest.strip_suffix(".amazonaws.com.cn") {
+        Some(region) => format!("{region}.console.amazonaws.cn"),
+        None => format!("{}.console.aws.amazon.com", rest.strip_suffix(".amazonaws.com")?),
+    };
+    Some((host, format!("codesuite/codecommit/repositories/{name}")))
 }
 
 /// Checks where an account lives. A token never travels unencrypted.
@@ -389,6 +509,7 @@ impl Project {
                 // Work items belong to the project, not to one repository
                 Page::Issues | Page::Issue(_) => return None,
             },
+            _ => return super::web_only::page(self, page),
         };
         Some(format!("{home}{tail}"))
     }
@@ -441,7 +562,7 @@ pub fn token_page(platform: Platform, base: &str) -> Option<String> {
         Platform::GitLab => "/-/user_settings/personal_access_tokens",
         Platform::Gitee => "/profile/personal_access_tokens",
         Platform::Gitea => "/user/settings/applications",
-        Platform::Bitbucket | Platform::AzureDevops => return None,
+        _ => return None,
     };
     Some(format!("{base}{path}"))
 }
@@ -513,6 +634,17 @@ mod tests {
             ("bitbucket.org", Some(Platform::Bitbucket)),
             ("dev.azure.com", Some(Platform::AzureDevops)),
             ("org.visualstudio.com", Some(Platform::AzureDevops)),
+            ("jihulab.com", Some(Platform::GitLab)),
+            ("jihulab.example.com", Some(Platform::GitLab)),
+            ("gitcode.com", Some(Platform::GitCode)),
+            ("cnb.cool", Some(Platform::Cnb)),
+            ("codeup.aliyun.com", Some(Platform::Codeup)),
+            ("team.coding.net", Some(Platform::Coding)),
+            ("git.code.tencent.com", Some(Platform::TencentCode)),
+            ("git.sr.ht", Some(Platform::SourceHut)),
+            ("gogs.example.com", Some(Platform::Gogs)),
+            ("gerrit.example.com", Some(Platform::Gerrit)),
+            ("android.googlesource.com", Some(Platform::Gerrit)),
             ("git.example.com", None),
             // Looks similar, but says nothing
             ("notgithub.com", None),
@@ -600,6 +732,94 @@ mod tests {
             "https://dev.azure.com/o/p/_git/n?version=GBa%2Fb"
         );
         assert_eq!(azure.page(&Page::Issues), None);
+    }
+
+    #[test]
+    fn pages_that_only_open_in_the_browser() {
+        let id = "1111111111111111111111111111111111111111";
+        let accounts = crate::hosting::Accounts::default();
+        // Remote, commit, line 7 of a file on a branch
+        let cases = [
+            (
+                "git@jihulab.com:g/s/n.git",
+                "https://jihulab.com/g/s/n/-/commit/ID",
+                "https://jihulab.com/g/s/n/-/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "https://gogs.corp/o/n.git",
+                "https://gogs.corp/o/n/commit/ID",
+                "https://gogs.corp/o/n/src/a/b/x%20y.c#L7",
+            ),
+            (
+                "https://gitcode.com/o/n.git",
+                "https://gitcode.com/o/n/commit/ID",
+                "https://gitcode.com/o/n/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "https://cnb.cool/o/n",
+                "https://cnb.cool/o/n/-/commit/ID",
+                "https://cnb.cool/o/n/-/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "git@codeup.aliyun.com:org/g/n.git",
+                "https://codeup.aliyun.com/org/g/n/commits/ID",
+                "https://codeup.aliyun.com/org/g/n/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "https://org.codeup.aliyun.com/g/n.git",
+                "https://codeup.aliyun.com/org/g/n/commits/ID",
+                "https://codeup.aliyun.com/org/g/n/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "git@e.coding.net:team/p/n.git",
+                "https://team.coding.net/p/p/d/n/git/commit/ID",
+                "https://team.coding.net/p/p/d/n/git/tree/a/b/x%20y.c",
+            ),
+            (
+                "https://git.code.tencent.com/g/n.git",
+                "https://git.code.tencent.com/g/n/commit/ID",
+                "https://git.code.tencent.com/g/n/blob/a/b/x%20y.c#L7",
+            ),
+            (
+                "git@git.sr.ht:~u/n",
+                "https://git.sr.ht/~u/n/commit/ID",
+                "https://git.sr.ht/~u/n/tree/a/b/item/x%20y.c#L7",
+            ),
+            (
+                "ssh://me@gerrit.corp:29418/p/n",
+                "https://gerrit.corp/plugins/gitiles/p/n/+/ID",
+                "https://gerrit.corp/plugins/gitiles/p/n/+/refs/heads/a/b/x%20y.c#7",
+            ),
+            (
+                "https://android.googlesource.com/a/platform/build",
+                "https://android.googlesource.com/platform/build/+/ID",
+                "https://android.googlesource.com/platform/build/+/refs/heads/a/b/x%20y.c#7",
+            ),
+            (
+                "https://git-codecommit.us-east-1.amazonaws.com/v1/repos/n",
+                "https://us-east-1.console.aws.amazon.com/codesuite/codecommit/repositories/n/commit/ID",
+                "https://us-east-1.console.aws.amazon.com/codesuite/codecommit/repositories/n/browse/refs/heads/a/b/--/x%20y.c?lines=7-7",
+            ),
+            (
+                "https://tfs.corp/tfs/Main/p/_git/n",
+                "https://tfs.corp/tfs/Main/p/_git/n/commit/ID",
+                "https://tfs.corp/tfs/Main/p/_git/n?path=%2Fx%20y.c&version=GBa%2Fb&line=7&lineEnd=8&lineStartColumn=1&lineEndColumn=1",
+            ),
+        ];
+        for (remote, commit, file) in cases {
+            let project = accounts.project(remote).expect(remote);
+            assert_eq!(
+                project.page(&Page::Commit(id)).unwrap(),
+                commit.replace("ID", id),
+                "{remote}"
+            );
+            let page = Page::File {
+                revision: "a/b",
+                path: "x y.c",
+                line: Some(7),
+            };
+            assert_eq!(project.page(&page).unwrap(), file, "{remote}");
+        }
     }
 
     #[test]

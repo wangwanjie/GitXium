@@ -319,9 +319,14 @@ fn refuse(cli: &Cli, plans: bool) -> Result<()> {
     Ok(())
 }
 
-fn hosted(repo: &Repository, remote: Option<&str>) -> Result<Hosted> {
-    let accounts = Accounts::load(&config::dir())?;
-    let mut all = repo.hosted(&accounts)?;
+/// With `ask` a server nobody knows is asked what it runs.
+fn hosted(repo: &Repository, remote: Option<&str>, ask: bool) -> Result<Hosted> {
+    let dir = config::dir();
+    let mut all = if ask {
+        repo.find_hosted(&dir, remote, &Cancel::new())?
+    } else {
+        repo.hosted(&Accounts::load(&dir)?)?
+    };
     all.retain(|hosted| remote.is_none_or(|remote| hosted.remote == remote));
     if all.is_empty() {
         return Err(
@@ -341,7 +346,7 @@ pub struct Place {
 
 impl Place {
     pub fn open(repo: &Repository, remote: Option<&str>) -> Result<Self> {
-        let hosted = hosted(repo, remote)?;
+        let hosted = hosted(repo, remote, true)?;
         let client = Client::for_remote(repo, &hosted, &config::dir(), &Keys)?;
         Ok(Self { hosted, client })
     }
@@ -923,8 +928,8 @@ fn run_ssh(cli: &Cli, command: &SshCommand) -> Outcome {
     }
 }
 
-pub fn web(repo: &Repository, target: &WebTarget) -> Outcome {
-    let hosted = hosted(repo, target.remote.as_deref())?;
+pub fn web(repo: &Repository, target: &WebTarget, ask: bool) -> Outcome {
+    let hosted = hosted(repo, target.remote.as_deref(), ask)?;
     let head;
     let page = if let Some(commit) = &target.commit {
         head = repo.resolve(commit)?;

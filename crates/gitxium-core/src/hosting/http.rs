@@ -27,6 +27,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY: usize = 16 << 20;
 /// Moved projects answer with a redirect.
 const MAX_REDIRECTS: usize = 3;
+/// How long a server may take to show what it runs, and how much of its answer is read for that.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LOOK: usize = 256 << 10;
 /// Characters of the platform's own explanation that are shown.
 const MAX_DETAIL: usize = 300;
 
@@ -215,6 +218,46 @@ impl Http {
     /// Never repeated by itself: a request that got lost on the way back may have been carried out.
     pub fn write(&self, method: Method, path: &str, body: &Value, cancel: &Cancel) -> Result<Reply> {
         self.send(method, path, Some(body.to_string()), cancel)
+    }
+
+    /// Asks for a page only to see who answers: any status will do. The headers of redirects on the way are kept, since
+    /// a sign-in page often follows the one that gives the platform away.
+    pub fn look(&self, path: &str, cancel: &Cancel) -> Result<Reply> {
+        let client = self.client()?;
+        block_on(LOOK_TIMEOUT, cancel, timed_out, cancelled, async {
+            let mut url = format!("{}{path}", self.base);
+            let mut headers = HeaderMap::new();
+            for _ in 0..=MAX_REDIRECTS {
+                let request = client.get(&url).header("accept", "application/json, text/html");
+                let mut response = request
+                    .send()
+                    .await
+                    .map_err(|error| self.transport_error(&error))?;
+                for (name, value) in response.headers() {
+                    headers.append(name.clone(), value.clone());
+                }
+                let target = response.headers().get("location");
+                let target = target.and_then(|target| target.to_str().ok());
+                if let Some(next) = target.and_then(|target| self.redirected(target)) {
+                    url = next;
+                    continue;
+                }
+                let mut body = vec![];
+                while body.len() < MAX_LOOK
+                    && let Some(chunk) = response
+                        .chunk()
+                        .await
+                        .map_err(|error| self.transport_error(&error))?
+                {
+                    body.extend_from_slice(&chunk);
+                }
+                return Ok(Reply { headers, body });
+            }
+            Ok(Reply {
+                headers,
+                body: vec![],
+            })
+        })
     }
 
     fn send(&self, method: Method, path: &str, body: Option<String>, cancel: &Cancel) -> Result<Reply> {

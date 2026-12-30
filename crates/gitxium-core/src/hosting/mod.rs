@@ -6,6 +6,7 @@
 pub mod account;
 pub mod address;
 mod checkout;
+mod detect;
 mod forge;
 mod gitea;
 mod gitee;
@@ -15,6 +16,7 @@ pub mod model;
 mod shape;
 #[cfg(test)]
 mod tests;
+mod web_only;
 pub mod write;
 
 use std::path::Path;
@@ -50,31 +52,6 @@ pub struct Hosted {
 }
 
 impl Repository {
-    /// The remotes on known platforms, the one the current branch belongs to first, then `origin`.
-    pub fn hosted(&self, accounts: &Accounts) -> Result<Vec<Hosted>> {
-        let tracked = match self.current_branch()? {
-            Some(branch) => self.upstream_of(&branch)?.map(|(remote, _)| remote),
-            None => None,
-        };
-        let mut found: Vec<Hosted> = self
-            .remotes()?
-            .into_iter()
-            .filter_map(|remote| {
-                Some(Hosted {
-                    project: accounts.project(&remote.fetch_url)?,
-                    remote: remote.name,
-                })
-            })
-            .collect();
-        found.sort_by_key(|hosted| {
-            (
-                Some(&hosted.remote) != tracked.as_ref(),
-                hosted.remote != "origin",
-            )
-        });
-        Ok(found)
-    }
-
     /// Whether a commit was uploaded to a remote, as far as is known here.
     pub fn is_on_remote(&self, remote: &str, commit: &str) -> Result<bool> {
         let commit = self.resolve(commit)?;

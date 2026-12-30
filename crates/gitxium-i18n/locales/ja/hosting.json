@@ -142,7 +142,7 @@
   "hosting.proxy.custom_title": "{name} のプロキシ",
   "hosting.proxy.custom_note": "パスワードは含めないでください。Git は平文で保存します。",
   "hosting.proxy.login_note": "保存済みのアドレスにはログイン情報が含まれていますが、ここには表示しません。アドレスを変えずに保存すると保持され、別のアドレスにすると置き換わります。Git はこのアドレスを平文で保存します。",
-  "hosting.web.no_platform": "このリモートのプラットフォームが不明です。先にサインインしてください。",
+  "hosting.web.no_platform": "このリモートのプラットフォームが不明です。サーバーへの接続を確認するか、サインインしてください。",
   "hosting.web.not_uploaded": "まだプッシュされていないため、ページがありません。",
   "hosting.explain.title": "AI で説明",
   "hosting.explain.off": "先に AI サービスを選んでください。それまで何も送信しません。",

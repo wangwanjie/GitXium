@@ -85,7 +85,7 @@ pub(super) fn forge(platform: Platform) -> Option<&'static dyn Forge> {
         Platform::GitLab => Some(&super::gitlab::GitLab),
         Platform::Gitee => Some(&super::gitee::Gitee),
         Platform::Gitea => Some(&super::gitea::Gitea),
-        Platform::Bitbucket | Platform::AzureDevops => None,
+        _ => None,
     }
 }
 

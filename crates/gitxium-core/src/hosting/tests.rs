@@ -949,6 +949,7 @@ fn accounts_tell_what_a_private_server_runs() {
             account(Platform::Gitea, "https://git.corp:3000"),
             account(Platform::GitLab, "https://code.corp/lab"),
         ],
+        ..Accounts::default()
     };
     let project = |url: &str| {
         accounts
@@ -1156,4 +1157,155 @@ fn git_asks_a_server_on_this_computer_without_a_proxy() {
         .args(["ls-remote", &format!("{base}/a/b.git")]);
     assert!(git.run().is_err());
     assert!(proxy.accept().is_err(), "the proxy was asked");
+}
+
+fn platforms(found: &[Hosted]) -> Vec<(Platform, String)> {
+    found
+        .iter()
+        .map(|hosted| (hosted.project.platform, hosted.project.base.clone()))
+        .collect()
+}
+
+#[test]
+fn merge_commits_tell_that_a_server_runs_gitlab() {
+    let t = TestRepo::new();
+    let url = "https://me:pw@kgit.example.com/iOS/Module.git";
+    t.git(&["remote", "add", "origin", url]);
+    let hosted = || t.repo.hosted(&Accounts::default()).unwrap();
+    assert!(hosted().is_empty(), "without any commit");
+    // Moved here from another project, or only talked about
+    t.commit("a", "1\n", "Merge\n\nSee merge request other/Module!12");
+    t.commit("a", "2\n", "Fix\n\nSee merge request iOS/Module!12 for details");
+    assert!(hosted().is_empty());
+    let id = t.commit(
+        "a",
+        "3\n",
+        "Merge branch 'x' into 'main'\n\nSee merge request iOS/Module!12",
+    );
+    let found = hosted().remove(0).project;
+    assert_eq!(
+        found.page(&WebPage::Commit(&id)).unwrap(),
+        format!("https://kgit.example.com/iOS/Module/-/commit/{id}")
+    );
+}
+
+#[test]
+fn servers_tell_what_they_run() {
+    type Reply = fn(&str) -> Answer;
+    let cases: [(Option<Platform>, Reply); 9] = [
+        (Some(Platform::GitLab), |path| match path {
+            "/api/v4/version" => Answer::new(401, json!({ "message": "401 Unauthorized" })),
+            _ => Answer::new(404, ""),
+        }),
+        // The interface is closed, but the start page leads to the sign-in page
+        (Some(Platform::GitLab), |path| match path {
+            "/" => Answer::new(302, "").header("location", "/users/sign_in"),
+            "/users/sign_in" => Answer::new(
+                200,
+                r#"<html><meta content="极狐GitLab" property="og:site_name"></html>"#,
+            ),
+            _ => Answer::new(403, ""),
+        }),
+        (Some(Platform::Gitea), |path| match path {
+            "/api/v1/version" => Answer::new(200, json!({ "version": "1.22.0" })),
+            _ => Answer::new(404, ""),
+        }),
+        (Some(Platform::Gogs), |_| {
+            Answer::new(404, "").header("set-cookie", "i_like_gogs=1; Path=/")
+        }),
+        (Some(Platform::GitHub), |_| {
+            Answer::new(404, "").header("x-github-request-id", "1")
+        }),
+        (Some(Platform::Bitbucket), |path| match path {
+            "/rest/api/1.0/application-properties" => {
+                Answer::new(200, json!({ "displayName": "Bitbucket", "version": "8.9.0" }))
+            }
+            _ => Answer::new(404, ""),
+        }),
+        (Some(Platform::Gerrit), |path| match path {
+            "/config/server/version" => Answer::new(200, ")]}'\n\"3.9.1\""),
+            _ => Answer::new(404, ""),
+        }),
+        // A page that only mentions a platform, and one that leads away
+        (None, |_| {
+            Answer::new(200, "<html><p>We moved from GitLab</p></html>")
+        }),
+        (None, |_| {
+            Answer::new(302, "").header("location", "https://login.example.com/")
+        }),
+    ];
+    for (ix, (platform, answer)) in cases.into_iter().enumerate() {
+        let server = TestServer::start(move |asked| answer(&asked.path));
+        let t = TestRepo::new();
+        t.commit("a", "1\n", "First");
+        let url = format!("{}/group/app.git", server.url);
+        t.git(&["remote", "add", "origin", &url]);
+        let dir = tempfile::tempdir().unwrap();
+        let find = || platforms(&t.repo.find_hosted(dir.path(), None, &go()).unwrap());
+        let wanted: Vec<_> = platform
+            .into_iter()
+            .map(|platform| (platform, server.url.clone()))
+            .collect();
+        assert_eq!(find(), wanted, "case {ix}");
+        assert!(
+            server
+                .asked()
+                .iter()
+                .all(|asked| asked.method == "GET" && !asked.headers.contains_key("authorization"))
+        );
+        if platform.is_some() {
+            let before = server.asked().len();
+            assert_eq!(find(), wanted, "case {ix}");
+            assert_eq!(server.asked().len(), before, "asked again in case {ix}");
+            let accounts = Accounts::load(dir.path()).unwrap();
+            assert_eq!(platforms(&t.repo.hosted(&accounts).unwrap()), wanted);
+        }
+    }
+}
+
+#[test]
+fn a_silent_server_is_judged_by_its_repository() {
+    let server = TestServer::start(|_| Answer {
+        hang_up: true,
+        ..Answer::new(200, "")
+    });
+    let t = TestRepo::new();
+    t.commit("a", "1\n", "First");
+    let url = format!("{}/group/app.git", server.url);
+    t.git(&["remote", "add", "origin", &url]);
+    let dir = tempfile::tempdir().unwrap();
+    let find = || platforms(&t.repo.find_hosted(dir.path(), None, &go()).unwrap());
+    assert!(find().is_empty());
+    t.commit(".gitlab-ci.yml", "test:\n", "Test it");
+    assert_eq!(find(), [(Platform::GitLab, server.url.clone())]);
+    assert!(!dir.path().join("servers.json").exists(), "a guess is not kept");
+    t.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        &format!("{}/scm/key/app.git", server.url),
+    ]);
+    assert_eq!(find(), [(Platform::Bitbucket, server.url.clone())]);
+    let stop = go();
+    stop.cancel();
+    let stopped = t.repo.find_hosted(dir.path(), None, &stop).unwrap_err();
+    assert_eq!(stopped.code, ErrorCode::Cancelled);
+}
+
+#[test]
+fn no_server_is_asked_without_need() {
+    let server = TestServer::start(|_| Answer::new(404, ""));
+    let t = TestRepo::new();
+    t.commit("a", "1\n", "First");
+    let private = format!("{}/group/app.git", server.url);
+    t.git(&["remote", "add", "origin", "https://github.com/me/app"]);
+    t.git(&["remote", "add", "private", &private]);
+    let dir = tempfile::tempdir().unwrap();
+    // A damaged list of servers is no reason to fail
+    std::fs::write(dir.path().join("servers.json"), "{").unwrap();
+    let find = |remote| t.repo.find_hosted(dir.path(), remote, &go()).unwrap();
+    assert_eq!(find(None).len(), 1);
+    assert!(server.asked().is_empty());
+    assert!(find(Some("private")).is_empty());
+    assert!(!server.asked().is_empty());
 }

@@ -142,7 +142,7 @@
   "hosting.proxy.custom_title": "{name} 的代理",
   "hosting.proxy.custom_note": "不要包含密碼：Git 會以明文保存此位址。",
   "hosting.proxy.login_note": "已儲存的位址含有登入資訊，此處不顯示。不改位址直接儲存會保留它，改成其他位址則會取代。Git 以明文儲存此位址。",
-  "hosting.web.no_platform": "無法識別此遠端所在的平台。自架伺服器請先登入帳號。",
+  "hosting.web.no_platform": "無法識別此遠端所在的平台。請確認能連上該伺服器，或先登入帳號。",
   "hosting.web.not_uploaded": "此提交尚未推送，因此沒有對應網頁。",
   "hosting.explain.title": "AI 說明",
   "hosting.explain.off": "請先選擇 AI 服務。在此之前不會傳送任何內容。",

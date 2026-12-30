@@ -27,7 +27,7 @@ pub use alacritty_terminal::{
 };
 
 pub use self::{
-    frame::{Color, Cursor, Frame, Named, Run},
+    frame::{Color, Cursor, Frame, Named, Run, fixed},
     keys::{Key, MouseAction, encode, mouse, needs_consent, paste},
     links::{Link, Target, existing},
     news::{Event, News, clean_title},

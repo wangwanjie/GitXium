@@ -9,6 +9,7 @@ use std::{
 
 use gitxium_terminal::{
     Color, CursorShape, Event, Found, Grab, Named, Options, Preferences, Session, Size, Spot, Step, Target,
+    fixed,
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -139,6 +140,31 @@ fn colors_wide_characters_and_styles_are_kept_apart() {
     assert!(bold.bold && bold.underline && bold.columns.start == 10);
     assert!(
         matches!(line.last().unwrap().background, Color::Exact(rgb) if (rgb.r, rgb.g, rgb.b) == (1, 2, 3))
+    );
+}
+
+#[test]
+fn colors_by_number_leave_their_look_to_the_theme() {
+    let shell = start();
+    shell.run(r"clear; printf '\033[48;5;236;38;5;76mbar\033[48;5;4;38;5;15mold\033[0m\n'; echo done");
+    shell.wait_for("done");
+    let frame = shell.session.frame();
+    let line = (0..frame.lines.len())
+        .find(|row| frame.text(*row).starts_with("barold"))
+        .map(|row| &frame.lines[row])
+        .unwrap();
+    let colors = |ix: usize| (line[ix].color, line[ix].background);
+    assert_eq!(colors(0), (Color::Indexed(76), Color::Indexed(236)));
+    let classic = |index| Color::Named(Named::Classic(index));
+    assert_eq!(colors(1), (classic(15), classic(4)));
+    let values = [16, 76, 231, 232, 236, 255].map(|index| {
+        let color = fixed(index);
+        (color.r, color.g, color.b)
+    });
+    let gray = |shade| (shade, shade, shade);
+    assert_eq!(
+        values,
+        [gray(0), (95, 215, 0), gray(255), gray(8), gray(48), gray(238)]
     );
 }
 

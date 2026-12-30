@@ -3,16 +3,18 @@
 
 use std::rc::Rc;
 
-use gitxium_terminal::{Color, Cursor, CursorShape, Frame, Named, Palette, Rgb, Run, Size as Cells};
+use gitxium_terminal::{Color, Cursor, CursorShape, Frame, Named, Run, Size as Cells};
 use gpui_kit::{
     App, AppContext as _, BorderStyle, Bounds, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
     Hsla, IntoElement, PaintQuad, Path, PathBuilder, Pixels, Point, ShapedLine, SharedString, Size,
     StrikethroughStyle, Styled as _, TextAlign, TextRun, UnderlineStyle, Window, canvas,
-    component::{ActiveTheme as _, Theme},
-    fill, outline, point, px, size,
+    component::ActiveTheme as _, fill, outline, point, px, size,
 };
 
-use super::PaneView;
+use super::{
+    PaneView,
+    colors::{Colors, palette},
+};
 use crate::{fonts, settings::settings};
 
 /// Height of a line in relation to its text.
@@ -31,70 +33,6 @@ pub fn text_size(cx: &App) -> Pixels {
     match settings(cx).desktop.terminal.text_size {
         Some(size) if size.is_finite() => px(size.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end())),
         _ => cx.theme().mono_font_size,
-    }
-}
-
-fn exact(color: Rgb) -> Hsla {
-    gpui_kit::rgb(u32::from_be_bytes([0, color.r, color.g, color.b])).into()
-}
-
-fn plain(color: Hsla) -> Rgb {
-    let color = color.to_rgb();
-    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
-    Rgb {
-        r: channel(color.r),
-        g: channel(color.g),
-        b: channel(color.b),
-    }
-}
-
-/// Black and white have to stay readable on any background, so they come from the text colors of the theme.
-fn classic(index: u8, theme: &Theme) -> Hsla {
-    let dark = theme.mode.is_dark();
-    match index {
-        0 if dark => theme.muted,
-        0 => theme.foreground,
-        1 => theme.red,
-        2 => theme.green,
-        3 => theme.yellow,
-        4 => theme.blue,
-        5 => theme.magenta,
-        6 => theme.cyan,
-        7 if dark => theme.foreground,
-        7 => theme.muted_foreground,
-        8 => theme.muted_foreground,
-        // The light variants are meant for areas; as text on a light background they would be hard to read
-        9 if dark => theme.red_light,
-        9 => theme.red,
-        10 if dark => theme.green_light,
-        10 => theme.green,
-        11 if dark => theme.yellow_light,
-        11 => theme.yellow,
-        12 if dark => theme.blue_light,
-        12 => theme.blue,
-        13 if dark => theme.magenta_light,
-        13 => theme.magenta,
-        14 if dark => theme.cyan_light,
-        14 => theme.cyan,
-        _ => theme.foreground,
-    }
-}
-
-fn color(color: Color, theme: &Theme) -> Hsla {
-    match color {
-        Color::Exact(rgb) => exact(rgb),
-        Color::Named(Named::Foreground) => theme.foreground,
-        Color::Named(Named::Background) => theme.background,
-        Color::Named(Named::Classic(index)) => classic(index, theme),
-    }
-}
-
-pub(super) fn palette(theme: &Theme) -> Palette {
-    Palette {
-        foreground: plain(theme.foreground),
-        background: plain(theme.background),
-        cursor: plain(theme.caret),
-        classic: std::array::from_fn(|index| plain(classic(index as u8, theme))),
     }
 }
 
@@ -206,6 +144,11 @@ impl Pen<'_> {
     }
 }
 
+/// Lines, blocks and the ends of the parts of prompts, which are areas rather than text.
+fn is_shape(character: char) -> bool {
+    matches!(character, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}')
+}
+
 /// Fills a whole cell, so that nothing shows between it and its neighbors. Glyphs would only be as high as the text.
 fn arrow(character: char, area: Bounds<Pixels>) -> Option<Path> {
     let (base, tip) = if character == ARROWS[0] {
@@ -307,6 +250,7 @@ fn lay_out(
         cursor: None,
         line_height: cell.height,
     };
+    let colors = Colors::new(&theme);
     let block = frame
         .cursor
         .filter(|cursor| focused && composing.is_none() && cursor.shape == CursorShape::Block);
@@ -316,14 +260,23 @@ fn lay_out(
                 place(run.columns.start, row),
                 size(cell.width * run.columns.len() as f32, cell.height),
             );
+            let mut behind = colors.get(run.background);
             if run.selected {
-                painted.quads.push(fill(area, theme.selection));
+                behind = theme.selection;
+                painted.quads.push(fill(area, behind));
             } else if run.found {
+                behind = theme.background;
                 painted.quads.push(fill(area, theme.warning.opacity(0.3)));
             } else if run.background != Color::Named(Named::Background) {
-                painted.quads.push(fill(area, color(run.background, &theme)));
+                painted.quads.push(fill(area, behind));
             }
-            let mut front = color(run.color, &theme);
+            // Shapes continue the area next to them, so they need exactly its color
+            let is_shape = run.text.chars().next().is_some_and(is_shape);
+            let mut front = if is_shape {
+                colors.get(run.color)
+            } else {
+                colors.text(run, behind)
+            };
             if run.dim {
                 front = front.opacity(DIM);
             }

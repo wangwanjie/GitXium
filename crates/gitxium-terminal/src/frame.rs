@@ -29,6 +29,8 @@ pub enum Named {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Color {
     Named(Named),
+    /// One of the 256 colors beyond the classic ones. Usually [`fixed`], but made for dark terminals.
+    Indexed(u8),
     Exact(Rgb),
 }
 
@@ -95,27 +97,23 @@ impl Frame {
     }
 }
 
-/// The fixed part of the 256 colors: a cube of six steps per channel, then shades of gray.
-fn indexed(index: u8) -> Color {
+/// The usual value of one of the 256 colors after the classic ones: a cube of six steps per channel, then shades of
+/// gray.
+pub fn fixed(index: u8) -> Rgb {
     let step = |value: u8| if value == 0 { 0 } else { 55 + value * 40 };
-    match index {
-        0..=15 => Color::Named(Named::Classic(index)),
-        16..=231 => {
-            let index = index - 16;
-            Color::Exact(Rgb {
-                r: step(index / 36),
-                g: step(index / 6 % 6),
-                b: step(index % 6),
-            })
-        }
-        _ => {
-            let shade = 8 + (index - 232) * 10;
-            Color::Exact(Rgb {
-                r: shade,
-                g: shade,
-                b: shade,
-            })
-        }
+    if index >= 232 {
+        let shade = 8 + (index - 232) * 10;
+        return Rgb {
+            r: shade,
+            g: shade,
+            b: shade,
+        };
+    }
+    let index = index.saturating_sub(16);
+    Rgb {
+        r: step(index / 36),
+        g: step(index / 6 % 6),
+        b: step(index % 6),
     }
 }
 
@@ -125,7 +123,8 @@ fn color(color: ansi::Color, bright: bool) -> Color {
         ansi::Color::Spec(rgb) => Color::Exact(rgb),
         // Bold text in one of the first eight colors is bright by convention
         ansi::Color::Indexed(index) if index < 8 && bright => classic(index + 8),
-        ansi::Color::Indexed(index) => indexed(index),
+        ansi::Color::Indexed(index) if index < 16 => classic(index),
+        ansi::Color::Indexed(index) => Color::Indexed(index),
         ansi::Color::Named(name) => match name {
             NamedColor::Background => Color::Named(Named::Background),
             name if (name as usize) < 8 && bright => classic(name as u8 + 8),

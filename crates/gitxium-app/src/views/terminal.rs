@@ -1,5 +1,6 @@
 //! The terminals of a repository in its window: the tabs, how their screens share the area, and the search.
 
+mod colors;
 mod keyboard;
 mod links;
 mod pane;

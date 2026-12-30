@@ -174,7 +174,6 @@ You need **git 2.30 or newer**. Download GitXium from the [website](https://gitx
 
 - **The Windows installer is not code-signed yet**, so SmartScreen shows a warning. You can check downloads against `SHA256SUMS.txt` on the release page.
 - The Linux and Intel Mac versions have not been fully tried on real machines, and the minimum system versions have not all been tested. If something breaks, [tell us](https://github.com/wangwanjie/GitXium/issues).
-- macOS files with `-unsigned` in the name are CI test builds that Gatekeeper blocks. Use the file without that suffix.
 
 **Updates**: by default GitXium asks GitHub for a new version every 6 hours, downloads it in the background and installs it with a restart once you agree. Updates must pass a signature check. Change this to notifications only, or turn it off, under Settings → General. Version 0.1.0 cannot update itself, so download the new version by hand once.
 

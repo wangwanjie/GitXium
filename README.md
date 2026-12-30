@@ -174,7 +174,6 @@ cargo bench -p gitxium-core --bench read
 
 - **Windows 安装包还没有代码签名**，SmartScreen 会提示风险。可以用发布页的 `SHA256SUMS.txt` 核对下载的文件。
 - Linux 和 macOS Intel 版还没有在真机上完整试用，系统版本下限也没有逐一实测。遇到问题请[告诉我们](https://github.com/wangwanjie/GitXium/issues)。
-- macOS 文件名带 `-unsigned` 的是 CI 测试包，会被 Gatekeeper 拦截，请下载不带后缀的文件。
 
 **更新**：默认每 6 小时向 GitHub 检查一次新版本并在后台下载，经你同意后重启安装，更新包要通过签名校验。可在「设置 → 通用」改为仅提醒或关闭。0.1.0 没有此功能，需要手动下载一次新版本。
 

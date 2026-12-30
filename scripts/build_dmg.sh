@@ -5,13 +5,17 @@
 #
 # Usage:
 #   scripts/build_dmg.sh [--arch arm64|x86_64]... [--keychain-profile PROFILE]
-#                        [--no-notarize | --sign-only] [--skip-build]
+#                        [--no-notarize | --sign-only] [--build-only | --skip-build]
 #
 #   --arch ARCH               build only this architecture, repeatable; default is both
 #   --keychain-profile NAME   notarytool keychain profile, default vanjay_mac_stapler
-#   --no-notarize             ad-hoc signature, no notarization (test builds and CI)
+#   --no-notarize             ad-hoc signature, no notarization (test builds)
 #   --sign-only               Developer ID signature and strict verification, no notarization
+#   --build-only              compile and stop, so that CI can keep the signing secrets out of the build
 #   --skip-build              package the binaries already in target/
+#
+# With GITXIUM_NOTARY_KEY (path of an App Store Connect .p8 key), GITXIUM_NOTARY_KEY_ID and
+# GITXIUM_NOTARY_ISSUER_ID set, notarytool uses that key instead of the keychain profile.
 #
 # Output: build/dmg/GitXium_<version>_macos_<arch>[-unsigned|-unnotarized].dmg plus .sha256.
 # Only the notarized file has no suffix, so a test build can never be mistaken for a release.
@@ -23,7 +27,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 APP_NAME="GitXium"
 BUNDLE_ID="cn.vanjay.GitXium"
-TEAM_ID="${GITXIUM_TEAM_ID:-X6B6C6U6QV}"
 KEYCHAIN_PROFILE="vanjay_mac_stapler"
 BUILD_DIR="${ROOT_DIR}/build"
 DMG_DIR="${BUILD_DIR}/dmg"
@@ -33,10 +36,11 @@ export MACOSX_DEPLOYMENT_TARGET="12.0"
 
 SIGN_MODE="notarize"
 DO_BUILD=true
+DO_PACKAGE=true
 ARCHS=()
 
 usage() {
-    sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -57,6 +61,10 @@ while [[ $# -gt 0 ]]; do
             SIGN_MODE="sign-only"
             shift
             ;;
+        --build-only)
+            DO_PACKAGE=false
+            shift
+            ;;
         --skip-build)
             DO_BUILD=false
             shift
@@ -71,6 +79,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ "${DO_BUILD}" == false && "${DO_PACKAGE}" == false ]]; then
+    fail "--build-only and --skip-build exclude each other"
+fi
 if [[ ${#ARCHS[@]} -eq 0 ]]; then
     ARCHS=(arm64 x86_64)
 fi
@@ -171,32 +182,30 @@ sign_app() {
 }
 
 make_dmg() {
-    local app="$1" dmg="$2" stage
-    if command -v create_pretty_dmg.sh >/dev/null 2>&1; then
-        create_pretty_dmg.sh --app-path "${app}" --dmg-name "$(basename "${dmg}" .dmg)" \
-            --output-dir "$(dirname "${dmg}")"
-    else
-        # Only test builds may use the plain layout; releases must look the same every time
-        if [[ "${SIGN_MODE}" != "adhoc" ]]; then
-            fail "create_pretty_dmg.sh not found"
+    local app="$1" dmg="$2" attempt
+    # Finder may not answer in time on a freshly started CI machine
+    for attempt in 1 2 3; do
+        if "${SCRIPTS_DIR}/create_pretty_dmg.sh" --app-path "${app}" \
+            --dmg-name "$(basename "${dmg}" .dmg)" --output-dir "$(dirname "${dmg}")" \
+            && [[ -f "${dmg}" ]]; then
+            return 0
         fi
-        stage="$(mktemp -d)"
-        cp -R "${app}" "${stage}/"
-        ln -s /Applications "${stage}/Applications"
-        hdiutil create -volname "${APP_NAME}" -srcfolder "${stage}" -format UDZO -ov "${dmg}" >/dev/null
-        rm -rf "${stage}"
-    fi
-    if [[ ! -f "${dmg}" ]]; then
-        fail "${dmg} was not created"
-    fi
+        echo "creating the DMG failed, attempt ${attempt} of 3" >&2
+        sleep 5
+    done
+    fail "${dmg} was not created"
 }
 
 notarize() {
-    local dmg="$1" output
-    output="$(xcrun notarytool submit "${dmg}" --keychain-profile "${KEYCHAIN_PROFILE}" --wait 2>&1)" || true
+    local dmg="$1" output id
+    output="$(xcrun notarytool submit "${dmg}" "${NOTARY_AUTH[@]}" --wait 2>&1)" || true
     echo "${output}"
     if ! grep -q "status: Accepted" <<<"${output}"; then
-        fail "notarization failed; see: xcrun notarytool log <id> --keychain-profile ${KEYCHAIN_PROFILE}"
+        id="$(awk '$1 == "id:" { print $2; exit }' <<<"${output}")"
+        if [[ -n "${id}" ]]; then
+            xcrun notarytool log "${id}" "${NOTARY_AUTH[@]}" >&2 || true
+        fi
+        fail "notarization failed"
     fi
     xcrun stapler staple "${dmg}"
     xcrun stapler validate "${dmg}"
@@ -247,6 +256,13 @@ for arch in "${ARCHS[@]}"; do
 done
 
 VERSION="$(workspace_version)"
+if [[ "${DO_PACKAGE}" == false ]]; then
+    for arch in "${ARCHS[@]}"; do
+        release_build "$(target_of "${arch}")"
+    done
+    exit 0
+fi
+
 IDENTITY=""
 if [[ "${SIGN_MODE}" != "adhoc" ]]; then
     IDENTITY="$(find_identity || true)"
@@ -255,8 +271,15 @@ if [[ "${SIGN_MODE}" != "adhoc" ]]; then
     fi
 fi
 if [[ "${SIGN_MODE}" == "notarize" ]]; then
-    if ! xcrun notarytool history --keychain-profile "${KEYCHAIN_PROFILE}" >/dev/null 2>&1; then
-        fail "notarytool keychain profile ${KEYCHAIN_PROFILE} is not usable"
+    if [[ -n "${GITXIUM_NOTARY_KEY:-}" ]]; then
+        NOTARY_AUTH=(--key "${GITXIUM_NOTARY_KEY}"
+            --key-id "${GITXIUM_NOTARY_KEY_ID:?GITXIUM_NOTARY_KEY_ID is not set}"
+            --issuer "${GITXIUM_NOTARY_ISSUER_ID:?GITXIUM_NOTARY_ISSUER_ID is not set}")
+    else
+        NOTARY_AUTH=(--keychain-profile "${KEYCHAIN_PROFILE}")
+    fi
+    if ! xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null; then
+        fail "the notarytool credentials are not usable"
     fi
 fi
 

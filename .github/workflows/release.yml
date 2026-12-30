@@ -3,11 +3,13 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Trial run from a branch: builds the Windows and Linux packages as artifacts and publishes nothing
+  # Trial run from a branch: builds the packages as artifacts and publishes nothing. macOS packages
+  # are left out unless the branch is main, the only one the `release` environment lets in
   workflow_dispatch:
 
-# Only the last job may write, and no job reads signing secrets: macOS packages are signed and
-# notarized on a maintainer's machine (scripts/build_dmg.sh, scripts/publish_release.sh)
+# Only the last job may write. Only the macOS job reads signing secrets, from the `release`
+# environment (scripts/setup_ci_signing.sh). The key that signs the update list stays off CI:
+# a maintainer adds that list to the draft with scripts/publish_release.sh
 permissions:
   contents: read
 
@@ -35,8 +37,11 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     needs: version
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    environment: release
     strategy:
+      # GitHub sometimes finds no machine for one of the two; keep the other
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
@@ -51,9 +56,40 @@ jobs:
       - run: rustup toolchain install && rustup target add "${TARGET}"
         env:
           TARGET: ${{ matrix.target }}
-      - run: scripts/build_dmg.sh --arch "${ARCH}" --no-notarize
+      # Compiling runs the build scripts of every dependency, so it comes before any secret is there
+      - run: scripts/build_dmg.sh --arch "${ARCH}" --build-only
         env:
           ARCH: ${{ matrix.arch }}
+      - name: Import the signing certificate and the notary key
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          source scripts/lib.sh
+          if [[ -z "${CERTIFICATE_P12}" || -z "${CERTIFICATE_PASSWORD}" || -z "${NOTARY_KEY}" ]]; then
+              fail "the release environment lacks signing secrets; run scripts/setup_ci_signing.sh"
+          fi
+          umask 077
+          keychain="${RUNNER_TEMP}/signing.keychain-db"
+          base64 --decode <<<"${CERTIFICATE_P12}" >"${RUNNER_TEMP}/certificate.p12"
+          printf '%s\n' "${NOTARY_KEY}" >"${RUNNER_TEMP}/notary.p8"
+          import_signing_certificate "${keychain}" "$(openssl rand -hex 24)" \
+              "${RUNNER_TEMP}/certificate.p12" "${CERTIFICATE_PASSWORD}"
+          rm "${RUNNER_TEMP}/certificate.p12"
+          security list-keychains -d user -s "${keychain}" login.keychain-db
+      - name: Sign, package and notarize
+        env:
+          ARCH: ${{ matrix.arch }}
+          GITXIUM_NOTARY_KEY: ${{ runner.temp }}/notary.p8
+          GITXIUM_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          GITXIUM_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: scripts/build_dmg.sh --arch "${ARCH}" --skip-build
+      - name: Remove the signing secrets
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/certificate.p12" "${RUNNER_TEMP}/notary.p8"
+          security delete-keychain "${RUNNER_TEMP}/signing.keychain-db" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macos-${{ matrix.arch }}
@@ -106,8 +142,12 @@ jobs:
 
   publish:
     name: Draft release
-    if: github.ref_type == 'tag'
     needs: [macos, windows, linux]
+    # A missing macOS package does not hold up the draft: "Re-run failed jobs" adds it later, and
+    # scripts/publish_release.sh refuses to finish a draft without it
+    if: >-
+      !cancelled() && github.ref_type == 'tag'
+      && needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -131,11 +171,11 @@ jobs:
               ' CHANGELOG.md
               cat <<'EOF'
 
-          ## Unsigned packages
+          ## Signatures
 
-          The packages built by CI are **not code signed**. macOS files ending in `-unsigned.dmg`
-          are ad-hoc signed test builds until a maintainer replaces them with notarized ones, and
-          Windows SmartScreen warns about the installer. Verify downloads against `SHA256SUMS.txt`.
+          The macOS packages are signed and notarized. The Windows and Linux packages are **not code
+          signed**, so Windows SmartScreen warns about the installer. Verify downloads against
+          `SHA256SUMS.txt`.
           EOF
           } >notes.md
       - name: Create or update the draft

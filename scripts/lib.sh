@@ -5,6 +5,10 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPTS_DIR}/.." && pwd)"
 export SCRIPTS_DIR ROOT_DIR
 
+# Apple developer team that signs the macOS packages
+TEAM_ID="${GITXIUM_TEAM_ID:-X6B6C6U6QV}"
+export TEAM_ID
+
 fail() {
     echo "error: $*" >&2
     exit 1
@@ -70,4 +74,18 @@ write_checksum() {
     local path="$1" checksum
     checksum="$(sha256_of "${path}")"
     printf '%s  %s\n' "${checksum}" "$(basename "${path}")" >"${path}.sha256"
+}
+
+# Creates a keychain that holds only the given certificate, usable by codesign without a prompt.
+# The keychain search list is left alone; the caller decides whether to add the keychain to it.
+import_signing_certificate() {
+    local keychain="$1" keychain_password="$2" certificate="$3" certificate_password="$4"
+    security create-keychain -p "${keychain_password}" "${keychain}"
+    # Lock only after six hours: the default of five minutes is shorter than a notarization
+    security set-keychain-settings -lut 21600 "${keychain}"
+    security unlock-keychain -p "${keychain_password}" "${keychain}"
+    security import "${certificate}" -f pkcs12 -k "${keychain}" -P "${certificate_password}" \
+        -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple: -s -k "${keychain_password}" \
+        "${keychain}" >/dev/null
 }

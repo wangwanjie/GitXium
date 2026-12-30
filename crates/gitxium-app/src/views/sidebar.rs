@@ -623,12 +623,8 @@ impl Sidebar {
         let (menu_info, clicked, commit) = (info.clone(), info.clone(), info.target.clone());
         let switchable = (info.kind != RefKind::Tag && !info.is_head)
             .then(|| Target::new(&self.repo, Object::of_ref(info)));
-        let muted = if info.is_head {
-            theme.primary_foreground
-        } else {
-            muted
-        };
-        let icon = Icon::new(common::marked_icon(info)).text_color(muted);
+        let icon_color = if info.is_head { theme.primary } else { muted };
+        let icon = Icon::new(common::marked_icon(info)).text_color(icon_color);
         let tracking = tracking(info);
         let tooltip: SharedString = info.name.clone().into();
         // The menu key right-clicks as well, so the row under it decides what the menu is about
@@ -1093,19 +1089,22 @@ type RowElement = gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::D
 /// menu of a row would take it over.
 fn lead_to_current(row: RowElement, cx: &App) -> RowElement {
     row.relative()
-        .bg(cx.theme().primary.opacity(0.14))
+        .bg(cx.theme().primary.opacity(0.10))
         .child(common::current_bar(cx))
 }
 
-/// The row of the current branch. Filled, so that it is the one with the reversed contrast: that is seen while
-/// scrolling, and also by those who cannot tell the colors apart.
+/// The row of the current branch. Only tinted, because a solid fill drowns out everything around it. The line, the check
+/// mark and the weight of the label tell it apart without the color. A stronger tint means that it is selected.
 fn current_row(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
-    let theme = cx.theme();
-    row_frame(id, label, selected, cx)
-        .bg(surface::lit(theme.primary, cx))
-        .text_color(theme.primary_foreground)
-        .hover(|this| this.bg(theme.primary_hover))
-        .when(selected, |this| this.border_2().border_color(theme.foreground))
+    let tint = |strength| cx.theme().primary.opacity(strength);
+    let row = row_frame(id, label, selected, cx)
+        .relative()
+        .child(common::current_bar(cx));
+    if selected {
+        row.bg(tint(0.24))
+    } else {
+        row.bg(tint(0.10)).hover(|this| this.bg(tint(0.16)))
+    }
 }
 
 fn row_base(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {

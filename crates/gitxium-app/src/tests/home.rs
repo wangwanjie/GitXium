@@ -810,6 +810,48 @@ async fn the_column_starts_with_the_width_it_had(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+async fn another_process_changes_the_list_while_the_app_runs(cx: &mut TestAppContext) {
+    use gitxium_core::{
+        instance::{self, Request, Start},
+        library::{Edit, Shelf},
+    };
+    let (a, b) = (committed(), committed());
+    let ui = Ui::open(cx, Vec::new(), |settings| arranged(settings, "Work", &[&a])).await;
+    ui.wait_for(cx, "head:group:Work").await;
+    let config = cx.update(|cx| cx.global::<crate::settings::AppSettings>().dir().to_owned());
+    let Start::First(instance) = instance::start(&config, &Request::default()) else {
+        panic!("somebody else holds the lock");
+    };
+    let inbox = instance.inbox().unwrap().to_owned();
+    let path = b.path().to_owned();
+    let asking = std::thread::spawn({
+        let (config, path) = (config.clone(), path.clone());
+        move || {
+            let add = Edit::Add {
+                paths: vec![path],
+                group: Some("Work".into()),
+                favorite: false,
+            };
+            instance::arrange(&config, &[add])
+        }
+    });
+    let request = loop {
+        if let Some(request) = instance::take(&inbox) {
+            break request;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    cx.update(|cx| crate::links::handle(request, cx)).await;
+    ui.wait_for(cx, &row("group:Work", &b)).await;
+    ui.wait(cx, |_, _| asking.is_finished()).await;
+    let shelf = asking.join().unwrap().unwrap();
+    assert_eq!(shelf.library.find(&path).unwrap().group.as_deref(), Some("Work"));
+    // It is on disk before the other process hears about it
+    assert_eq!(Shelf::read(&config).unwrap(), shelf);
+    ui.assert_nothing_open(cx);
+}
+
 /// Folders that are dragged in from another program.
 impl Ui {
     fn hold_folders(&self, cx: &mut TestAppContext, folders: &[&std::path::Path], at: Point<Pixels>) {

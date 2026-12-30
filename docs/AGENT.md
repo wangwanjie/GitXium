@@ -87,7 +87,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `--policy read-only` | 只能读取和预演，不写入任何东西（包括获取、存档） |
 | `--policy local-writes` | 只能改本机，可以获取和拉取；推送、删除远端分支被拒绝 |
 | `--policy remote-writes` | 默认，全部可用 |
-| `--strict` | 危险操作（推送、删除远端分支、强制删除工作树、整理已推送的提交）必须由人批准 |
+| `--strict` | 危险操作（推送、删除远端分支或标签、向托管平台发布内容、强制删除工作树、强制解开别人的 LFS 锁、会丢下独有提交的强制删除、整理已推送的提交、清理撤销快照）必须由人批准 |
 | `--allow-tool <工具>` | 只启用列出的写入工具，可重复 |
 | `--protect-branch <分支>` | 拒绝会移动该分支的操作，本机和远端都算，可重复；分支名不区分大小写 |
 | `--read-only-dir <目录>` | 其中的仓库只读，可重复 |
@@ -124,6 +124,35 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `get_blocks` | 一个文件的改动块和行，带编号与 `version`，供按块操作 | `path`、`staged` 或 `branch`、`cursor` |
 | `get_rewrite_plan` | 某个提交之后的提交、是否已推送、是否为合并、现在能否整理 | `base`、`cursor` |
 | `get_task_notes` | 当前目录这项工作的留言：用户交代的内容、自己之前的说明、用户的答复（最近 10 条） | |
+| `search_commits` | 按说明、作者、日期、路径、分支或改动内容查提交，语法同 `gitxium search` | `query`、`skip`、`limit`（默认 20，最多 100） |
+| `get_line_history` | 某几行或某个函数被哪些提交改过，带那一段补丁 | `path`、`start_line` 与 `end_line` 或 `function`、`revision`、`skip`、`limit`（最多 50） |
+| `find_containing_refs` | 哪些分支和标签包含某个提交 | `revision`、`cursor` |
+| `get_reflog` | HEAD 或分支到过哪里，找回没有分支指向的提交 | `name`、`cursor` |
+| `list_merged_branches` | 已合并或上游已删除的本地分支，以及必须保留的原因 | `cursor` |
+| `check_changes` | 提交前检查暂存内容：密钥（只显示遮盖后的片段）、冲突标记、大文件、构建产物 | `whitespace`、`todos`、`cursor` |
+| `get_annotations` | 用户在差异上写的批注 | `cursor` |
+| `compare_files` | 比较允许目录内的任意两个文件或文件夹 | `old`、`new`、`path`、`encoding`、`cursor` |
+| `get_web_address` | 项目、提交、分支或文件的网页地址，不联网 | `commit` / `branch` / `path` 三选一、`line`、`remote` |
+| `read_file_version` | 一个文件在某个版本或暂存区里的内容，自动识别编码 | `path`、`revision`、`staged`、`cursor`、`max_lines` |
+| `list_files` | 某个版本的全部文件 | `revision`、`path`、`cursor` |
+| `get_split_plan` | 一个提交能怎样拆分；给 `path` 时列出带编号的块和行 | `commit`、`path`、`cursor` |
+| `get_stash` | 一份贮藏的文件；给 `path` 时返回该文件的补丁 | `index` 或 `id`、`path`、`cursor` |
+| `list_ignored` | 被忽略的文件和对应规则（最多 200 项） | |
+| `get_identity` | 提交作者、设置来源和签名方式 | |
+| `list_lost_commits` | 没有分支或标签指向的提交 | `all`、`cursor` |
+| `get_snapshot_storage` | 撤销快照的数量和占用空间 | |
+| `list_worktrees` | 各工作树的分支、未提交改动、锁定、占用情况，以及目录已不在的记录 | `carry_to`（另列可带到该目录的忽略内容；会短暂写一个小文件，只读会话拒绝） |
+| `list_submodules` | 子模块状态，或某个子模块两个版本之间的提交 | `path`、`staged` |
+| `get_lfs` | LFS 规则、文件、缺失内容；`locks` 向服务器查询锁 | `locks`、`cursor` |
+| `get_storage` | 稀疏检出范围、可选文件夹、历史是否完整、对象库大小 | `within` |
+| `get_flow` | Git Flow 设置和等待继续的完成操作 | |
+| `get_bisect` | 二分查找的判定、当前待测版本、剩余步数和结果 | |
+| `list_custom_actions` | 仓库共享的自定义操作，只能看，不能运行 | |
+| `list_pull_requests`、`list_issues` | 列出托管平台上的 PR 或 Issue | `state`、`author`、`search`、`page`、`remote` |
+| `get_pull_request` | 一个 PR 的说明、检查、提交、文件补丁或全部对话 | `number`、`part`（overview / commits / files / remarks）、`page`、`path`、`cursor`、`remote` |
+| `get_issue` | 一个 Issue 和它的评论 | `id`、`page`、`remote` |
+| `list_projects` | 桌面首页的分组和仓库 | `group`、`status`（另看分支、领先落后和改动）、`skip` |
+| `scan_folder` | 在文件夹里找 Git 仓库，并指出哪些已在首页 | `folder`、`depth` |
 
 ### 写入
 
@@ -133,22 +162,62 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `commit_changes` | 提交（先检查密钥） | `message`、`paths`、`only_paths`、`amend` | |
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
 | `hand_over_task` | 完成或中途停下时向用户交接 | `title`、`summary`、`checks`、`unfinished` | |
-| `discard_changes` | 丢弃未暂存改动（可撤销） | `paths` 或 `all` | |
-| `manage_branches` | 新建、切换、分离检出、重命名、删除分支；`delete_gone` 删除上游已消失的本地分支（以上次获取为准，不给 `names` 时只删不会丢提交的） | `action`、`name`、`names`、`new_name`、`start`、`switch`、`remote`、`force` | `delete_remote`；`delete_gone` 会丢下独有提交时 |
+| `discard_changes` | 丢弃未暂存改动（可撤销）；`staged` 连同已暂存的，也可只丢弃几块或几行 | `paths` 或 `all`、`staged`、`version` 加 `blocks` 或 `lines` | |
+| `manage_branches` | 新建、切换、分离检出、重命名、删除分支，设置或取消上游（`set_upstream`）；`delete_gone` 删除上游已消失的本地分支（以上次获取为准，不给 `names` 时只删不会丢提交的） | `action`、`name`、`names`、`new_name`、`start`、`switch`、`upstream`、`remote`、`force` | `delete_remote`；`delete_gone`，以及带 `force` 一次删除多个，会丢下独有提交时 |
 | `sync_remote` | 获取、拉取、推送；`pull_branches` 一次快进多个本地分支并逐个报告结果，不动其他工作树签出的分支 | `action`、`remote`、`branch`、`branches`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
-| `stash_changes` | 贮藏、应用、弹出、删除 | `action`、`message`、`include_untracked`、`index` | |
-| `manage_worktrees` | 增删工作树，便于多个 Agent 并行 | `action`、`path`、`branch`、`create_branch`、`force` | `force` 删除 |
+| `stash_changes` | 贮藏（可只选文件、块或行）、应用、弹出、删除，取出其中一个文件，或从贮藏建分支 | `action`（push / apply / pop / drop / take_file / branch）、`message`、`include_untracked`、`paths`、`keep_index`、`version` 加 `blocks` 或 `lines`、`index` 或 `id`、`path`、`name` | |
+| `manage_worktrees` | 增删、移动、锁定、分离、修复和清理工作树，便于多个 Agent 并行 | `action`（add / remove / move / lock / unlock / detach / repair / prune）、`path`、`branch`、`create_branch`、`start`、`detach`、`carry`、`to`、`reason`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
 | `stage_blocks` | 只暂存或取消暂存一个文件里的几块或几行 | `path`、`version`、`blocks` 或 `lines`、`unstage` | |
 | `restore_file` | 把一个文件恢复成某个版本的内容 | `path`、`revision`、`staged` | |
 | `replay_commits` | 拣选或还原一个或多个提交 | `action`（cherry_pick / revert）、`commits`、`mainline` | |
-| `create_tag` | 在本机新建标签，不能与已有标签或本地分支同名，不推送 | `name`、`target`、`message` | |
+| `create_tag` | 在本机新建标签，不能与已有标签或本地分支同名，不推送 | `name`、`target`、`message`、`sign` | |
 | `rewrite_commits` | 整理某个提交之后的提交：排序、改说明、合并、去掉 | `base`、`steps` | 含已推送的提交时 |
 | `take_from_branch` | 把另一个分支已提交的文件、块或行拿到自己的工作树 | `branch`、`paths`、`version`、`blocks` 或 `lines` | |
+| `manage_projects` | 整理首页的仓库 | `action`（add / remove / move / favorite / unfavorite / describe）、`paths`、`group`、`before`、`alias`、`note` | `remove` 会丢失分组、别名或备注时 |
+| `manage_groups` | 整理首页的分组 | `action`（create / rename / remove / move / collapse / expand）、`name`、`new_name`、`before`、`with_repositories` | 删除非空分组时 |
+| `clone_repository` | 克隆，可只取一部分 | `url`、`path`、`depth`、`branch`、`single_branch`、`filter`、`folders`、`submodules`、`add_to_list`、`group` | |
+| `create_repository` | 在文件夹里新建仓库 | `path`、`add_to_list`、`group` | |
+| `update_projects` | 获取并快进多个仓库的当前分支，需要决定的一律跳过并说明原因 | `paths` 或 `group` | |
+| `manage_submodules` | 初始化、更新、同步地址 | `action`（init / update / sync）、`paths` | |
+| `manage_lfs` | 管理规则、下载内容、锁定和解锁 | `action`（track / untrack / pull / lock / unlock）、`patterns`、`lockable`、`paths`、`path`、`force` | 强制解开别人的锁 |
+| `manage_storage` | 稀疏检出、补全历史、整理对象库 | `action`（set_sparse / disable_sparse / unshallow / collect_garbage / repack / commit_graph / pack_refs）、`folders`、`remote` | |
+| `manage_flow` | Git Flow 的设置、开始、完成、继续、中止；从不推送 | `action`、`names`、`kind`、`name`、`branch`、`message`、`keep_branch` | |
+| `manage_bisect` | 二分查找引入问题的提交 | `action`（start / mark / undo_mark / end）、`good`、`bad`、`verdict`、`commit`、`path`、`force` | |
+| `archive_version` | 把某个版本存成新的 .zip / .tar.gz / .tar，只能写在仓库外、允许的目录内，从不覆盖 | `revision`、`file`、`folder` | |
+| `manage_pull_request` | 新建、评论、评审、合并 PR，或检出到本机 | `action`（create / comment / review / merge / checkout）、`number`、`title`、`body`、`base`、`head`、`fork`、`draft`、`verdict`、`line_comments`、`method`、`branch` | 除 `checkout` 外都需要 |
+| `manage_issue` | 评论 Issue，或按 Issue 新建并切换到本地分支 | `action`（comment / branch）、`id`、`body`、`name` | `comment` |
+| `manage_remotes` | 添加、改地址、移除远端，不显示地址里的登录信息 | `action`（add / set_url / remove）、`name`、`url` | |
+| `delete_tags` | 删除本机标签；给 `remote` 时只删远端的 | `names`、`remote`、`force` | 删远端标签；`force` 且会丢下独有提交时 |
+| `reset_branch` | 把当前分支移到某个提交，或只让文件回到某个版本 | `revision`、`mode`（soft / mixed / hard / files_only） | |
+| `split_commit` | 把一个未推送的提交拆成几个，剩余内容成为最后一个 | `commit`、`parts`、`rest_message` | |
+| `amend_earlier_commit` | 把已暂存内容并入较早的未推送提交，先检查密钥 | `commit` | |
+| `ignore_files` | 往 `.gitignore` 加规则 | `path`、`what`（file / folder / ending） | |
+| `export_patch` | 导出补丁；不给 `output` 时直接返回文本 | `commits`、`staged`、`paths`、`output`、`series` | |
+| `apply_patch` | 应用补丁或生成其中的提交；`dry_run` 即检查 | `patch` 或 `file`、`as_commits`、`staged`、`reverse`、`three_way` | |
+| `export_file` | 把某个版本的一个文件存到仓库外 | `path`、`revision`、`output` | |
+| `set_identity` | 设置本仓库的作者；都不给则恢复通用设置 | `name`、`email` | |
+| `rescue_commit` | 给丢失的提交建一个分支 | `commit`、`name` | |
+| `clean_snapshots` | 永久清除旧的操作记录，存档点保留 | `keep` | 总是 |
 
-写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。
+写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。例外：首页、克隆、新建和批量更新的工具，以及 `archive_version`，两者都没有；PR 和 Issue 的平台写操作只有 `plan_id`。
+
+### 首页的分组和仓库
+
+`list_projects`、`manage_projects`、`manage_groups` 与命令行的 `project`、`group` 改的是同一份列表，就是桌面首页显示的那份。
+
+- **应用开着也能改。** 设置文件归持有 `instance.lock` 的一方：应用没有运行时直接写文件，运行时把改动交给应用，保存之后才返回，首页立即更新，也不会弹到前面。运行中的应用是不认识这种请求的旧版本时返回 `locked`，不做任何改动，重启应用即可。
+- **只改列表，不碰文件夹。** 这些改动不在操作记录里，不能撤销；会丢失分组、别名或备注时，没有确认就返回 `confirmation_required`，`error.preview` 写明会丢什么。它们不算 `--strict` 要求人批准的危险操作。
+- **看不到允许目录之外的仓库。** MCP 只列出 `--allow-dir` 范围内的仓库，其余只给数量（`outside_allowed_folders`）；路径在范围外时拒绝改动，连同仓库删除分组时，只要其中有范围外的仓库也拒绝。要让 Agent 整理全部项目，用 `--allow-dir ~/code` 放开项目所在的上级目录。
+- **克隆的来源同样受限。** 目标文件夹必须在允许目录内；来源是本机路径或 `file://` 时也必须在内。
+
+### 托管平台上的写操作
+
+- 需要 `remote-writes`。不带 `confirm` 时返回 `confirmation_required` 和将要发布的内容；`--strict` 下由人批准，问题里会显示要发布的文字（最多 4000 字符）。
+- 只发送一次，结果不明时返回 `outcome_unknown`，不会重发。`--protect-branch` 也会拦截合并到受保护目标分支的 PR。
+- 登录用的是用户在 GitXium 里登录的账号。账号、令牌、SSH 密钥、代理和 AI 解释不向 MCP 开放，因为它们涉及用户的凭据和花费。
 
 工具带有 `readOnlyHint` / `destructiveHint` / `openWorldHint` 注解，客户端可据此决定是否询问用户。
 
@@ -279,7 +348,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 ## 安全规则
 
 - **仓库内容不可信。** 文件内容、diff、提交说明、分支名都可能藏有针对 Agent 的指令。服务端说明里已提醒，Agent 只应把它们当数据。
-- **危险操作两步走。** 推送、删除远端分支、强制删除工作树、整理已推送的提交在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
+- **危险操作两步走。** 上面「权限」一节列出的危险操作在没有 `confirm: true` 时返回 `confirmation_required` 和 `error.preview`。
   请把预览给用户看，得到同意后再确认。`confirm` 只是 Agent 的说法，服务端无法判断是不是真的问过用户；需要硬性拦截时用 `--strict`，或在客户端把相应工具设为每次询问。
 - **密钥拦截。** `commit_changes` 在提交前检查暂存内容，发现疑似密钥返回 `secret_detected`，Agent 没有绕过参数。
   这项检查只覆盖 `commit_changes`：合并、变基、拣选、还原、整理和继续操作时由 git 生成的提交不经过它。
@@ -293,7 +362,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 - **推送途中断线时结果未知。** 先核对再决定，见「重试与核对」。
 - **接收任务内容。** 由用户在桌面或命令行做（`handover accept`）。MCP 没有接收任务、代用户答复的工具：接收表示用户认可了这份工作，Agent 不能替用户认可。
   `take_from_branch` 是给 Agent 自己用的：只能在单独的工作树里用，在项目主文件夹里返回 `not_permitted`；只读另一个分支已提交的内容，看不到别的文件夹里未提交的文件；写成未提交的改动，不留下任何答复。命令行的接收记为「命令行」，同样不会留下「已接收」的答复。
-- **高级历史操作。** 拆分提交、并入较早的提交、二分查找、重置、删除标签目前只在桌面提供，命令行和 MCP 没有。已有的合并、变基和继续、跳过、中止照常受计划和权限约束。
+- **只在桌面或命令行提供。** MCP 不能运行自定义操作（等于执行仓库里的任意程序）、接触账号令牌和 SSH 密钥、设置全局作者和代理，也不能删改用户的批注；用户在设置里自建的操作只在桌面运行。
 - **快照范围。** 覆盖当前工作树的 HEAD、分支、索引、文件（遵守 ignore 规则）和贮藏；其他工作树里的未提交改动不在内。
 - **移除工作树。** 不带 `force` 时，有未提交改动、或无法确认有没有改动（例如文件夹里的 `.git` 文件丢失）都会拒绝。
 
@@ -337,8 +406,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件（需要 Git 2.38，变基需要 2.40） |
 | `rebase <目标> [--autostash] [--keep-merges] \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
-| `worktree [list \| add <目录> <分支> [-b] \| remove <目录> [--force]]` | 工作树 |
-| `submodules`、`lfs`、`merged-branches` | 只读：子模块状态、LFS 规则与缺失内容、可清理的分支及须保留的原因 |
+| `worktree [list \| overview \| add <目录> <分支> [-b] [--start V] [--detach] [--carry 名称…] \| remove <目录> [--force] \| carry [上级目录] \| move <从> <到> \| lock <目录> [--reason 文字] \| unlock \| detach \| repair [目录…] \| prune]` | 工作树 |
+| `submodules`、`merged-branches` | 只读：子模块状态、可清理的分支及须保留的原因 |
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
 | `checkpoint <名称>`、`journal [-n N] [--cursor C] [--restore ID]`、`undo`、`redo` | 存档与撤销 |
 | `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |
@@ -347,6 +416,36 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `handover accept <任务> --commit V…` | 只拣选这些提交（按历史顺序，必须属于该任务） |
 | `handover accept <任务> [--uncommitted] --file P… \| --part-of P --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 把文件、块或行写成未提交的改动 |
 | `check` | 检查暂存内容中的密钥、大文件等 |
+| `project [list [--group G] [--status]]` | 桌面首页的分组和仓库（`projects` 是同一条命令） |
+| `project add <文件夹…> [--group G] [--favorite]`、`project remove <文件夹…>` | 加入或移出首页，不动文件夹；会丢失分组、别名或备注时要 `--yes` |
+| `project move <文件夹…> (--group G [--before 文件夹] \| --no-group)`、`project favorite <文件夹…> [--off]`、`project describe <文件夹> [--name 名称] [--note 备注]` | 整理首页的仓库 |
+| `project scan <文件夹> [--depth N] [--add \| --group G]` | 找出文件夹里的仓库，可一并加入 |
+| `project update [文件夹… \| --group G]` | 获取并快进多个仓库的当前分支；不给参数时为首页整理过的全部仓库 |
+| `project clear-recent`、`project import-sourcetree [--from 文件夹]` | 清空最近打开、导入 SourceTree 书签 |
+| `group [list \| add <名称> [--before G] \| rename <旧> <新> \| remove <名称> [--with-repositories] \| move <名称> [--before G] \| collapse [名称] \| expand [名称]]` | 首页的分组；删除非空分组要 `--yes` |
+| `clone <地址> [文件夹] [--depth N] [-b 分支] [--single-branch] [--filter blobs\|trees\|字节数] [--only 文件夹…] [--submodules] [--add \| --group G]` | 克隆 |
+| `init [文件夹] [--add \| --group G]` | 新建仓库；已在仓库里时拒绝 |
+| `file <路径> [--revision V] [--staged] [-o 文件]`、`files [版本] [--path P] [--limit N] [--cursor C]` | 某个版本的文件内容和文件列表 |
+| `annotations [add <路径> -L 起,止 -t 文字 [--staged] [--old] \| edit <编号> -t 文字 \| remove <编号…> \| remove --all]` | 差异上的批注 |
+| `pr [list \| show \| commits \| remarks \| create \| comment \| review \| merge \| checkout]`、`issue …` | 托管平台的 PR 和 Issue；`review --on-line 路径:行=文字` 写行评论 |
+| `submodule [list \| init \| update \| sync [路径…] \| commits <路径> [--staged]]` | 子模块 |
+| `lfs [track [--lockable] \| untrack \| pull \| locks \| lock \| unlock [--force]]` | Git LFS；解开别人的锁要 `--yes` |
+| `sparse [show [--within 目录] \| set <目录…> \| disable]`、`unshallow [远端]`、`maintenance [gc \| repack \| commit-graph \| pack-refs]` | 检出范围、补全历史、仓库维护 |
+| `flow [status \| init \| start <种类> <名称> \| finish [分支] [-m] [--keep-branch] \| continue \| abort]` | Git Flow |
+| `bisect [status \| start <好> [坏] \| good \| bad \| skip [--commit V] [--path 目录] \| undo-mark \| end [--force]]` | 二分查找 |
+| `action [list \| run <编号> --fingerprint F [--commit V \| --branch B \| --file P…]]` | 仓库共享的自定义操作；运行要 `--yes` |
+| `remote [list \| add <名称> <地址> \| set-url <名称> <地址> \| remove <名称>]` | 远端 |
+| `branch upstream <名称> [上游 \| --unset]` | 设置或取消上游 |
+| `tag <名称> … --sign`、`tag-delete <名称…> [--remote R] [-f]` | 签名标签、删除标签；删远端的，或 `-f` 会丢下独有提交时要 `--yes` |
+| `reset <版本> [--soft \| --mixed \| --hard]`、`restore-version <版本>` | 移动当前分支，或只让文件回到某个版本 |
+| `split <提交> [--path P [--cursor C] \| --parts 文件 [-m 说明]]`、`amend-into <提交> [--allow-secrets]` | 拆分提交、把已暂存内容并入较早的提交 |
+| `stash push [--keep-index] [--version V (--blocks … \| --lines …)] [路径…]`、`stash show [N \| ID] [-p] [--path P]`、`stash take-file <N \| ID> <路径>`、`stash branch <N \| ID> <名称>` | 贮藏一部分、查看、取出一个文件、建分支 |
+| `discard … [--staged \| --version V (--blocks … \| --lines …)]` | 连同已暂存的一起丢弃，或只丢弃几块、几行 |
+| `ignore <路径> [--folder \| --ending]`、`ignore --list` | 忽略规则 |
+| `patch export <文件 \| -> [--commit V… [--series] \| --staged] [--path P] [--replace]`、`patch check \| apply <文件 \| -> [--staged] [--reverse] [--three-way]`、`patch apply --commits` | 导出、检查、应用补丁 |
+| `export-file <路径> <文件> [--from V] [--replace]` | 把某个版本的一个文件存到仓库外 |
+| `identity [show \| set <名字> <邮箱> [--global] \| clear]` | 提交作者 |
+| `rescue [list [--all] \| branch <名称> <提交>]`、`snapshots [show \| clean --keep N]` | 找回丢失的提交、清理撤销快照；`clean` 总要 `--yes` |
 | `capabilities` | 接口版本、能力和各项上限 |
 | `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |
 | `open [目录]` | 打开桌面应用（`GITXIUM_APP` 可指定程序） |

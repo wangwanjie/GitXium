@@ -9,10 +9,21 @@ use std::{
     },
 };
 
-pub use gitxium_core::config::{dir as config_dir, write_atomically};
-use gitxium_core::{ai::AiSettings, model::Whitespace, safety::CheckOptions};
+use gitxium_core::{
+    ai::AiSettings,
+    library::{
+        Edit, Shelf,
+        shelf::{self, FILE, MAX_RECENT},
+    },
+    model::Whitespace,
+    safety::CheckOptions,
+};
+pub use gitxium_core::{
+    config::{dir as config_dir, write_atomically},
+    library::RecentRepo,
+};
 use gitxium_i18n::Language;
-use gpui_kit::{App, AppContext as _, Global};
+use gpui_kit::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,8 +32,6 @@ use crate::{
     state::{filter::RepoFilters, history_layout::HistoryLayout},
 };
 
-const FILE: &str = "settings.json";
-const MAX_RECENT: usize = 20;
 const MAX_IDENTITIES: usize = 6;
 const MAX_ENCODINGS: usize = 500;
 
@@ -71,22 +80,6 @@ pub struct KnownEncoding {
     pub repo: PathBuf,
     pub path: String,
     pub encoding: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RecentRepo {
-    pub path: PathBuf,
-    pub branch: Option<String>,
-    pub dirty: bool,
-}
-
-impl RecentRepo {
-    pub fn name(&self) -> String {
-        self.path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-    }
 }
 
 /// A name and email used before, offered again to switch between work and private projects.
@@ -269,6 +262,13 @@ impl AppSettings {
     /// and is kept aside instead of being overwritten.
     pub fn load(dir: PathBuf) -> Self {
         let path = dir.join(FILE);
+        if let Some(values) = arranged_before_use(&path) {
+            return Self {
+                values,
+                new: true,
+                ..Self::borrow_nothing(dir)
+            };
+        }
         let values = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
@@ -306,6 +306,17 @@ impl AppSettings {
         }
     }
 
+    fn borrow_nothing(dir: PathBuf) -> Self {
+        Self {
+            values: Settings::default(),
+            dir,
+            revision: Arc::default(),
+            write_lock: Arc::default(),
+            borrowed: false,
+            new: false,
+        }
+    }
+
     /// Whether this is the first start. Only the first answer can be yes.
     pub fn take_new(&mut self) -> bool {
         std::mem::take(&mut self.new)
@@ -315,12 +326,12 @@ impl AppSettings {
         &self.dir
     }
 
-    fn save(&self, cx: &App) {
+    fn save(&self, cx: &App) -> Task<()> {
         if self.borrowed {
-            return;
+            return Task::ready(());
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&self.values) else {
-            return;
+            return Task::ready(());
         };
         let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
         let (latest, lock, dir) = (self.revision.clone(), self.write_lock.clone(), self.dir.clone());
@@ -332,7 +343,6 @@ impl AppSettings {
             // Losing a preference is harmless, so a failed write must not interrupt the user
             let _ = write_atomically(&dir, FILE, &bytes);
         })
-        .detach();
     }
 }
 
@@ -348,7 +358,7 @@ pub fn update_settings(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
         return;
     }
     cx.global_mut::<AppSettings>().values = values;
-    cx.global::<AppSettings>().save(cx);
+    cx.global::<AppSettings>().save(cx).detach();
 }
 
 /// Puts a repository first in the recent list.
@@ -362,24 +372,42 @@ pub fn remember_repo(cx: &mut App, repo: RecentRepo) {
 
 /// Puts repositories first in the recent list without opening them. What is known about them is kept.
 pub fn list_repos(cx: &mut App, paths: &[PathBuf]) {
-    if paths.is_empty() {
-        return;
+    if !paths.is_empty() {
+        update_settings(cx, |settings| shelf::list_first(&mut settings.recent, paths));
     }
+}
+
+/// Changes the list of repositories for another process. The task ends once that is saved.
+pub fn arrange_for_others(cx: &mut App, edits: &[Edit]) -> gitxium_core::Result<(Shelf, Task<()>)> {
+    let known = settings(cx);
+    let mut shelf = Shelf {
+        recent: known.recent.clone(),
+        library: known.desktop.library.clone(),
+    };
+    shelf.apply(edits)?;
+    let changed = shelf.clone();
     update_settings(cx, |settings| {
-        let (known, others): (Vec<_>, Vec<_>) = std::mem::take(&mut settings.recent)
-            .into_iter()
-            .partition(|repo| paths.contains(&repo.path));
-        let listed = paths.iter().map(|path| {
-            let repo = known.iter().find(|repo| repo.path == *path);
-            repo.cloned().unwrap_or_else(|| RecentRepo {
-                path: path.clone(),
-                ..RecentRepo::default()
-            })
-        });
-        settings.recent = listed.chain(others).collect();
-        // All that were added at once are shown, even if they are many
-        settings.recent.truncate(MAX_RECENT.max(paths.len()));
+        settings.recent = changed.recent;
+        settings.desktop.library = changed.library;
     });
+    // A write that is still going on is older than this one and gives way
+    let saved = cx.global::<AppSettings>().save(cx);
+    Ok((shelf, saved))
+}
+
+/// The settings when the command line listed repositories before the application was ever used. Everything else is as
+/// for a first start.
+fn arranged_before_use(file: &Path) -> Option<Settings> {
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if stored[shelf::UNUSED] != true {
+        return None;
+    }
+    let mut values = Settings {
+        recent: serde_json::from_value(stored["recent"].clone()).unwrap_or_default(),
+        ..Settings::default()
+    };
+    values.desktop.library = serde_json::from_value(stored["desktop"]["library"].clone()).unwrap_or_default();
+    Some(values)
 }
 
 /// Applies the chosen language to our texts and to the component library's own texts.
@@ -408,6 +436,22 @@ mod tests {
         assert_eq!(loaded.values.space, SpaceKey::Classic);
         assert!(loaded.values.simple);
         assert!(dir.path().join("settings.broken.json").exists());
+    }
+
+    #[test]
+    fn repositories_listed_before_the_first_start_are_kept() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let edit = Edit::CreateGroup {
+            name: "Work".into(),
+            before: None,
+        };
+        let shelf = gitxium_core::instance::arrange(dir.path(), &[edit]).expect("arrange");
+        let mut loaded = AppSettings::load(dir.path().into());
+        assert_eq!(loaded.values.desktop.library, shelf.library);
+        assert!(loaded.take_new());
+        let mut expected = Settings::default();
+        expected.desktop.library = shelf.library;
+        assert_eq!(loaded.values, expected);
     }
 
     #[test]

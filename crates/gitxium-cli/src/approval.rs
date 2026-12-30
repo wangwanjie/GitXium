@@ -15,6 +15,8 @@ use std::{
 use gitxium_core::{
     ErrorCode, GitError, Result,
     fingerprint::{Fingerprint, digest},
+    handover::plain,
+    hosting::WritePreview,
 };
 use rmcp::{
     RoleServer,
@@ -26,12 +28,15 @@ use rmcp::{
 };
 
 use crate::{
+    hosting,
     ops::{Operation, Preview},
     plan::{Plan, now},
 };
 
 const ANSWER: &str = "approve";
 const LIST: usize = 10;
+/// Characters of a text to publish that are shown.
+const CONTENT: usize = 4_000;
 
 /// A question the client answers by repeating the call, as protocol 2026-07-28 and later do it.
 #[derive(Debug, Clone)]
@@ -143,14 +148,54 @@ fn question(preview: &Preview, plan: &Plan) -> String {
     text
 }
 
-fn request(preview: &Preview, plan: &Plan) -> Result<ElicitRequestParams> {
+/// Everything about a change on a platform. The text is shown as it would be published, because that is what the
+/// person agrees to; marks in front of its lines keep it apart from the question.
+pub fn publishing_question(preview: &WritePreview) -> String {
+    let mut text = format!(
+        "An agent asks to run {} on {}\nProject: {}\nAs: {}\nOn: {}\n",
+        preview.action,
+        quoted(&preview.host),
+        quoted(&preview.project),
+        quoted(&preview.login),
+        quoted(&preview.target)
+    );
+    if let Some(verdict) = preview.verdict {
+        let _ = writeln!(text, "Verdict: {verdict:?}");
+    }
+    let content = plain(&preview.content);
+    for line in content.chars().take(CONTENT).collect::<String>().lines() {
+        let _ = writeln!(text, "| {line}");
+    }
+    let length = content.chars().count();
+    if length > CONTENT {
+        let _ = writeln!(text, "… {length} characters in total");
+    }
+    for comment in preview.lines.iter().take(LIST) {
+        let _ = writeln!(
+            text,
+            "Comment on {}:{}: {}",
+            quoted(&comment.path),
+            comment.line,
+            quoted(&comment.body)
+        );
+    }
+    if preview.lines.len() > LIST {
+        let _ = writeln!(text, "… {} comments in total", preview.lines.len());
+    }
+    for caution in &preview.cautions {
+        let _ = writeln!(text, "Note: {}", quoted(&hosting::caution_text(caution)));
+    }
+    text
+}
+
+fn request(message: String) -> Result<ElicitRequestParams> {
     let requested_schema = ElicitationSchema::builder()
         .required_bool(ANSWER)
         .build()
         .map_err(|error| GitError::new(ErrorCode::CommandFailed, error.to_string()))?;
     Ok(ElicitRequestParams::FormElicitationParams {
         meta: None,
-        message: question(preview, plan),
+        message,
         requested_schema,
     })
 }
@@ -187,6 +232,15 @@ impl Pending {
 impl Channel {
     /// Returns only when a person approved exactly this plan.
     pub fn approve(&self, operation: &Operation, preview: &Preview, plan: &Plan) -> Result<()> {
+        self.ask(
+            identity(operation, &plan.state),
+            question(preview, plan),
+            plan.expires_in_seconds,
+        )
+    }
+
+    /// Returns only when a person agreed to `question`. `identity` stands for exactly what it describes.
+    pub fn ask(&self, identity: String, question: String, seconds: u64) -> Result<()> {
         if !can_ask(&self.context) {
             return Err(denied(
                 "this needs the approval of a person, and the client offers no way to ask one",
@@ -198,12 +252,12 @@ impl Channel {
             .protocol_version()
             .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
         if newer {
-            return self.answered(operation, preview, plan);
+            return self.answered(identity, question, seconds);
         }
-        let ask = self.context.peer.create_elicitation_with_timeout(
-            request(preview, plan)?,
-            Some(Duration::from_secs(plan.expires_in_seconds)),
-        );
+        let ask = self
+            .context
+            .peer
+            .create_elicitation_with_timeout(request(question)?, Some(Duration::from_secs(seconds)));
         let stopped = self.context.ct.cancelled();
         let answer = self.runtime.block_on(async {
             tokio::select! {
@@ -225,9 +279,8 @@ impl Channel {
     }
 
     /// Newer clients get the question as a result and repeat the call with the answer.
-    fn answered(&self, operation: &Operation, preview: &Preview, plan: &Plan) -> Result<()> {
+    fn answered(&self, identity: String, question: String, seconds: u64) -> Result<()> {
         let reply = std::mem::take(&mut *self.reply.lock().unwrap_or_else(PoisonError::into_inner));
-        let identity = identity(operation, &plan.state);
         if let (Some(mut responses), Some(key)) = (reply.responses, reply.state) {
             let Some(asked) = self.pending.take(&key) else {
                 return Err(denied(
@@ -246,8 +299,8 @@ impl Channel {
                 None => Err(denied("the approval has no answer", "Make the call again.")),
             };
         }
-        let key = self.pending.add(identity, plan.expires_at);
-        let ask = InputRequest::Elicitation(ElicitRequest::new(request(preview, plan)?));
+        let key = self.pending.add(identity, now() + seconds);
+        let ask = InputRequest::Elicitation(ElicitRequest::new(request(question)?));
         let requests = [(ANSWER.to_owned(), ask)].into_iter().collect();
         *self.question.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(InputRequiredResult::new(Some(requests), Some(key)));

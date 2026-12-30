@@ -1,5 +1,6 @@
 //! Entry point of the `gitxium` command line and MCP server.
 
+mod actions;
 mod approval;
 mod args;
 mod blocks;
@@ -10,20 +11,30 @@ mod compare;
 mod conflicts;
 mod execute;
 mod explain;
+mod files;
+mod flows;
 mod handover;
 mod history;
+mod history_steps;
 mod hosting;
 mod mcp;
 mod merging;
+mod modules;
 mod ops;
 mod output;
 mod page;
 mod pairs;
+mod patches;
 mod plan;
 mod policy;
+mod projects;
 mod query;
+mod refs_cli;
+mod refs_steps;
 mod requests;
 mod rewriting;
+mod step;
+mod trees;
 
 use std::{io::Write, process::ExitCode};
 

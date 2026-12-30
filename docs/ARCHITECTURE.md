@@ -40,7 +40,7 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。
 MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
-预览带 `plan_id`：core 的 `fingerprint` 记录它依赖的状态，执行时经 `Repository::with_execution` 在日志锁内、写入前复核，变化就返回 `stale_plan`。撤销和恢复另外由 `impact` 在同一把锁内比较。权限、批准和请求去重只在 CLI crate 的 `execute` 这一条路径上处理；结果未知的推送由 core 的 `sync` 记录和核对，桌面与 Agent 共用。
+预览带 `plan_id`：core 的 `fingerprint` 记录它依赖的状态，执行时经 `Repository::with_execution` 在日志锁内、写入前复核，变化就返回 `stale_plan`。撤销和恢复另外由 `impact` 在同一把锁内比较。权限、批准和请求去重只在 CLI crate 的 `execute` 这一条路径上处理，新操作实现 `step::Step` 即可接入，不必再改 `ops` 的各个分支；结果未知的推送由 core 的 `sync` 记录和核对，桌面与 Agent 共用。
 
 **D6 界面命令只登记一次**：`gitxium-app/src/actions/registry.rs` 登记每个命令的编号、名称、作用范围、对象种类、可用条件和默认按键；
 菜单栏、右键菜单、命令面板、按钮和快捷键都从这里取。对象用完整引用名、提交号或路径表示，不用行号；执行前重新检查对象还在、条件还满足。
@@ -132,6 +132,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
 | preferences | 用户的 Git 全局配置（身份、默认分支、签名）；不属于任何仓库，没有快照和撤销 | 主会话 |
 | config | 配置目录，桌面与命令行共用 | hosting 会话 |
+| library / instance | 首页的分组与仓库（`library::shelf` 是可发给别的进程的改动），以及单实例与进程间交接 | 主会话 |
 
 修改 `model.rs` 只允许新增字段或类型；签名变化要在提交信息里写明。
 
@@ -153,7 +154,7 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - 请求带超时、取消、大小上限；重定向只在同一服务内跟随，且只限读取。限流后到期前不再发请求。
 - 写操作分两步：`Client::preview` 只读并给出 `state`，`Client::perform` 重新核对 `state` 后只发一次。连接中断或平台报 5xx 时返回 `outcome_unknown`，绝不自动重发。
 - 给 Git 的登录信息走环境变量（`GIT_CONFIG_*`），不进参数和文件；只对账号所在地址生效。
-- CLI 的这些命令不走 `execute`：它们没有仓库日志可记，计划号是预览 `state` 的摘要，不支持 `--request-id`。MCP 没有开放它们。
+- CLI 和 MCP 的平台写操作不走 `execute`：它们没有仓库日志可记，计划号是预览 `state` 的摘要，不支持 `request_id`。权限、确认和 `--strict` 的批准仍在同一处判断。账号、令牌、SSH 密钥、代理和 AI 解释不向 MCP 开放。
 
 ## 窗口、标签页与归属（gitxium-app）
 
@@ -164,9 +165,11 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   没保存的冲突结果和就地编辑放在 `RepoState`（`conflict_drafts`、`file_drafts`），因此不必进 `Luggage`，但同样要计入 `Workspace::at_stake`。
   新增「只存在于视图里」的内容时，要同时放进 `Luggage` 和 `Workspace::at_stake`。
 - `shell/arranging`：标签页顺序与固定；`shell/dragging`：拖动，只负责算出落点，移动仍由 `windows::move_tab` 完成。
-- `instance`：每个配置目录只有一个运行中的应用。第一个进程锁住 `instance.lock`（进程结束时由系统释放，崩溃后不会残留）；
+- `instance`（在 core 里）：每个配置目录只有一个运行中的应用。第一个进程锁住 `instance.lock`（进程结束时由系统释放，崩溃后不会残留）；
   后来的进程把绝对路径写进只有本人能进入的 `inbox/`，由界面线程触发接收，文件被取走就算收到。不开端口，请求里只有要打开的文件夹，
   与命令行走同一条 `Shell::open_all`。从外部打开文件夹都经过 `windows::open_requested`。
+  持有这把锁的一方也拥有 `settings.json`：命令行和 MCP 改首页列表（`library::Edit`）时，拿得到锁就直接改文件里的那两项，其余内容原样保留；
+  拿不到就把改动放进 `inbox/`（扩展名 `arrange`，旧版本不认识也就不会误取），由应用改内存、保存、再写回执。任何一方都不会用旧内容覆盖另一方。
 - `views/pair_window`：任意对比的独立窗口，不在窗口表里，不进会话文件，也没有要在关闭前询问的内容。
 - `views/selection`：列表的多选（点选、切换、范围、键盘、全选和反选），按对象标识记录，同一对象出现在两处也只算一次；看不见的行自动取消。首页和改动列表共用，新列表也用它。
 - `views/home/list` 的 `MENU` 是首页仓库菜单的命令列表；命令用 `object.projects()` 取得一个或多个仓库，加上 `.many(…)` 才会出现在多选菜单里。
@@ -174,7 +177,7 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `views/home/sourcetree`：预览并导入 `core::sourcetree` 读到的内容，由 `Library::adopt` 一次写入，已有的条目不动；账号交给 `connections::suggest`，填好地址等待令牌，登录成功才保存。
 - `views/merge_window`：合并窗口，状态在 `state/merging`。它经 `windows::register_apart` 登记，关闭窗口、退出和更新前由 `closing` 一并询问。
   冲突页和它共用 `state/result_text`（结果编辑器、选择与撤销）和 `views/side_texts`（空行对齐、联动滚动）；不要各写一份。
-- `overview`：首页各仓库的状态，最多同时询问 3 个；`library`：分组、收藏、别名、备注和顺序，存在设置里。
+- `overview`：首页各仓库的状态，最多同时询问 3 个；`core::library`：分组、收藏、别名、备注和顺序，存在设置里。
 - `views/settings_dialog`：设置页。`pages` 列出每一类有哪些设置，`parts` 是行、分组和控件，`preview` 用真实的差异控件做预览。
   新增设置时加进 `pages` 对应的分组，并在 `pages::copy` 里带上，否则「恢复默认」会漏掉它；没有接上行为的设置不要放进来。
   暂存按块的序号定位，所以上下文行数只改变显示，不能传给 git。

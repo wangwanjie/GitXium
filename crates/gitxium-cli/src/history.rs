@@ -29,7 +29,7 @@ fn commit_text(text: &mut String, commit: &Commit) {
     );
 }
 
-pub fn search(repo: &Repository, text: &str, limit: usize, print_command: bool) -> Outcome {
+pub fn search(repo: &Repository, text: &str, limit: usize, print_command: bool, cancel: &Cancel) -> Outcome {
     let query = SearchQuery::parse(text).map_err(|error| error.describe())?;
     if print_command {
         let command = repo.search_command(&query, &[])?;
@@ -42,7 +42,7 @@ pub fn search(repo: &Repository, text: &str, limit: usize, print_command: bool) 
     }
     let mut commits = vec![];
     let mut has_more = false;
-    repo.search(&query, &Cancel::new(), &mut |commit| {
+    repo.search(&query, cancel, &mut |commit| {
         has_more = commits.len() == limit;
         if !has_more {
             commits.push(commit);
@@ -96,9 +96,9 @@ pub fn lines(
     reply(&json!({ "path": path, "changes": changes }), text)
 }
 
-pub fn contains(repo: &Repository, revision: &str) -> Outcome {
+pub fn contains(repo: &Repository, revision: &str, cancel: &Cancel) -> Outcome {
     let commit = repo.resolve(revision)?;
-    let refs = repo.refs_containing(&commit, &Cancel::new())?;
+    let refs = repo.refs_containing(&commit, cancel)?;
     let mut text = String::new();
     for found in &refs {
         let kind = match found.kind {

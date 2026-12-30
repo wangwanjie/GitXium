@@ -58,6 +58,8 @@
   "action.stash.restore_file": "Take file from stash",
   "action.stash.branch": "Branch from stash",
   "action.patch.apply": "Apply patch",
+  "action.patch.export": "Export patch",
+  "action.file.export": "Save file",
   "action.handover": "Hand over work",
   "action.handover.reply": "Reply to task",
   "action.handover.accept": "Take changes from task",

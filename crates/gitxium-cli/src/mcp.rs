@@ -1,6 +1,11 @@
 //! The Model Context Protocol server: task-shaped tools over stdio, confined to allowed directories.
 
 pub mod edits;
+mod hosting;
+mod lookup;
+mod places;
+mod projects;
+pub mod refs;
 
 use std::{
     collections::HashMap,
@@ -22,6 +27,8 @@ use gitxium_core::{
     model::{Actor, DiffOptions},
     remote::{FetchOptions, PullMode, PullOptions, PushOptions},
     runner::Cancel,
+    stash::StashOptions,
+    worktree::NewWorktree,
 };
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -41,19 +48,23 @@ use serde_json::{Value, json};
 use crate::{
     approval::{self, Channel, Pending},
     args::McpOptions,
+    blocks::Choice,
     branches, capabilities,
     conflicts::{self, Take},
     execute::{self, Answer, Call, Gate},
+    history_steps,
     ops::{self, Operation},
     output,
     page::LIST_LIMIT,
     policy::Policy,
-    query,
+    query, refs_steps,
+    trees::{self, TreeChange},
 };
 
 const INSTRUCTIONS: &str = "GitXium works on local Git repositories with previews and undo.\n\
 get_capabilities tells what this session may do. Start with repo_status, then get_diff to see what changed. Commit with commit_changes; it refuses content that looks like a secret. \
 To commit only a part of a file, read get_blocks and use stage_blocks. \
+list_projects shows the groups and repositories on the home page of the desktop app; manage_projects and manage_groups arrange them. \
 Call save_checkpoint before a risky series of edits and undo_operation to go back. \
 Every writing tool accepts dry_run to preview; pass the plan_id it returns to do exactly that. Operations that affect a \
 remote or cannot be fully undone return confirmation_required with a preview: show it to the user and repeat with \
@@ -315,6 +326,16 @@ pub struct DiscardParams {
     /// Every unstaged change.
     #[serde(default)]
     all: bool,
+    /// Staged changes as well, back to the last commit.
+    #[serde(default)]
+    staged: bool,
+    /// For blocks or lines of a single path: `version` from get_blocks.
+    version: Option<String>,
+    #[serde(default)]
+    blocks: Vec<usize>,
+    /// [block, line] pairs.
+    #[serde(default)]
+    lines: Vec<(usize, usize)>,
     #[serde(default)]
     dry_run: bool,
     #[serde(flatten)]
@@ -378,7 +399,10 @@ pub enum BranchAction {
     /// Check out `name` (a commit or tag) without a branch.
     Detach,
     Rename,
+    /// Delete `name`, or several `names` in one step.
     Delete,
+    /// Let `name` follow `upstream`, or nothing when that is left out.
+    SetUpstream,
     /// Delete `names`, or without them all that lose no commits, among the local branches whose upstream was deleted.
     /// Fetch first.
     DeleteGone,
@@ -392,7 +416,7 @@ pub struct BranchParams {
     action: BranchAction,
     /// Required except for delete_gone.
     name: Option<String>,
-    /// For delete_gone.
+    /// For delete_gone and delete.
     #[serde(default)]
     names: Vec<String>,
     /// For rename.
@@ -404,7 +428,9 @@ pub struct BranchParams {
     switch: bool,
     /// For delete_remote.
     remote: Option<String>,
-    /// For delete: even when not merged. For delete_gone: also branches with commits no other branch has, which needs
+    /// For set_upstream, such as origin/main.
+    upstream: Option<String>,
+    /// For delete: even when not merged. For delete_gone and delete with names: also branches with commits no other branch has, which needs
     /// confirm.
     #[serde(default)]
     force: bool,
@@ -539,6 +565,10 @@ pub enum StashAction {
     Apply,
     Pop,
     Drop,
+    /// Take the file `path` out of the stash, which stays.
+    TakeFile,
+    /// Start the branch `name` where the stash was made, and bring its changes back there.
+    Branch,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -548,8 +578,27 @@ pub struct StashParams {
     message: Option<String>,
     #[serde(default)]
     include_untracked: bool,
+    /// For push: leave what is staged where it is as well.
+    #[serde(default)]
+    keep_index: bool,
+    /// For push: only these files or folders, with new files in them.
+    #[serde(default)]
+    paths: Vec<String>,
+    /// For push of blocks or lines of a single path: `version` from get_blocks.
+    version: Option<String>,
+    #[serde(default)]
+    blocks: Vec<usize>,
+    /// [block, line] pairs.
+    #[serde(default)]
+    lines: Vec<(usize, usize)>,
     #[serde(default)]
     index: usize,
+    /// ID from list_refs, instead of the index, which shifts.
+    id: Option<String>,
+    /// For take_file.
+    path: Option<String>,
+    /// For branch.
+    name: Option<String>,
     #[serde(default)]
     dry_run: bool,
     #[serde(flatten)]
@@ -561,16 +610,43 @@ pub struct StashParams {
 pub enum WorktreeAction {
     Add,
     Remove,
+    /// Move `path` to the new folder `to`.
+    Move,
+    /// Protect `path` from being moved, removed or tidied away.
+    Lock,
+    Unlock,
+    /// Leave the branch checked out in `path`, so that it can be used elsewhere. Its files stay.
+    Detach,
+    /// Reconnect worktrees after folders were moved by hand; `path` is the new place of one, if any.
+    Repair,
+    /// Forget worktrees whose folder is gone.
+    Prune,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WorktreeParams {
     repository: Option<String>,
     action: WorktreeAction,
-    /// Folder of the worktree; must be inside the allowed directories.
-    path: String,
-    /// For add.
+    /// Folder of the worktree; must be inside the allowed directories. Required except for repair and prune.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    /// For move: the new folder, which must not exist yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    /// For lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    /// For add; a commit when `detach` is set.
     branch: Option<String>,
+    /// For add with create_branch: starting commit, default HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<String>,
+    /// For add: check out the commit without a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detach: Option<bool>,
+    /// For add: ignored files and folders to take along, from list_worktrees with carry_to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carry: Vec<String>,
     /// For add: create the branch.
     #[serde(default)]
     create_branch: bool,
@@ -678,6 +754,19 @@ impl Server {
         repository: Option<String>,
         work: impl FnOnce(&Scope, Repository, &Cancel) -> Answer + Send + 'static,
     ) -> CallToolResult {
+        self.run_with(context, move |scope, cancel| {
+            let repo = scope.open(repository.as_deref())?;
+            work(scope, repo, cancel)
+        })
+        .await
+    }
+
+    /// Like `run`, without a repository.
+    async fn run_with(
+        &self,
+        context: RequestContext<RoleServer>,
+        work: impl FnOnce(&Scope, &Cancel) -> Answer + Send + 'static,
+    ) -> CallToolResult {
         let scope = self.scope.clone();
         let cancel = Cancel::new();
         let flag = cancel.clone();
@@ -685,10 +774,7 @@ impl Server {
             context.ct.cancelled().await;
             flag.cancel();
         });
-        let task = tokio::task::spawn_blocking(move || {
-            let repo = scope.open(repository.as_deref())?;
-            work(&scope, repo, &cancel)
-        });
+        let task = tokio::task::spawn_blocking(move || work(&scope, &cancel));
         let answer = task.await;
         watcher.abort();
         match answer {
@@ -727,19 +813,7 @@ impl Server {
         build: impl FnOnce(&Scope, &Repository, &Cancel) -> GitResult<Operation> + Send + 'static,
         extend: impl FnOnce(&Repository, &Cancel, &mut Value) -> GitResult<()> + Send + 'static,
     ) -> CallToolResponse {
-        let channel = Arc::new(Channel {
-            reply: Mutex::new(
-                context
-                    .extensions
-                    .get::<approval::Reply>()
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            context: context.clone(),
-            runtime: tokio::runtime::Handle::current(),
-            pending: self.pending.clone(),
-            question: Mutex::default(),
-        });
+        let channel = self.channel(&context);
         let asking = channel.clone();
         let policy = self.policy.clone();
         let plan_ttl = self.plan_ttl;
@@ -765,15 +839,28 @@ impl Server {
                 Ok(data)
             })
             .await;
-        let question = channel
-            .question
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        match question {
-            Some(question) => question.into(),
-            None => result.into(),
-        }
+        answer(&channel, result)
+    }
+
+    /// The way to a person for one call of a tool.
+    fn channel(&self, context: &RequestContext<RoleServer>) -> Arc<Channel> {
+        let reply = context.extensions.get::<approval::Reply>();
+        Arc::new(Channel {
+            reply: Mutex::new(reply.cloned().unwrap_or_default()),
+            context: context.clone(),
+            runtime: tokio::runtime::Handle::current(),
+            pending: self.pending.clone(),
+            question: Mutex::default(),
+        })
+    }
+}
+
+/// The result of a call, unless a question to a person has to come first.
+fn answer(channel: &Channel, result: CallToolResult) -> CallToolResponse {
+    let mut question = channel.question.lock().unwrap_or_else(PoisonError::into_inner);
+    match question.take() {
+        Some(question) => question.into(),
+        None => result.into(),
     }
 }
 
@@ -1047,7 +1134,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Throw away unstaged changes, deleting untracked files. Destructive: only when the user asks. undo_operation can restore them.",
+        description = "Throw away unstaged changes, deleting untracked files; with staged=true staged ones as well, or only some blocks or lines of one path. Destructive: only when the user asks. undo_operation can restore them.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn discard_changes(
@@ -1056,8 +1143,29 @@ impl Server {
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
         let ask = ask("discard_changes", &p, gate(p.dry_run, false));
-        let operation = selection(p.paths, p.all).map(|paths| Operation::Discard { paths });
-        self.change(context, p.repository, ask, operation).await
+        let choice = Choice {
+            version: p.version,
+            blocks: p.blocks,
+            lines: p.lines,
+        };
+        let build = move |_: &Scope, repo: &Repository, _: &Cancel| {
+            if !choice.is_empty() {
+                return match p.paths.as_slice() {
+                    [path] if !p.all && !p.staged => history_steps::discard_lines(repo, path, &choice),
+                    _ => Err(GitError::invalid(
+                        "blocks and lines need one path, and are always unstaged ones",
+                    )),
+                };
+            }
+            let paths = selection(p.paths, p.all)?;
+            if p.staged {
+                history_steps::discard_all(paths)
+            } else {
+                Ok(Operation::Discard { paths })
+            }
+        };
+        self.write(context, p.repository, ask, build, |_, _, _| Ok(()))
+            .await
     }
 
     #[tool(
@@ -1119,7 +1227,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Create, switch, detach, rename or delete branches. delete_remote affects other people and needs confirm. delete_gone cleans up after branches were deleted on the remote; it goes by the last fetch and reports which ones it kept.",
+        description = "Create, switch, detach, rename or delete branches, or set what one follows. delete_remote affects other people and needs confirm. delete_gone cleans up after branches were deleted on the remote; it goes by the last fetch and reports which ones it kept.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
     )]
     async fn manage_branches(
@@ -1143,6 +1251,11 @@ impl Server {
                     from: name()?,
                     to: need(p.new_name, "new_name")?,
                 },
+                BranchAction::SetUpstream => refs_steps::set_upstream(repo, &name()?, p.upstream.as_deref())?,
+                BranchAction::Delete if !p.names.is_empty() => {
+                    let names: Vec<String> = p.name.iter().chain(&p.names).cloned().collect();
+                    refs_steps::delete(repo, "refs/heads/", &names, p.force)?
+                }
                 BranchAction::Delete => Operation::BranchDelete {
                     name: name()?,
                     force: p.force,
@@ -1277,7 +1390,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Set changes aside (push), bring them back (apply, pop) or delete a stash (drop, restorable with undo_operation).",
+        description = "Set changes aside (push), bring them back (apply, pop) take one file (take_file), start a branch from it (branch) or delete a stash (drop, restorable with undo_operation).",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn stash_changes(
@@ -1286,21 +1399,67 @@ impl Server {
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
         let ask = ask("stash_changes", &p, gate(p.dry_run, false));
-        let index = p.index;
-        let operation = match p.action {
-            StashAction::Push => Operation::StashPush {
-                message: p.message,
-                include_untracked: p.include_untracked,
-            },
-            StashAction::Apply => Operation::StashApply { index, pop: false },
-            StashAction::Pop => Operation::StashApply { index, pop: true },
-            StashAction::Drop => Operation::StashDrop { index },
+        let repository = p.repository;
+        let build = move |_: &Scope, repo: &Repository, _: &Cancel| {
+            let stash = || history_steps::find_stash(repo, p.id.as_deref(), p.index);
+            // The index alone is checked by the operation itself
+            let index = || match p.id {
+                Some(_) => Ok(stash()?.index),
+                None => Ok::<_, GitError>(p.index),
+            };
+            Ok(match p.action {
+                StashAction::Push => {
+                    let choice = Choice {
+                        version: p.version,
+                        blocks: p.blocks,
+                        lines: p.lines,
+                    };
+                    match p.paths.as_slice() {
+                        [path] if !choice.is_empty() => {
+                            history_steps::stash_lines(repo, path, &choice, p.message)?
+                        }
+                        _ if !choice.is_empty() => {
+                            return Err(GitError::invalid("blocks and lines need one path"));
+                        }
+                        [] if !p.keep_index => Operation::StashPush {
+                            message: p.message,
+                            include_untracked: p.include_untracked,
+                        },
+                        _ => history_steps::stash_paths(StashOptions {
+                            message: p.message,
+                            include_untracked: p.include_untracked,
+                            keep_index: p.keep_index,
+                            paths: p.paths,
+                        })?,
+                    }
+                }
+                StashAction::Apply => Operation::StashApply {
+                    index: index()?,
+                    pop: false,
+                },
+                StashAction::Pop => Operation::StashApply {
+                    index: index()?,
+                    pop: true,
+                },
+                StashAction::Drop => Operation::StashDrop { index: index()? },
+                StashAction::TakeFile => history_steps::StashStep::TakeFile {
+                    id: stash()?.id,
+                    path: need(p.path, "path")?,
+                }
+                .into(),
+                StashAction::Branch => history_steps::StashStep::Branch {
+                    id: stash()?.id,
+                    name: need(p.name, "name")?,
+                }
+                .into(),
+            })
         };
-        self.change(context, p.repository, ask, Ok(operation)).await
+        self.write(context, repository, ask, build, |_, _, _| Ok(()))
+            .await
     }
 
     #[tool(
-        description = "Add or remove a worktree, to work on another branch in a separate folder, for example one per agent.",
+        description = "Add or remove a worktree, to work on another branch in a separate folder, for example one per agent. Also moves, locks, unlocks, repairs and detaches worktrees, and forgets those whose folder is gone.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn manage_worktrees(
@@ -1310,15 +1469,47 @@ impl Server {
     ) -> CallToolResponse {
         let ask = ask("manage_worktrees", &p, gate(p.dry_run, p.confirm));
         let repository = p.repository;
-        let build = move |scope: &Scope, _: &Repository, _: &Cancel| {
-            let path = scope.check(Path::new(&p.path))?;
+        let build = move |scope: &Scope, repo: &Repository, _: &Cancel| {
+            let path = match (&p.path, p.action) {
+                (Some(path), _) => scope.check(Path::new(path))?,
+                (None, WorktreeAction::Repair) => return Ok(TreeChange::Repair { moved: vec![] }.into()),
+                (None, WorktreeAction::Prune) => return trees::prune(repo),
+                (None, _) => return Err(GitError::invalid("`path` is required for this action")),
+            };
+            let detach = p.detach.unwrap_or_default();
             Ok(match p.action {
-                WorktreeAction::Add => Operation::WorktreeAdd {
+                WorktreeAction::Add if p.start.is_none() && !detach && p.carry.is_empty() => {
+                    Operation::WorktreeAdd {
+                        path,
+                        branch: need(p.branch, "branch")?,
+                        create: p.create_branch,
+                    }
+                }
+                WorktreeAction::Add => TreeChange::Add(NewWorktree {
                     path,
-                    branch: need(p.branch, "branch")?,
-                    create: p.create_branch,
-                },
+                    start: trees::start(p.branch, p.create_branch, p.start, detach)?,
+                    carry: p.carry,
+                })
+                .into(),
                 WorktreeAction::Remove => Operation::WorktreeRemove { path, force: p.force },
+                WorktreeAction::Move => TreeChange::Move {
+                    from: path,
+                    to: scope.check(Path::new(&need(p.to, "to")?))?,
+                }
+                .into(),
+                WorktreeAction::Lock => TreeChange::Lock {
+                    path,
+                    reason: p.reason,
+                }
+                .into(),
+                WorktreeAction::Unlock => TreeChange::Unlock { path }.into(),
+                WorktreeAction::Detach => TreeChange::Detach { path }.into(),
+                WorktreeAction::Repair => TreeChange::Repair { moved: vec![path] }.into(),
+                WorktreeAction::Prune => {
+                    return Err(GitError::invalid(
+                        "prune takes no path; it forgets all without a folder",
+                    ));
+                }
             })
         };
         self.write(context, repository, ask, build, |_, _, _| Ok(()))
@@ -1346,7 +1537,13 @@ impl Server {
 
 impl Server {
     fn tools() -> ToolRouter<Self> {
-        Self::basic_tools() + Self::edit_tools()
+        Self::basic_tools()
+            + Self::edit_tools()
+            + Self::project_tools()
+            + Self::place_tools()
+            + Self::lookup_tools()
+            + Self::hosting_tools()
+            + Self::ref_tools()
     }
 }
 

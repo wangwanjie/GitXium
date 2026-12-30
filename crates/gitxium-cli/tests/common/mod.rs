@@ -10,6 +10,9 @@ use std::{
 
 use serde_json::Value;
 
+/// Where the settings are while a command runs in a folder. Only written to when something changes them.
+pub const CONFIG: &str = ".gitxium-config";
+
 pub fn command(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gitxium"));
     command
@@ -20,6 +23,8 @@ pub fn command(dir: &Path) -> Command {
         )
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GITXIUM_LANG", "en")
+        // Never the settings of whoever runs the tests
+        .env("GITXIUM_CONFIG_DIR", dir.join(CONFIG))
         .stdin(Stdio::null());
     command
 }

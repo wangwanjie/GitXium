@@ -30,6 +30,10 @@ fn server() -> TestServer {
                 200,
                 format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-1\n+{ODD}\n"),
             ),
+            ("GET", "/repos/o/app/pulls/3/commits") => Answer::new(
+                200,
+                json!([{ "sha": HEAD, "commit": { "message": "Do it\n\nWhy", "author": { "name": "ann", "date": "2026-01-02T03:04:06Z" } } }]),
+            ),
             ("GET", "/repos/o/app/issues/8") => Answer::new(
                 200,
                 json!({ "number": 8, "title": ODD, "state": "open", "user": { "login": ODD }, "body": ODD }),
@@ -316,4 +320,25 @@ fn annotations_are_readable_for_agents() {
         .unwrap();
     let (_, all) = t.run(&["annotations"], "");
     assert!(all["data"]["text"].as_str().unwrap().contains("a.txt:1"));
+}
+
+#[test]
+fn commits_are_listed_and_reviews_comment_on_lines() {
+    let t = setup();
+    let (code, commits) = t.run(&["pr", "commits", "3"], "");
+    assert_eq!(
+        (code, &commits["data"]["commits"][0]["subject"]),
+        (0, &json!("Do it"))
+    );
+    let review = ["pr", "review", "3", "--verdict", "comment", "--on-line"];
+    let (_, preview) = t.run(
+        &[&["--dry-run"], &review[..], &["a.txt:-1=Keep = this"]].concat(),
+        "",
+    );
+    assert_eq!(
+        preview["data"]["preview"]["lines"][0],
+        json!({ "path": "a.txt", "line": 1, "old": true, "body": "Keep = this" })
+    );
+    assert_eq!(t.run(&[&review[..], &["a.txt=No line"]].concat(), "").0, 2);
+    assert_eq!(t.sent(), 0);
 }

@@ -2525,7 +2525,6 @@ dependencies = [
  "gpui-kit",
  "image",
  "jiff 1.1.1",
- "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "regex",
@@ -2580,6 +2579,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "url",
 ]
 
 [[package]]

@@ -3,8 +3,13 @@
 mod common;
 mod edits;
 mod handover;
+mod hosting_mcp;
+mod lookup_mcp;
+mod places_mcp;
 mod plans;
+mod projects_mcp;
 mod reads;
+mod refs_mcp;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -33,7 +38,11 @@ impl Client {
     }
 
     fn start_with(dir: &Path, args: &[&str], capabilities: Value) -> Self {
-        let mut client = Self::spawn(dir, args);
+        Self::spawn(dir, args).greet(capabilities)
+    }
+
+    fn greet(self, capabilities: Value) -> Self {
+        let mut client = self;
         let hello = client.request(
             "initialize",
             json!({
@@ -49,7 +58,11 @@ impl Client {
     }
 
     fn spawn(dir: &Path, args: &[&str]) -> Self {
-        let mut child = command(dir)
+        Self::spawn_in(command(dir), args)
+    }
+
+    fn spawn_in(mut command: std::process::Command, args: &[&str]) -> Self {
+        let mut child = command
             .arg("mcp")
             .args(args)
             .stdin(Stdio::piped())
@@ -177,6 +190,61 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "create_tag",
         "rewrite_commits",
         "take_from_branch",
+        "list_projects",
+        "manage_projects",
+        "manage_groups",
+        "scan_folder",
+        "clone_repository",
+        "create_repository",
+        "update_projects",
+        "list_worktrees",
+        "list_submodules",
+        "manage_submodules",
+        "get_lfs",
+        "manage_lfs",
+        "get_storage",
+        "manage_storage",
+        "get_flow",
+        "manage_flow",
+        "get_bisect",
+        "manage_bisect",
+        "list_custom_actions",
+        "search_commits",
+        "get_line_history",
+        "find_containing_refs",
+        "get_reflog",
+        "list_merged_branches",
+        "check_changes",
+        "get_annotations",
+        "compare_files",
+        "get_web_address",
+        "read_file_version",
+        "list_files",
+        "archive_version",
+        "list_pull_requests",
+        "get_pull_request",
+        "list_issues",
+        "get_issue",
+        "manage_pull_request",
+        "manage_issue",
+        "manage_remotes",
+        "delete_tags",
+        "reset_branch",
+        "get_split_plan",
+        "split_commit",
+        "amend_earlier_commit",
+        "get_stash",
+        "ignore_files",
+        "list_ignored",
+        "export_patch",
+        "apply_patch",
+        "export_file",
+        "get_identity",
+        "set_identity",
+        "list_lost_commits",
+        "rescue_commit",
+        "get_snapshot_storage",
+        "clean_snapshots",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);

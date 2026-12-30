@@ -1,12 +1,16 @@
 //! How the user arranges repositories on the home page: groups, favorites, names and notes. Repositories that are
 //! not arranged are only listed as recent ones and drop out of that list by themselves.
 
+pub mod shelf;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
+
+pub use shelf::{Edit, RecentRepo, Shelf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,7 +53,8 @@ impl Entry {
     }
 }
 
-fn line(text: &str) -> Option<String> {
+/// A name as it is stored: on one line, without spaces around it.
+pub fn line(text: &str) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then_some(text)
 }

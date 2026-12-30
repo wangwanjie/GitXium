@@ -9,13 +9,19 @@ use gitxium_core::{
 };
 
 use crate::{
+    actions::ActionCommand,
     blocks::Choice,
     conflicts::Take,
-    explain::ExplainCommand,
+    explain::{AnnotationCommand, ExplainCommand},
+    files::{FileArgs, FilesArgs},
+    flows::{BisectCommand, FlowCommand},
     handover,
     hosting::{AccountCommand, IssueCommand, PrCommand, SshCommand, WebTarget},
+    modules::{LfsCommand, SparseCommand, SubmoduleCommand, Task},
     plan,
     policy::Level,
+    projects::{CloneArgs, GroupCommand, Listing, ProjectCommand},
+    refs_cli::{RefsCommand, StashMore},
 };
 
 #[derive(Debug, Parser)]
@@ -276,6 +282,9 @@ pub enum Command {
         /// Makes an annotated tag.
         #[arg(short, long)]
         message: Option<String>,
+        /// Sign it with the key of your Git settings.
+        #[arg(long)]
+        sign: bool,
     },
     /// List the commits after a base, or rewrite them from a list of steps.
     Rewrite {
@@ -289,7 +298,15 @@ pub enum Command {
         cursor: Option<String>,
     },
     /// Throw away unstaged changes (restorable with undo).
-    Discard(Paths),
+    Discard {
+        #[command(flatten)]
+        paths: Paths,
+        /// Staged changes as well, back to the last commit.
+        #[arg(long, conflicts_with_all = ["version", "blocks", "lines"])]
+        staged: bool,
+        #[command(flatten)]
+        choice: Choose,
+    },
     /// Commit staged changes after checking them for secrets.
     Commit {
         #[arg(short, long)]
@@ -418,8 +435,44 @@ pub enum Command {
     },
     /// Submodules with the recorded and the checked out commit.
     Submodules,
-    /// Git LFS rules, files and what is missing here. Works without git-lfs and never contacts a server.
-    Lfs,
+    /// List or manage submodules.
+    Submodule {
+        #[command(subcommand)]
+        command: Option<SubmoduleCommand>,
+    },
+    /// Git LFS rules, files and what is missing here. Without a subcommand it works without git-lfs and never
+    /// contacts a server.
+    Lfs {
+        #[command(subcommand)]
+        command: Option<LfsCommand>,
+    },
+    /// Show or choose the folders that are checked out.
+    Sparse {
+        #[command(subcommand)]
+        command: Option<SparseCommand>,
+    },
+    /// Download the history that a limited clone left out.
+    Unshallow {
+        /// May be left out when there is only one.
+        remote: Option<String>,
+    },
+    /// Show the size of the object store, or tidy it up.
+    Maintenance { task: Option<Task> },
+    /// Git Flow: start and finish features, releases and hotfixes.
+    Flow {
+        #[command(subcommand)]
+        command: Option<FlowCommand>,
+    },
+    /// Find the commit that broke something.
+    Bisect {
+        #[command(subcommand)]
+        command: Option<BisectCommand>,
+    },
+    /// Actions the repository shares.
+    Action {
+        #[command(subcommand)]
+        command: Option<ActionCommand>,
+    },
     /// Branches that are merged or whose remote branch is gone, and which of them must stay.
     MergedBranches,
     /// List conflicted files, or show both sides of one.
@@ -503,14 +556,43 @@ pub enum Command {
         #[command(subcommand)]
         command: ExplainCommand,
     },
-    /// Remarks the user made on diffs in this folder.
-    Annotations,
+    /// List or change the remarks made on diffs in this folder.
+    Annotations {
+        #[command(subcommand)]
+        command: Option<AnnotationCommand>,
+    },
+    /// Print one file as it was in a version, or save it.
+    File(FileArgs),
+    /// Every file of a version, not only the changed ones.
+    Files(FilesArgs),
     /// Serve the Model Context Protocol on standard input and output.
     Mcp(McpOptions),
     /// What this version offers to agents, and its limits.
     Capabilities,
+    #[command(flatten)]
+    Refs(RefsCommand),
     /// Open the desktop app.
     Open { path: Option<PathBuf> },
+    /// Repositories on the home page of the desktop app. Only the list changes, never the folders.
+    #[command(alias = "projects")]
+    Project {
+        #[command(subcommand)]
+        command: Option<ProjectCommand>,
+    },
+    /// Groups on the home page of the desktop app.
+    #[command(alias = "groups")]
+    Group {
+        #[command(subcommand)]
+        command: Option<GroupCommand>,
+    },
+    /// Copy a repository from a remote, in full or in part.
+    Clone(CloneArgs),
+    /// Create an empty repository. Files in the folder stay.
+    Init {
+        folder: Option<PathBuf>,
+        #[command(flatten)]
+        listing: Listing,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -647,9 +729,20 @@ pub enum BranchCommand {
     },
     Delete {
         name: String,
+        /// More branches to delete in the same step.
+        more: Vec<String>,
         /// Even when not merged.
         #[arg(short, long)]
         force: bool,
+    },
+    /// Choose the branch another one follows, such as origin/main.
+    Upstream {
+        name: String,
+        #[arg(required_unless_present = "unset")]
+        upstream: Option<String>,
+        /// Follow no branch any more.
+        #[arg(long, conflicts_with = "upstream")]
+        unset: bool,
     },
     /// Fetch, then fast-forward several local branches, checked out or not; all of them without names.
     /// Branches that diverged, or whose files would be overwritten, are skipped with a reason.
@@ -682,6 +775,14 @@ pub enum StashCommand {
         message: Option<String>,
         #[arg(short = 'u', long)]
         include_untracked: bool,
+        /// Leave what is staged where it is as well.
+        #[arg(long)]
+        keep_index: bool,
+        /// Only these files or folders, with new files in them.
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+        #[command(flatten)]
+        choice: Choose,
     },
     Apply {
         #[arg(default_value_t = 0)]
@@ -694,6 +795,8 @@ pub enum StashCommand {
     Drop {
         index: usize,
     },
+    #[command(flatten)]
+    More(StashMore),
 }
 
 /// Commits to copy or take back, in any order.
@@ -831,11 +934,53 @@ pub enum WorktreeCommand {
     List,
     Add {
         path: PathBuf,
+        /// A branch, or with --detach any commit.
         branch: String,
         /// Create the branch.
         #[arg(short = 'b', long)]
         create: bool,
+        /// Where the new branch starts; HEAD by default.
+        #[arg(long, value_name = "REVISION", requires = "create")]
+        start: Option<String>,
+        /// Check out the commit without a branch.
+        #[arg(long, conflicts_with = "create")]
+        detach: bool,
+        /// Take this ignored file or folder along, such as node_modules; repeatable.
+        #[arg(long, value_name = "NAME")]
+        carry: Vec<String>,
     },
+    /// Changes, locks and what is going on in every worktree, records without a folder, and leftover folders.
+    Overview,
+    /// Ignored files and folders that a new worktree could take along.
+    Carry {
+        /// Where the worktree would be; next to this one by default.
+        parent: Option<PathBuf>,
+    },
+    /// Move a worktree to a folder that does not exist yet.
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Protect a worktree from being moved, removed or tidied away.
+    Lock {
+        path: PathBuf,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Unlock {
+        path: PathBuf,
+    },
+    /// Leave the branch a worktree has checked out, so that it can be used elsewhere. Its files stay.
+    Detach {
+        path: PathBuf,
+    },
+    /// Reconnect worktrees after folders were moved by hand.
+    Repair {
+        /// The new places; none are needed when the main folder was moved.
+        moved: Vec<PathBuf>,
+    },
+    /// Forget worktrees whose folder is gone.
+    Prune,
     Remove {
         path: PathBuf,
         /// Even with uncommitted changes; needs --yes.

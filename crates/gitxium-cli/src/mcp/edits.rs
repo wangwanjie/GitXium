@@ -8,7 +8,7 @@ use rmcp::tool_router;
 
 use super::*;
 use crate::{
-    blocks::{self, Choice},
+    blocks,
     compare::{self, To},
     rewriting,
 };
@@ -140,6 +140,9 @@ pub struct TagParams {
     target: Option<String>,
     /// Makes an annotated tag.
     message: Option<String>,
+    /// Sign it with the key of the user's Git settings.
+    #[serde(default)]
+    sign: bool,
     #[serde(default)]
     dry_run: bool,
     #[serde(flatten)]
@@ -372,7 +375,8 @@ impl Server {
     ) -> CallToolResponse {
         let ask = ask("create_tag", &p, gate(p.dry_run, false));
         let build = move |_: &Scope, repo: &Repository, _: &Cancel| {
-            rewriting::tag(repo, p.name, p.target.as_deref(), p.message)
+            let tag = rewriting::tag(repo, p.name, p.target.as_deref(), p.message)?;
+            Ok(if p.sign { refs_steps::signed(tag) } else { tag })
         };
         self.write(context, p.repository, ask, build, |_, _, _| Ok(()))
             .await

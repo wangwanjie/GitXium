@@ -58,6 +58,8 @@
   "action.stash.restore_file": "スタッシュからファイルを取り出す",
   "action.stash.branch": "スタッシュからブランチを作成",
   "action.patch.apply": "パッチを適用",
+  "action.patch.export": "パッチを書き出す",
+  "action.file.export": "ファイルを書き出す",
   "action.handover": "作業を引き渡し",
   "action.handover.reply": "タスクに返信",
   "action.handover.accept": "タスクの変更を取り込み",

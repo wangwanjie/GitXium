@@ -58,6 +58,8 @@
   "action.stash.restore_file": "从储藏取回文件",
   "action.stash.branch": "从储藏新建分支",
   "action.patch.apply": "应用补丁",
+  "action.patch.export": "导出补丁",
+  "action.file.export": "导出文件",
   "action.handover": "交接工作",
   "action.handover.reply": "回复任务",
   "action.handover.accept": "从任务接收改动",

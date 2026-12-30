@@ -21,22 +21,27 @@ use gitxium_core::{
     safety::CheckOptions,
     sequence::ReplayAction,
     signing::Sign,
+    stash::StashOptions,
+    worktree::NewWorktree,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+    actions,
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
     blocks, branches, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
-    explain, handover, history, hosting,
+    explain, files, flows, handover, history, history_steps, hosting,
     mcp::edits::steps_of,
+    modules,
     ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
     pairs, plan,
     policy::Policy,
-    query, rewriting,
+    projects, query, refs_cli, refs_steps, rewriting,
+    trees::{self, TreeChange},
 };
 
 pub struct Reply {
@@ -66,21 +71,10 @@ fn mutate(cli: &Cli, repo: &Repository, operation: Operation) -> Outcome {
     change(cli, repo, action, || Ok(operation))
 }
 
-/// `build` is not called for a request that was carried out before.
-fn change(cli: &Cli, repo: &Repository, action: &str, build: impl FnOnce() -> Result<Operation>) -> Outcome {
-    change_with(cli, repo, action, "", build)
-}
-
-/// `input` is what the command read from a file; it decides what happens just like the arguments.
-fn change_with(
-    cli: &Cli,
-    repo: &Repository,
-    action: &str,
-    input: &str,
-    build: impl FnOnce() -> Result<Operation>,
-) -> Outcome {
+/// Shows how far something is to people who watch.
+fn progress(cli: &Cli) -> impl FnMut(Progress) + Send + use<> {
     let show_progress = !cli.json && std::io::stderr().is_terminal();
-    let mut on_progress = move |progress: Progress| {
+    move |progress: Progress| {
         if show_progress {
             let percent = progress
                 .percent
@@ -88,7 +82,28 @@ fn change_with(
             // Progress goes to stderr so stdout carries only data
             let _ = write!(std::io::stderr(), "\r{}{percent}", progress.stage);
         }
-    };
+    }
+}
+
+/// `build` is not called for a request that was carried out before.
+pub fn change(
+    cli: &Cli,
+    repo: &Repository,
+    action: &str,
+    build: impl FnOnce() -> Result<Operation>,
+) -> Outcome {
+    change_with(cli, repo, action, "", build)
+}
+
+/// `input` is what the command read from a file; it decides what happens just like the arguments.
+pub fn change_with(
+    cli: &Cli,
+    repo: &Repository,
+    action: &str,
+    input: &str,
+    build: impl FnOnce() -> Result<Operation>,
+) -> Outcome {
+    let mut on_progress = progress(cli);
     let call = Call {
         tool: "",
         // Holds the arguments of the command but none of the global options
@@ -177,7 +192,7 @@ fn resolution(with: &ResolveWith) -> Result<conflicts::Request> {
 }
 
 /// A file, or standard input for `-`.
-fn read_input(file: &Path) -> Result<String> {
+pub fn read_input(file: &Path) -> Result<String> {
     if file.as_os_str() == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)?;
@@ -187,7 +202,7 @@ fn read_input(file: &Path) -> Result<String> {
 }
 
 /// Text form of a paged reply: the JSON is what the pages are for, so it is shown as is.
-fn paged(data: Value) -> Outcome {
+pub fn paged(data: Value) -> Outcome {
     let text = format!("{data:#}\n");
     Ok(Reply { data, text })
 }
@@ -208,6 +223,10 @@ pub fn run(cli: &Cli) -> Outcome {
     match &cli.command {
         Command::Account { command } => return hosting::account(cli, command),
         Command::Ssh { command } => return hosting::ssh(cli, command),
+        Command::Project { command } => return projects::run_projects(cli, command.as_ref()),
+        Command::Group { command } => return projects::run_groups(cli, command.as_ref()),
+        Command::Clone(args) => return projects::run_clone(cli, args, &mut progress(cli)),
+        Command::Init { folder, listing } => return projects::run_init(cli, folder.as_deref(), listing),
         _ => {}
     }
     let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
@@ -284,7 +303,7 @@ pub fn run(cli: &Cli) -> Outcome {
             query,
             limit,
             print_command,
-        } => history::search(&repo, query, *limit, *print_command),
+        } => history::search(&repo, query, *limit, *print_command, &Cancel::new()),
         Command::Lines {
             path,
             lines,
@@ -299,7 +318,7 @@ pub fn run(cli: &Cli) -> Outcome {
             revision.as_deref(),
             *limit,
         ),
-        Command::Contains { revision } => history::contains(&repo, revision),
+        Command::Contains { revision } => history::contains(&repo, revision, &Cancel::new()),
         Command::Reflog { name, limit } => history::reflog(&repo, name, *limit),
         Command::Archive {
             revision,
@@ -495,8 +514,10 @@ pub fn run(cli: &Cli) -> Outcome {
             name,
             target,
             message,
+            sign,
         } => change(cli, &repo, "tag.create", || {
-            rewriting::tag(&repo, name.clone(), Some(target), message.clone())
+            let tag = rewriting::tag(&repo, name.clone(), Some(target), message.clone())?;
+            Ok(if *sign { refs_steps::signed(tag) } else { tag })
         }),
         Command::Rewrite {
             base,
@@ -514,7 +535,28 @@ pub fn run(cli: &Cli) -> Outcome {
                 rewriting::rewrite(&repo, base, steps_of(&steps)?)
             })
         }
-        Command::Discard(chosen) => mutate(cli, &repo, Operation::Discard { paths: paths(chosen) }),
+        Command::Discard {
+            paths: chosen,
+            choice,
+            ..
+        } if !choice.choice().is_empty() => {
+            change(cli, &repo, "discard.lines", || match chosen.paths.as_slice() {
+                [path] => history_steps::discard_lines(&repo, path, &choice.choice()),
+                _ => Err(GitError::invalid(
+                    "blocks and lines belong to one file; name one path",
+                )),
+            })
+        }
+        Command::Discard {
+            paths: chosen,
+            staged: true,
+            ..
+        } => change(cli, &repo, "discard", || {
+            history_steps::discard_all(paths(chosen))
+        }),
+        Command::Discard { paths: chosen, .. } => {
+            mutate(cli, &repo, Operation::Discard { paths: paths(chosen) })
+        }
         Command::Commit {
             message,
             amend,
@@ -675,24 +717,17 @@ pub fn run(cli: &Cli) -> Outcome {
         }
         Command::Stash { command } => stash(cli, &repo, command.as_ref()),
         Command::Worktree { command } => worktree(cli, &repo, command.as_ref()),
-        Command::Submodules => {
-            let modules = repo.submodules()?;
-            let mut text = String::new();
-            for module in &modules {
-                let commit = module.recorded.as_deref().unwrap_or("-");
-                let _ = writeln!(text, "{} {commit} {:?}", module.path, module.state);
-            }
-            reply(&modules, text)
-        }
-        Command::Lfs => {
-            let overview = repo.lfs_overview(&Cancel::new())?;
-            let mut text = String::new();
-            for file in &overview.files {
-                let state = if file.downloaded { "here" } else { "missing" };
-                let _ = writeln!(text, "{state} {} {}", file.size, file.path);
-            }
-            reply(&overview, text)
-        }
+        Command::Submodules => modules::submodule(cli, &repo, None),
+        Command::Submodule { command } => modules::submodule(cli, &repo, command.as_ref()),
+        Command::Lfs { command } => modules::lfs(cli, &repo, command.as_ref()),
+        Command::Sparse { command } => modules::sparse(cli, &repo, command.as_ref()),
+        Command::Unshallow { remote } => change(cli, &repo, "fetch.unshallow", || {
+            modules::unshallow(&repo, remote.clone())
+        }),
+        Command::Maintenance { task } => modules::maintenance(cli, &repo, *task),
+        Command::Flow { command } => flows::flow(cli, &repo, command.clone()),
+        Command::Bisect { command } => flows::bisect(cli, &repo, command.as_ref()),
+        Command::Action { command } => actions::run(cli, &repo, command.as_ref()),
         Command::MergedBranches => {
             let plan = repo.tidy_plan()?;
             let mut text = String::new();
@@ -828,7 +863,13 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::Web(target) => hosting::web(&repo, target),
         Command::Proxy { remote, value } => hosting::proxy(cli, &repo, remote, value.as_deref()),
         Command::Explain { command } => explain::run(cli, &repo, command),
-        Command::Annotations => explain::annotations(&repo),
+        Command::Annotations { command: None } => explain::annotations(&repo),
+        Command::Annotations {
+            command: Some(command),
+        } => explain::change_annotations(cli, &repo, command),
+        Command::File(args) => files::file(cli, &repo, args),
+        Command::Files(args) => files::files(&repo, args),
+        Command::Refs(command) => refs_cli::run(cli, &repo, command),
         Command::Mcp(_)
         | Command::Open { .. }
         | Command::CompareFiles(_)
@@ -837,7 +878,11 @@ pub fn run(cli: &Cli) -> Outcome {
         | Command::ToolSetup
         | Command::Capabilities
         | Command::Account { .. }
-        | Command::Ssh { .. } => Err(GitError::invalid("handled before opening a repository").into()),
+        | Command::Ssh { .. }
+        | Command::Project { .. }
+        | Command::Group { .. }
+        | Command::Clone(_)
+        | Command::Init { .. } => Err(GitError::invalid("handled before opening a repository").into()),
     }
 }
 
@@ -892,7 +937,18 @@ fn branch(cli: &Cli, repo: &Repository, command: Option<&BranchCommand>) -> Outc
             from: from.clone(),
             to: to.clone(),
         },
-        Some(BranchCommand::Delete { name, force }) => Operation::BranchDelete {
+        Some(BranchCommand::Upstream { name, upstream, .. }) => {
+            return change(cli, repo, "branch.set_upstream", || {
+                refs_steps::set_upstream(repo, name, upstream.as_deref())
+            });
+        }
+        Some(BranchCommand::Delete { name, more, force }) if !more.is_empty() => {
+            return change(cli, repo, "branch.delete", || {
+                let names: Vec<String> = std::iter::once(name).chain(more).cloned().collect();
+                refs_steps::delete(repo, "refs/heads/", &names, *force)
+            });
+        }
+        Some(BranchCommand::Delete { name, force, .. }) => Operation::BranchDelete {
             name: name.clone(),
             force: *force,
         },
@@ -928,9 +984,26 @@ fn stash(cli: &Cli, repo: &Repository, command: Option<&StashCommand>) -> Outcom
             }
             return reply(&json!({ "stashes": stashes }), text);
         }
+        Some(StashCommand::More(command)) => return refs_cli::stash(cli, repo, command),
         Some(StashCommand::Push {
             message,
             include_untracked,
+            keep_index,
+            paths,
+            choice,
+        }) if *keep_index || !paths.is_empty() || !choice.choice().is_empty() => {
+            let options = StashOptions {
+                message: message.clone(),
+                include_untracked: *include_untracked,
+                keep_index: *keep_index,
+                paths: paths.clone(),
+            };
+            return refs_cli::stash_some(cli, repo, options, choice);
+        }
+        Some(StashCommand::Push {
+            message,
+            include_untracked,
+            ..
         }) => Operation::StashPush {
             message: message.clone(),
             include_untracked: *include_untracked,
@@ -949,7 +1022,7 @@ fn stash(cli: &Cli, repo: &Repository, command: Option<&StashCommand>) -> Outcom
 }
 
 /// Relative worktree paths are resolved against `-C`, as git does.
-fn absolute(cli: &Cli, path: &Path) -> Result<PathBuf> {
+pub fn absolute(cli: &Cli, path: &Path) -> Result<PathBuf> {
     Ok(std::path::absolute(directory(cli).join(path))?)
 }
 
@@ -968,11 +1041,75 @@ fn worktree(cli: &Cli, repo: &Repository, command: Option<&WorktreeCommand>) -> 
             }
             return reply(&json!({ "worktrees": worktrees }), text);
         }
-        Some(WorktreeCommand::Add { path, branch, create }) => Operation::WorktreeAdd {
+        Some(WorktreeCommand::Add {
+            path,
+            branch,
+            create,
+            start: None,
+            detach: false,
+            carry,
+        }) if carry.is_empty() => Operation::WorktreeAdd {
             path: absolute(cli, path)?,
             branch: branch.clone(),
             create: *create,
         },
+        Some(WorktreeCommand::Add {
+            path,
+            branch,
+            create,
+            start,
+            detach,
+            carry,
+        }) => TreeChange::Add(NewWorktree {
+            path: absolute(cli, path)?,
+            start: trees::start(Some(branch.clone()), *create, start.clone(), *detach)?,
+            carry: carry.clone(),
+        })
+        .into(),
+        Some(WorktreeCommand::Overview) => {
+            let data = trees::overview(repo)?;
+            let text = format!("{data:#}\n");
+            return reply(&data, text);
+        }
+        Some(WorktreeCommand::Carry { parent }) => {
+            let parent = match parent {
+                Some(parent) => absolute(cli, parent)?,
+                None => repo.root().parent().unwrap_or(repo.root()).to_owned(),
+            };
+            let choice = repo.carry_choice(&parent)?;
+            let mut text = choice.entries.join("\n");
+            if let Some(reason) = &choice.unsupported {
+                let _ = write!(text, "\nnothing can be taken along: {reason}");
+            }
+            text.push('\n');
+            return reply(&choice, text);
+        }
+        Some(WorktreeCommand::Move { from, to }) => TreeChange::Move {
+            from: absolute(cli, from)?,
+            to: absolute(cli, to)?,
+        }
+        .into(),
+        Some(WorktreeCommand::Lock { path, reason }) => TreeChange::Lock {
+            path: absolute(cli, path)?,
+            reason: reason.clone(),
+        }
+        .into(),
+        Some(WorktreeCommand::Unlock { path }) => TreeChange::Unlock {
+            path: absolute(cli, path)?,
+        }
+        .into(),
+        Some(WorktreeCommand::Detach { path }) => TreeChange::Detach {
+            path: absolute(cli, path)?,
+        }
+        .into(),
+        Some(WorktreeCommand::Repair { moved }) => TreeChange::Repair {
+            moved: moved
+                .iter()
+                .map(|path| absolute(cli, path))
+                .collect::<Result<_>>()?,
+        }
+        .into(),
+        Some(WorktreeCommand::Prune) => return change(cli, repo, "worktree.prune", || trees::prune(repo)),
         Some(WorktreeCommand::Remove { path, force }) => Operation::WorktreeRemove {
             path: absolute(cli, path)?,
             force: *force,

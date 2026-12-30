@@ -14,8 +14,6 @@ mod format;
 mod hosting;
 mod icons;
 mod impact;
-mod instance;
-mod library;
 mod links;
 mod motion;
 mod overview;
@@ -31,6 +29,8 @@ mod themes;
 mod updates;
 mod views;
 mod windows;
+
+pub(crate) use gitxium_core::{instance, library};
 
 use std::{cell::Cell, ffi::OsString, path::PathBuf, rc::Rc};
 

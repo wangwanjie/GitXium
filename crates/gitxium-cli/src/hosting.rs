@@ -11,9 +11,9 @@ use gitxium_core::{
     diagnose::Cause,
     handover::plain,
     hosting::{
-        self, Account, Accounts, Caution, CheckState, Client, Filter, GitLogin, Hosted, Issue, MergeMethod,
-        NewPull, Platform, Project, Pull, PullCheckout, PullState, Remark, Token, Verdict, WebPage, Write,
-        WritePreview,
+        self, Account, Accounts, Caution, CheckState, Client, Filter, GitLogin, Hosted, Issue, LineComment,
+        MergeMethod, NewPull, Platform, Project, Pull, PullCheckout, PullState, Remark, Token, Verdict,
+        WebPage, Write, WritePreview,
     },
     proxy::Proxy,
     runner::Cancel,
@@ -31,7 +31,7 @@ use crate::{
 /// A token for one service, for computers without a keychain. It is only used for the address in `TOKEN_URL_ENV`.
 const TOKEN_ENV: &str = "GITXIUM_HOSTING_TOKEN";
 const TOKEN_URL_ENV: &str = "GITXIUM_HOSTING_URL";
-const PLAN: &str = "gxh1.";
+pub const PLAN: &str = "gxh1.";
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum State {
@@ -102,6 +102,18 @@ pub enum PrCommand {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
         page: u32,
     },
+    /// Its commits.
+    Commits {
+        number: u64,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        page: u32,
+    },
+    /// The conversation, page by page; `show` has the first one.
+    Remarks {
+        number: u64,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        page: u32,
+    },
     /// Download it and switch to a local branch with it.
     Checkout {
         number: u64,
@@ -143,6 +155,10 @@ pub enum PrCommand {
         /// `-` reads standard input.
         #[arg(long, default_value = "")]
         body: String,
+        /// Comment on one changed line, as `PATH:LINE=TEXT`, or `PATH:-LINE=TEXT` for a line of the version before;
+        /// repeatable. Only on GitHub and Gitea.
+        #[arg(long = "on-line", value_name = "PLACE=TEXT", value_parser = parse_comment)]
+        lines: Vec<LineComment>,
     },
     /// Merge it on the platform; needs --yes.
     Merge {
@@ -217,8 +233,28 @@ pub enum SshCommand {
     },
 }
 
+fn parse_comment(text: &str) -> std::result::Result<LineComment, String> {
+    let read = || {
+        let (place, body) = text.split_once('=')?;
+        let (path, line) = place.rsplit_once(':')?;
+        let old = line.starts_with('-');
+        let line = line
+            .trim_start_matches('-')
+            .parse()
+            .ok()
+            .filter(|line| *line > 0)?;
+        (!path.is_empty() && !body.trim().is_empty()).then(|| LineComment {
+            path: path.to_owned(),
+            line,
+            old,
+            body: body.to_owned(),
+        })
+    };
+    read().ok_or_else(|| "expected <path>:<line>=<text>".to_owned())
+}
+
 /// What to print the web address of; the project itself by default.
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub struct WebTarget {
     #[arg(long, group = "target", value_name = "REVISION")]
     pub commit: Option<String>,
@@ -297,20 +333,66 @@ fn hosted(repo: &Repository, remote: Option<&str>) -> Result<Hosted> {
     Ok(all.remove(0))
 }
 
-struct Place {
-    hosted: Hosted,
-    client: Client,
+/// A project on a platform and the way to it.
+pub struct Place {
+    pub hosted: Hosted,
+    pub client: Client,
 }
 
 impl Place {
-    fn open(repo: &Repository, remote: Option<&str>) -> Result<Self> {
+    pub fn open(repo: &Repository, remote: Option<&str>) -> Result<Self> {
         let hosted = hosted(repo, remote)?;
         let client = Client::for_remote(repo, &hosted, &config::dir(), &Keys)?;
         Ok(Self { hosted, client })
     }
 
-    fn project(&self) -> &Project {
+    pub fn project(&self) -> &Project {
         &self.hosted.project
+    }
+
+    /// What to check out for a pull request, as it is now.
+    pub fn checkout(&self, number: u64, branch: Option<&str>, cancel: &Cancel) -> Result<PullCheckout> {
+        let pull = self.client.pull(number, cancel)?.pull;
+        let same = pull.source_project.as_deref() == Some(self.project().path.as_str());
+        let source_branch = same.then(|| pull.source_branch.clone());
+        Ok(PullCheckout {
+            remote: self.hosted.remote.clone(),
+            platform: self.project().platform,
+            number,
+            head: pull.head,
+            branch: branch
+                .map(str::to_owned)
+                .or_else(|| source_branch.clone())
+                .unwrap_or_else(|| format!("pr/{number}")),
+            source_branch,
+        })
+    }
+
+    /// The login git needs to download from there.
+    pub fn login(&self) -> Result<Option<GitLogin>> {
+        let accounts = Accounts::load(&config::dir())?;
+        Ok(match accounts.for_project(self.project()) {
+            Some(account) => Some(GitLogin::new(account, account.token(&Keys)?)),
+            None => None,
+        })
+    }
+
+    /// A review of the commits as they are now.
+    pub fn review(
+        &self,
+        number: u64,
+        verdict: Verdict,
+        body: String,
+        lines: Vec<LineComment>,
+        cancel: &Cancel,
+    ) -> Result<Write> {
+        Ok(Write::Review {
+            number,
+            verdict,
+            body,
+            head: self.client.pull(number, cancel)?.pull.head,
+            lines,
+        })
     }
 }
 
@@ -394,6 +476,28 @@ fn run_pr(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &PrComman
             more(&mut text, found.next);
             reply(&json!({ "files": found.items, "next_page": found.next }), text)
         }
+        PrCommand::Commits { number, page } => {
+            let found = client.commits(*number, *page, cancel)?;
+            let mut text = String::new();
+            for commit in &found.items {
+                let _ = writeln!(
+                    text,
+                    "{} {} UTC {}  {}",
+                    output::short(&commit.id),
+                    output::date(commit.time),
+                    commit.author,
+                    commit.subject
+                );
+            }
+            more(&mut text, found.next);
+            reply(&json!({ "commits": found.items, "next_page": found.next }), text)
+        }
+        PrCommand::Remarks { number, page } => {
+            let found = client.remarks(*number, *page, cancel)?;
+            let mut text: String = found.items.iter().map(remark_text).collect();
+            more(&mut text, found.next);
+            reply(&json!({ "remarks": found.items, "next_page": found.next }), text)
+        }
         PrCommand::Checkout { number, branch } => checkout(cli, repo, &place, *number, branch.as_deref()),
         PrCommand::Create {
             title,
@@ -431,25 +535,16 @@ fn run_pr(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &PrComman
             number,
             verdict,
             body,
+            lines,
         } => {
-            let head = client.pull(*number, cancel)?.pull.head;
             let verdict = match verdict {
                 Judgement::Comment => Verdict::Comment,
                 Judgement::Approve => Verdict::Approve,
                 Judgement::RequestChanges => Verdict::RequestChanges,
             };
             let body = from_input(body)?;
-            send(
-                cli,
-                &place,
-                &Write::Review {
-                    number: *number,
-                    verdict,
-                    body,
-                    head,
-                    lines: vec![],
-                },
-            )
+            let review = place.review(*number, verdict, body, lines.clone(), cancel)?;
+            send(cli, &place, &review)
         }
         PrCommand::Merge { number, method } => {
             let head = client.pull(*number, cancel)?.pull.head;
@@ -527,27 +622,9 @@ fn run_issue(cli: &Cli, repo: &Repository, remote: Option<&str>, command: &Issue
 fn checkout(cli: &Cli, repo: &Repository, place: &Place, number: u64, branch: Option<&str>) -> Outcome {
     refuse(cli, false)?;
     let cancel = Cancel::new();
-    let pull = place.client.pull(number, &cancel)?.pull;
-    let same = pull.source_project.as_deref() == Some(place.project().path.as_str());
-    let source_branch = same.then(|| pull.source_branch.clone());
-    let wanted = PullCheckout {
-        remote: place.hosted.remote.clone(),
-        platform: place.project().platform,
-        number,
-        head: pull.head.clone(),
-        branch: branch
-            .map(str::to_owned)
-            .or_else(|| source_branch.clone())
-            .unwrap_or_else(|| format!("pr/{number}")),
-        source_branch,
-    };
+    let wanted = place.checkout(number, branch, &cancel)?;
     if !cli.dry_run {
-        let accounts = Accounts::load(&config::dir())?;
-        let login = match accounts.for_project(place.project()) {
-            Some(account) => Some(GitLogin::new(account, account.token(&Keys)?)),
-            None => None,
-        };
-        repo.check_out_pull(&wanted, login.as_ref(), &cancel, &mut |_| {})?;
+        repo.check_out_pull(&wanted, place.login()?.as_ref(), &cancel, &mut |_| {})?;
     }
     let word = if cli.dry_run {
         "would check out"
@@ -623,20 +700,32 @@ fn preview_text(preview: &WritePreview, plan: &str) -> String {
     for line in preview.content.lines() {
         let _ = writeln!(text, "  | {line}");
     }
+    for comment in &preview.lines {
+        let side = if comment.old { "-" } else { "" };
+        let _ = writeln!(
+            text,
+            "  {}:{side}{}: {}",
+            comment.path, comment.line, comment.body
+        );
+    }
     for caution in &preview.cautions {
-        let said = match caution {
-            Caution::Published => "others see this at once; it cannot be undone from here".to_owned(),
-            Caution::FailedChecks { count } => format!("{count} check(s) failed"),
-            Caution::PendingChecks { count } => format!("{count} check(s) have not finished"),
-            Caution::UnknownChecks => "the state of the checks is not known".into(),
-            Caution::Draft => "it is a draft".into(),
-            Caution::NotMergeable { reason } => format!("the platform says it cannot be merged now {reason}"),
-            Caution::Unguarded => "commits pushed at the last moment would be included".into(),
-        };
-        let _ = writeln!(text, "  note: {}", said.trim());
+        let _ = writeln!(text, "  note: {}", caution_text(caution));
     }
     let _ = writeln!(text, "  plan: {plan}");
     text
+}
+
+pub fn caution_text(caution: &Caution) -> String {
+    let said = match caution {
+        Caution::Published => "others see this at once; it cannot be undone from here".to_owned(),
+        Caution::FailedChecks { count } => format!("{count} check(s) failed"),
+        Caution::PendingChecks { count } => format!("{count} check(s) have not finished"),
+        Caution::UnknownChecks => "the state of the checks is not known".into(),
+        Caution::Draft => "it is a draft".into(),
+        Caution::NotMergeable { reason } => format!("the platform says it cannot be merged now {reason}"),
+        Caution::Unguarded => "commits pushed at the last moment would be included".into(),
+    };
+    said.trim().to_owned()
 }
 
 fn more(text: &mut String, next: Option<u32>) {

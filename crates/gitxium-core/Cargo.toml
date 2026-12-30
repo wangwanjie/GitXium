@@ -41,6 +41,8 @@ quick-xml = "0.42"
 # Compares long texts line by line without ever taking quadratic time (`merge`)
 imara-diff = { version = "0.2", default-features = false }
 notify = "9.0.1"
+# Folders that file managers hand over as addresses (`instance`)
+url = "2"
 reflink-copy = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

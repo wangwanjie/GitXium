@@ -1,7 +1,10 @@
 //! Every mutation the command line and the MCP server offer, with its risk, preview and execution.
 //! Keeping them in one place guarantees both entry points gate dangerous work identically.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
@@ -35,6 +38,7 @@ use crate::{
     branches::{self, Gone},
     plan::Plan,
     rewriting,
+    step::Step,
 };
 
 /// Commits listed in a preview; enough to recognize what is affected.
@@ -191,6 +195,8 @@ pub enum Operation {
     },
     Undo,
     Redo,
+    /// Everything that describes itself.
+    Step(Arc<dyn Step>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -239,6 +245,9 @@ pub struct Preview {
     /// For a rewrite: the commits it leads to, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resulting_commits: Vec<rewriting::Resulting>,
+    /// More about it, in the form the reading commands use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
     /// What is needed to carry out exactly this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
@@ -278,12 +287,12 @@ pub fn check_path(path: &str) -> Result<()> {
 }
 
 /// Names and revisions must never be readable as options by git.
-fn check_name(name: &str) -> Result<()> {
+pub fn check_name(name: &str) -> Result<()> {
     gitxium_core::repo::check_revision(name)
 }
 
 /// Keeps changes under any of the paths; an empty list keeps everything.
-fn matching(changes: Vec<FileChange>, paths: &[String]) -> Vec<FileChange> {
+pub fn matching(changes: Vec<FileChange>, paths: &[String]) -> Vec<FileChange> {
     changes
         .into_iter()
         .filter(|change| {
@@ -301,7 +310,7 @@ fn matching(changes: Vec<FileChange>, paths: &[String]) -> Vec<FileChange> {
         .collect()
 }
 
-fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result<Vec<PreviewCommit>> {
+pub fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result<Vec<PreviewCommit>> {
     let mut commits = Vec::new();
     if limit == 0 {
         return Ok(commits);
@@ -404,6 +413,7 @@ impl Operation {
             Self::Restore { .. } => "restore",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::Step(step) => step.action(),
         }
     }
 
@@ -417,6 +427,7 @@ impl Operation {
             Self::BranchDeleteGone { gone } if gone.lonely_commits > 0 => Risk::Danger,
             // Others may have these commits, and the way to publish the new ones is a force push
             Self::Rewrite { plan, .. } if plan.published() > 0 => Risk::Danger,
+            Self::Step(step) => step.risk(),
             Self::Stage { .. }
             | Self::EditLines { unstage: false, .. }
             | Self::TagCreate { .. }
@@ -431,7 +442,10 @@ impl Operation {
 
     /// Whether it changes something other people see.
     pub fn writes_remote(&self) -> bool {
-        matches!(self, Self::Push { .. } | Self::BranchDeleteRemote { .. })
+        match self {
+            Self::Step(step) => step.writes_remote(),
+            _ => matches!(self, Self::Push { .. } | Self::BranchDeleteRemote { .. }),
+        }
     }
 
     /// The local state that decides what this operation does.
@@ -446,7 +460,8 @@ impl Operation {
             | Self::BranchDeleteRemote { .. }
             | Self::StashDrop { .. }
             | Self::TagCreate { .. }
-            | Self::WorktreeRemove { .. } => vec![],
+            | Self::WorktreeRemove { .. }
+            | Self::Step(_) => vec![],
             _ => vec![Watch::Head],
         };
         watched.extend(match self {
@@ -514,6 +529,7 @@ impl Operation {
             // out edits that going back does not touch
             Self::Undo | Self::Restore { .. } => vec![Watch::Journal],
             Self::Redo => vec![Watch::Journal, index(&[]), Watch::Ongoing],
+            Self::Step(step) => step.watched(),
         });
         watched
     }
@@ -592,6 +608,7 @@ impl Operation {
                 names.join(", ")
             }
             Self::Restore { id } => id.clone(),
+            Self::Step(step) => step.target(),
             Self::Pull { .. } | Self::Continue | Self::Skip | Self::Abort | Self::Undo | Self::Redo => {
                 String::new()
             }
@@ -643,6 +660,7 @@ impl Operation {
             }
             Self::WorktreeAdd { branch, .. } => check_name(branch),
             Self::Resolve { path, .. } => check_path(path),
+            Self::Step(step) => step.validate(),
             _ => Ok(()),
         }
     }
@@ -671,6 +689,7 @@ impl Operation {
                 remote: remote.clone(),
                 branch: branch.clone(),
             }),
+            Self::Step(step) => step.change(),
             _ => None,
         })
     }
@@ -725,7 +744,10 @@ impl Operation {
             summary: format!("{} {target}", self.action()).trim().to_owned(),
             target,
             risk: self.risk(),
-            undoable: self.risk() != Risk::Danger,
+            undoable: match self {
+                Self::Step(step) => step.undoable(),
+                _ => self.risk() != Risk::Danger,
+            },
             files: Vec::new(),
             commits: Vec::new(),
             findings: Vec::new(),
@@ -739,6 +761,7 @@ impl Operation {
             gone: None,
             resulting_commits: Vec::new(),
             remote_queries: Vec::new(),
+            details: None,
             plan: None,
             remote_error: None,
             remote_branch: None,
@@ -894,6 +917,7 @@ impl Operation {
                         GitError::new(ErrorCode::NotFound, format!("no worktree at {}", path.display()))
                     })?;
                 preview.summary = format!("remove the worktree at {}", found.path.display());
+                preview.details = Some(json!({ "removal": repo.inspect_worktree_removal(path)? }));
                 if *force {
                     preview
                         .notes
@@ -946,6 +970,7 @@ impl Operation {
                     None => preview.summary = format!("nothing to {}", self.action()),
                 }
             }
+            Self::Step(step) => step.preview(repo, cancel, &mut preview)?,
             _ => {}
         }
         Ok(preview)
@@ -1123,6 +1148,16 @@ impl Operation {
                     _ => repo.redo()?,
                 };
                 return Ok(reverted(&entry, caveat));
+            }
+            Self::Step(step) => {
+                let mut reply = done;
+                if let Value::Object(more) = step.run(repo, bound, cancel, on_progress)? {
+                    reply
+                        .as_object_mut()
+                        .into_iter()
+                        .for_each(|reply| reply.extend(more.clone()));
+                }
+                return Ok(reply);
             }
         }
         Ok(done)

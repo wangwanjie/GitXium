@@ -98,7 +98,7 @@ fn prepare(repo: &Repository, call: &Call, operation: &Operation, cancel: &Cance
     let mut add = |name: &str, value: String| state.0.insert(name.to_owned(), value);
     // Covers choices made from the state, such as what a commit takes along
     add("operation", digest(format!("{operation:?}")));
-    let restores = goes_back || matches!(operation, Operation::RestoreFile { .. });
+    let restores = goes_back || matches!(operation, Operation::RestoreFile { .. } | Operation::Step(_));
     if restores && let Some(impact) = &preview.impact {
         add("effect", impact.state.clone());
     }
@@ -366,7 +366,10 @@ fn carry_out(
             effect: prepared.preview.impact.filter(|_| {
                 matches!(
                     operation,
-                    Operation::Undo | Operation::Restore { .. } | Operation::RestoreFile { .. }
+                    Operation::Undo
+                        | Operation::Restore { .. }
+                        | Operation::RestoreFile { .. }
+                        | Operation::Step(_)
                 )
             }),
         };
@@ -441,6 +444,7 @@ fn next_step(operation: &Operation) -> Option<&'static str> {
             "Look at the uncommitted changes. The task was left as it is and has no answer yet."
         }
         Operation::Push { .. } => "The remote accepted it. Undo does not take it back there.",
+        Operation::Step(step) => return step.next_step(),
         _ => return None,
     })
 }

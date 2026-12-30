@@ -16,15 +16,28 @@ use gpui_kit::{
 use crate::{
     commands,
     instance::Request,
-    settings::settings,
+    settings::{arrange_for_others, settings},
     shell::Shell,
     windows::{self, worktree_key},
 };
 
 /// Opens what another process or the system asks for. An empty request only brings the application to the front.
 pub fn handle(request: Request, cx: &mut App) -> Task<()> {
+    // Changes to the list of repositories bring nothing to the front
+    let is_quiet = !request.shows && !request.arrangements.is_empty();
+    for arrangement in request.arrangements {
+        match arrange_for_others(cx, &arrangement.edits) {
+            Ok((shelf, saved)) => cx
+                .background_spawn(async move {
+                    saved.await;
+                    arrangement.answer(Ok(shelf));
+                })
+                .detach(),
+            Err(error) => arrangement.answer(Err(error)),
+        }
+    }
     let only_links = request.folders.is_empty() && !request.links.is_empty();
-    let opened = if only_links {
+    let opened = if only_links || is_quiet && request.folders.is_empty() {
         Task::ready(())
     } else {
         windows::open_requested(request.folders, cx)

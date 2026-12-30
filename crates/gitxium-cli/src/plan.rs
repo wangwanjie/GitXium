@@ -174,6 +174,7 @@ fn scope(operation: &Operation, preview: &Preview) -> String {
             "{} file(s) in this worktree; no branch moves and nothing is staged or pushed",
             preview.taken.len()
         ),
+        Operation::Step(step) if let Some(scope) = step.scope() => scope,
         _ if files > 0 => format!("{files} file(s) in this worktree; nothing is pushed"),
         _ => "this repository only; nothing is pushed".into(),
     }

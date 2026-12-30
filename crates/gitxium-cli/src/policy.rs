@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Tools that change something, for `--allow-tool`.
-pub const WRITE_TOOLS: [&str; 18] = [
+pub const WRITE_TOOLS: &[&str] = &[
     "stage_files",
     "commit_changes",
     "discard_changes",
@@ -30,6 +30,31 @@ pub const WRITE_TOOLS: [&str; 18] = [
     "create_tag",
     "rewrite_commits",
     "take_from_branch",
+    "manage_projects",
+    "manage_groups",
+    "clone_repository",
+    "create_repository",
+    "update_projects",
+    "manage_submodules",
+    "manage_lfs",
+    "manage_storage",
+    "manage_flow",
+    "manage_bisect",
+    "archive_version",
+    "manage_pull_request",
+    "manage_issue",
+    "manage_remotes",
+    "delete_tags",
+    "reset_branch",
+    "split_commit",
+    "amend_earlier_commit",
+    "ignore_files",
+    "export_patch",
+    "apply_patch",
+    "export_file",
+    "set_identity",
+    "rescue_commit",
+    "clean_snapshots",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
@@ -108,6 +133,14 @@ impl Policy {
         if self.is_read_only(repo) {
             return Err(denied("this session may only read this repository", LEVEL_HINT));
         }
+        self.check_tool(tool)
+    }
+
+    /// The same for what belongs to no repository.
+    pub fn check_tool(&self, tool: &str) -> Result<()> {
+        if self.level == Level::ReadOnly {
+            return Err(denied("this session may not change anything", LEVEL_HINT));
+        }
         if self
             .tools
             .as_ref()
@@ -121,16 +154,64 @@ impl Policy {
         Ok(())
     }
 
-    pub fn check_operation(&self, operation: &Operation) -> Result<()> {
-        if self.level < Level::RemoteWrites && operation.writes_remote() {
+    pub fn check_folder(&self, path: &Path) -> Result<()> {
+        if self.covers(path) {
+            return Err(denied(
+                format!("{} is in a read-only folder", path.display()),
+                NARROW_HINT,
+            ));
+        }
+        Ok(())
+    }
+
+    /// For moving several repositories forward, which only ever moves the branch that is checked out.
+    pub fn check_current_branch(&self, repo: &Repository) -> Result<()> {
+        if self.protected.is_empty() {
+            return Ok(());
+        }
+        match repo.offline().glance()?.branch.filter(|name| self.protects(name)) {
+            Some(name) => Err(denied(
+                format!("the branch {name} is protected in this session"),
+                "Leave this repository to a person.",
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether anything may be changed that other people see.
+    pub fn check_publishing(&self) -> Result<()> {
+        if self.level < Level::RemoteWrites {
             return Err(denied(
                 "this session may not change anything on a remote",
                 LEVEL_HINT,
             ));
         }
-        if let Operation::WorktreeAdd { path, .. } | Operation::WorktreeRemove { path, .. } = operation
-            && self.covers(path)
-        {
+        Ok(())
+    }
+
+    /// Refuses a change that a platform makes to a protected branch.
+    pub fn check_remote_branch(&self, name: &str) -> Result<()> {
+        if self.protects(name) {
+            return Err(denied(
+                format!("the branch {name} is protected in this session"),
+                "Leave the integration to a person.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn check_operation(&self, operation: &Operation) -> Result<()> {
+        if operation.writes_remote() {
+            self.check_publishing()?;
+        }
+        let folders = match operation {
+            Operation::WorktreeAdd { path, .. } | Operation::WorktreeRemove { path, .. } => {
+                vec![path.clone()]
+            }
+            Operation::Step(step) => step.folders(),
+            _ => vec![],
+        };
+        if let Some(path) = folders.iter().find(|path| self.covers(path)) {
             return Err(denied(
                 format!("{} is in a read-only folder", path.display()),
                 NARROW_HINT,
@@ -161,6 +242,13 @@ impl Policy {
             }
         };
         match operation {
+            Operation::Step(step) => {
+                let moves = step.moves();
+                if moves.current {
+                    current();
+                }
+                touched.extend(moves.names);
+            }
             Operation::Commit { .. }
             | Operation::Merge { .. }
             | Operation::Rebase { .. }
@@ -224,7 +312,7 @@ impl Policy {
             "write_tools": match (&self.tools, self.level) {
                 (_, Level::ReadOnly) => vec![],
                 (Some(tools), _) => tools.clone(),
-                (None, _) => WRITE_TOOLS.map(str::to_owned).to_vec(),
+                (None, _) => WRITE_TOOLS.iter().map(|&name| name.to_owned()).collect(),
             },
             "protected_branches": self.protected,
             "read_only_folders": self.read_only,

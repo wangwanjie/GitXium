@@ -1,5 +1,6 @@
 //! Shown without an open repository: open, clone, create, and the repositories as the user arranged them.
 
+mod drop;
 mod list;
 mod scan;
 mod sourcetree;
@@ -16,9 +17,9 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -81,6 +82,8 @@ pub struct Home {
     /// The selected repositories, each once, in the order they are shown.
     selected_paths: Rc<[PathBuf]>,
     scroll: ListState,
+    /// Something is held over the page.
+    dragging: Option<drop::Dragging>,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
@@ -117,6 +120,7 @@ impl Home {
             places: Vec::new(),
             selected_paths: Rc::from([]),
             scroll: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            dragging: None,
         };
         this.rebuild(cx);
         this
@@ -435,19 +439,10 @@ impl Render for Home {
             .as_ref()
             .map(|cloning| self.render_cloning(cloning, cx));
         let list = self.render_list(cloning, cx);
-        let theme = cx.theme();
-        let highlight = theme.primary.opacity(0.08);
-        div()
-            .id("home")
-            .test_support()
+        let root = div().id("home").test_support();
+        Self::attach_drop(root, cx)
             .relative()
             .size_full()
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(highlight))
-            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| {
-                for path in paths.paths() {
-                    cx.emit(HomeEvent::Open(path.clone()));
-                }
-            }))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.clear_selection(cx);

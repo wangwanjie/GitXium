@@ -1208,7 +1208,7 @@ impl Render for Shell {
             None => root,
         };
         let root = dragging::attach(&cx.entity(), root);
-        // Folders can be dropped on the home page as well as on an open repository
+        // The home page takes folders by itself, to list them. Anywhere else they are opened
         root.on_drop(cx.listener(Self::open_dropped))
             .child(self.render_title_bar(cx))
             .child(div().flex_1().min_h_0().child(content))

@@ -27,7 +27,11 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{Home, HomeEvent, home_relative};
+use super::{
+    Home, HomeEvent,
+    drop::{DraggedGroup, DraggedProjects},
+    home_relative,
+};
 use crate::{
     actions::{
         Activate, Dismiss, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, InvertSelection,
@@ -72,7 +76,7 @@ const MENU: [&[&registry::Command]; 4] = [
 ];
 
 /// About as high as a row, for the scroll bar.
-const ROW_HEIGHT: f32 = 56.;
+pub(super) const ROW_HEIGHT: f32 = 56.;
 /// How far the content of a group is set in: its icons begin where the name of the group does.
 const INDENT: f32 = 1.25;
 
@@ -83,13 +87,6 @@ const BRANCH_WIDTH: f32 = 12.;
 const MAX_BRANCH_WIDTH: f32 = 36.;
 const STATE_WIDTH: f32 = 5.;
 const FILTER_WIDTH: f32 = 16.;
-
-/// What is being dragged: all selected repositories, or the one under the pointer.
-#[derive(Clone)]
-struct DraggedProjects(Rc<[PathBuf]>);
-
-#[derive(Clone)]
-struct DraggedGroup(String);
 
 /// Where a row is, which decides what dropping something on it means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,11 +110,19 @@ impl Section {
         matches!(self, Self::Group(_))
     }
 
-    /// Puts repositories in front of another one of this section.
-    fn take(&self, library: &mut Library, paths: &[PathBuf], before: &Path) {
+    pub(super) fn title(&self) -> String {
         match self {
-            Self::Group(name) => library.place(paths, Some(name), Some(before)),
-            Self::Favorites => library.place_favorites(paths, Some(before)),
+            Self::Favorites => t!("desktop.home.favorites"),
+            Self::Group(name) => name.clone(),
+            Self::Recent => t!("app.home.recent"),
+        }
+    }
+
+    /// Puts repositories in front of another one of this section, or at its end.
+    pub(super) fn take(&self, library: &mut Library, paths: &[PathBuf], before: Option<&Path>) {
+        match self {
+            Self::Group(name) => library.place(paths, Some(name), before),
+            Self::Favorites => library.place_favorites(paths, before),
             // The order there is that of last use
             Self::Recent => {}
         }
@@ -127,8 +132,8 @@ impl Section {
 /// A row on the page. The repository is what counts for the selection, as a favorite may be in a group as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Place {
-    section: Section,
-    path: PathBuf,
+    pub(super) section: Section,
+    pub(super) path: PathBuf,
 }
 
 impl selection::Row for Place {
@@ -357,7 +362,11 @@ impl Home {
     }
 
     /// Changes the selection with the rows on the page at hand.
-    fn select(&mut self, edit: impl FnOnce(&mut Selection<Place>, &[Place]), cx: &mut Context<Self>) {
+    pub(super) fn select(
+        &mut self,
+        edit: impl FnOnce(&mut Selection<Place>, &[Place]),
+        cx: &mut Context<Self>,
+    ) {
         edit(&mut self.selected, &self.places);
         self.selection_changed(cx);
     }
@@ -575,6 +584,9 @@ impl Home {
             .id("home-list")
             .test_support()
             .size_full()
+            .when(self.is_page_drop_target(), |this| {
+                this.bg(cx.theme().primary.opacity(0.08))
+            })
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
             .role(gpui_kit::Role::List)
@@ -647,10 +659,19 @@ impl Home {
                 let head = self.render_head(section, paths, *total, *collapsed, cx);
                 div().when(ix > 0, |this| this.pt_4()).child(head)
             }
-            Some(Line::Row { place, ix, row }) => div()
+            Some(Line::Row {
+                place,
+                ix: number,
+                row,
+            }) => div()
+                .relative()
                 .pt_1()
+                .when(self.is_drop_target(&place.section), |this| {
+                    this.bg(cx.theme().drop_target)
+                })
                 .when(place.section.is_group(), |this| this.pl(rems(INDENT)))
-                .child(self.render_row(place, *ix, row, cx)),
+                .child(self.render_row(place, *number, row, cx))
+                .children(self.render_drop_mark(ix, cx)),
             Some(Line::Empty { section, filtered }) => {
                 let hint = match section {
                     Section::Group(_) => t!("desktop.home.empty_group"),
@@ -660,6 +681,9 @@ impl Home {
                 div()
                     .px_3()
                     .when(section.is_group(), |this| this.ml(rems(INDENT)))
+                    .when(self.is_drop_target(section), |this| {
+                        this.bg(cx.theme().drop_target)
+                    })
                     .py_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
@@ -686,11 +710,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let title: SharedString = match section {
-            Section::Favorites => t!("desktop.home.favorites").into(),
-            Section::Group(name) => name.clone().into(),
-            Section::Recent => t!("app.home.recent").into(),
-        };
+        let title: SharedString = section.title().into();
         let highlight = theme.drop_target;
         let head = h_flex()
             .id(SharedString::from(format!("head:{}", section.key())))
@@ -703,7 +723,8 @@ impl Home {
             .rounded(theme.radius)
             .text_sm()
             .font_semibold()
-            .text_color(theme.muted_foreground);
+            .text_color(theme.muted_foreground)
+            .when(self.is_drop_target(section), |this| this.bg(highlight));
         let update = (*section != Section::Recent && !paths.is_empty()).then(|| {
             let paths = paths.to_vec();
             common::icon_button(
@@ -726,7 +747,7 @@ impl Home {
                 .children(update)
                 .into_any_element();
         };
-        let (toggled, dropped, moved, menu) = (name.clone(), name.clone(), name.clone(), name.clone());
+        let (toggled, moved, menu) = (name.clone(), name.clone(), name.clone());
         let shadow = title.clone();
         head.hover(|this| this.bg(cx.theme().list_hover))
             .child(
@@ -748,11 +769,7 @@ impl Home {
             .on_drag(DraggedGroup(name.clone()), move |_, _, _, cx| {
                 cx.new(|_| common::DragImage(shadow.clone()))
             })
-            .drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))
             .drag_over::<DraggedGroup>(move |style, _, _, _| style.bg(highlight))
-            .on_drop(move |dragged: &DraggedProjects, _, cx| {
-                arrange(cx, |library| library.place(&dragged.0, Some(&dropped), None));
-            })
             .on_drop(move |dragged: &DraggedGroup, _, cx| {
                 arrange(cx, |library| library.move_group(&dragged.0, Some(&moved)));
             })
@@ -813,8 +830,6 @@ impl Home {
         };
         let (clicked, pressed) = (place.clone(), place.clone());
         let owner = cx.entity().downgrade();
-        let highlight = theme.drop_target;
-        let (into, before) = (section.clone(), path.clone());
         // Rows of the recent list keep the names they always had
         let id = match section {
             Section::Recent => ("recent", ix).into(),
@@ -935,12 +950,6 @@ impl Home {
             )
             .on_drag(DraggedProjects(dragged), move |_, _, _, cx| {
                 cx.new(|_| common::DragImage(shadow.clone()))
-            })
-            .when(arranged, |this| {
-                this.drag_over::<DraggedProjects>(move |style, _, _, _| style.bg(highlight))
-                    .on_drop(move |dragged: &DraggedProjects, _, cx| {
-                        arrange(cx, |library| into.take(library, &dragged.0, &before));
-                    })
             })
             .context_menu(move |menu, _, cx| match owner.upgrade() {
                 Some(owner) => owner.read(cx).menu(menu, cx),

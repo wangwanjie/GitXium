@@ -1,7 +1,9 @@
 //! Arranging, adding and updating repositories on the home page.
 
 use gitxium_core::runner::Git;
-use gpui_kit::{ElementId, component::WindowExt as _, point};
+use gpui_kit::{
+    ElementId, ExternalPaths, FileDropEvent, InputEvent as _, Pixels, Point, component::WindowExt as _, point,
+};
 
 use super::*;
 use crate::{
@@ -806,4 +808,214 @@ async fn the_column_starts_with_the_width_it_had(cx: &mut TestAppContext) {
         // Seldom needed, so it is only in the menu and the command palette
         assert!(window.try_find("home-import").is_none());
     });
+}
+
+/// Folders that are dragged in from another program.
+impl Ui {
+    fn hold_folders(&self, cx: &mut TestAppContext, folders: &[&std::path::Path], at: Point<Pixels>) {
+        let paths = ExternalPaths(folders.iter().map(|path| path.to_path_buf()).collect());
+        self.act(cx, |window, cx| {
+            let entered = FileDropEvent::Entered { position: at, paths };
+            window.dispatch_event(entered.to_platform_input(), cx);
+            let pending = FileDropEvent::Pending { position: at };
+            window.dispatch_event(pending.to_platform_input(), cx);
+        });
+    }
+
+    fn let_go(&self, cx: &mut TestAppContext, at: Point<Pixels>) {
+        self.act(cx, |window, cx| {
+            let submit = FileDropEvent::Submit { position: at };
+            window.dispatch_event(submit.to_platform_input(), cx);
+        });
+    }
+
+    fn drop_in(&self, cx: &mut TestAppContext, folders: &[&std::path::Path], at: Point<Pixels>) {
+        self.hold_folders(cx, folders, at);
+        self.let_go(cx, at);
+    }
+
+    fn middle(&self, cx: &mut TestAppContext, name: &str) -> Point<Pixels> {
+        let name = id(name.to_owned());
+        self.act(cx, |window, _| window.find(name).bounds().center())
+    }
+
+    fn recent(&self, cx: &mut TestAppContext) -> Vec<PathBuf> {
+        cx.update(|cx| settings(cx).recent.iter().map(|repo| repo.path.clone()).collect())
+    }
+
+    fn assert_nothing_open(&self, cx: &mut TestAppContext) {
+        assert!(cx.update(|cx| self.shell.read(cx).tab_paths()).is_empty());
+        self.act(cx, |window, _| assert!(window.try_find("workspace").is_none()));
+    }
+}
+
+#[gpui_kit::test]
+async fn folders_are_listed_in_the_group_they_are_dropped_on(cx: &mut TestAppContext) {
+    let (a, b, c, d, e) = (committed(), committed(), committed(), committed(), committed());
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        arranged(settings, "Work", &[&a, &b]);
+        arranged(settings, "Home", &[]);
+    })
+    .await;
+    let path = |repo: &TestRepo| repo.path().to_owned();
+    let row_b = row("group:Work", &b);
+    ui.wait_for(cx, &row_b).await;
+
+    // On the head: at the end of the group
+    let at = ui.middle(cx, "head:group:Work");
+    ui.drop_in(cx, &[c.path()], at);
+    ui.wait_for(cx, &row("group:Work", &c)).await;
+    assert_eq!(ui.group(cx, "Work"), [path(&a), path(&b), path(&c)]);
+    ui.assert_nothing_open(cx);
+    // It is selected, so that Enter opens it
+    let home = ui.home(cx);
+    let selected = cx.update(|cx| home.read(cx).selection().map(|all| all.projects().to_vec()));
+    assert_eq!(selected, Some(vec![path(&c)]));
+
+    // On the upper half of a row: in front of it, where the mark is
+    let at = ui.middle(cx, &row_b) - point(px(0.), px(10.));
+    ui.hold_folders(cx, &[d.path()], at);
+    ui.act(cx, |window, _| {
+        let (mark, row) = (
+            window.find("drop-mark").bounds(),
+            window.find(id(row_b.clone())).bounds(),
+        );
+        assert!(mark.bottom() <= row.top() + px(1.), "{mark:?} {row:?}");
+    });
+    ui.let_go(cx, at);
+    ui.wait_for(cx, &row("group:Work", &d)).await;
+    assert_eq!(ui.group(cx, "Work"), [path(&a), path(&d), path(&b), path(&c)]);
+
+    // On the lower half: behind it. A folder within a repository stands for all of it
+    std::fs::create_dir(e.path().join("within")).unwrap();
+    let at = ui.middle(cx, &row_b) + point(px(0.), px(10.));
+    ui.drop_in(cx, &[&e.path().join("within")], at);
+    ui.wait_for(cx, &row("group:Work", &e)).await;
+    assert_eq!(
+        ui.group(cx, "Work"),
+        [path(&a), path(&d), path(&b), path(&e), path(&c)]
+    );
+
+    // One that is listed already moves to the other group, which is empty
+    let at = ui.middle(cx, "head:group:Home") + point(px(0.), px(30.));
+    ui.drop_in(cx, &[a.path()], at);
+    ui.wait_for(cx, &row("group:Home", &a)).await;
+    assert_eq!(ui.group(cx, "Home"), [path(&a)]);
+    ui.assert_nothing_open(cx);
+}
+
+#[gpui_kit::test]
+async fn folders_dropped_beside_the_groups_are_listed_only(cx: &mut TestAppContext) {
+    let (a, b, c) = (committed(), committed(), committed());
+    let plain = tempfile::tempdir().unwrap();
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        arranged(settings, "Work", &[&a]);
+        settings.recent.clear();
+    })
+    .await;
+    ui.wait_for(cx, "head:group:Work").await;
+    let path = |repo: &TestRepo| repo.path().to_owned();
+    let at = ui.middle(cx, "home-side");
+    // What is no repository is left out, and one in a group stays there
+    ui.drop_in(cx, &[b.path(), plain.path(), a.path(), c.path()], at);
+    ui.wait_for(cx, "head:recent").await;
+    assert_eq!(ui.recent(cx), [path(&b), path(&c)]);
+    assert_eq!(ui.group(cx, "Work"), [path(&a)]);
+    assert!(!ui.has_dialog(cx));
+    ui.assert_nothing_open(cx);
+    assert!(!plain.path().join(".git").exists());
+}
+
+#[gpui_kit::test]
+async fn a_dropped_folder_without_a_repository_can_get_one(cx: &mut TestAppContext) {
+    let a = committed();
+    let plain = tempfile::tempdir().unwrap();
+    let ui = Ui::open(cx, Vec::new(), |settings| arranged(settings, "Work", &[&a])).await;
+    ui.wait_for(cx, "head:group:Work").await;
+    let at = ui.middle(cx, "head:group:Work");
+    ui.drop_in(cx, &[plain.path()], at);
+    ui.wait_for(cx, "ok").await;
+    assert_eq!(ui.group(cx, "Work").len(), 1);
+    ui.click(cx, "ok");
+    ui.wait(cx, |_, cx| {
+        settings(cx).desktop.library.of_group(Some("Work")).count() == 2
+    })
+    .await;
+    assert!(plain.path().join(".git").exists());
+    ui.assert_nothing_open(cx);
+}
+
+#[gpui_kit::test]
+async fn the_list_scrolls_while_something_is_held_at_its_end(cx: &mut TestAppContext) {
+    let (a, b) = (committed(), committed());
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        arranged(settings, "Work", &[&a]);
+        for ix in 0..25 {
+            settings.recent.push(RecentRepo {
+                path: PathBuf::from(format!("/nowhere/{ix}")),
+                ..RecentRepo::default()
+            });
+        }
+    })
+    .await;
+    ui.wait_for(cx, "head:group:Work").await;
+    let (top, bottom) = ui.act(cx, |window, _| {
+        let list = window.find("home-list").bounds();
+        (
+            point(list.center().x, px(2.)),
+            point(list.center().x, list.bottom() - px(4.)),
+        )
+    });
+    // From outside, down to the end
+    ui.hold_folders(cx, &[b.path()], bottom);
+    ui.wait(cx, |window, _| {
+        let last = window.try_find(("recent", 24usize));
+        last.is_some_and(|row| row.bounds().bottom() < bottom.y)
+    })
+    .await;
+    ui.wait_gone(cx, "head:group:Work").await;
+    // Given up over there: nothing is taken
+    ui.act(cx, |window, cx| {
+        window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    });
+    assert_eq!(ui.recent(cx).len(), 26);
+    // A row of the page, held at the upper edge of the window until the group comes back
+    let from = ui.act(cx, |window, _| window.find(("recent", 20usize)).bounds().center());
+    let drag = |cx: &mut TestAppContext, to: Point<Pixels>| {
+        ui.act(cx, |window, cx| {
+            let moved = gpui_kit::MouseMoveEvent {
+                position: to,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            };
+            window.dispatch_event(moved.to_platform_input(), cx);
+        });
+    };
+    ui.act(cx, |window, cx| {
+        let down = gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position: from,
+            modifiers: gpui_kit::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    drag(cx, from + point(px(0.), px(-20.)));
+    drag(cx, top);
+    ui.wait_for(cx, "head:group:Work").await;
+    let head = ui.middle(cx, "head:group:Work");
+    drag(cx, head);
+    ui.act(cx, |window, cx| {
+        let up = gpui_kit::MouseUpEvent {
+            button: gpui_kit::MouseButton::Left,
+            position: head,
+            modifiers: gpui_kit::Modifiers::default(),
+            click_count: 1,
+        };
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
+    let work = ui.group(cx, "Work");
+    assert_eq!(work.len(), 2, "{work:?}");
+    assert!(work[1].starts_with("/nowhere"));
 }

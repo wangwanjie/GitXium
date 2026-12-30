@@ -360,6 +360,28 @@ pub fn remember_repo(cx: &mut App, repo: RecentRepo) {
     });
 }
 
+/// Puts repositories first in the recent list without opening them. What is known about them is kept.
+pub fn list_repos(cx: &mut App, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    update_settings(cx, |settings| {
+        let (known, others): (Vec<_>, Vec<_>) = std::mem::take(&mut settings.recent)
+            .into_iter()
+            .partition(|repo| paths.contains(&repo.path));
+        let listed = paths.iter().map(|path| {
+            let repo = known.iter().find(|repo| repo.path == *path);
+            repo.cloned().unwrap_or_else(|| RecentRepo {
+                path: path.clone(),
+                ..RecentRepo::default()
+            })
+        });
+        settings.recent = listed.chain(others).collect();
+        // All that were added at once are shown, even if they are many
+        settings.recent.truncate(MAX_RECENT.max(paths.len()));
+    });
+}
+
 /// Applies the chosen language to our texts and to the component library's own texts.
 pub fn apply_language(cx: &App) {
     match settings(cx).language.as_deref().and_then(Language::from_locale) {

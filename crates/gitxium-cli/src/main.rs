@@ -30,6 +30,7 @@ mod plan;
 mod policy;
 mod projects;
 mod query;
+mod recap;
 mod refs_cli;
 mod refs_steps;
 mod requests;

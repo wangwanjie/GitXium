@@ -21,6 +21,7 @@ use crate::{
     plan,
     policy::Level,
     projects::{CloneArgs, GroupCommand, Listing, ProjectCommand},
+    recap::{NotesArgs, RecapArgs},
     refs_cli::{RefsCommand, StashMore},
 };
 
@@ -591,6 +592,10 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<GroupCommand>,
     },
+    /// What you did in a period, across the repositories on the home page, as text for a report.
+    Recap(RecapArgs),
+    /// What is new in a version, from the commits since the previous tag.
+    ReleaseNotes(NotesArgs),
     /// Copy a repository from a remote, in full or in part.
     Clone(CloneArgs),
     /// Create an empty repository. Files in the folder stay.

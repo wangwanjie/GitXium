@@ -5,6 +5,7 @@ mod hosting;
 mod lookup;
 mod places;
 mod projects;
+mod recap;
 pub mod refs;
 
 use std::{
@@ -1567,6 +1568,7 @@ impl Server {
             + Self::edit_tools()
             + Self::project_tools()
             + Self::place_tools()
+            + Self::recap_tools()
             + Self::lookup_tools()
             + Self::hosting_tools()
             + Self::ref_tools()

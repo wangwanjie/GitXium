@@ -10,6 +10,7 @@ mod places_mcp;
 mod plans;
 mod projects_mcp;
 mod reads;
+mod recap_mcp;
 mod refs_mcp;
 
 use std::{
@@ -195,6 +196,8 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "manage_projects",
         "manage_groups",
         "scan_folder",
+        "get_work_recap",
+        "get_release_notes",
         "clone_repository",
         "create_repository",
         "update_projects",

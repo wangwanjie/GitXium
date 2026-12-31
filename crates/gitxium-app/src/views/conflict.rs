@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use gitxium_core::{
     Repository, Result,
-    conflict::{ConflictCause, ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers},
+    conflict::{
+        ConflictCause, ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers, lock_file,
+    },
     merge::{Choice, HunkState, tool},
     model::{ChangeKind, ConflictPart},
 };
@@ -512,8 +514,11 @@ impl ConflictView {
         h_flex()
             .flex_wrap()
             .gap_2()
-            .child(whole("take-ours", ours, || Resolution::Ours))
-            .child(whole("take-theirs", theirs, || Resolution::Theirs))
+            // For lock files the notice above offers the same
+            .when(lock_file(&details.file.path).is_none(), |this| {
+                this.child(whole("take-ours", ours, || Resolution::Ours))
+                    .child(whole("take-theirs", theirs, || Resolution::Theirs))
+            })
             .child(
                 Button::new("merge-window")
                     .small()

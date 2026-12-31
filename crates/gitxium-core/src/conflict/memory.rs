@@ -118,7 +118,11 @@ impl Repository {
     ///
     /// Failing to remember is no reason to stop a merge.
     pub(crate) fn learn_resolutions(&self) {
-        if self.ongoing_blocks() && matches!(self.remembers_conflicts(), Ok(true)) {
+        // The folder is there as soon as Git has noted a conflict. Asked first, because this runs at every commit
+        if self.common_dir().join("rr-cache").is_dir()
+            && self.ongoing_blocks()
+            && matches!(self.remembers_conflicts(), Ok(true))
+        {
             let _ = self.learn();
         }
     }

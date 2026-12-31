@@ -1235,11 +1235,7 @@ fn ref_menu(
         add(
             menu,
             &target,
-            &[
-                &registry::INTEGRATE,
-                &registry::MISSING_COMMITS,
-                &registry::TAKEN_BACK,
-            ],
+            &[&registry::INTEGRATE, &registry::MISSING_COMMITS],
             cx,
         )
     };

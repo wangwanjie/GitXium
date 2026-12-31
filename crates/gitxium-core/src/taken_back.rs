@@ -181,7 +181,8 @@ impl Repository {
                 let kept = kept
                     .and_then(|kept| parents.iter().find(|parent| parent.starts_with(&kept)))
                     .unwrap_or(&parents[0]);
-                self.brought_by(&id, kept, &source, &equal, cancel)?
+                let others: Vec<&Oid> = parents.iter().filter(|parent| *parent != kept).collect();
+                self.brought_by(kept, &others, &source, &equal, cancel)?
             } else if !foreign.contains(&id) || equal.contains(&id) {
                 vec![id.clone()]
             } else {
@@ -213,36 +214,46 @@ impl Repository {
         Ok(search)
     }
 
-    /// The commits that `merge` brought in and that `source` has as well.
+    /// The commits that a merge brought in from its other parents and that `source` has as well. Those that the kept
+    /// side had under another ID already are left out: reverting the merge did not take them back.
     fn brought_by(
         &self,
-        merge: &str,
         kept: &str,
+        others: &[&Oid],
         source: &str,
         equal: &HashSet<Oid>,
         cancel: &Cancel,
     ) -> Result<Vec<Oid>> {
-        let list = |more: &[&str]| -> Result<Vec<Oid>> {
+        let mut brought: Vec<Oid> = vec![];
+        for other in others {
+            let compared = self.count_compared(kept, other)? <= MAX_COMPARED;
             let output = self
                 .git()
                 .cancel(cancel)
-                .args(["rev-list", "--no-merges", "--topo-order"])
+                .args(["rev-list", "--no-merges", "--topo-order", "--right-only"])
+                .args(compared.then_some("--cherry-pick"))
                 .arg(format!("--max-count={MAX_OF_MERGE}"))
-                .args([merge, "--not", kept])
-                .args(more)
-                .run()?;
-            Ok(output.text().lines().map(str::to_owned).collect())
-        };
-        let brought = list(&[])?;
-        let foreign: HashSet<Oid> = list(&[source])?.into_iter().collect();
-        Ok(brought
-            .into_iter()
-            .filter(|id| !foreign.contains(id) || equal.contains(id))
-            .collect())
+                .arg(format!("{kept}...{other}"))
+                .run()?
+                .text();
+            let found: Vec<Oid> = output.lines().map(str::to_owned).collect();
+            let foreign = self.outside_of(&found, source)?;
+            brought.extend(
+                found
+                    .into_iter()
+                    .filter(|id| !foreign.contains(id) || equal.contains(id)),
+            );
+        }
+        let mut seen = HashSet::new();
+        brought.retain(|id| seen.insert(id.clone()));
+        Ok(brought)
     }
 
     /// Which of these commits are not part of the history of `tip`.
     fn outside_of(&self, commits: &[Oid], tip: &str) -> Result<HashSet<Oid>> {
+        if commits.is_empty() {
+            return Ok(HashSet::new());
+        }
         let output = self
             .git()
             .args(["rev-list", "--stdin"])
@@ -515,6 +526,22 @@ mod tests {
             assert_eq!(head(&repo), before);
             assert_eq!(repo.git(&["status", "--porcelain"]), "");
         }
+    }
+
+    #[test]
+    fn what_was_there_before_the_merge_is_not_missing() {
+        let repo = TestRepo::new();
+        repo.commit("base", "base", "base");
+        repo.git(&["switch", "-qc", "topic"]);
+        let one = repo.commit("one", "1", "topic one");
+        repo.commit("two", "2", "topic two");
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["cherry-pick", &one]);
+        repo.git(&["merge", "-q", "--no-edit", "topic"]);
+        repo.git(&["revert", "--no-edit", "-m", "1", "HEAD"]);
+        assert_eq!(repo.read("one"), "1");
+        let found = search(&repo, Strategy::Merge);
+        assert_eq!(subjects(&found.found[0].commits), ["topic two"]);
     }
 
     #[test]

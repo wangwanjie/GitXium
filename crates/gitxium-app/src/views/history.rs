@@ -156,6 +156,8 @@ impl HistoryView {
                     }
                 }
                 DiffPaneEvent::Looked => cx.notify(),
+                // Only staged lines on the page of changes can be committed
+                DiffPaneEvent::Commit(_) => {}
             }),
             cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
             cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {

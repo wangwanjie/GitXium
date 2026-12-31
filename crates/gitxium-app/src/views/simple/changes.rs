@@ -128,6 +128,8 @@ impl SimpleChanges {
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
                 DiffPaneEvent::Looked => cx.notify(),
+                // Only staged lines on the page of changes can be committed
+                DiffPaneEvent::Commit(_) => {}
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {

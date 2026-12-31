@@ -124,7 +124,13 @@ pub struct ChangesView {
 
 impl ChangesView {
     pub fn new(repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().fills().editable());
+        let diff = cx.new(|cx| {
+            DiffPane::new(repo.clone(), cx)
+                .walks()
+                .fills()
+                .editable()
+                .commits()
+        });
         let conflict = cx.new(|cx| ConflictView::new(repo.clone(), window, cx));
         let commit_box = cx.new(|cx| CommitBox::new(repo.clone(), window, cx));
         let subscriptions = vec![
@@ -134,10 +140,19 @@ impl ChangesView {
                     this.on_status(cx);
                 }
             }),
-            cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
-                DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
-                DiffPaneEvent::Looked => cx.notify(),
-            }),
+            cx.subscribe_in(
+                &diff,
+                window,
+                |this, _, event: &DiffPaneEvent, window, cx| match event {
+                    DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
+                    DiffPaneEvent::Looked => cx.notify(),
+                    DiffPaneEvent::Commit(part) => {
+                        this.commit_box.update(cx, |commit_box, cx| {
+                            commit_box.commit_lines(part.clone(), window, cx)
+                        });
+                    }
+                },
+            ),
         ];
         let mut this = Self {
             repo,

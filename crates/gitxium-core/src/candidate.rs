@@ -3,7 +3,7 @@
 //! Previews, checks, drafts and the commit itself all start from the same candidate, so what was looked at is what is
 //! committed. Building one changes nothing: the index copy and new objects live in a temporary folder.
 
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -11,9 +11,9 @@ use tempfile::TempDir;
 use crate::{
     commit::CommitOptions,
     error::{ErrorCode, GitError, Result},
-    index::{FROM_STDIN, LITERAL, clean_paths, covers},
+    index::{FROM_STDIN, LITERAL, clean_paths, covers, with_lines},
     journal::{self, Raw, nul_joined, nul_split},
-    model::{DiffSource, FileChange, Oid, Ongoing},
+    model::{ChangeKind, DiffOptions, DiffSource, FileChange, Hunk, LineKind, Oid, Ongoing, Status},
     repo::Repository,
     runner::{Cancel, Git},
     safety::{CheckOptions, Finding},
@@ -28,6 +28,18 @@ pub enum CommitScope {
     Paths(Vec<String>),
     /// Whatever is staged, plus these paths as they are on disk.
     IndexAndPaths(Vec<String>),
+    /// Only some staged lines of one file. Everything else stays staged and is left out.
+    Lines(StagedLines),
+}
+
+/// Changed lines of a staged file, as they were on screen when they were chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedLines {
+    pub path: String,
+    /// `(hunk, line)` in the hunks of `file_diff(Staged, path)` with default options.
+    pub lines: Vec<(usize, usize)>,
+    /// These hunks. Positions alone would mean other lines as soon as the file is staged again.
+    pub seen: Vec<Hunk>,
 }
 
 /// Identifies the content of a candidate. Equal values mean the same commit content on the same parent.
@@ -136,6 +148,48 @@ fn names(file: &FileChange) -> impl Iterator<Item = Raw> {
         .into_iter()
 }
 
+fn refuse_conflicts(status: &Status) -> Result<()> {
+    if status.conflicts.is_empty() {
+        return Ok(());
+    }
+    Err(GitError::new(
+        ErrorCode::Conflict,
+        format!("{} file(s) still have conflicts", status.conflicts.len()),
+    )
+    .with_hint("Resolve the conflicts first."))
+}
+
+/// Takes staged content that stays behind out of a scratch index.
+fn unstage_in(view: &Repository, status: &Status, paths: &[Raw], cancel: &Cancel) -> Result<()> {
+    if let Some(Ongoing::Merge | Ongoing::CherryPick | Ongoing::Revert) = status.ongoing {
+        // Leaving a part out would record the combination as finished without it
+        return Err(GitError::new(
+            ErrorCode::Conflict,
+            "a merge or similar operation is in progress and can only be committed as a whole",
+        )
+        .with_hint("Include all staged files, or abort the operation."));
+    }
+    view.git()
+        .writes()
+        .cancel(cancel)
+        .args([LITERAL, "reset", "-q"])
+        .args(FROM_STDIN)
+        .stdin(nul_joined(paths))
+        .run()?;
+    Ok(())
+}
+
+fn write_tree(view: &Repository, cancel: &Cancel) -> Result<Oid> {
+    // Entries that did not change may be missing locally in a partial clone; asking for them would use the network
+    let tree = view
+        .git()
+        .writes()
+        .cancel(cancel)
+        .args(["write-tree", "--missing-ok"])
+        .run()?;
+    Ok(tree.line())
+}
+
 impl Candidate {
     /// A read-only view in which this candidate is what is staged.
     pub fn repository(&self) -> &Repository {
@@ -168,6 +222,7 @@ impl Repository {
             CommitScope::Index => (vec![], true),
             CommitScope::Paths(paths) => (clean_paths(paths)?, false),
             CommitScope::IndexAndPaths(paths) => (clean_paths(paths)?, true),
+            CommitScope::Lines(part) => return self.assemble_lines(part, detached, cancel),
         };
         // Such a name is not the real one, so the file would silently stay behind
         if let Some(path) = named.iter().find(|path| {
@@ -179,13 +234,7 @@ impl Repository {
             );
         }
         let status = self.status()?;
-        if !status.conflicts.is_empty() {
-            return Err(GitError::new(
-                ErrorCode::Conflict,
-                format!("{} file(s) still have conflicts", status.conflicts.len()),
-            )
-            .with_hint("Resolve the conflicts first."));
-        }
+        refuse_conflicts(&status)?;
         let unmatched = named
             .iter()
             .filter(|path| {
@@ -209,28 +258,13 @@ impl Repository {
 
         let mut left_out = vec![];
         if !keeps_index {
-            let staged = self
-                .git()
-                .args(["diff-index", "--cached", "--name-only", "-z", "--no-renames"])
-                .args(["--ignore-submodules=none", &self.head_or_empty_tree()?, "--"])
-                .run()?;
-            left_out.extend(nul_split(&staged.stdout).filter(|path| !coverage.has(path)));
+            left_out.extend(
+                self.staged_paths()?
+                    .into_iter()
+                    .filter(|path| !coverage.has(path)),
+            );
             if !left_out.is_empty() {
-                if let Some(Ongoing::Merge | Ongoing::CherryPick | Ongoing::Revert) = status.ongoing {
-                    // Leaving a part out would record the combination as finished without it
-                    return Err(GitError::new(
-                        ErrorCode::Conflict,
-                        "a merge or similar operation is in progress and can only be committed as a whole",
-                    )
-                    .with_hint("Include all staged files, or abort the operation."));
-                }
-                view.git()
-                    .writes()
-                    .cancel(cancel)
-                    .args([LITERAL, "reset", "-q"])
-                    .args(FROM_STDIN)
-                    .stdin(nul_joined(&left_out))
-                    .run()?;
+                unstage_in(&view, &status, &left_out, cancel)?;
             }
         }
         let from_disk: Vec<Raw> = status
@@ -243,14 +277,7 @@ impl Repository {
             view.add_paths(&view.git().writes().cancel(cancel), &from_disk)?;
         }
 
-        // Entries that did not change may be missing locally in a partial clone; asking for them would use the network
-        let tree = view
-            .git()
-            .writes()
-            .cancel(cancel)
-            .args(["write-tree", "--missing-ok"])
-            .run()?
-            .line();
+        let tree = write_tree(&view, cancel)?;
         let info = CandidateInfo {
             id: CandidateId {
                 head: status.head.clone(),
@@ -277,6 +304,93 @@ impl Repository {
             covered,
             left_out,
         })
+    }
+
+    /// Everything staged is taken back in the scratch index, and the chosen lines are put on top of the last commit.
+    fn assemble_lines(&self, part: &StagedLines, detached: bool, cancel: &Cancel) -> Result<Assembled> {
+        clean_paths(std::slice::from_ref(&part.path))?;
+        let status = self.status()?;
+        refuse_conflicts(&status)?;
+        let diff = self.file_diff(&DiffSource::Staged, &part.path, DiffOptions::default())?;
+        if diff.hunks != part.seen {
+            return Err(GitError::stale(&part.path));
+        }
+        let kind = diff.change.kind;
+        let before = match kind {
+            ChangeKind::Added => vec![],
+            _ => {
+                let source = diff.change.old_path.as_ref().unwrap_or(&part.path);
+                let blob = format!("{}:{source}", self.head_or_empty_tree()?);
+                self.git().args(["cat-file", "blob", &blob]).run()?.stdout
+            }
+        };
+        let content = with_lines(&before, &diff, &part.lines)?;
+
+        let left_out = self.staged_paths()?;
+        let view = self.with_overlay(self.scratch_index(detached)?);
+        unstage_in(&view, &status, &left_out, cancel)?;
+        let writes = || view.git().writes().cancel(cancel);
+        let remove = |path: &str| {
+            writes()
+                .args(["update-index", "--force-remove", "--", path])
+                .run()
+                .map(drop)
+        };
+        if let Some(old) = &diff.change.old_path
+            && kind == ChangeKind::Renamed
+        {
+            remove(old)?;
+        }
+        let changed = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let changed = changed.filter(|line| line.kind != LineKind::Context).count();
+        let chosen: HashSet<_> = part.lines.iter().collect();
+        if kind == ChangeKind::Deleted && chosen.len() == changed {
+            remove(&part.path)?;
+        } else {
+            let oid = writes()
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(content)
+                .run()?
+                .line();
+            // What is left of a deleted file keeps the mode it had
+            let mode = diff.new_mode.as_deref().filter(|_| kind != ChangeKind::Deleted);
+            let mode = mode.or(diff.old_mode.as_deref()).unwrap_or("100644");
+            writes()
+                .args(["update-index", "--add", "-z", "--index-info"])
+                .stdin(format!("{mode} {oid} 0\t{}\0", part.path))
+                .run()?;
+        }
+        let info = CandidateInfo {
+            id: CandidateId {
+                head: status.head.clone(),
+                tree: write_tree(&view, cancel)?,
+            },
+            files: view.changed_files(&DiffSource::Staged)?,
+            whole_files: vec![],
+            left_out: status
+                .staged
+                .iter()
+                .filter(|file| file.path != part.path)
+                .cloned()
+                .collect(),
+            unmatched: vec![],
+        };
+        Ok(Assembled {
+            candidate: Candidate { info, view },
+            covered: vec![],
+            // The file itself as well: its index entry has the other lines, which are what is staged from now on
+            left_out,
+        })
+    }
+
+    /// Every path whose index entry differs from the last commit.
+    fn staged_paths(&self) -> Result<Vec<Raw>> {
+        let staged = self
+            .git()
+            .args(["diff-index", "--cached", "--name-only", "-z", "--no-renames"])
+            .args(["--ignore-submodules=none", &self.head_or_empty_tree()?, "--"])
+            .run()?;
+        Ok(nul_split(&staged.stdout).collect())
     }
 
     /// A view with an index and an object store of its own, for trying things out.
@@ -595,6 +709,96 @@ mod tests {
         commit(&repo, &paths(&["a.txt", "b.txt"]), "Merged");
         assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
         assert!(repo.repo.status().unwrap().ongoing.is_none());
+    }
+
+    /// The changed lines of a staged file whose text is in the list.
+    fn staged_lines(repo: &TestRepo, path: &str, texts: &[&str]) -> CommitScope {
+        let diff = repo
+            .repo
+            .file_diff(&DiffSource::Staged, path, DiffOptions::default())
+            .unwrap();
+        let mut lines = vec![];
+        for (hunk_ix, hunk) in diff.hunks.iter().enumerate() {
+            for (line_ix, line) in hunk.lines.iter().enumerate() {
+                if line.kind != LineKind::Context && texts.contains(&line.text.as_str()) {
+                    lines.push((hunk_ix, line_ix));
+                }
+            }
+        }
+        CommitScope::Lines(StagedLines {
+            path: path.into(),
+            lines,
+            seen: diff.hunks,
+        })
+    }
+
+    #[test]
+    fn some_staged_lines_are_committed_and_the_rest_stays_staged() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "1\n2\n3\n", "First");
+        repo.commit("b.txt", "b\n", "Second");
+        repo.write("a.txt", "one\n2\n3\nfour\n");
+        repo.write("b.txt", "b changed\n");
+        repo.git(&["add", "-A"]);
+        repo.write("a.txt", "one\n2\n3\nfour\nnot staged\n");
+        let (index, head) = (repo.git(&["ls-files", "-s"]), repo.git(&["rev-parse", "HEAD"]));
+        let scope = staged_lines(&repo, "a.txt", &["1", "one"]);
+        let before = fingerprint(&repo);
+        assert_eq!(names(&preview(&repo, &scope).info.files), ["a.txt"]);
+        assert_eq!(names(&preview(&repo, &scope).info.left_out), ["b.txt"]);
+        assert_eq!(fingerprint(&repo), before);
+
+        let done = commit(&repo, &scope, "Only one");
+        assert!(done.changed_by_hooks.is_empty() && done.index_error.is_none());
+        assert_eq!(repo.git(&["show", "HEAD:a.txt"]), "one\n2\n3");
+        assert_eq!(repo.git(&["show", "HEAD:b.txt"]), "b");
+        assert_eq!(repo.git(&["ls-files", "-s"]), index);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "MM a.txt\nM  b.txt");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["ls-files", "-s"]), index);
+    }
+
+    #[test]
+    fn lines_of_new_deleted_and_renamed_files() {
+        let repo = TestRepo::new();
+        repo.write("new.txt", "a\nb\n");
+        repo.git(&["add", "-A"]);
+        // Before the first commit
+        commit(&repo, &staged_lines(&repo, "new.txt", &["a"]), "First");
+        assert_eq!(repo.git(&["show", "HEAD:new.txt"]), "a");
+        commit(&repo, &staged_lines(&repo, "new.txt", &["b"]), "Second");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+        repo.git(&["rm", "-q", "new.txt"]);
+        commit(&repo, &staged_lines(&repo, "new.txt", &["a"]), "Half gone");
+        assert_eq!(repo.git(&["show", "HEAD:new.txt"]), "b");
+        commit(&repo, &staged_lines(&repo, "new.txt", &["b"]), "Gone");
+        assert_eq!(repo.git(&["ls-tree", "--name-only", "HEAD"]), "");
+
+        repo.commit("old.txt", "1\n2\n3\n4\n5\n6\n7\n8\n", "Old");
+        repo.git(&["mv", "old.txt", "moved.txt"]);
+        repo.write("moved.txt", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        repo.git(&["add", "-A"]);
+        commit(&repo, &staged_lines(&repo, "moved.txt", &["9"]), "Moved");
+        assert_eq!(repo.git(&["ls-tree", "--name-only", "HEAD"]), "moved.txt");
+        assert_eq!(repo.git(&["show", "HEAD:moved.txt"]), "1\n2\n3\n4\n5\n6\n7\n8\n9");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "M  moved.txt");
+    }
+
+    #[test]
+    fn lines_that_are_no_longer_what_was_seen_are_refused() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "1\n", "First");
+        repo.write("a.txt", "1\n2\n");
+        repo.git(&["add", "-A"]);
+        let scope = staged_lines(&repo, "a.txt", &["2"]);
+        let none = staged_lines(&repo, "a.txt", &[]);
+        assert!(repo.repo.candidate(&none, &Cancel::new()).is_err());
+        repo.write("a.txt", "0\n1\n2\n");
+        repo.git(&["add", "-A"]);
+        let error = repo.repo.candidate(&scope, &Cancel::new()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StalePlan);
     }
 
     #[test]

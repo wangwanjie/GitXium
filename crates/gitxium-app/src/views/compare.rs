@@ -98,7 +98,7 @@ impl CompareView {
             }),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => this.walk(*forward, cx),
-                DiffPaneEvent::Looked => {}
+                DiffPaneEvent::Looked | DiffPaneEvent::Commit(_) => {}
             }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {

@@ -12,7 +12,7 @@ use std::{
 use gitxium_core::{
     ErrorCode, GitError,
     ai::DraftInput,
-    candidate::{CandidateId, CommitScope, Committed},
+    candidate::{CandidateId, CommitScope, Committed, StagedLines},
     commit::CommitOptions,
     identity::IdentityInfo,
     runner::Cancel,
@@ -314,10 +314,23 @@ impl CommitBox {
         }
     }
 
+    /// Goes on with only these staged lines. They are committed once there is a message, like everything else.
+    pub fn commit_lines(&mut self, part: StagedLines, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.set_scope(CommitScope::Lines(part), cx);
+            self.focus(window, cx);
+        }
+    }
+
     /// Finds out how the chosen files differ from what is staged, which simple mode would otherwise hide.
     fn compare_with_index(&mut self, cx: &App) {
         self.whole_files.clear();
         self.left_out = 0;
+        if let (CommitScope::Lines(part), Some(status)) = (&self.scope, self.repo.read(cx).status())
+            && !status.staged.iter().any(|file| file.path == part.path)
+        {
+            self.scope = CommitScope::Index;
+        }
         let CommitScope::Paths(paths) = &self.scope else {
             return;
         };
@@ -374,6 +387,7 @@ impl CommitBox {
                 .status()
                 .map_or(0, |status| status.staged.len()),
             CommitScope::Paths(paths) | CommitScope::IndexAndPaths(paths) => paths.len(),
+            CommitScope::Lines(_) => 1,
         }
     }
 
@@ -437,6 +451,7 @@ impl CommitBox {
                 }
                 Err(error) => {
                     this.busy = false;
+                    this.drop_stale_lines(&error);
                     cx.notify();
                     windows::present(&this.repo, cx, |window, cx| {
                         dialogs::show_error(error, window, cx)
@@ -445,6 +460,36 @@ impl CommitBox {
             });
         })
         .detach();
+    }
+
+    /// Lines that were staged differently in the meantime cannot be committed any more; they have to be selected again.
+    fn drop_stale_lines(&mut self, error: &GitError) {
+        if error.code == ErrorCode::StalePlan && matches!(self.scope, CommitScope::Lines(_)) {
+            self.scope = CommitScope::Index;
+        }
+    }
+
+    /// Says that only some lines will be committed, and offers to go back to all that is staged.
+    fn render_part(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let CommitScope::Lines(part) = &self.scope else {
+            return None;
+        };
+        let text = t!("commit.only_lines", count = part.lines.len(), name = part.path);
+        let panel = h_flex()
+            .id("commit-part")
+            .test_support()
+            .p_2()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(common::selection(cx))
+            .text_sm()
+            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                common::icon_button("commit-all", IconName::Close, t!("commit.all_staged"))
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(CommitScope::Index, cx))),
+            );
+        Some(panel.into_any_element())
     }
 
     fn commit_now(&mut self, checked: Checked, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,6 +529,10 @@ impl CommitBox {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if let Some(done) = outcome {
+                    // The next commit is about everything staged again
+                    if matches!(this.scope, CommitScope::Lines(_)) {
+                        this.scope = CommitScope::Index;
+                    }
                     this.amend = false;
                     this.once = OneTime::default();
                     this.browsing = None;
@@ -961,6 +1010,8 @@ impl Render for CommitBox {
             t!("app.simple.save")
         } else if self.amend {
             t!("app.commit.amend_button")
+        } else if matches!(self.scope, CommitScope::Lines(_)) {
+            t!("diff.commit_lines")
         } else {
             t!("app.commit.button", count = count)
         };
@@ -984,6 +1035,7 @@ impl Render for CommitBox {
             .border_color(cx.theme().border)
             .children(self.render_saved(cx))
             .children(self.render_proposal(cx))
+            .children(self.render_part(cx))
             .child(
                 div()
                     .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {

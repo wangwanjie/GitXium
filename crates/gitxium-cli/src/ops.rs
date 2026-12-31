@@ -634,6 +634,7 @@ impl Operation {
                     CommitScope::Paths(paths) | CommitScope::IndexAndPaths(paths) => {
                         paths.iter().try_for_each(|path| check_path(path))
                     }
+                    CommitScope::Lines(part) => check_path(&part.path),
                 }
             }
             Self::BranchCreate { name, start, .. } => {

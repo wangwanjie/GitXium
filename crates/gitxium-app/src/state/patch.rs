@@ -1,6 +1,9 @@
 //! Converts core diffs for display and maps line selections back to core indices.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use gitxium_core::{
     GitError, Result,
@@ -245,35 +248,112 @@ fn patch(hunks: &[Hunk], name: &str) -> String {
     out
 }
 
-/// The text of the lines a selection covers, unchanged ones included. With numbers it can be quoted in a review.
-pub fn copy_lines(read: &FileView, range: &DiffLineRange, numbers: bool) -> String {
-    let single = range.side() == range.end_side();
-    let number = |side: DiffSide, line: &gitxium_core::model::DiffLine| match side {
+fn number(side: DiffSide, line: &DiffLine) -> Option<usize> {
+    let number = match side {
         DiffSide::Original => line.old_line,
         _ => line.new_line,
     };
-    let all: Vec<_> = read.hunks().iter().flat_map(|hunk| &hunk.lines).collect();
-    let find = |side, wanted: usize| {
-        all.iter()
-            .position(|line| number(side, line).is_some_and(|line| line as usize == wanted))
-    };
-    let (Some(a), Some(b)) = (
-        find(range.side(), range.start()),
-        find(range.end_side(), range.end()),
-    ) else {
-        return String::new();
-    };
-    let lines = all[a.min(b)..=a.max(b)]
-        .iter()
-        // On one side the lines of the other are not selected, even in between
-        .filter(|line| !single || number(range.side(), line).is_some());
-    let mut out = String::new();
-    if numbers {
-        out.push_str(&read.diff.change.path);
-        out.push('\n');
+    number.map(|number| number as usize)
+}
+
+/// Rows count all lines at hand from 0, whether or not they are folded away.
+pub fn row_of(shown: &[Hunk], side: DiffSide, wanted: usize) -> Option<usize> {
+    let mut lines = shown.iter().flat_map(|hunk| &hunk.lines);
+    lines.position(|line| number(side, line) == Some(wanted))
+}
+
+/// The rows a range covers. On one side the lines of the other are not selected, even in between; across sides
+/// everything in between is.
+pub fn covered_rows(shown: &[Hunk], range: &DiffLineRange) -> BTreeSet<usize> {
+    let lines = || shown.iter().flat_map(|hunk| &hunk.lines).enumerate();
+    if range.side() == range.end_side() {
+        let (low, high) = (range.start().min(range.end()), range.start().max(range.end()));
+        return lines()
+            .filter(|(_, line)| number(range.side(), line).is_some_and(|line| (low..=high).contains(&line)))
+            .map(|(row, _)| row)
+            .collect();
     }
-    for line in lines {
+    let (Some(a), Some(b)) = (
+        row_of(shown, range.side(), range.start()),
+        row_of(shown, range.end_side(), range.end()),
+    ) else {
+        return BTreeSet::new();
+    };
+    (a.min(b)..=a.max(b)).collect()
+}
+
+/// The range that covers exactly these rows, if there is one. Only the unified view has ranges across sides.
+pub fn range_of(
+    shown: &[Hunk],
+    path: &SharedString,
+    rows: &BTreeSet<usize>,
+    across: bool,
+) -> Option<DiffLineRange> {
+    let (first, last) = (*rows.first()?, *rows.last()?);
+    let line = |row: usize| shown.iter().flat_map(|hunk| &hunk.lines).nth(row);
+    let (first, last) = (line(first)?, line(last)?);
+    const SIDES: [DiffSide; 2] = [DiffSide::Modified, DiffSide::Original];
+    let pairs = SIDES
+        .iter()
+        .flat_map(|from| SIDES.iter().map(move |to| (*from, *to)));
+    pairs
+        .filter(|(from, to)| across || from == to)
+        .filter_map(|(from, to)| {
+            let (start, end) = (number(from, first)?, number(to, last)?);
+            Some(DiffLineRange::new(path.clone(), from, start, end).with_end_side(to))
+        })
+        .find(|range| covered_rows(shown, range) == *rows)
+}
+
+/// Stretches of neighbouring lines on one side, for highlighting rows no single range covers.
+pub fn stretches(shown: &[Hunk], path: &SharedString, rows: &BTreeSet<usize>) -> Vec<DiffLineRange> {
+    let lines = shown.iter().flat_map(|hunk| &hunk.lines).enumerate();
+    let places = lines
+        .filter(|(row, _)| rows.contains(row))
+        .filter_map(|(_, line)| position(path, line));
+    let mut all: Vec<(DiffSide, usize, usize)> = Vec::new();
+    for place in places {
+        match all.last_mut() {
+            Some((side, _, end)) if *side == place.side() && *end + 1 == place.line() => *end += 1,
+            _ => all.push((place.side(), place.line(), place.line())),
+        }
+    }
+    all.into_iter()
+        .map(|(side, start, end)| DiffLineRange::new(path.clone(), side, start, end))
+        .collect()
+}
+
+/// The row a text selection on one side ends in, found by its text because the component only tells that.
+pub fn text_end(shown: &[Hunk], start: usize, side: DiffSide, text: &str) -> usize {
+    let further = text.matches('\n').count();
+    let lines: Vec<_> = shown
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .enumerate()
+        .filter(|(_, line)| number(side, line).is_some())
+        .collect();
+    let Some(at) = lines.iter().position(|(row, _)| *row == start) else {
+        return start;
+    };
+    let first = text.split('\n').next().unwrap_or_default();
+    let down = lines.get(at + further).filter(|(_, end)| {
+        let last = text.rsplit('\n').next().unwrap_or_default();
+        lines[at].1.text.ends_with(first) && end.text.starts_with(last)
+    });
+    let end = down.or_else(|| lines.get(at.checked_sub(further)?));
+    end.map_or(start, |(row, _)| *row)
+}
+
+/// The text of these rows, unchanged ones included. With numbers it can be quoted in a review.
+pub fn copy_rows(read: &FileView, rows: &BTreeSet<usize>, numbers: bool) -> String {
+    let mut out = String::new();
+    let lines = read.hunks().iter().flat_map(|hunk| &hunk.lines).enumerate();
+    for (_, line) in lines.filter(|(row, _)| rows.contains(row)) {
         if numbers {
+            if out.is_empty() {
+                out.push_str(&read.diff.change.path);
+                out.push('\n');
+            }
             let (sign, number) = match line.kind {
                 LineKind::Removed => ('-', line.old_line),
                 LineKind::Added => ('+', line.new_line),
@@ -288,55 +368,27 @@ pub fn copy_lines(read: &FileView, range: &DiffLineRange, numbers: bool) -> Stri
     out
 }
 
-/// The changed lines a selection covers, as core's `(hunk, line)` indices.
-/// A range on one side covers only that side; a range across sides covers everything in between.
+pub fn copy_lines(read: &FileView, range: &DiffLineRange, numbers: bool) -> String {
+    copy_rows(read, &covered_rows(read.hunks(), range), numbers)
+}
+
+/// The changed lines among these rows, as core's `(hunk, line)` indices.
 /// `shown` are the lines on screen, which may be more than the hunks have.
-pub fn select_lines(hunks: &[Hunk], shown: &[Hunk], range: &DiffLineRange) -> LineSelection {
-    let number = |side: DiffSide, line: &gitxium_core::model::DiffLine| match side {
-        DiffSide::Original => line.old_line,
-        _ => line.new_line,
-    };
-    let lines = || {
-        hunks.iter().enumerate().flat_map(|(hunk_ix, hunk)| {
-            hunk.lines
-                .iter()
-                .enumerate()
-                .map(move |(line_ix, line)| ((hunk_ix, line_ix), line))
-        })
-    };
-    let changed = |line: &gitxium_core::model::DiffLine| line.kind != LineKind::Context;
-    if range.side() == range.end_side() {
-        let (low, high) = (range.start().min(range.end()), range.start().max(range.end()));
-        return LineSelection::Lines(
-            lines()
-                .filter(|(_, line)| {
-                    changed(line)
-                        && number(range.side(), line)
-                            .is_some_and(|line| (low..=high).contains(&(line as usize)))
-                })
-                .map(|(at, _)| at)
-                .collect(),
-        );
-    }
-    // The ends may be unchanged lines that no hunk has, so everything on screen decides about the order
-    let all: Vec<_> = shown.iter().flat_map(|hunk| &hunk.lines).collect();
-    let find = |side, wanted: usize| {
-        all.iter()
-            .position(|line| number(side, line).is_some_and(|line| line as usize == wanted))
-    };
-    let (Some(a), Some(b)) = (
-        find(range.side(), range.start()),
-        find(range.end_side(), range.end()),
-    ) else {
-        return LineSelection::Lines(Vec::new());
-    };
-    let covered: HashSet<_> = all[a.min(b)..=a.max(b)]
+pub fn select_rows(hunks: &[Hunk], shown: &[Hunk], rows: &BTreeSet<usize>) -> LineSelection {
+    let changed = |line: &DiffLine| line.kind != LineKind::Context;
+    let covered: HashSet<_> = shown
         .iter()
-        .filter(|line| changed(line))
-        .map(|line| (line.old_line, line.new_line))
+        .flat_map(|hunk| &hunk.lines)
+        .enumerate()
+        .filter(|(row, line)| changed(line) && rows.contains(row))
+        .map(|(_, line)| (line.old_line, line.new_line))
         .collect();
+    let lines = hunks.iter().enumerate().flat_map(|(hunk_ix, hunk)| {
+        let lines = hunk.lines.iter().enumerate();
+        lines.map(move |(line_ix, line)| ((hunk_ix, line_ix), line))
+    });
     LineSelection::Lines(
-        lines()
+        lines
             .filter(|(_, line)| changed(line) && covered.contains(&(line.old_line, line.new_line)))
             .map(|(at, _)| at)
             .collect(),
@@ -351,6 +403,10 @@ mod tests {
     };
 
     use super::*;
+
+    fn select_lines(hunks: &[Hunk], shown: &[Hunk], range: &DiffLineRange) -> LineSelection {
+        select_rows(hunks, shown, &covered_rows(shown, range))
+    }
 
     fn line(kind: LineKind, old: u32, new: u32, text: &str) -> DiffLine {
         DiffLine {
@@ -432,6 +488,47 @@ mod tests {
             select_lines(&file.diff.hunks, file.hunks(), &across),
             LineSelection::Lines(vec![(0, 1), (0, 2)])
         );
+    }
+
+    #[test]
+    fn scattered_rows_have_no_range_but_can_be_selected_and_copied() {
+        let file = sample();
+        let name = SharedString::from("file.rs");
+        let rows = |rows: &[usize]| rows.iter().copied().collect::<BTreeSet<_>>();
+        let range = |rows: &BTreeSet<usize>, across| range_of(file.hunks(), &name, rows, across);
+        for wanted in [&[0][..], &[1], &[1, 2], &[0, 1, 2, 3, 4], &[2, 3]] {
+            let wanted = rows(wanted);
+            let found = range(&wanted, true).expect("a range");
+            assert_eq!(covered_rows(file.hunks(), &found), wanted);
+        }
+        assert_eq!(range(&rows(&[1, 2]), false), None);
+        assert_eq!(range(&rows(&[]), true), None);
+        let scattered = rows(&[0, 1, 3]);
+        assert_eq!(range(&scattered, true), None);
+        assert_eq!(
+            select_rows(&file.diff.hunks, file.hunks(), &scattered),
+            LineSelection::Lines(vec![(0, 1), (0, 3)])
+        );
+        assert_eq!(
+            copy_rows(&file, &scattered, false),
+            "fn main() {\n    old();\r\n    more();\n"
+        );
+        let places: Vec<_> = stretches(file.hunks(), &name, &rows(&[1, 2, 3]))
+            .iter()
+            .map(|range| (range.side(), range.start(), range.end()))
+            .collect();
+        assert_eq!(places, [(DiffSide::Original, 2, 2), (DiffSide::Modified, 2, 3)]);
+    }
+
+    #[test]
+    fn the_end_of_picked_text_is_found_in_both_directions() {
+        let file = sample();
+        let end = |start, text| text_end(file.hunks(), start, DiffSide::Modified, text);
+        assert_eq!(end(2, "new();\n    mo"), 3);
+        assert_eq!(end(3, "main() {\n    new();\n  "), 0);
+        assert_eq!(end(2, "new"), 2);
+        // A line of the other side
+        assert_eq!(end(1, "a\nb"), 1);
     }
 
     #[test]

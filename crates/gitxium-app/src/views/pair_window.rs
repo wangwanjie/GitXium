@@ -145,7 +145,7 @@ impl PairView {
                         this.step(*forward, cx);
                     }
                 }
-                DiffPaneEvent::Looked => {}
+                DiffPaneEvent::Looked | DiffPaneEvent::Commit(_) => {}
             }),
             cx.on_release(|this, _| this.cancel.cancel()),
         ];

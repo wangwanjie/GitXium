@@ -1101,6 +1101,7 @@
   "app.reason.pick_worktree": "先にワークツリーを選択してください",
   "app.reason.pinned": "固定されています。先に解除してください",
   "app.reason.professional_only": "プロフェッショナルモードのみ",
+  "app.reason.scattered_lines": "隣り合う行のみ対応しています",
   "app.reason.simple_only": "シンプルモードのみ",
   "app.reason.submodule": "サブモジュールには使えません",
   "app.reason.tab_at_end": "すでに端にあります",

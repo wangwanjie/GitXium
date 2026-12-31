@@ -1101,6 +1101,7 @@
   "app.reason.pick_worktree": "Select a worktree first",
   "app.reason.pinned": "Pinned; unpin it first",
   "app.reason.professional_only": "Only in professional mode",
+  "app.reason.scattered_lines": "only for neighbouring lines",
   "app.reason.simple_only": "only in simple mode",
   "app.reason.submodule": "Not available for submodules",
   "app.reason.tab_at_end": "The tab is already at this end",

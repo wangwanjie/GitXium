@@ -1101,6 +1101,7 @@
   "app.reason.pick_worktree": "請先選取一個工作樹",
   "app.reason.pinned": "已固定，請先取消固定",
   "app.reason.professional_only": "僅在專業模式中可用",
+  "app.reason.scattered_lines": "僅適用於相鄰的行",
   "app.reason.simple_only": "僅簡潔模式可用",
   "app.reason.submodule": "不適用於子模組",
   "app.reason.tab_at_end": "已經在這一端了",

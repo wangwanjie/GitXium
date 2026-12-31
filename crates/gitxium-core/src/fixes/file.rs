@@ -560,7 +560,7 @@ impl Removal<'_> {
             .git()
             .args(["merge-base", parents[0].as_str(), parents[1].as_str()])
             .output()?;
-        let base = Some(base.line()).filter(|_| base.code == 0);
+        let base = (base.code == 0).then(|| base.line());
         let (ours, theirs) = (ours.clone(), theirs.clone());
         let base = self.entries(rebuild, base.as_ref())?;
         let paths: HashSet<&Raw> = ours.keys().chain(theirs.keys()).collect();

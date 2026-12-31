@@ -233,7 +233,11 @@ impl Render for AuthorView {
                     count = plan.changed(),
                     author = format!("{} <{}>", plan.request.author.name, plan.request.author.email)
                 )];
-                effects.extend(describe_rewriting(plan.rewritten, plan.signed, &plan.kept_by));
+                effects.extend(describe_rewriting(
+                    t!("fixes.new_ids", count = plan.rewritten),
+                    plan.signed,
+                    &plan.kept_by,
+                ));
                 let told = Told {
                     warnings: vec![],
                     effects,

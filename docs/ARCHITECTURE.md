@@ -117,6 +117,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | signing / convention / mailbox | 签名与密钥、提交说明约定、`git am` 导入 | commit-merge 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | rewrite / topology / edit_commit / rebuild | 整理历史、保留合并的整理、拆分与并入较早的提交；`rebuild` 在临时索引和临时对象库里做出新提交，核对后才移动分支 | write 会话 |
+| fixes | 改正未推送的提交：移到其他分支（`moving`）、改作者（`author`）、去掉文件（`file`）；身份提醒（`notice`）和服务器拒绝的文件（`refusal`）。新提交都由 `rebuild` 做出，移动分支时用两路 `read-tree` 带上未提交的改动 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
 | branches / autofetch | 多个分支、标签一起处理（清理、批量推送 / 获取 / 删除；`branches::pull` 批量快进），后台静默获取与退避 | write 会话 |
 | cloning / sparse / submodule / lfs | 部分克隆、稀疏检出、子模块、LFS；只看不改的部分不依赖 `git-lfs` | write 会话 |

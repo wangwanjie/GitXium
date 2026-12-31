@@ -52,6 +52,9 @@ struct Preview<P> {
     plan: Option<Result<P>>,
     /// Works out the plan for what is chosen now. A newer choice replaces it.
     planning: Option<Task<()>>,
+    /// Something else has been chosen since the plan was made. A plan that is only looked at again, because the
+    /// repository was refreshed, stays usable: carrying it out compares it with the repository anyway.
+    outdated: bool,
     running: bool,
     dialog: Option<DialogId>,
     _subscription: Subscription,
@@ -77,13 +80,14 @@ impl<P: Send + 'static> Preview<P> {
         let subscription = cx.subscribe(repo, |this: &mut F, _, event: &RepoEvent, cx| {
             // The last word is spoken under the lock, but the text should not be wrong until then
             if matches!(event, RepoEvent::Status | RepoEvent::Refs) && !this.preview().running {
-                replan(this, Duration::ZERO, cx);
+                refresh(this, Duration::ZERO, cx);
             }
         });
         Self {
             repo: repo.clone(),
             plan: None,
             planning: None,
+            outdated: false,
             running: false,
             dialog: None,
             _subscription: subscription,
@@ -94,7 +98,7 @@ impl<P: Send + 'static> Preview<P> {
     fn current(&self) -> Option<&P> {
         self.plan
             .as_ref()
-            .filter(|_| self.planning.is_none())
+            .filter(|_| !self.outdated)
             .and_then(|plan| plan.as_ref().ok())
     }
 
@@ -103,8 +107,13 @@ impl<P: Send + 'static> Preview<P> {
     }
 }
 
-/// Works out the plan again, after a pause while somebody types.
+/// Works out the plan for another choice, after a pause while somebody types.
 fn replan<F: Fix>(view: &mut F, pause: Duration, cx: &mut Context<F>) {
+    view.preview().outdated = true;
+    refresh(view, pause, cx);
+}
+
+fn refresh<F: Fix>(view: &mut F, pause: Duration, cx: &mut Context<F>) {
     let request = view.request(cx);
     let preview = view.preview();
     let Some(request) = request else {
@@ -123,6 +132,7 @@ fn replan<F: Fix>(view: &mut F, pause: Duration, cx: &mut Context<F>) {
             let preview = this.preview();
             preview.plan = Some(plan);
             preview.planning = None;
+            preview.outdated = false;
             this.planned(cx);
             cx.notify();
         });
@@ -240,8 +250,8 @@ fn subjects(titles: &[CommitTitle]) -> String {
 }
 
 /// New IDs, lost signatures and what keeps the old commits.
-fn describe_rewriting(rewritten: usize, signed: usize, kept_by: &[String]) -> Vec<String> {
-    let mut lines = vec![t!("fixes.rewritten", count = rewritten)];
+fn describe_rewriting(rewritten: String, signed: usize, kept_by: &[String]) -> Vec<String> {
+    let mut lines = vec![rewritten];
     if signed > 0 {
         lines.push(t!("app.split.effect_signed", count = signed));
     }

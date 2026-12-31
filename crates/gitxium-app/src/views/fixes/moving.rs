@@ -320,7 +320,11 @@ impl Fix for MoveView {
             return None;
         }
         let commits = match self.oldest {
-            Some(row) if self.given.is_empty() => vec![self.commits.get(row)?.title.id.clone()],
+            // All that are checked, so that none seems to come along by surprise
+            Some(row) if self.given.is_empty() => {
+                let checked = self.commits.get(..=row)?;
+                checked.iter().map(|commit| commit.title.id.clone()).collect()
+            }
             _ => self.given.clone(),
         };
         Some(MoveRequest {

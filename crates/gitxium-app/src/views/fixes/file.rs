@@ -142,6 +142,7 @@ impl FileView {
         });
         Some(
             h_flex()
+                .w_full()
                 .px_1()
                 .gap_2()
                 .child(
@@ -150,9 +151,9 @@ impl FileView {
                         .small()
                         .flex_1()
                         .min_w_0()
-                        .justify_start()
                         .accessibility_label(path.clone())
-                        .child(div().truncate().child(path.clone()))
+                        // The button centres its content, so the name takes all of the width
+                        .child(div().flex_1().min_w_0().truncate().child(path.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.choose(Some(path.clone()), cx);
                         })),
@@ -192,8 +193,11 @@ impl FileView {
                 names = subjects(&plan.dropped)
             ));
         }
-        told.effects
-            .extend(describe_rewriting(plan.rewritten, plan.signed, &plan.kept_by));
+        told.effects.extend(describe_rewriting(
+            t!("fixes.rewritten", count = plan.rewritten),
+            plan.signed,
+            &plan.kept_by,
+        ));
         if plan.is_published() {
             told.warnings.push(t!("fixes.file.published"));
         }

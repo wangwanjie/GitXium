@@ -65,6 +65,7 @@
   "fixes.move.published": "其中 {count} 個提交已經在遠端的 {branch} 上，別人可能已經拿到。移走後，本機的 {branch} 會落後於遠端，只有強制推送才能讓遠端也去掉它們。",
   "fixes.move.switch": "切換到那個分支繼續工作",
   "fixes.move.title": "把提交移到其他分支",
+  "fixes.new_ids": "共有 {count} 個提交得到新編號。",
   "fixes.notice.change": "更改身分…",
   "fixes.notice.dismiss": "此專案不再提醒這個信箱",
   "fixes.notice.text": "這次會以 {now} 提交，你在這個專案裡一直用的是 {usual}。",

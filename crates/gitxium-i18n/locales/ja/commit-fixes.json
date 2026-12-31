@@ -65,6 +65,7 @@
   "fixes.move.published": "うち {count} 件はすでにリモートの {branch} にあり、他の人が取得している可能性があります。移動するとここの {branch} はリモートより遅れ、リモートから取り除くには強制プッシュが必要です。",
   "fixes.move.switch": "そのブランチに切り替えて作業を続ける",
   "fixes.move.title": "コミットを別のブランチへ移動",
+  "fixes.new_ids": "{count} 件のコミットが新しい ID になります。",
   "fixes.notice.change": "変更…",
   "fixes.notice.dismiss": "このプロジェクトではこのアドレスを知らせない",
   "fixes.notice.text": "今回は {now} でコミットします。このプロジェクトではこれまで {usual} を使っていました。",

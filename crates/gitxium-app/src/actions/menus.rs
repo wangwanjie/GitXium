@@ -307,6 +307,8 @@ const BRANCH: &[Node] = &[
     C(&all::PUSH),
     C(&all::FETCH),
     C(&all::INTEGRATE),
+    C(&all::MISSING_COMMITS),
+    C(&all::TAKEN_BACK),
     Node::Group(
         Title::Refs,
         &[
@@ -439,6 +441,7 @@ const CHANGES: &[Node] = &[
     C(&all::SKIP),
     C(&all::ABORT),
     C(&all::REOPEN_CONFLICT),
+    C(&all::REMEMBER_CONFLICTS),
 ];
 
 const WINDOW: &[Node] = &[

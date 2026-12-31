@@ -623,7 +623,8 @@ fn commit(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
         whitespace,
         todos,
     } = current.checks;
-    vec![
+    let repository = form.repository.read(cx).group(&form.repository, cx);
+    let mut groups = vec![
         Group::new(
             t!("app.settings.group.git"),
             vec![
@@ -677,7 +678,12 @@ fn commit(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
                 |settings, on| settings.sign_off = on,
             )],
         ),
-    ]
+    ];
+    if let Some(repository) = repository {
+        // Next to the settings of Git for all repositories
+        groups.insert(1, repository);
+    }
+    groups
 }
 
 fn sync(current: &Settings) -> Vec<Group> {

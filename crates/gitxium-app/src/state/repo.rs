@@ -165,6 +165,8 @@ pub struct RepoState {
     pub history: Load<CommitList>,
     /// Results in progress by path. Kept here so that neither another file nor the other mode loses them.
     pub conflict_drafts: HashMap<String, Entity<ConflictDraft>>,
+    /// Whether to remember resolutions was asked or decided already.
+    pub memory_offered: bool,
     /// Files that are being edited, by path, for the same reason.
     pub file_drafts: HashMap<String, Entity<FileDraft>>,
     /// Remarks on lines of diffs in this folder.
@@ -223,6 +225,7 @@ impl RepoState {
             sync: Load::default(),
             history: Load::default(),
             conflict_drafts: HashMap::new(),
+            memory_offered: false,
             file_drafts: HashMap::new(),
             annotations: Vec::new(),
             hosting_drafts: HashMap::new(),

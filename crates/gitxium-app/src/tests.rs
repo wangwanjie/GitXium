@@ -61,6 +61,7 @@ mod layout;
 mod lines;
 mod many_branches;
 mod menus;
+mod merge_traps;
 mod merge_window;
 mod merging;
 mod navigation;

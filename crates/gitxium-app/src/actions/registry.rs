@@ -759,6 +759,18 @@ commands! {
     REOPEN_CONFLICT = command("conflict.reopen", "merge.reopen", IconName::Undo2, "conflict reopen unresolve merge",
         Run::Repo(commands::reopen_conflict))
         .needs(&[Need::CanAbort]);
+    // ---- Traps of merging ----
+    REMEMBER_CONFLICTS = command("conflict.remember", "merge_traps.command.remember", IconName::Save,
+        "rerere conflict remember resolution",
+        Run::Repo(commands::toggle_memory));
+    TAKEN_BACK = command("branch.taken_back", "merge_traps.command.taken_back", IconName::Undo2,
+        "reverted merge missing revert reapply",
+        Run::Ref(commands::find_taken_back))
+        .named("merge_traps.command.taken_back_named").needs(&[Need::NotHead, Need::Settled, Need::Commits]).reads();
+    MISSING_COMMITS = command("branch.missing", "merge_traps.command.missing", IconName::GitCommitHorizontal,
+        "cherry missing commits hotfix backport cherry-pick",
+        Run::Ref(commands::missing_commits))
+        .named("merge_traps.command.missing_named").needs(&[Need::NotHead, Need::Commits]).reads();
     CREATE_BRANCH = command("branch.create", "app.command.branch", IconName::GitBranch, "branch create",
         Run::Repo(|repo, window, cx| commands::create_branch(repo, None, window, cx)))
         .on(|| Box::new(CreateBranch));

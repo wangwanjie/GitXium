@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use crate::{
     blocks,
     branches::{self, Gone},
+    missing, output,
     plan::Plan,
     rewriting,
     step::Step,
@@ -221,6 +222,9 @@ pub struct Preview {
     /// For a merge or rebase: files that will conflict. Missing when that cannot be told; `notes` say why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflicts: Option<Vec<String>>,
+    /// For a merge or rebase: changes it leaves out without a conflict, because a revert took them back before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_back: Option<Value>,
     /// For a push: every ref that would be sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push: Option<PushPlan>,
@@ -753,6 +757,7 @@ impl Operation {
             commits: Vec::new(),
             findings: Vec::new(),
             conflicts: None,
+            taken_back: None,
             notes: Vec::new(),
             push: None,
             candidate: None,
@@ -1345,6 +1350,16 @@ fn predict(
     if plan.unrelated {
         return Ok(());
     }
+    let search = repo.taken_back_for(&plan, strategy, cancel)?;
+    for found in &search.found {
+        preview.notes.push(format!(
+            "{} commit(s) stay out without a conflict, because {} ({}) took them back. To get them, revert that commit first.",
+            found.count,
+            output::short(&found.revert.id),
+            found.revert.subject
+        ));
+    }
+    preview.taken_back = missing::taken_back(&search);
     if plan.needs_force(strategy) {
         preview.notes.push(format!(
             "{} rewritten commit(s) are on a remote; the next push has to replace them there.",

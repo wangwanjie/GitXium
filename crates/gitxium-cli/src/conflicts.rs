@@ -2,7 +2,7 @@
 
 use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
-    conflict::Resolution,
+    conflict::{Resolution, lock_file},
     model::{ConflictFile, ConflictPart},
 };
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,9 @@ pub fn view(repo: &Repository, path: &str, budget: usize) -> Result<Value> {
     let overview = overview(&conflict, budget)?;
     let complete = overview.omitted == 0 && overview.shortened == 0;
     let mut data = header(&conflict);
+    // Git filled the file on disk in itself, because the same conflict was resolved before
+    data["remembered"] = json!(repo.conflict_details(path)?.remembered);
+    data["generated_by"] = json!(lock_file(path).map(|file| file.command));
     data["parts"] = json!(overview.parts);
     data["omitted_parts"] = json!(overview.omitted);
     data["shortened_parts"] = json!(overview.shortened);

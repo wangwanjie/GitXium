@@ -19,6 +19,7 @@ mod history_steps;
 mod hosting;
 mod mcp;
 mod merging;
+mod missing;
 mod modules;
 mod ops;
 mod output;

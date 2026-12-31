@@ -98,6 +98,12 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 - 保存前核对磁盘内容是否仍是打开窗口时（或上次保存后）的版本，变了就停下。仓库里的文件经 `mutate`，可以撤销；仓库外和被忽略的文件不能，界面会说明。
 - 作为 `git mergetool` 启动时是独立进程（`--merge`），只有保存且没有未决定的冲突才以 0 退出。
 
+**D12 记住的解决办法不进快照**：`rerere` 的数据在共享 git 目录的 `rr-cache` 里，快照不含它，但含本次操作的 `MERGE_RR` 和 Git 配置。因此撤销合并后再合并，Git 仍会填入上次的办法；撤销「开启」会还原设置。
+
+- 只在操作继续或提交时才学习（`Repository::learn_resolutions`），所以在那之前撤回的决定不会留下记录；与已记住的不同的决定会替换旧的。
+- 需要知道 Git 会填入什么时，在临时目录里用原始的三方内容重做一遍冲突，不动仓库的文件和 `MERGE_RR`。
+- `runner` 固定关闭 `rerere.autoUpdate`：填入的内容必须由人确认，文件在此之前仍算冲突。
+
 ## core 模块归属
 
 | 文件 | 内容 | 归属 |
@@ -113,6 +119,8 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | disk | 整体替换一个文件：旁边写好再改名，保留权限；有多个硬链接或属于别人时原地写，失败则还原 | merge 会话 |
 | rescue / bisect / storage / worktree::overview | 救援与诊断：先读取和预览，写入同样经过 `mutate` | rescue 会话 |
 | conflict::{words, sides, reopen, tool} | 按词合并、两侧原文定位、重新打开已解决的冲突、外部合并工具（在临时副本上运行） | commit-merge 会话 |
+| conflict::{memory, lock_file} | 记住冲突的解决办法（Git 的 `rerere`）；认出由包管理器生成的锁文件及其重新生成命令，只显示、不运行 | merge-traps 会话 |
+| taken_back / missing | 合并或变基时因还原而会漏掉的内容，以及先撤回还原再合并；一个分支比另一个缺少的提交（拣选过的算已有，被还原的算缺少） | merge-traps 会话 |
 | prediction / topology / rework | 冲突预测（临时对象库）、保留合并拓扑的变基、不经过 rebase 的单提交改写 | commit-merge 会话 |
 | signing / convention / mailbox | 签名与密钥、提交说明约定、`git am` 导入 | commit-merge 会话 |
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |

@@ -261,6 +261,14 @@ pub enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Commits of one branch that another one lacks. Copies count as there; what was reverted over there does not.
+    Missing {
+        /// The branch that may have more, such as release.
+        source: String,
+        /// The branch to look in.
+        #[arg(long = "in", value_name = "BRANCH", default_value = "HEAD")]
+        target: String,
+    },
     /// Bring back one file as it was in a version.
     RestoreFile {
         path: String,

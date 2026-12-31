@@ -94,3 +94,39 @@ fn a_version_is_archived_only_outside_the_repository() {
         2,
     );
 }
+
+#[test]
+fn missing_commits_and_what_a_merge_leaves_out() {
+    let t = sample();
+    t.git(&["switch", "-qc", "release"]);
+    t.commit("fix.txt", "fixed\n", "Fix");
+    t.commit("other.txt", "other\n", "Other fix");
+    t.git(&["switch", "-q", "main"]);
+    t.commit("main.txt", "main\n", "Main");
+    t.git(&["cherry-pick", "release~1"]);
+    let data = ok(t.path(), &["missing", "release"]);
+    assert_eq!(subjects(&data["commits"]), ["Other fix", "Fix"]);
+    assert_eq!(
+        (&data["commits"][0]["state"], &data["commits"][1]["state"]),
+        (&"missing".into(), &"same_change".into())
+    );
+    assert_eq!(data["missing"], 1);
+    let back = ok(t.path(), &["missing", "main", "--in", "release"]);
+    assert_eq!(back["missing"], 1);
+    fails(t.path(), &["missing", "nowhere"], "not_found", 4);
+
+    let clean = ok(t.path(), &["merge", "release", "--dry-run"]);
+    assert!(clean["preview"]["taken_back"].is_null(), "{clean}");
+    t.git(&["merge", "-q", "--no-edit", "release"]);
+    t.git(&["revert", "--no-edit", "-m", "1", "HEAD"]);
+    let data = ok(t.path(), &["merge", "release", "--dry-run"]);
+    let found = &data["preview"]["taken_back"]["reverts"][0];
+    assert_eq!(
+        (&found["is_merge"], &found["commit_count"]),
+        (&true.into(), &1.into())
+    );
+    assert_eq!(found["commits"][0]["subject"], "Other fix");
+    let data = ok(t.path(), &["missing", "release"]);
+    assert_eq!(data["commits"][0]["state"], "taken_back");
+    assert_eq!(data["commits"][0]["related"]["id"], found["revert"]["id"]);
+}

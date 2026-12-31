@@ -57,6 +57,17 @@ pub struct ReplayView {
 }
 
 pub fn open(repo: &Entity<RepoState>, plan: ReplayPlan, window: &mut Window, cx: &mut App) {
+    open_with(repo, plan, &[], window, cx);
+}
+
+/// `wanted` are commits the user picked although the branch seems to have them, for example after a revert.
+pub fn open_with(
+    repo: &Entity<RepoState>,
+    plan: ReplayPlan,
+    wanted: &[Oid],
+    window: &mut Window,
+    cx: &mut App,
+) {
     let title = match plan.action {
         ReplayAction::CherryPick => t!("app.replay.copy_title"),
         ReplayAction::Revert => t!("app.replay.revert_title"),
@@ -68,7 +79,10 @@ pub fn open(repo: &Entity<RepoState>, plan: ReplayPlan, window: &mut Window, cx:
             .commits
             .iter()
             .enumerate()
-            .map(|(ix, commit)| (ix, commit.note.is_none()))
+            .map(|(ix, commit)| {
+                let is_wanted = commit.note != Some(ReplayNote::Empty) && wanted.contains(&commit.title.id);
+                (ix, commit.note.is_none() || is_wanted)
+            })
             .collect(),
         plan,
         order_confirmed: false,

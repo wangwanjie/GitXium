@@ -203,6 +203,9 @@ pub fn open_conflict(state: &Entity<RepoState>, path: String, begun: Begun, cx: 
 fn resolved(state: &Entity<RepoState>, path: String, revision: u64) -> Done {
     let owner = state.downgrade();
     Box::new(move |cx| {
+        if let Some(state) = owner.upgrade() {
+            crate::commands::offer_memory(&state, cx);
+        }
         let _ = owner.update(cx, |state, cx| {
             // The window went on with the text of the page. What was typed there afterwards is not in the result, so
             // it is kept: when the file has a conflict again, the page offers it

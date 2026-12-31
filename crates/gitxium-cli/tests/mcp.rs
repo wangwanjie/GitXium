@@ -213,6 +213,7 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "get_line_history",
         "find_containing_refs",
         "get_reflog",
+        "get_missing_commits",
         "list_merged_branches",
         "check_changes",
         "get_annotations",

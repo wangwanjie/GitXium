@@ -1,5 +1,6 @@
 //! Resolving one conflicted file: what is being combined, a decision for each conflict, and the resulting file.
 
+mod aids;
 mod decision;
 mod panes;
 pub(crate) mod sides;
@@ -34,6 +35,7 @@ use gpui_kit::{
 use self::panes::Panes;
 use super::{common, merge_window::Begun};
 use crate::{
+    commands,
     icons::IconName,
     settings::{settings, update_settings},
     state::{
@@ -68,6 +70,8 @@ pub struct ConflictView {
     has_room: bool,
     /// The merge program set up in Git.
     tool: Option<String>,
+    /// Whether Git remembers resolutions in this repository, once that is known.
+    remembers: Option<bool>,
     /// A decision is being checked or written.
     busy: bool,
     list: ListState,
@@ -85,6 +89,7 @@ impl ConflictView {
             panes: None,
             has_room: true,
             tool: None,
+            remembers: None,
             busy: false,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _draft: None,
@@ -133,13 +138,14 @@ impl ConflictView {
                             let sides = repo.conflict_sides(&details.file)?;
                             Ok(ConflictDraft::prepare(details, sides))
                         });
-                        (prepared, tool)
+                        (prepared, tool, repo.remembers_conflicts().ok())
                     }
                 })
                 .await;
-            let (result, tool) = result;
+            let (result, tool, remembers) = result;
             let _ = this.update(cx, |this, cx| {
                 this.tool = tool;
+                this.remembers = remembers;
                 let (details, prepared) = match result {
                     Ok(prepared) => (Ok(prepared.details.clone()), Some(prepared)),
                     Err(error) => (Err(error), None),
@@ -244,6 +250,9 @@ impl ConflictView {
             let saved = running.await.is_some();
             draft.update(cx, |draft, _| draft.result.touched &= !saved);
             let _ = this.update(cx, |this, cx| {
+                if saved && is_textual(&draft.read(cx).details) {
+                    commands::offer_memory(&this.repo, cx);
+                }
                 if this.draft.as_ref() == Some(&draft) {
                     this.busy = false;
                     cx.notify();
@@ -561,6 +570,7 @@ impl ConflictView {
                         })),
                 )
             })
+            .children(self.render_memory(cx))
             .child(
                 Button::new("explain-conflict")
                     .small()
@@ -573,27 +583,28 @@ impl ConflictView {
             .into_any_element()
     }
 
+    fn notice(&self, id: &'static str, text: String, buttons: Vec<Button>, cx: &App) -> AnyElement {
+        h_flex()
+            .id(id)
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .flex_none()
+            .flex_wrap()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().warning.opacity(0.12))
+            .text_sm()
+            .child(div().flex_1().min_w(px(240.)).child(text))
+            .children(buttons)
+            .into_any_element()
+    }
+
     /// Something that has to be known before going on.
     fn render_notices(&self, draft: &ConflictDraft, cx: &Context<Self>) -> Vec<AnyElement> {
-        let mut notices = vec![];
-        let notice = |id: &'static str, text: String, buttons: Vec<Button>, cx: &App| {
-            h_flex()
-                .id(id)
-                .test_support()
-                .role(gpui_kit::Role::Status)
-                .flex_none()
-                .flex_wrap()
-                .px_3()
-                .py_2()
-                .gap_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().warning.opacity(0.12))
-                .text_sm()
-                .child(div().flex_1().min_w(px(240.)).child(text))
-                .children(buttons)
-                .into_any_element()
-        };
+        let mut notices = self.render_aids(draft, cx);
         if let Some(outside) = draft.outside.as_ref().filter(|_| !draft.follows()) {
             let keep = Button::new("keep-mine")
                 .small()
@@ -630,7 +641,7 @@ impl ConflictView {
                         })),
                 ),
             };
-            notices.push(notice(
+            notices.push(self.notice(
                 "conflict-outside",
                 text,
                 vec![take.small().disabled(self.busy), keep],
@@ -656,7 +667,7 @@ impl ConflictView {
                         });
                     }
                 }));
-            notices.push(notice(
+            notices.push(self.notice(
                 "conflict-earlier",
                 t!("app.conflict.earlier"),
                 vec![copy, close],

@@ -109,6 +109,7 @@ pub fn open(repo: &Entity<RepoState>, loaded: Loaded, window: &mut Window, cx: &
     let shown = view.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(t!("app.patch.title"))
             .on_ok(|_, _, _| false)

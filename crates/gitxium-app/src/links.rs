@@ -115,6 +115,7 @@ fn follow(text: &str, window: &mut Window, cx: &mut Context<Shell>) {
                     .child(t!("desktop.link.unknown_note")),
             );
         alert
+            .entrance(crate::motion::DIALOG)
             .confirm()
             .width(rems(32.).to_pixels(window.rem_size()))
             .title(t!("desktop.link.title"))

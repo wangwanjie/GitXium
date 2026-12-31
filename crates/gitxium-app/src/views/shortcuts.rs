@@ -42,6 +42,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Shortcuts::new(window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(42.).to_pixels(window.rem_size()))
             .title(t!("app.command.shortcuts"))
             .child(view.clone())

@@ -104,6 +104,7 @@ fn show_misfit(plan: &Acceptance, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, cx| {
         let muted = cx.theme().muted_foreground;
         alert
+            .entrance(crate::motion::DIALOG)
             .width(rems(34.).to_pixels(window.rem_size()))
             .title(t!("app.handover.misfit_title"))
             .child(

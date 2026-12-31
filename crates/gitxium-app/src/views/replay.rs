@@ -78,6 +78,7 @@ pub fn open(repo: &Entity<RepoState>, plan: ReplayPlan, window: &mut Window, cx:
     let shown = view.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(44.).to_pixels(window.rem_size()))
             .title(title.clone())
             .on_ok(|_, _, _| false)

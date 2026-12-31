@@ -47,6 +47,8 @@ async fn gone_branches_are_fetched_listed_and_asked_about_twice(cx: &mut TestApp
     assert!(ticked(cx, "done") && !ticked(cx, "own"));
     assert!(ui.act(cx, |window, _| window.try_find("sheet-check:side").is_none()));
     ui.click(cx, "sheet-check:own");
+    // The first question fades out while the list is there already
+    ui.wait_gone(cx, "ok").await;
     ui.click(cx, "sheet-submit");
     ui.wait_for(cx, "ok").await;
     assert_eq!(

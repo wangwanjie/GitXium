@@ -201,6 +201,7 @@ fn ask(what: What, cx: &mut App) {
             }
             let closing = shown.clone();
             dialog
+                .entrance(crate::motion::DIALOG)
                 .w(rems(32.).to_pixels(window.rem_size()))
                 .title(closing.read(cx).title())
                 .on_ok(|_, _, _| false)

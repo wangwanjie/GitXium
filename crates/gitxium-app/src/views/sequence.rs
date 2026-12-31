@@ -93,6 +93,7 @@ fn show_details(progress: &SequenceProgress, window: &mut Window, cx: &mut App) 
             )
         });
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(t!("app.sequence.title"))
             .child(

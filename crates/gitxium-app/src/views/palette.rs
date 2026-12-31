@@ -785,6 +785,7 @@ pub fn show(palette: Entity<Palette>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let (palette, focus_once) = (palette.clone(), focus_once.clone());
         dialog
+            .entrance(crate::motion::DIALOG)
             .close_button(false)
             .p_0()
             .w(rems(38.).to_pixels(window.rem_size()))

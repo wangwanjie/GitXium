@@ -33,6 +33,7 @@ use super::{
     common,
     content_pane::{self, ContentPane, ContentRequest},
     diff_pane::{DiffPane, DiffTarget},
+    glide::Glide,
 };
 use crate::{
     actions::{
@@ -115,6 +116,7 @@ pub struct BrowserView {
     outdated: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,6 +166,7 @@ impl BrowserView {
             outdated: false,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -447,7 +450,8 @@ impl BrowserView {
         let (rows, selected) = (self.rows.clone(), self.selected);
         let (owner, filtered) = (cx.entity().downgrade(), self.is_filtered(cx));
         let repo = self.repo.clone();
-        uniform_list("browse-files", rows.len(), move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("browse-files", rows.len(), move |range, _, cx| {
             range
                 .filter_map(|ix| {
                     let row = rows.get(ix)?;
@@ -470,7 +474,6 @@ impl BrowserView {
                         format::split_path(path).1.to_owned()
                     };
                     let active = selected == Some(ix);
-                    let hover = cx.theme().list_hover;
                     let (click, menu) = (owner.clone(), owner.clone());
                     let row = h_flex()
                         .id(SharedString::from(format!("browse:{path}")))
@@ -478,13 +481,14 @@ impl BrowserView {
                         .role(gpui_kit::Role::ListItem)
                         .aria_label(path.clone())
                         .aria_selected(active)
+                        .relative()
                         .h(rems(1.87))
                         .w_full()
                         .px_3()
                         .gap_2()
                         .text_sm()
                         .when(active, |this| this.bg(common::selection(cx)))
-                        .when(!active, |this| this.hover(|this| this.bg(hover)))
+                        .when(!active, |this| this.child(glide.row(ix.into())))
                         .child(Icon::new(icon).small().text_color(cx.theme().muted_foreground))
                         .child(div().min_w_0().truncate().child(name))
                         .on_click(move |event, window, cx| {
@@ -522,8 +526,8 @@ impl BrowserView {
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 
     fn render_file(&self, cx: &mut Context<Self>) -> AnyElement {

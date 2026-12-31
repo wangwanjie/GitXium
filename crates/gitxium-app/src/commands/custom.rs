@@ -217,6 +217,7 @@ fn show_report(name: String, report: Report, window: &mut Window, cx: &mut App) 
     };
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(42.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(
@@ -277,6 +278,7 @@ fn ask_trust(
         let (repo, action, subject) = (repo.clone(), action.clone(), subject.clone());
         let agreed = shared.fingerprint.clone();
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

@@ -4,13 +4,14 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::Button,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
+        slider::{Slider, SliderState},
         switch::Switch,
         v_flex,
     },
@@ -23,6 +24,7 @@ use crate::{
     settings::{Settings, update_settings},
     surface,
     themes::Swatch,
+    views::mark::{Look, Mark},
 };
 
 /// One option of a setting: text, whether it is chosen, and how to choose it.
@@ -190,8 +192,71 @@ pub fn switch(
     Row::new(title, hint, control)
 }
 
+/// A percentage that applies while it is dragged.
+pub fn slider(
+    id: &'static str,
+    title: String,
+    hint: String,
+    state: &Entity<SliderState>,
+    enabled: bool,
+    cx: &App,
+) -> Row {
+    let percent = state.read(cx).value().end().round();
+    let control = h_flex()
+        .id(id)
+        .test_support()
+        .gap_3()
+        .child(
+            div().w(rems(10.)).child(
+                Slider::new(state)
+                    .disabled(!enabled)
+                    .accessibility_label(title.clone()),
+            ),
+        )
+        .child(
+            div()
+                .w(rems(2.5))
+                .text_right()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{percent}%")),
+        );
+    Row::new(title, hint, control)
+}
+
 /// A few options with short names, all of them in view.
-pub fn segments(id: &'static str, title: String, hint: String, choices: Vec<Choice>, cx: &App) -> Row {
+pub fn segments(id: &'static str, title: String, hint: String, choices: Vec<Choice>, _: &App) -> Row {
+    let control = Segments {
+        id,
+        title: title.clone().into(),
+        choices,
+    };
+    Row::new(title, hint, control)
+}
+
+/// The fill of the chosen option slides to the next one.
+#[derive(IntoElement)]
+struct Segments {
+    id: &'static str,
+    title: SharedString,
+    choices: Vec<Choice>,
+}
+
+impl RenderOnce for Segments {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mark = window.use_keyed_state(self.id, cx, |_, _| Mark::default());
+        let mark = mark.read(cx).clone();
+        render_segments(self.id, self.title, self.choices, &mark, cx)
+    }
+}
+
+fn render_segments(
+    id: &'static str,
+    title: SharedString,
+    choices: Vec<Choice>,
+    mark: &Mark,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let options = choices.into_iter().enumerate().map(|(ix, choice)| {
         let Choice {
@@ -206,15 +271,16 @@ pub fn segments(id: &'static str, title: String, hint: String, choices: Vec<Choi
             .aria_label(label.clone())
             .aria_selected(selected)
             .tab_index(0)
+            .relative()
             .px_2p5()
             .py_0p5()
             .rounded(theme.radius)
             .border_1()
-            .border_color(if selected { theme.border } else { theme.transparent })
+            .border_color(theme.transparent)
             .focus_visible(|this| this.border_color(theme.ring))
             .text_sm()
             .cursor_pointer()
-            .when(selected, |this| this.bg(theme.background).font_medium())
+            .when(selected, |this| this.font_medium().child(mark.spot(ix)))
             .when(!selected, |this| {
                 this.text_color(theme.muted_foreground)
                     .hover(|this| this.text_color(theme.foreground))
@@ -222,17 +288,23 @@ pub fn segments(id: &'static str, title: String, hint: String, choices: Vec<Choi
             .on_click(move |_, _, cx| update_settings(cx, |settings| apply(settings)))
             .child(label)
     });
-    let control = h_flex()
+    h_flex()
         .id(id)
         .test_support()
         .role(gpui_kit::Role::RadioGroup)
-        .aria_label(title.clone())
+        .aria_label(title)
+        .relative()
         .p_0p5()
         .gap_0p5()
         .rounded(theme.radius_lg)
         .bg(theme.muted)
-        .children(options);
-    Row::new(title, hint, control)
+        .child(mark.layer(Look {
+            fill: theme.background,
+            border: Some(theme.border),
+            shadows: Vec::new(),
+            radius: theme.radius,
+        }))
+        .children(options)
 }
 
 /// Any number of options in a menu.

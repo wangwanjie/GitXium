@@ -35,6 +35,7 @@ pub fn open(
                 .children(lines.iter().map(|line| div().child(line.clone())))
         });
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

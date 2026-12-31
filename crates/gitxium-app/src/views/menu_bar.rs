@@ -23,13 +23,17 @@ use crate::{
         registry::{self, Risk},
         target::{Object, Target},
     },
+    motion::{self, Run},
     shell::Shell,
+    views::wash::Wash,
     windows,
 };
 
 struct Open {
     ix: usize,
     popup: Entity<PopupMenu>,
+    /// Fades the menu in, unless it takes the place of another one.
+    entrance: Run,
     _dismiss: Subscription,
 }
 
@@ -84,9 +88,15 @@ impl MenuBar {
             }
         });
         popup.focus_handle(cx).focus(window, cx);
+        let entrance = if self.open.is_some() {
+            Run::finished()
+        } else {
+            Run::default()
+        };
         self.open = Some(Open {
             ix,
             popup,
+            entrance,
             _dismiss: dismiss,
         });
         cx.notify();
@@ -174,6 +184,10 @@ impl Render for MenuBar {
             .collect();
         let opened = self.open.as_ref().map(|open| open.ix);
         let popup = self.open.as_ref().map(|open| open.popup.clone());
+        let entered = self
+            .open
+            .as_ref()
+            .map_or(1., |open| open.entrance.sample(motion::FADE, window, cx));
         let theme = cx.theme();
         let (hover, radius) = (theme.list_hover, theme.radius);
         h_flex()
@@ -198,11 +212,12 @@ impl Render for MenuBar {
                             .role(gpui_kit::Role::MenuItem)
                             .aria_label(title.clone())
                             .aria_expanded(open)
+                            .relative()
                             .px_2()
                             .py_0p5()
                             .rounded(radius)
                             .when(open, |this| this.bg(hover))
-                            .hover(|this| this.bg(hover))
+                            .when(!open, |this| this.child(Wash::new(hover, radius)))
                             .child(title)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -224,9 +239,14 @@ impl Render for MenuBar {
                     )
                     .when_some(popup.clone().filter(|_| open), |this, popup| {
                         this.child(deferred(
-                            anchored()
-                                .snap_to_window_with_margin(px(8.))
-                                .child(div().occlude().pt_1().child(popup)),
+                            anchored().snap_to_window_with_margin(px(8.)).child(
+                                div()
+                                    .occlude()
+                                    .pt_1()
+                                    .opacity(entered)
+                                    .top(px(-4. * (1. - entered)))
+                                    .child(popup),
+                            ),
                         ))
                     })
             }))

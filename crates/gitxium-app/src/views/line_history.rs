@@ -29,7 +29,7 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
-use super::common;
+use super::{common, glide::Glide};
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, items, registry,
@@ -61,6 +61,7 @@ pub struct LineHistoryView {
     diff: Entity<DiffState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _release: Subscription,
 }
 
@@ -77,6 +78,7 @@ impl LineHistoryView {
             diff: cx.new(|cx| DiffState::new([], cx)),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _release: cx.on_release(|this, _| this.cancel.cancel()),
         };
         this.load(cx);
@@ -214,7 +216,8 @@ impl LineHistoryView {
     fn render_list(&self, entries: &[Arc<Entry>], cx: &mut Context<Self>) -> AnyElement {
         let entries: Arc<[Arc<Entry>]> = entries.into();
         let (repo, owner, selected) = (self.repo.clone(), cx.entity().downgrade(), self.selected);
-        uniform_list("line-changes", entries.len(), move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("line-changes", entries.len(), move |range, _, cx| {
             range
                 .filter_map(|ix| Some((ix, entries.get(ix)?)))
                 .map(|(ix, entry)| {
@@ -231,12 +234,13 @@ impl LineHistoryView {
                         .role(gpui_kit::Role::ListItem)
                         .aria_label(format!("{} {}", commit.subject, commit.author))
                         .aria_selected(active)
+                        .relative()
                         .h(rems(3.))
                         .w_full()
                         .px_3()
                         .justify_center()
                         .when(active, |this| this.bg(common::selection(cx)))
-                        .when(!active, |this| this.hover(|this| this.bg(theme.list_hover)))
+                        .when(!active, |this| this.child(glide.row(ix.into())))
                         .child(div().truncate().text_sm().child(if commit.subject.is_empty() {
                             t!("app.history.no_subject")
                         } else {
@@ -271,8 +275,8 @@ impl LineHistoryView {
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 
     fn render_change(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {

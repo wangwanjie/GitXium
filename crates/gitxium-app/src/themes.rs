@@ -12,7 +12,10 @@ use gpui_kit::{
     px,
 };
 
-use crate::settings::{AppSettings, Appearance, Settings, settings, update_settings};
+use crate::{
+    motion,
+    settings::{AppSettings, Appearance, Settings, settings, update_settings},
+};
 
 pub const DEFAULT_LIGHT: &str = "GitXium Daylight";
 pub const DEFAULT_DARK: &str = "GitXium Midnight";
@@ -202,9 +205,13 @@ pub fn apply(cx: &mut App) {
         // Clear of the undo buttons at the top and of the footers and status bar at the bottom
         theme.notification.placement = Anchor::BottomRight;
         theme.notification.margins.bottom = px(84.);
+        // What the components move by themselves keeps to the same times
+        theme.motion.duration_fast = motion::FADE;
+        theme.motion.duration_normal = motion::PANEL;
     });
     Theme::change(mode, None, cx);
     apply_code(&code, mode, cx);
+    crate::surface::frost(cx);
 }
 
 /// The colors that make a theme recognizable, for a small picture of it.

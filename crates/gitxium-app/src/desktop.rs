@@ -150,8 +150,10 @@ pub struct Desktop {
     pub light_code: Option<String>,
     pub dark_code: Option<String>,
     pub motion: Motion,
-    /// The bars and the side bar let the desktop shimmer through, where the system can blur it.
+    /// The window lets the desktop shimmer through, where the system can blur it.
     pub frosted: bool,
+    /// How much of it, in percent. The surfaces stay opaque enough for their text; see `surface`.
+    pub transparency: f32,
     /// Pressing Shift twice opens the command palette.
     pub double_shift: bool,
     pub terminal_height: f32,
@@ -186,6 +188,7 @@ impl Default for Desktop {
             dark_code: None,
             motion: Motion::System,
             frosted: true,
+            transparency: 50.,
             double_shift: true,
             terminal_height: 260.,
             terminal: Terminal::default(),
@@ -224,5 +227,9 @@ mod tests {
         let text = serde_json::to_string(&desktop).unwrap();
         assert_eq!(serde_json::from_str::<Desktop>(&text).unwrap(), desktop);
         assert_eq!(serde_json::from_str::<Desktop>("{}").unwrap(), Desktop::default());
+        // Written before the transparency could be chosen
+        let old: Desktop = serde_json::from_str(r#"{"frosted": false}"#).unwrap();
+        assert!(!old.frosted);
+        assert_eq!(old.transparency, Desktop::default().transparency);
     }
 }

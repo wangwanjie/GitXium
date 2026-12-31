@@ -357,6 +357,7 @@ fn confirm_setup(program: PathBuf, settings: Vec<Setting>, window: &mut Window, 
                 )
         });
         alert
+            .entrance(crate::motion::DIALOG)
             .confirm()
             .width(rems(44.).to_pixels(window.rem_size()))
             .title(t!("merging.setup_title"))

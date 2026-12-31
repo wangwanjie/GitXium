@@ -489,7 +489,7 @@ impl BrowseView {
     /// Goes to the next changed file, as it is when all changes are read one after the other.
     fn step_file(&mut self, forward: bool, arriving: bool, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.shown.as_ref().and_then(|file| self.outline.find(&file.path));
-        let changed = |(_, file): &(usize, &File)| file.change.is_some();
+        let changed = |(_, file): &(usize, &File)| file.change.is_some() && self.shape.shows(file);
         let files = || self.outline.files.iter().enumerate();
         let next = match (at, forward) {
             (Some(at), true) => files().skip(at + 1).find(changed),
@@ -1173,13 +1173,15 @@ impl BrowseView {
         };
         v_flex()
             .size_full()
-            .child(self.render_file_head(&file, cx))
+            .child(self.render_file_head(&file, window, cx))
             .child(self.render_file_tools(&file, window, cx))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
-    fn render_file_head(&self, file: &File, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_head(&self, file: &File, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // Without room these are only in the menu of the options
+        let has_room = window.viewport_size().width > rems(72.).to_pixels(window.rem_size());
         let compares = self.compares();
         let look = settings(cx).browse.clone();
         let changed = file.change.is_some();
@@ -1221,7 +1223,7 @@ impl BrowseView {
             )
             .children(file.change.as_ref().map(|change| common::line_counts(change, cx)))
             .children(kinds)
-            .when(!compares, |this| {
+            .when(!compares && has_room, |this| {
                 this.child(
                     Button::new("browse-marks")
                         .small()
@@ -1251,7 +1253,7 @@ impl BrowseView {
                 self.code
                     .read(cx)
                     .same_words()
-                    .filter(|_| !compares)
+                    .filter(|_| !compares && has_room)
                     .map(|count| {
                         div()
                             .id("browse-words")
@@ -1517,6 +1519,7 @@ fn segments(
         .role(gpui_kit::Role::RadioGroup)
         .aria_label(label)
         .relative()
+        .when(id == "browse-kinds", |this| this.flex_none())
         .min_w_0()
         .h(rems(1.75))
         .p(px(2.))

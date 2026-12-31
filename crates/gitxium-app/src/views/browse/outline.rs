@@ -74,6 +74,15 @@ impl Shape {
         !self.filter.is_empty() || (self.only_changed && self.kind.is_some())
     }
 
+    pub fn shows(&self, file: &File) -> bool {
+        let is_wanted = match (&file.change, self.kind) {
+            (Some(change), Some(kind)) => change.kind == kind,
+            (change, _) => change.is_some(),
+        };
+        (is_wanted || !self.only_changed)
+            && (self.filter.is_empty() || file.path.to_lowercase().contains(&self.filter))
+    }
+
     pub fn is_open(&self, folder: &str) -> bool {
         self.narrows() || self.toggled.contains(folder) != self.only_changed
     }
@@ -176,12 +185,7 @@ impl Outline {
         }
         rows.extend(folder.files.iter().filter_map(|ix| {
             let file = &self.files[*ix];
-            let is_wanted = match (&file.change, shape.kind) {
-                (Some(change), Some(kind)) => change.kind == kind,
-                (change, _) => change.is_some(),
-            };
-            let is_shown = (is_wanted || !shape.only_changed)
-                && (shape.filter.is_empty() || file.path.to_lowercase().contains(&shape.filter));
+            let is_shown = shape.shows(file);
             is_shown.then_some(Row::File { ix: *ix, depth })
         }));
     }

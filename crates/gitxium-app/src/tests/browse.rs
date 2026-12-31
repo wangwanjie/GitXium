@@ -295,6 +295,33 @@ async fn changed_files_have_a_list_marks_and_a_diff(cx: &mut TestAppContext) {
     browse.wait_selected(cx, "browse:gone.txt").await;
     browse.wait_for(cx, "diff-body").await;
     assert!(browse.act(cx, |window, _| window.try_find("browse-restore").is_none()));
+    // Only among the files that are listed
+    browse.click(cx, "browse:a/one.txt");
+    browse.act(cx, |window, cx| {
+        window.click("browse-filter", cx);
+        window.input("a/one", cx);
+    });
+    browse.wait_gone(cx, "browse:gone.txt").await;
+    browse.wait_for(cx, "browse-next").await;
+    browse.click(cx, "browse-next");
+    cx.run_until_parked();
+    browse.wait_selected(cx, "browse:a/one.txt").await;
+    browse.click(cx, "browse-filter");
+    browse.press(cx, "escape");
+    // Everything has its place in the smallest window
+    cx.simulate_window_resize(browse.0, gpui_kit::size(px(880.), px(560.)));
+    browse.act(cx, |window, _| {
+        let (left, right) = (
+            window.find("browse-content").bounds(),
+            window.find("browse-diff").bounds(),
+        );
+        assert!(
+            left.size.width > px(40.) && right.size.width > px(25.),
+            "{left:?} {right:?}"
+        );
+        assert!(window.find("browse-options").bounds().right() <= px(880.));
+    });
+    cx.simulate_window_resize(browse.0, gpui_kit::size(px(1400.), px(900.)));
     // The choice of the list is kept for the next window
     assert!(browse.act(cx, |_, cx| settings(cx).browse.only_changed));
     browse.click(cx, "browse-all");

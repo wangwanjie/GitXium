@@ -87,7 +87,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `--policy read-only` | 只能读取和预演，不写入任何东西（包括获取、存档） |
 | `--policy local-writes` | 只能改本机，可以获取和拉取；推送、删除远端分支被拒绝 |
 | `--policy remote-writes` | 默认，全部可用 |
-| `--strict` | 危险操作（推送、删除远端分支或标签、向托管平台发布内容、强制删除工作树、强制解开别人的 LFS 锁、会丢下独有提交的强制删除、整理已推送的提交、清理撤销快照）必须由人批准 |
+| `--strict` | 危险操作（推送、删除远端分支或标签、向托管平台发布内容、强制删除工作树、强制解开别人的 LFS 锁、会丢下独有提交的强制删除、移除子模块并失去找不回来的内容、整理已推送的提交、清理撤销快照）必须由人批准 |
 | `--allow-tool <工具>` | 只启用列出的写入工具，可重复 |
 | `--protect-branch <分支>` | 拒绝会移动该分支的操作，本机和远端都算，可重复；分支名不区分大小写 |
 | `--read-only-dir <目录>` | 其中的仓库只读，可重复 |
@@ -120,7 +120,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `list_refs` | 分支、标签、远端、贮藏、工作树 | `cursor` |
 | `get_conflict` | 冲突文件的我方、对方和共同祖先 | `path`、`full`、`cursor` |
 | `get_journal` | 最近的操作记录和可恢复的编号 | `limit`、`cursor` |
-| `compare_versions` | 比较两个提交、分支或标签，或与已暂存、未提交的内容比较 | `from`、`to` 或 `to_local`（index / worktree）、`since_split`、`base`、`paths`、`patch`、`cursor` |
+| `compare_versions` | 比较两个提交、分支或标签，或与已暂存、未提交的内容比较 | `from`、`to` 或 `to_local`（index / worktree）、`since_split`、`base`、`paths`、`patch`、`max_lines`、`cursor` |
 | `get_blocks` | 一个文件的改动块和行，带编号与 `version`，供按块操作 | `path`、`staged` 或 `branch`、`cursor` |
 | `get_rewrite_plan` | 某个提交之后的提交、是否已推送、是否为合并、现在能否整理 | `base`、`cursor` |
 | `get_task_notes` | 当前目录这项工作的留言：用户交代的内容、自己之前的说明、用户的答复（最近 10 条） | |
@@ -174,7 +174,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
 | `stash_changes` | 贮藏（可只选文件、块或行）、应用、弹出、删除，取出其中一个文件，从贮藏建分支，或放回切换时留在当前分支的改动（`put_back`） | `action`（push / apply / pop / drop / take_file / branch / put_back）、`message`、`include_untracked`、`paths`、`keep_index`、`version` 加 `blocks` 或 `lines`、`index` 或 `id`、`path`、`name` | |
 | `manage_worktrees` | 增删、移动、锁定、分离、修复和清理工作树，便于多个 Agent 并行 | `action`（add / remove / move / lock / unlock / detach / repair / prune）、`path`、`branch`、`create_branch`、`start`、`detach`、`carry`、`to`、`reason`、`force` | `force` 删除 |
-| `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
+| `undo_operation` | 撤销、重做、恢复到某条记录 | `action`（undo / redo / restore）、`id` | |
 | `stage_blocks` | 只暂存或取消暂存一个文件里的几块或几行 | `path`、`version`、`blocks` 或 `lines`、`unstage` | |
 | `restore_file` | 把一个文件恢复成某个版本的内容 | `path`、`revision`、`staged` | |
 | `replay_commits` | 拣选或还原一个或多个提交 | `action`（cherry_pick / revert）、`commits`、`mainline` | |
@@ -193,8 +193,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `manage_flow` | Git Flow 的设置、开始、完成、继续、中止；从不推送 | `action`、`names`、`kind`、`name`、`branch`、`message`、`keep_branch` | |
 | `manage_bisect` | 二分查找引入问题的提交 | `action`（start / mark / undo_mark / end）、`good`、`bad`、`verdict`、`commit`、`path`、`force` | |
 | `archive_version` | 把某个版本存成新的 .zip / .tar.gz / .tar，只能写在仓库外、允许的目录内，从不覆盖 | `revision`、`file`、`folder` | |
-| `manage_pull_request` | 新建、评论、评审、合并 PR，或检出到本机 | `action`（create / comment / review / merge / checkout）、`number`、`title`、`body`、`base`、`head`、`fork`、`draft`、`verdict`、`line_comments`、`method`、`branch` | 除 `checkout` 外都需要 |
-| `manage_issue` | 评论 Issue，或按 Issue 新建并切换到本地分支 | `action`（comment / branch）、`id`、`body`、`name` | `comment` |
+| `manage_pull_request` | 新建、评论、评审、合并 PR，或检出到本机 | `action`（create / comment / review / merge / checkout）、`number`、`title`、`body`、`base`、`head`、`fork`、`draft`、`verdict`、`line_comments`、`method`、`branch`、`remote` | 除 `checkout` 外都需要 |
+| `manage_issue` | 评论 Issue，或按 Issue 新建并切换到本地分支 | `action`（comment / branch）、`id`、`body`、`name`、`remote` | `comment` |
 | `manage_remotes` | 添加、改地址、移除远端，不显示地址里的登录信息 | `action`（add / set_url / remove）、`name`、`url` | |
 | `delete_tags` | 删除本机标签；给 `remote` 时只删远端的 | `names`、`remote`、`force` | 删远端标签；`force` 且会丢下独有提交时 |
 | `reset_branch` | 把当前分支移到某个提交，或只让文件回到某个版本 | `revision`、`mode`（soft / mixed / hard / files_only） | |
@@ -211,7 +211,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `rescue_commit` | 给丢失的提交建一个分支 | `commit`、`name` | |
 | `clean_snapshots` | 永久清除旧的操作记录，存档点保留 | `keep` | 总是 |
 
-写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。例外：首页、克隆、新建和批量更新的工具，以及 `archive_version`，两者都没有；PR 和 Issue 的平台写操作只有 `plan_id`。
+写入工具还接受 `plan_id` 和 `request_id`（`save_checkpoint`、`hand_over_task` 只有 `request_id`），见下面两节。例外：首页、克隆、新建和批量更新的工具，以及 `archive_version`，两者都没有；PR 和 Issue 的平台写操作只有 `plan_id`。会改动工作树的工具还接受 `set_local_aside`，见「只留在本机的改动」。
 
 ### 首页的分组和仓库
 
@@ -430,7 +430,7 @@ gitxium release-notes --from v1.0 --authors --ids
 ## 命令行
 
 ```text
-gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID] <命令>
+gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID] [--set-local-aside] <命令>
 ```
 
 `search` 的查询是一个参数：普通词和 `"短语"` 匹配标题、作者与编号开头；条件有 `author:`（`me` 是自己）、`after:`、`before:`（`2026-12-24`、`today`、`7d`、`2w`、`3m`、`1y`，含当天）、`path:`、`branch:`、`content:`（`-S`）、`regex:`（`-G`）、`is:merge`、`no:merge`。同一种条件写多次表示任一即可，不同条件须同时满足。
@@ -439,14 +439,14 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | --- | --- |
 | `status [--limit N] [--cursor C]` | 当前状态 |
 | `log [版本…] [--path P] [--all] [--first-parent] [-n N] [--skip N \| --cursor C]` | 历史 |
-| `search <查询> [-n N] [--print-command]` | 按条件找提交，写法见下；`--print-command` 只输出等价的 `git log` |
+| `search <查询> [-n N] [--print-command]` | 按条件找提交，写法见上；`--print-command` 只输出等价的 `git log` |
 | `lines <路径> (-L 起,止 \| --function 名称) [--revision V] [-n N]` | 几行或一个函数的历史，跨越改名；不给版本时行号以磁盘上的文件为准 |
 | `contains [版本]` | 包含此提交的分支和标签 |
 | `reflog [HEAD \| 完整引用名] [-n N]` | 引用去过哪里 |
 | `missing <分支> [--in 分支]` | 前一个分支里有、后一个分支（默认当前分支）没有的提交 |
 | `archive <版本> <文件> [--folder 名称]` | 把一个版本存成 `.zip`、`.tar.gz` 或 `.tar`，只能写到仓库以外 |
 | `show [版本] [-p \| --limit N --cursor C]` | 一个提交 |
-| `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
+| `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w \| --whitespace 方式] [--max-lines N] [--cursor C]` | 改动 |
 | `blame <路径> [--revision V] [-L 起,止]` | 逐行追溯 |
 | `stage` / `unstage` / `discard <路径…\| --all>` | 暂存、取消暂存、丢弃 |
 | `blocks <路径> [--staged] [--cursor C]` | 改动块和行，带编号与 `version` |
@@ -454,13 +454,13 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `compare <版本> [版本 \| --staged] [--since-split [--base V]] [--path P…] [--patch] [--cursor C]` | 比较两处；不给第二个版本时与磁盘上的文件比较 |
 | `mergetool <祖先> <左> <右> <结果>`、`difftool <左> <右>` | 供 Git 调用：打开桌面应用的窗口并等它关闭；合并只有保存且没有未解决的冲突才返回 0 |
 | `tool-setup` | 列出让 Git 使用上面两条命令的设置；加 `--yes` 才写入用户的 Git 配置 |
-| `compare-files <旧> <新> [--stat] [--whitespace 方式] [--encoding 名称] [--app]` | 比较任意两个文件或文件夹，不要求在仓库里；`-` 读标准输入，`--app` 在桌面应用中打开 |
+| `compare-files <旧> <新> [--stat] [--context N] [--whitespace 方式] [--encoding 名称] [--app]` | 比较任意两个文件或文件夹，不要求在仓库里；`-` 读标准输入，`--app` 在桌面应用中打开 |
 | `restore-file <路径> --from V [--staged]` | 恢复单个文件 |
 | `cherry-pick` / `revert <提交…> [--mainline N]` | 拣选、还原 |
 | `tag <名称> [提交] [-m 说明]` | 新建标签 |
-| `rewrite <起点> [--steps 文件]` | 不带 `--steps` 时列出提交；步骤文件是与 MCP `steps` 相同的 JSON，`-` 读标准输入 |
+| `rewrite <起点> [--steps 文件 \| --cursor C]` | 不带 `--steps` 时列出提交；步骤文件是与 MCP `steps` 相同的 JSON，`-` 读标准输入 |
 | `commit -m 说明 [路径…] [--include] [--amend] [--allow-empty] [-s] [--no-verify] [--author '名字 <邮箱>'] [--no-sign] [--allow-secrets]` | 提交；给出路径时只提交这些路径，`--include` 连同已暂存内容 |
-| `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
+| `branch [list [--limit N] [--cursor C] \| create <名称> [--switch] \| rename \| delete <名称> [--force] \| delete-remote]` | 分支与标签列表、分支管理 |
 | `branch pull [名称…] [--this-worktree-only]` | 获取后快进多个本地分支，不给名称时为全部；逐个报告更新、跳过原因或失败，不合并也不变基 |
 | `branch delete-gone [名称…] [--force]` | 删除上游已消失的本地分支，以上次获取为准；含独有提交的要 `--force` 和 `--yes` |
 | `branch take-new` | 远端分支被改写（强制推送）后，把当前分支移到新版本，自己的提交接在上面；以上次获取为准，先运行 `fetch`，`--dry-run` 列出哪些提交是自己的 |
@@ -468,7 +468,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件，`taken_back` 列出因还原而会漏掉的提交（需要 Git 2.38，变基需要 2.40） |
 | `rebase <目标> [--autostash] [--keep-merges] \| --continue \| --skip \| --abort` | 变基 |
-| `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
+| `stash [list \| push [--message 说明] [--include-untracked] \| apply \| pop \| drop]` | 贮藏 |
 | `worktree [list \| overview \| add <目录> <分支> [-b] [--start V] [--detach] [--carry 名称…] \| remove <目录> [--force] \| carry [上级目录] \| move <从> <到> \| lock <目录> [--reason 文字] \| unlock \| detach \| repair [目录…] \| prune]` | 工作树 |
 | `submodules`、`merged-branches` | 只读：子模块状态、可清理的分支及须保留的原因 |
 | `conflicts [路径]`、`resolve <路径> --ours \| --theirs \| --delete \| --content-file F \| --take ours,theirs,… [--version V]` | 冲突 |
@@ -476,27 +476,27 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `handover [list \| show <任务> \| notes \| submit <标题> [--summary 文字] [--check 名称=passed\|failed\|not_run] [--unfinished 文字]]` | 查看各文件夹和分支的任务、留言，或为当前目录留下说明 |
 | `handover blocks <任务> <路径> [--uncommitted] [--cursor C]` | 一个文件的改动块和行，带编号与 `version` |
 | `handover accept <任务> [--ff-only \| --no-ff \| --squash]` | 接收整个任务的提交 |
-| `handover accept <任务> --commit V…` | 只拣选这些提交（按历史顺序，必须属于该任务） |
+| `handover accept <任务> --commit V… [--mainline N]` | 只拣选这些提交（按历史顺序，必须属于该任务） |
 | `handover accept <任务> [--uncommitted] --file P… \| --part-of P --version V (--blocks 0,2 \| --lines 0:3,1:5-7)` | 把文件、块或行写成未提交的改动 |
-| `check` | 检查暂存内容中的密钥、大文件等 |
+| `check [--todos] [--whitespace]` | 检查暂存内容中的密钥、大文件等 |
 | `project [list [--group G] [--status]]` | 桌面首页的分组和仓库（`projects` 是同一条命令） |
 | `project add <文件夹…> [--group G] [--favorite]`、`project remove <文件夹…>` | 加入或移出首页，不动文件夹；会丢失分组、别名或备注时要 `--yes` |
 | `project move <文件夹…> (--group G [--before 文件夹] \| --no-group)`、`project favorite <文件夹…> [--off]`、`project describe <文件夹> [--name 名称] [--note 备注]` | 整理首页的仓库 |
 | `project scan <文件夹> [--depth N] [--add \| --group G]` | 找出文件夹里的仓库，可一并加入 |
 | `project update [文件夹… \| --group G]` | 获取并快进多个仓库的当前分支；不给参数时为首页整理过的全部仓库 |
-| `project clear-recent`、`project import-sourcetree [--from 文件夹]` | 清空最近打开、导入 SourceTree 书签 |
+| `project clear-recent`、`project import-bookmarks [--from 文件夹]` | 清空最近打开、导入其他客户端留在本机的书签 |
 | `group [list \| add <名称> [--before G] \| rename <旧> <新> \| remove <名称> [--with-repositories] \| move <名称> [--before G] \| collapse [名称] \| expand [名称]]` | 首页的分组；删除非空分组要 `--yes` |
 | `clone <地址> [文件夹] [--depth N] [-b 分支] [--single-branch] [--filter blobs\|trees\|字节数] [--only 文件夹…] [--submodules] [--add \| --group G]` | 克隆 |
 | `init [文件夹] [--add \| --group G]` | 新建仓库；已在仓库里时拒绝 |
 | `file <路径> [--revision V] [--staged] [-o 文件]`、`files [版本] [--path P] [--limit N] [--cursor C]` | 某个版本的文件内容和文件列表 |
 | `annotations [add <路径> -L 起,止 -t 文字 [--staged] [--old] \| edit <编号> -t 文字 \| remove <编号…> \| remove --all]` | 差异上的批注 |
-| `pr [list \| show \| commits \| remarks \| create \| comment \| review \| merge \| checkout]`、`issue …` | 托管平台的 PR 和 Issue；`review --on-line 路径:行=文字` 写行评论 |
+| `pr [list \| show \| commits \| remarks \| create \| comment \| review \| merge \| checkout \| diff <编号> [--page N]]`、`issue [list \| show \| branch \| comment]` | 托管平台的 PR 和 Issue；`review --on-line 路径:行=文字` 写行评论 |
 | `submodule [list \| init \| update [--latest] \| fetch \| sync [路径…] \| commits <路径> [--staged] \| add <地址> [文件夹] [-b 分支] \| edit <路径> [--url U] [--branch B \| --default-branch] \| remove <路径> [--purge] [--discard] \| deinit <路径> [--discard]]` | 子模块；`remove` 默认保留 `.git/modules` 里的仓库，撤销不用下载。会失去内容时要 `--yes` |
 | `lfs [track [--lockable] \| untrack \| pull \| locks \| lock \| unlock [--force]]` | Git LFS；解开别人的锁要 `--yes` |
 | `sparse [show [--within 目录] \| set <目录…> \| disable]`、`unshallow [远端]`、`maintenance [gc \| repack \| commit-graph \| pack-refs]` | 检出范围、补全历史、仓库维护 |
 | `local [list \| keep <路径…> \| track <路径…> \| put-back <路径…>]` | 改动只留在本机的文件 |
 | `untrack [路径…] [--no-ignore]` | 停止跟踪，文件留在本机，并补上 `.gitignore` 规则；不给路径时列出不该跟踪的文件 |
-| `flow [status \| init \| start <种类> <名称> \| finish [分支] [-m] [--keep-branch] \| continue \| abort]` | Git Flow |
+| `flow [status \| init [--main B] [--develop B] [--feature 前缀] [--bugfix 前缀] [--release 前缀] [--hotfix 前缀] [--version-tag 前缀] \| start <种类> <名称> \| finish [分支] [-m] [--keep-branch] \| continue \| abort]` | Git Flow |
 | `bisect [status \| start <好> [坏] \| good \| bad \| skip [--commit V] [--path 目录] \| undo-mark \| end [--force]]` | 二分查找 |
 | `action [list \| run <编号> --fingerprint F [--commit V \| --branch B \| --file P…]]` | 仓库共享的自定义操作；运行要 `--yes` |
 | `remote [list \| add <名称> <地址> \| set-url <名称> <地址> \| remove <名称>]` | 远端 |
@@ -509,11 +509,18 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `take-out <路径> [--delete] [--ignore]`、`take-out --list` | 把文件从未推送的提交里去掉；列出这些提交里的文件 |
 | `stash push [--keep-index] [--version V (--blocks … \| --lines …)] [路径…]`、`stash show [N \| ID] [-p] [--path P]`、`stash take-file <N \| ID> <路径>`、`stash put-back`（放回 `switch --leave` 留在当前分支的改动）、`stash branch <N \| ID> <名称>` | 贮藏一部分、查看、取出一个文件、建分支 |
 | `discard … [--staged \| --version V (--blocks … \| --lines …)]` | 连同已暂存的一起丢弃，或只丢弃几块、几行 |
-| `ignore <路径> [--folder \| --ending]`、`ignore --list` | 忽略规则 |
+| `ignore <路径> [--folder \| --ending]`、`ignore --list [--limit N]` | 忽略规则 |
 | `patch export <文件 \| -> [--commit V… [--series] \| --staged] [--path P] [--replace]`、`patch check \| apply <文件 \| -> [--staged] [--reverse] [--three-way]`、`patch apply --commits` | 导出、检查、应用补丁 |
 | `export-file <路径> <文件> [--from V] [--replace]` | 把某个版本的一个文件存到仓库外 |
 | `identity [show \| set <名字> <邮箱> [--global] \| clear]` | 提交作者 |
 | `rescue [list [--all] \| branch <名称> <提交>]`、`snapshots [show \| clean --keep N]` | 找回丢失的提交、清理撤销快照；`clean` 总要 `--yes` |
+| `web [--commit V \| --branch B \| --file P [--line N]] [--remote R]` | 给出网页地址 |
+| `account [list \| login <平台> [--url 地址] \| logout <地址> [账号] \| repositories <地址> [--page N]]` | 托管平台的账号；`login` 从标准输入读令牌 |
+| `ssh [list \| generate <名称> [--comment 文字] \| test <地址> [--trust 指纹]]` | SSH 密钥和连接测试 |
+| `proxy <远端> [地址 \| direct \| inherit]` | 一个远端使用的代理 |
+| `explain [changes [路径…] [--staged \| --commit V] \| error \| conflict <路径>]` | 用 AI 解释；先列出要发送的内容，加 `--yes` 才发送 |
+| `recap [today \| yesterday \| week \| last-week] [--since 日期] [--until 日期] [--folder 目录…] [--group G] [--email 邮箱…] [--by kind\|day] [--merges] [--no-unfinished] [--plain]` | 工作回顾，见上 |
+| `release-notes [版本] [--from 上一版本 \| --all] [--merges] [--ids] [--authors] [--plain]` | 两个版本之间的更改，按类型归类 |
 | `capabilities` | 接口版本、能力和各项上限 |
 | `mcp [--allow-dir 目录] [--policy P] [--strict] …` | MCP 服务，选项见「权限」 |
 | `open [目录]` | 打开桌面应用（`GITXIUM_APP` 可指定程序） |
@@ -530,7 +537,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 
 用户可以把已跟踪文件（例如数据库地址）的改动只留在本机。它们用 Git 的 `skip-worktree` 标记，不出现在状态、差异和提交里。
 
-新版本也改了这样的文件时，拉取、合并、变基、切换等操作返回 `local_files_in_the_way`，`message` 写明文件，什么都没有改变。确认要继续时，用同样的参数再执行一次，并加上 `set_local_aside: true`（命令行为 `--set-local-aside`）：本机内容先存到一边，操作完成后放回，并合入文件里的新内容。返回的 `local_files` 列出每个文件的状态：
+新版本也改了这样的文件时，拉取、合并、变基、切换等操作返回 `local_files_in_the_way`，`message` 写明文件，什么都没有改变。确认要继续时，用同样的参数再执行一次，并加上 `set_local_aside: true`（命令行为 `--set-local-aside`）：本机内容先存到一边，操作完成后放回，并合入文件里的新内容。预演时加上它，`notes` 会列出这些文件；不带它得到的计划不能用来执行带它的请求，反过来也一样。返回的 `local_files` 列出每个文件的状态：
 
 | `state` | 含义 |
 | --- | --- |

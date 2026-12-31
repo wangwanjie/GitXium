@@ -51,9 +51,9 @@ You can click through this yourself on the [website](https://gitxium.vanjay.cn/e
 | A rebase went wrong and you are digging through the reflog | Takes a snapshot before every change to the repository. Undo it from the list of operations, uncommitted files included |
 | An AI agent changed a lot and you are not sure what to keep | Lists its commits, files and steps. Take a few commits, one file or just some lines |
 | A colleague does not know Git, and staging and rebasing are hard to teach | Simple mode has "Save version", sync and a timeline. You open the same repository in professional mode |
-| Your client crawls in a large repository | Shows history while it is still loading. The first batch from 100,000 commits is read in about 20 ms ([how it was measured](#performance)) |
-| Leaving SourceTree means new shortcuts and an empty repository list | Imports your SourceTree bookmarks and folders, and offers SourceTree or JetBrains shortcuts |
-| Your client and your terminal disagree | Runs the git installed on your system, so hooks, credentials, signing and LFS keep working |
+| The history of a large repository takes long to open | Shows history while it is still loading. The first batch from 100,000 commits is read in about 20 ms ([how it was measured](#performance)) |
+| You have many repositories, and shortcuts you are used to | Add repositories by scanning a folder or importing bookmarks. There are three sets of shortcuts, and every key can be changed |
+| You wonder whether hooks and signing work in a graphical client | Runs the git installed on your system, so hooks, credentials, signing and LFS keep working |
 
 GitXium is written in Rust with [GPUI](https://www.gpui.rs). The interface is drawn by the GPU, not by a web page in a wrapper. Every feature is free, and the source is open under Apache-2.0.
 
@@ -114,17 +114,17 @@ Seven light and nine dark. Pick one of each and GitXium follows the system betwe
 
 | Area | What you get |
 | --- | --- |
-| History | Commit graph; search by author, date, path or content; file history, line history and blame; compare any two points |
-| Committing | Stage by file, block or line; amend; GPG and SSH signing; checks for likely secrets and large files before you commit |
-| Rewriting history | Reorder, squash, split, reword and drop commits, with a preview of the result |
-| Branches and sync | Merge, rebase, cherry-pick, revert, stash, tags, worktrees, submodules, Git LFS, Git Flow, sparse checkout |
+| History | Commit graph; search by author, date, path or content; file history, line history and blame; compare any two points; browse all files of any version in a window of its own |
+| Committing | Stage by file, block or line, or commit just the selected lines; amend; GPG and SSH signing; checks for likely secrets and large files before you commit |
+| Rewriting history | Reorder, squash, split, reword and drop commits, move them to another branch, correct their author or take out a file, with a preview of the result |
+| Branches and sync | Merge, rebase, cherry-pick, revert, stash, tags, worktrees, submodules (add, update, edit, remove), Git LFS, Git Flow, sparse checkout; bring uncommitted changes along when switching branches |
 | Diffs | Side by side or unified, syntax highlighting, image comparison, hex view, editing inside the diff, line notes |
 | Pull requests and issues | GitHub, GitLab, Gitee and Gitea / Forgejo, including self-hosted servers |
 | Web pages | Open commits, branches and files in the browser; also for JiHu GitLab, Bitbucket, Azure DevOps, GitCode, CNB, Codeup, CODING, Tencent Code, Gogs, Gerrit, SourceHut and AWS CodeCommit. Self-hosted servers are recognized |
-| Recovery and debugging | Find commits that are no longer on any branch; bisect to the commit that broke something |
-| Working faster | Command palette, customizable shortcuts, built-in terminal with split panes, tabs and multiple windows, pulling many branches at once, custom actions |
+| Recovery and debugging | "Something went wrong?" lists the ways out by what happened; find commits that are no longer on any branch; bisect to the commit that broke something |
+| Working faster | Command palette, customizable shortcuts, built-in terminal with split panes, tabs and multiple windows, pulling many branches at once, custom actions, work recap, release notes, changes that stay on this computer only |
 | Comparing and merging files | Any two files or folders; works as your `git mergetool` and `git difftool` |
-| Getting started | A tour on first launch where every step can be tried; import from SourceTree |
+| Getting started | A tour on first launch where every step can be tried; scan folders or import bookmarks |
 | AI help (off by default) | Writes commit messages; explains changes, commits, conflicts and errors. Works with Claude Code, Codex, the Anthropic API or any OpenAI-compatible endpoint |
 | Appearance and language | 16 themes; English, Simplified Chinese, Traditional Chinese and Japanese |
 
@@ -233,19 +233,7 @@ Please report security problems as described in the [security policy](SECURITY.m
 
 **Does it change my repository format?** No. It stays an ordinary Git repository, and you can go back to the terminal or another client at any time. Snapshots live under `refs/gitxium/` and in a `gitxium/` folder inside the git directory. They take some space, which you can review and clean up in the app.
 
-**How does it compare with other clients?** This table follows each project's own website or repository as of December 2026.
-
-| | Systems | Source and price |
-| --- | --- | --- |
-| GitXium | macOS, Windows, Linux | Apache-2.0, everything is free |
-| [GitHub Desktop](https://github.com/desktop/desktop) | macOS, Windows; Linux is not officially supported | MIT, free |
-| [Sourcetree](https://www.sourcetreeapp.com/) | macOS, Windows | Free |
-| [GitKraken](https://www.gitkraken.com/pricing) | macOS, Windows, Linux | The free plan does not cover privately hosted remotes |
-| [GitButler](https://github.com/gitbutlerapp/gitbutler) | macOS, Windows, Linux | Fair Source, becomes MIT after two years |
-
-Try GitXium if you want to see what an operation will do before it runs, take the whole thing back afterwards, or review what an AI agent committed. GitButler has an undo timeline as well, and is the better fit for working on several virtual branches at once. If you only use GitHub and want the simplest interface, GitHub Desktop is enough.
-
-**Is it ready for daily work?** GitXium is still at 0.x and changes quickly. Read the known issues in the [changelog](CHANGELOG.md) (in Chinese) first. If you need a client proven by years of use, an established one is a better fit.
+**Is it ready for daily work?** GitXium is still at 0.x and changes quickly. The [changelog](CHANGELOG.md) (in Chinese) says what each version changes and what to mind when upgrading.
 
 **Will it cost money later?** Every feature is free today, and the code is open under Apache-2.0, so you can build and modify it yourself.
 

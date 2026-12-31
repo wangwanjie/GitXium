@@ -143,7 +143,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
 | recap | 工作回顾（`gather` 逐个仓库读取自己的提交，`Recap::assemble` 合并去重）、时间段（`recap::period`）、版本说明与上一个标签（`recap::release`）、排成 Markdown 或纯文本（`recap::text`，文案由调用方经 `Labels` 提供） | recap 会话 |
 | projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
-| sourcetree | 读取 SourceTree 的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
+| sourcetree | 读取其他客户端留在本机的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
 | local_files / untrack / phantom / lock | 只留在本机的改动、停止跟踪、只有换行符或权限不同的改动、残留的锁（按进程、所在目录和时间判断，看不清就说明，不替用户决定） | local-files 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
 | hosting | 托管平台：识别与网页地址（`address`、`web_only`）、自托管服务器的识别（`detect`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |

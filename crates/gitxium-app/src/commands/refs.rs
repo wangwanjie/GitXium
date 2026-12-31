@@ -38,7 +38,9 @@ pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &
 }
 
 pub(super) fn switch_now(repo: &Entity<RepoState>, info: &RefInfo, cx: &mut App) {
-    run_on_ref(repo, Op::new("switch"), info, cx, |repo, name| repo.switch(name));
+    run_on_ref(repo, Op::new("switch").on(&info.name), info, cx, |repo, name| {
+        repo.switch(name)
+    });
 }
 
 pub fn checkout_commit(repo: &Entity<RepoState>, id: String, cx: &mut App) {
@@ -68,7 +70,7 @@ pub fn create_branch(repo: &Entity<RepoState>, start: Option<String>, window: &m
         cx,
         move |answers, _, cx| {
             let (name, checkout, start) = (answers.text(0).to_owned(), answers.toggle(0), start.clone());
-            run(&repo, Op::new("branch.create"), cx, move |repo| {
+            run(&repo, Op::new("branch.create").on(&name), cx, move |repo| {
                 repo.create_branch(&name, start.as_deref(), checkout)
             });
         },
@@ -89,7 +91,7 @@ pub fn rename_branch(repo: &Entity<RepoState>, name: String, window: &mut Window
         cx,
         move |answers, _, cx| {
             let (from, to) = (name.clone(), answers.text(0).to_owned());
-            run(&repo, Op::new("branch.rename"), cx, move |repo| {
+            run(&repo, Op::new("branch.rename").on(&to), cx, move |repo| {
                 repo.rename_branch(&from, &to)
             });
         },
@@ -190,7 +192,7 @@ pub fn create_tag(repo: &Entity<RepoState>, target: Option<String>, window: &mut
                 .map(str::to_owned)
                 .or_else(|| sign.then(|| name.clone()));
             let target = target.clone().unwrap_or_else(|| "HEAD".into());
-            run(&repo, Op::new("tag.create"), cx, move |repo| {
+            run(&repo, Op::new("tag.create").on(&name), cx, move |repo| {
                 repo.create_tag_with(&name, &target, message.as_deref(), sign)
             });
         },

@@ -4,7 +4,7 @@ use gitxium_core::{
     journal::next_undo,
     model::{Ongoing, RefKind},
 };
-use gitxium_i18n::{t, translate};
+use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -194,7 +194,11 @@ pub fn toolbar(
             Button::new("branch")
                 .small()
                 .icon(Icon::new(IconName::GitBranch))
-                .label(head_label(state))
+                .label(match state.switching_to() {
+                    Some(name) => t!("app.branch.switching", name = name),
+                    None => head_label(state),
+                })
+                .loading(state.switching_to().is_some())
                 .dropdown_caret(true)
                 .max_w(common::name_limit(rems(18.), 0.33, window))
                 .dropdown_menu(move |menu, _, cx| branch_menu(menu, &branch_repo, simple, cx)),
@@ -311,28 +315,20 @@ pub fn ongoing_banner(repo: &Entity<RepoState>, cx: &App) -> Option<AnyElement> 
     )
 }
 
-/// Operation names are journal actions, except for a few combined commands of the UI.
-pub fn op_name(name: &str, cx: &App) -> String {
-    if name.starts_with("app.") {
-        translate(name, &[])
-    } else {
-        format::action(name, cx)
-    }
-}
-
 pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<> {
     let state = repo.read(cx);
     let theme = cx.theme();
-    let running = state
-        .running
-        .iter()
-        .find(|running| running.op.long)
-        .map(|running| {
-            let progress = running.progress.clone();
-            let percent = progress.as_ref().and_then(|progress| progress.percent);
-            let stage = progress.map(|progress| progress.stage).unwrap_or_default();
-            (op_name(running.op.name, cx), stage, percent)
-        });
+    let shown: Vec<_> = state.running.iter().filter(|running| running.shown).collect();
+    // A transfer has progress to show and can be cancelled. Otherwise the first one is what the others wait for
+    let leading = shown.iter().find(|running| running.op.long).or(shown.first());
+    let waiting = shown.len().saturating_sub(1);
+    let running = leading.map(|running| {
+        let progress = running.progress.clone();
+        let percent = progress.as_ref().and_then(|progress| progress.percent);
+        let stage = progress.map(|progress| progress.stage).unwrap_or_default();
+        let name = format::operation(&running.op, cx);
+        (name, stage, percent, running.op.long)
+    });
     let entries = state.journal.value.clone();
     let latest = entries.as_ref().and_then(|entries| entries.first().cloned());
     // The newest operation is already shown on the left
@@ -352,13 +348,17 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
         .gap_4()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .when_some(running, |this, (name, stage, percent)| {
+        .when_some(running, |this, (name, stage, percent, long)| {
             this.child(
                 h_flex()
+                    .id("running-operation")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(name.clone())
                     .gap_2()
                     .min_w_0()
                     .child(Spinner::new().xsmall())
-                    .child(div().flex_none().child(name.clone()))
+                    .child(div().min_w_0().max_w(rems(24.)).truncate().child(name.clone()))
                     .child(div().min_w_0().truncate().child(stage))
                     .when_some(percent, |this, percent| {
                         this.child(
@@ -370,13 +370,18 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
                         )
                         .child(format!("{percent}%"))
                     })
-                    .child(
-                        Button::new("cancel-operation")
-                            .xsmall()
-                            .ghost()
-                            .label(t!("app.common.cancel"))
-                            .on_click(move |_, _, cx| cancel_repo.read(cx).cancel_running()),
-                    ),
+                    .when(waiting > 0, |this| {
+                        this.child(div().flex_none().child(t!("app.status.waiting", count = waiting)))
+                    })
+                    .when(long, |this| {
+                        this.child(
+                            Button::new("cancel-operation")
+                                .xsmall()
+                                .ghost()
+                                .label(t!("app.common.cancel"))
+                                .on_click(move |_, _, cx| cancel_repo.read(cx).cancel_running()),
+                        )
+                    }),
             )
         })
         .when_some(latest, |this, entry| {

@@ -69,6 +69,52 @@ fn table() {
     println!("{table}");
 }
 
+/// What a refresh in the middle of an operation costs that operation; run with `--ignored --nocapture`, best while
+/// something else keeps every core busy, such as a build.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn switching_with_and_without_a_refresh() {
+    let test = TestRepo::new();
+    for ix in 0..50 {
+        test.commit(&format!("dir/{ix}"), "text\n", "file");
+    }
+    test.git(&["branch", "side"]);
+    test.commit("other", "text\n", "other");
+    let repo = &test.repo;
+    repo.switch("side").unwrap();
+    let mut times = [vec![], vec![]];
+    for round in 0..12 {
+        let refreshes = round % 2 == 1;
+        std::thread::scope(|scope| {
+            if refreshes {
+                // The application asks for all of these at the same time
+                scope.spawn(|| repo.status());
+                scope.spawn(|| repo.refs());
+                scope.spawn(|| repo.remotes());
+                scope.spawn(|| repo.sync_plan(None));
+                scope.spawn(|| repo.stashes());
+                scope.spawn(|| repo.worktrees());
+                scope.spawn(|| repo.submodules());
+                scope.spawn(|| repo.flow_config());
+                scope.spawn(|| repo.recent_branches(5));
+            }
+            // There and back, so that both cases do the same work
+            let start = std::time::Instant::now();
+            repo.switch("main").unwrap();
+            repo.switch("side").unwrap();
+            times[usize::from(refreshes)].push(start.elapsed());
+        });
+    }
+    for (name, mut times) in ["alone", "with a refresh"].into_iter().zip(times) {
+        times.sort();
+        println!(
+            "{name}: median {:?}, worst {:?}",
+            times[times.len() / 2],
+            times.last()
+        );
+    }
+}
+
 /// Times the steps behind deleting a branch and undoing it. Only for a disposable copy, because it changes it:
 /// `GITXIUM_BENCH_REPO=/copy GITXIUM_BENCH_BRANCH=name cargo test --release -p gitxium-core -- --ignored --nocapture deleting`
 #[test]

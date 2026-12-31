@@ -13,10 +13,11 @@ use gpui_kit::{App, WindowId};
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
     commands::CompareEnd,
+    format::operation_in,
     impact::entry_name_in,
     session,
     settings::{Settings, settings},
-    state::{FlowState, RepoState},
+    state::{FlowState, RepoState, Running},
     windows::{self, OpenWindow, ShownTab},
 };
 
@@ -245,6 +246,12 @@ impl<'a> Scene<'a> {
             // Without an object the missing object itself is the reason, which the command reports
             _ => Ok(()),
         }
+    }
+
+    /// The reason a command gives while another operation is not through.
+    pub fn wait_for(&self, running: &Running) -> String {
+        let name = operation_in(&running.op, self.settings.simple);
+        t!("app.reason.changing", name = name)
     }
 
     fn flow(&self) -> Option<&'a FlowState> {

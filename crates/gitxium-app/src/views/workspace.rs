@@ -338,7 +338,7 @@ impl Workspace {
                     .op
                     .long
                     .then(|| -> Stop { Rc::new(move |_| cancel.cancel()) });
-                Work::running(toolbar::op_name(running.op.name, cx), stop)
+                Work::running(format::operation(&running.op, cx), stop)
             })
             .collect();
         for commit_box in self.commit_boxes(cx) {

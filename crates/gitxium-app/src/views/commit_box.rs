@@ -433,10 +433,20 @@ impl CommitBox {
             }
             return;
         }
+        // The commit would end up wherever the other operation leads to
+        if let Some(running) = self.repo.read(cx).changing() {
+            let name = format::operation(&running.op, cx);
+            windows::refuse(t!("app.reason.changing", name = name), window, cx);
+            return;
+        }
         self.busy = true;
         self.then_push = then_push;
         cx.notify();
-        let repo = self.repo.read(cx).repo.clone();
+        let state = self.repo.clone();
+        let held = state.update(cx, |state, cx| {
+            state.hold(Op::quiet("app.commit.checking"), Cancel::new(), cx)
+        });
+        let repo = state.read(cx).repo.clone();
         let (scope, checks) = (self.scope.clone(), settings(cx).checks);
         cx.spawn_in(window, async move |this, cx| {
             let checked = cx
@@ -448,6 +458,8 @@ impl CommitBox {
                     Ok::<_, GitError>((Checked { scope, id, files }, findings))
                 })
                 .await;
+            // Even when this view is gone by now. Nothing can get in between, as the commit starts right below
+            state.update(cx, |state, cx| state.release(held, cx));
             let _ = this.update_in(cx, |this, window, cx| match checked {
                 Ok((checked, Ok(findings))) if findings.is_empty() => this.commit_now(checked, window, cx),
                 Ok((checked, Ok(findings))) => {

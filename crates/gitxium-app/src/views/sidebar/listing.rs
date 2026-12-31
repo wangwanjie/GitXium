@@ -59,28 +59,23 @@ impl Source {
         waiting_on(&self.stashes, branch).next().is_some()
     }
 
-    /// Whether any names share a folder, listed right now or not. They are sorted, so those that do are neighbours.
+    /// Whether there are any folders, listed right now or not.
     pub fn has_folders(&self) -> bool {
-        let below_remote = |name: &str| {
-            let prefixes = self.remotes.iter().filter_map(|remote| {
-                let rest = name.strip_prefix(&remote.name)?.strip_prefix('/')?;
-                Some(name.len() - rest.len())
-            });
-            prefixes.max().unwrap_or_default()
+        let any = |kind| {
+            let mut names = self.refs.shared(kind).iter().map(|info| info.name.as_str());
+            names.any(|name| name.contains('/'))
         };
-        [RefKind::LocalBranch, RefKind::RemoteBranch, RefKind::Tag]
-            .into_iter()
-            .any(|kind| {
-                self.refs.shared(kind).windows(2).any(|pair| {
-                    let (one, other) = (&pair[0].name, &pair[1].name);
-                    let start = if kind == RefKind::RemoteBranch {
-                        below_remote(one)
-                    } else {
-                        0
-                    };
-                    let slash = one[start..].find('/');
-                    slash.is_some_and(|slash| other.starts_with(&one[..=start + slash]))
-                })
+        // The remote has a row of its own, which is no folder
+        let below_remote = |remote: &Remote, name: &str| {
+            let rest = name.strip_prefix(&remote.name);
+            let rest = rest.and_then(|rest| rest.strip_prefix('/'));
+            rest.is_some_and(|rest| rest.contains('/') && !rest.ends_with("/HEAD"))
+        };
+        any(RefKind::LocalBranch)
+            || any(RefKind::Tag)
+            || self.refs.shared(RefKind::RemoteBranch).iter().any(|info| {
+                let mut remotes = self.remotes.iter();
+                remotes.any(|remote| below_remote(remote, &info.name))
             })
     }
 
@@ -495,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn only_shared_folders_can_be_folded() {
+    fn folders_can_be_folded_even_with_one_entry() {
         let has = |kind: RefKind, names: &[&str]| {
             let refs = names.iter().map(|name| info(kind, name)).collect();
             let source = Source {
@@ -513,18 +508,18 @@ mod tests {
             assert_eq!(source.has_folders(), any, "{names:?}");
             any
         };
-        assert!(!has(RefKind::LocalBranch, &["main", "feature/only", "fix/only"]));
+        assert!(!has(RefKind::LocalBranch, &["main", "topic"]));
+        assert!(has(RefKind::LocalBranch, &["main", "feature/only"]));
         assert!(has(RefKind::LocalBranch, &["main", "feature/a", "feature/b"]));
         // The remote itself is not a folder
         assert!(!has(
             RefKind::RemoteBranch,
-            &["origin/a", "origin/b", "origin/x/c"]
+            &["origin/HEAD", "origin/a", "origin/b"]
         ));
-        assert!(has(
-            RefKind::RemoteBranch,
-            &["origin/a", "origin/x/b", "origin/x/c"]
-        ));
-        assert!(has(RefKind::Tag, &["v/1", "v/2"]));
+        assert!(has(RefKind::RemoteBranch, &["origin/a", "origin/x/b"]));
+        // Left behind by a remote that is gone, so not listed
+        assert!(!has(RefKind::RemoteBranch, &["gone/x/a"]));
+        assert!(has(RefKind::Tag, &["v/1"]));
         assert!(!has(RefKind::Tag, &[]));
     }
 

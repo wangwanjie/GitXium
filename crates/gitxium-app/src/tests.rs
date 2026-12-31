@@ -88,6 +88,7 @@ mod terminals;
 mod tidy;
 mod trouble;
 mod updates;
+mod waiting;
 mod windows;
 
 struct Ui {

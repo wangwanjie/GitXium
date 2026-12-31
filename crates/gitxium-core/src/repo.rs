@@ -3,6 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -12,6 +13,11 @@ use crate::{
     model::{Actor, Oid},
     runner::Git,
 };
+
+/// How long a change waits for another program that holds the index.
+const INDEX_PATIENCE: Duration = Duration::from_secs(5);
+/// Nobody holds the index for this long; whoever took the lock has crashed.
+const ABANDONED_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct Inner {
@@ -273,6 +279,7 @@ impl Repository {
             .as_ref()
             .and_then(|known| known.target.as_deref());
         let entry = crate::journal::begin(self, action, named.unwrap_or(target))?;
+        wait_for_index(&self.git_dir().join("index.lock"));
         let result = crate::local_files::around(self, action, self.local_files_aside.as_deref(), || {
             run(self.git().writes())
         });
@@ -292,10 +299,66 @@ impl Repository {
     }
 }
 
+/// Lets another program finish with the index first, such as an IDE that looks at the status after a build. Git does
+/// not wait by itself, it fails at once. A lock that stays, or that a crash left behind, is for Git to report.
+fn wait_for_index(lock: &Path) {
+    let start = Instant::now();
+    while start.elapsed() < INDEX_PATIENCE {
+        let age = std::fs::metadata(lock).and_then(|lock| lock.modified());
+        let Ok(age) = age.map(|time| time.elapsed().unwrap_or_default()) else {
+            return;
+        };
+        if age > ABANDONED_AFTER {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Validates a revision expression supplied by the user.
 pub fn check_revision(revision: &str) -> Result<()> {
     if revision.is_empty() || revision.starts_with('-') || revision.contains(['\0', '\n']) {
         return Err(GitError::invalid(format!("invalid revision: {revision:?}")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::{error::ErrorCode, testing::TestRepo};
+
+    #[test]
+    fn a_change_waits_for_another_program_that_holds_the_index() {
+        let test = TestRepo::new();
+        test.commit("a", "one\n", "one");
+        test.git(&["branch", "side"]);
+        let lock = test.repo.git_dir().join("index.lock");
+        fs::write(&lock, "").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(400));
+                fs::remove_file(&lock).unwrap();
+            });
+            test.repo.switch("side").unwrap();
+        });
+        assert_eq!(test.git(&["branch", "--show-current"]), "side");
+    }
+
+    #[test]
+    fn an_abandoned_lock_is_reported_without_waiting() {
+        let test = TestRepo::new();
+        test.commit("a", "one\n", "one");
+        test.git(&["branch", "side"]);
+        let lock = fs::File::create(test.repo.git_dir().join("index.lock")).unwrap();
+        lock.set_modified(std::time::SystemTime::now() - ABANDONED_AFTER * 2)
+            .unwrap();
+        let start = Instant::now();
+        let error = test.repo.switch("side").unwrap_err();
+        assert_eq!(error.code, ErrorCode::Locked);
+        assert!(start.elapsed() < INDEX_PATIENCE);
+        assert_eq!(test.git(&["branch", "--show-current"]), "main");
+    }
 }

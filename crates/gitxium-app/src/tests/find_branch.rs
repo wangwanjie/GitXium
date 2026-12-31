@@ -79,7 +79,7 @@ async fn the_current_branch_is_found_whatever_hides_it(cx: &mut TestAppContext) 
     // Folded away, in a closed section and not matching the search
     ui.click(cx, "sidebar-fold");
     ui.wait_gone(cx, &row).await;
-    let folder = "folder:heads:feature/me/";
+    let folder = "folder:heads:feature/";
     ui.wait_for(cx, folder).await;
     assert!(ui.label_of(cx, folder).ends_with("contains the current branch"));
     ui.click(cx, "section:Branches");
@@ -114,8 +114,8 @@ async fn all_folders_close_and_open_at_once(cx: &mut TestAppContext) {
     ui.wait_gone(cx, branch).await;
     assert!(is_disabled(cx, "sidebar-fold") && !is_disabled(cx, "sidebar-unfold"));
     // One of them can still be opened, and that is something to fold again
-    ui.click(cx, "folder:heads:feature/me/");
-    ui.wait_for(cx, "folder:heads:feature/me/202601/").await;
+    ui.click(cx, "folder:heads:feature/");
+    ui.wait_for(cx, "folder:heads:feature/me/").await;
     assert!(!is_disabled(cx, "sidebar-fold"));
     ui.click(cx, "sidebar-unfold");
     ui.wait_for(cx, branch).await;
@@ -136,18 +136,24 @@ async fn all_folders_close_and_open_at_once(cx: &mut TestAppContext) {
 async fn without_folders_there_are_no_buttons_for_them(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("a", "1\n", "one");
-    repo.git(&["branch", "feature/only"]);
+    repo.git(&["branch", "topic"]);
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.wait_for(cx, "refs/heads/feature/only").await;
+    ui.wait_for(cx, "refs/heads/topic").await;
     let has_buttons = |cx: &mut TestAppContext| {
         ui.act(cx, |window, _| {
             window.try_find("sidebar-fold").is_some() || window.try_find("sidebar-unfold").is_some()
         })
     };
     assert!(!has_buttons(cx));
-    repo.git(&["branch", "feature/second"]);
+    // A single branch is enough, and every folder around it has a line
+    repo.git(&["branch", "feature/me/201612/develop"]);
     ui.perform(cx, &registry::REFRESH);
     ui.wait_for(cx, "sidebar-fold").await;
+    ui.wait_for(cx, "folder:heads:feature/me/201612/").await;
+    assert!(ui.is_in_list(cx, "folder:heads:feature/"));
+    assert!(ui.is_in_list(cx, "folder:heads:feature/me/"));
+    ui.click(cx, "folder:heads:feature/me/");
+    ui.wait_gone(cx, "refs/heads/feature/me/201612/develop").await;
 }
 
 #[gpui_kit::test]

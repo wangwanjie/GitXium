@@ -27,7 +27,7 @@ use gitxium_core::{
     sync::SyncPlan,
     watch::{RepoChange, Watcher},
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Priority, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -41,6 +41,8 @@ use crate::{
 
 /// Loads shorter than this show no placeholder, so fast repositories never flicker.
 pub const SLOW_AFTER: Duration = Duration::from_millis(150);
+/// Changes noticed during an operation are shown at the latest after this long.
+const POSTPONED_FOR: Duration = Duration::from_secs(3);
 const JOURNAL_LIMIT: usize = 500;
 /// More batches of commits than a repository of millions has waiting at any time.
 const BATCHES_AT_ONCE: usize = 256;
@@ -64,6 +66,8 @@ pub struct Op {
     pub undoable: bool,
     /// Runs long enough to show progress and a cancel button.
     pub long: bool,
+    /// What it is about, such as the branch to switch to. Shown while it runs.
+    pub target: Option<String>,
 }
 
 impl Op {
@@ -73,6 +77,15 @@ impl Op {
             quiet: false,
             undoable: true,
             long: false,
+            target: None,
+        }
+    }
+
+    /// Names what the operation is about.
+    pub fn on(self, target: impl Into<String>) -> Self {
+        Self {
+            target: Some(target.into()),
+            ..self
         }
     }
 
@@ -88,6 +101,14 @@ impl Op {
         // Anything unknown counts as work, which costs a question at most
         let looks = [".checking", ".planning", ".verifying"];
         self.quiet && looks.iter().any(|ending| self.name.ends_with(ending))
+    }
+
+    /// Whether another change has to wait for it. What the user asks for next is based on what is on screen, which is
+    /// about to change. Staging is not held back by staging, and transfers have a condition of their own.
+    fn holds_back(&self) -> bool {
+        // Looking up a web page has nothing to do with the state of the repository
+        let prepares = self.only_looks() && !self.name.starts_with("hosting.");
+        !self.long && (!self.quiet || prepares)
     }
 
     /// Network work; local undo cannot take it back from the remote.
@@ -147,6 +168,8 @@ pub struct Running {
     pub op: Op,
     pub cancel: Cancel,
     pub progress: Option<Progress>,
+    /// Long enough under way to be worth showing. Quick operations would only flicker.
+    pub shown: bool,
     id: u64,
 }
 
@@ -208,6 +231,8 @@ pub struct RepoState {
     /// What the shown history starts from; see `tips`.
     history_tips: Option<u64>,
     next_op: u64,
+    /// Changes noticed while an operation runs, whose end refreshes everything anyway.
+    postponed: Option<RepoChange>,
     #[cfg(not(test))]
     _watcher: Option<Watcher>,
     /// Watching failed for good, so changes by others are only noticed on a refresh.
@@ -257,6 +282,7 @@ impl RepoState {
             history_cancel: Cancel::new(),
             history_tips: None,
             next_op: 0,
+            postponed: None,
             #[cfg(not(test))]
             _watcher: None,
             unwatched: false,
@@ -334,6 +360,22 @@ impl RepoState {
         self.running.iter().any(|running| running.op.long)
     }
 
+    /// The operation that the next change has to wait for.
+    pub fn changing(&self) -> Option<&Running> {
+        self.running.iter().find(|running| running.op.holds_back())
+    }
+
+    /// The branch or commit that is being switched to, once that takes long enough to be shown.
+    pub fn switching_to(&self) -> Option<&str> {
+        let switches = |name: &str| {
+            name == "switch" || name.starts_with("switch.") || name == "branch_sync.carry.checking"
+        };
+        let mut shown = self.running.iter().filter(|running| running.shown);
+        shown
+            .find(|running| switches(running.op.name))
+            .and_then(|running| running.op.target.as_deref())
+    }
+
     fn watch(&mut self, cx: &mut Context<Self>) {
         let (sender, mut receiver) = mpsc::unbounded::<RepoChange>();
         let repo = self.repo.clone();
@@ -370,11 +412,34 @@ impl RepoState {
                 return;
             }
             while let Some(change) = receiver.next().await {
-                if this.update(cx, |this, cx| this.refresh(change, cx)).is_err() {
+                if this.update(cx, |this, cx| this.notice(change, cx)).is_err() {
                     return;
                 }
             }
         });
+    }
+
+    /// Refreshes after a change that was noticed. In the middle of an operation that would read everything twice, and
+    /// compete with the operation for a processor that may be busy enough.
+    pub fn notice(&mut self, change: RepoChange, cx: &mut Context<Self>) {
+        if self.changing().is_none() {
+            self.refresh(change, cx);
+            return;
+        }
+        let first = self.postponed.is_none();
+        self.postponed = Some(change.and(self.postponed.unwrap_or_default()));
+        if first {
+            // A commit may wait for its hooks for minutes, while the user goes on editing
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(POSTPONED_FOR).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(change) = this.postponed.take() {
+                        this.refresh(change, cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Catches up when nothing reports changes, because the system refused to watch the repository.
@@ -770,6 +835,44 @@ impl RepoState {
         }
     }
 
+    /// Lists work as running until `release`, for views that prepare a change themselves.
+    pub fn hold(&mut self, op: Op, cancel: Cancel, cx: &mut Context<Self>) -> u64 {
+        let id = self.next_op;
+        self.next_op += 1;
+        let shown = op.long;
+        self.running.push(Running {
+            op,
+            cancel,
+            progress: None,
+            shown,
+            id,
+        });
+        cx.notify();
+        if !shown {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SLOW_AFTER).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(running) = this.running.iter_mut().find(|running| running.id == id) {
+                        running.shown = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        id
+    }
+
+    pub fn release(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.running.retain(|running| running.id != id);
+        if self.changing().is_none()
+            && let Some(change) = self.postponed.take()
+        {
+            self.refresh(change, cx);
+        }
+        cx.notify();
+    }
+
     /// Runs an operation in the background, then refreshes and reports the outcome.
     /// Resolves to `None` when it failed; the error has already been reported.
     pub fn run<T: Send + 'static>(
@@ -789,16 +892,8 @@ impl RepoState {
         cx: &mut Context<Self>,
         work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<T> + Send + 'static,
     ) -> Task<Option<T>> {
-        let id = self.next_op;
-        self.next_op += 1;
         let cancel = Cancel::new();
-        self.running.push(Running {
-            op: op.clone(),
-            cancel: cancel.clone(),
-            progress: None,
-            id,
-        });
-        cx.notify();
+        let id = self.hold(op.clone(), cancel.clone(), cx);
         let progress: Arc<Mutex<Option<Progress>>> = Arc::default();
         if op.long {
             Self::follow_progress(id, progress.clone(), cx);
@@ -806,27 +901,30 @@ impl RepoState {
         let quiet = op.quiet;
         let repo = self.repo_for(&op);
         let set_aside = repo.sets_local_files_aside();
-        let work = cx.background_spawn(async move {
-            let newest = || repo.journal(1).ok()?.pop().map(|entry| entry.id);
-            let before = if quiet { None } else { newest() };
-            let result = work(&repo, &cancel, &mut |update| {
-                if let Ok(mut latest) = progress.lock() {
-                    *latest = Some(update);
-                }
+        // Ahead of the reads that wait for a thread: this is what the user is waiting for
+        let work = cx
+            .background_executor()
+            .spawn_with_priority(Priority::High, async move {
+                let newest = || repo.journal(1).ok()?.pop().map(|entry| entry.id);
+                let before = if quiet { None } else { newest() };
+                let result = work(&repo, &cancel, &mut |update| {
+                    if let Ok(mut latest) = progress.lock() {
+                        *latest = Some(update);
+                    }
+                });
+                // An agent may have written after us, so its entry must not be taken for ours
+                let entry = (!quiet)
+                    .then(|| repo.journal(20).ok())
+                    .flatten()
+                    .and_then(|entries| {
+                        entries
+                            .into_iter()
+                            .take_while(|entry| Some(&entry.id) != before.as_ref())
+                            .find(|entry| entry.actor == repo.actor() && entry.changed)
+                    })
+                    .map(|entry| entry.id);
+                (result, entry)
             });
-            // An agent may have written after us, so its entry must not be taken for ours
-            let entry = (!quiet)
-                .then(|| repo.journal(20).ok())
-                .flatten()
-                .and_then(|entries| {
-                    entries
-                        .into_iter()
-                        .take_while(|entry| Some(&entry.id) != before.as_ref())
-                        .find(|entry| entry.actor == repo.actor() && entry.changed)
-                })
-                .map(|entry| entry.id);
-            (result, entry)
-        });
         // Detached from the caller through a channel: closing the view must not cancel a repository change
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |this, cx| {
@@ -841,7 +939,8 @@ impl RepoState {
                     refs: !op.quiet || op.long,
                     journal: true,
                 };
-                this.refresh(change, cx);
+                let postponed = this.postponed.take().unwrap_or_default();
+                this.refresh(change.and(postponed), cx);
                 let retry = retry.filter(|_| error.is_some());
                 cx.emit(RepoEvent::Finished(Completion {
                     op,

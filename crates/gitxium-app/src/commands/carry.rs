@@ -17,9 +17,8 @@ use crate::{
 pub(super) fn switch_with_changes(repo: &Entity<RepoState>, info: &RefInfo, cx: &mut App) {
     let name = info.name.clone();
     let work = repo.update(cx, |state, cx| {
-        state.run(Op::quiet("branch_sync.carry.checking"), cx, move |repo, _, _| {
-            repo.inspect_switch(&name)
-        })
+        let op = Op::quiet("branch_sync.carry.checking").on(&name);
+        state.run(op, cx, move |repo, _, _| repo.inspect_switch(&name))
     });
     let (asked, info) = (repo.clone(), info.clone());
     cx.spawn(async move |cx| {
@@ -27,8 +26,11 @@ pub(super) fn switch_with_changes(repo: &Entity<RepoState>, info: &RefInfo, cx: 
         cx.update(|cx| {
             let ways = ways(&obstacle);
             if obstacle.files.is_empty() || ways.is_empty() {
-                // Without a way, the message of Git says best what to do
-                switch_now(&asked, &info, cx);
+                // Something else that began in between is what the user wants now
+                if asked.read(cx).changing().is_none() {
+                    // Without a way, the message of Git says best what to do
+                    switch_now(&asked, &info, cx);
+                }
                 return;
             }
             let repo = asked.clone();
@@ -108,7 +110,7 @@ fn choose_way(
                 Carry::Leave => "switch.leave",
             };
             let info = info.clone();
-            carry(&repo, name, cx, move |repo| {
+            carry(&repo, Op::new(name).on(&info.name), cx, move |repo| {
                 still_there(repo, &info)?;
                 repo.switch_with(&info.name, way)
             });
@@ -122,18 +124,16 @@ pub fn put_back(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
         return;
     };
     let id = stash.id.clone();
-    carry(repo, "stash.pop", cx, move |repo| repo.put_back(&id));
+    carry(repo, Op::new("stash.pop"), cx, move |repo| repo.put_back(&id));
 }
 
 fn carry(
     repo: &Entity<RepoState>,
-    name: &'static str,
+    op: Op,
     cx: &mut App,
     work: impl FnOnce(&Repository) -> Result<Carried> + Send + 'static,
 ) {
-    let work = repo.update(cx, |state, cx| {
-        state.run(Op::new(name), cx, move |repo, _, _| work(repo))
-    });
+    let work = repo.update(cx, |state, cx| state.run(op, cx, move |repo, _, _| work(repo)));
     let repo = repo.clone();
     cx.spawn(async move |cx| {
         let carried = work.await?;

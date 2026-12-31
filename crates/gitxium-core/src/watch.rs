@@ -47,6 +47,15 @@ impl RepoChange {
         journal: true,
     };
 
+    /// Both changes in one.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            files: self.files || other.files,
+            refs: self.refs || other.refs,
+            journal: self.journal || other.journal,
+        }
+    }
+
     fn is_empty(self) -> bool {
         self == Self::default()
     }

@@ -29,7 +29,7 @@ use crate::{
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
-    state::RepoState,
+    state::{RepoState, Running},
     terminal::layout::{Axis, Toward},
     views::{
         about, annotations,
@@ -117,6 +117,8 @@ pub struct Command {
     pub not_in_text: bool,
     /// Its keys only count in lists, where a focused control still comes first. Menus reach it from anywhere.
     keys_in_lists: bool,
+    /// Can be asked for while the repository is being changed: it does not touch what that is about, or waits in line.
+    pub meanwhile: bool,
     /// The base that a shortcut scheme overrides.
     pub(super) keys: Keys,
     action: Option<fn() -> Box<dyn Action>>,
@@ -156,6 +158,7 @@ const fn command(
         checked: None,
         not_in_text: false,
         keys_in_lists: false,
+        meanwhile: false,
         keys: Keys::NONE,
         action: None,
         run,
@@ -210,6 +213,11 @@ impl Command {
 
     const fn danger(mut self) -> Self {
         self.risk = Risk::Danger;
+        self
+    }
+
+    const fn meanwhile(mut self) -> Self {
+        self.meanwhile = true;
         self
     }
 
@@ -337,12 +345,23 @@ impl Command {
         self.check(scene, object)
     }
 
+    /// The operation this command has to wait for.
+    pub(super) fn waits_for<'a>(&self, scene: &Scene<'a>) -> Option<&'a Running> {
+        let changes = self.scope == Scope::Repository && self.risk != Risk::Read && !self.meanwhile;
+        scene.repo.filter(|_| changes)?.changing()
+    }
+
     fn check_situation(&self, scene: &Scene) -> Result<(), String> {
         if self.scope != Scope::App && scene.repo.is_none() {
             return Err(t!("app.reason.no_repository"));
         }
         if self.advanced && scene.settings.simple {
             return Err(t!("app.reason.professional_only"));
+        }
+        // Buttons and menus would flicker with every quick operation; `perform` looks at those as well
+        if self.waits_for(scene).is_some_and(|running| running.shown) {
+            // Short, because a menu repeats it in many entries. The status bar names the operation
+            return Err(t!("app.reason.unfinished"));
         }
         Ok(())
     }
@@ -468,15 +487,15 @@ commands! {
         .on(|| Box::new(Sync)).needs(&[Need::Idle, Need::NoConflicts]);
     COMMIT = command("repository.commit", "app.command.commit", IconName::Check, "commit save",
         Run::Workspace(Workspace::commit))
-        .on(|| Box::new(Commit)).keys(&["secondary-enter"]);
+        .on(|| Box::new(Commit)).keys(&["secondary-enter"]).meanwhile();
     COMMIT_PUSH = command("repository.commit_push", "commit.and_push", IconName::ArrowUpToLine, "commit push upload",
         Run::Workspace(Workspace::commit_and_push))
-        .keys(&["secondary-shift-enter"]).needs(&[Need::OnBranch]);
+        .keys(&["secondary-shift-enter"]).needs(&[Need::OnBranch]).meanwhile();
     UNDO = command("repository.undo", "app.command.undo", IconName::Undo2, "undo",
         Run::Repo(commands::undo))
         .on(|| Box::new(UndoOperation)).keys(&["secondary-z"]).not_in_text().needs(&[Need::CanUndo]);
     IDENTITY = command("repository.identity", "app.command.identity", IconName::User, "author user.name user.email config",
-        Run::Repo(|repo, window, cx| commands::ask_identity(repo, |_, _| {}, window, cx)));
+        Run::Repo(|repo, window, cx| commands::ask_identity(repo, |_, _| {}, window, cx))).meanwhile();
     IGNORED = command("view.ignored", "app.command.ignored", IconName::EyeOff, "ignored gitignore",
         Run::Repo(commands::show_ignored)).reads();
     REDO = command("repository.redo", "app.command.redo", IconName::Redo2, "redo",
@@ -600,10 +619,10 @@ commands! {
         Run::Workspace(Workspace::toggle_full_diff))
         .on(|| Box::new(FullDiff)).keys(&["shift-f11"]).reads();
     EDIT_FILE = command("diff.edit", "diff.command.edit", IconName::Pencil, "edit file in place diff",
-        Run::Workspace(Workspace::edit_shown_file));
+        Run::Workspace(Workspace::edit_shown_file)).meanwhile();
     SAVE_FILE = command("diff.save", "diff.command.save", IconName::Save, "save edited file",
         Run::Workspace(Workspace::save_shown_file))
-        .on(|| Box::new(SaveFile)).keys(&["secondary-s"]);
+        .on(|| Box::new(SaveFile)).keys(&["secondary-s"]).meanwhile();
     FILTER = command("view.filter", "app.filter.title", IconName::Funnel, "filter log author date path",
         Run::Workspace(Workspace::filter))
         .reads().advanced();
@@ -746,10 +765,10 @@ commands! {
         .needs(&[Need::Unstaged]).reads().advanced();
     STAGE_ALL = command("changes.stage_all", "app.changes.stage_all", IconName::Plus, "stage add index",
         Run::Repo(|repo, _, cx| commands::stage(repo, Vec::new(), cx)))
-        .needs(&[Need::Unstaged]).advanced();
+        .needs(&[Need::Unstaged]).advanced().meanwhile();
     UNSTAGE_ALL = command("changes.unstage_all", "app.changes.unstage_all", IconName::Minus, "unstage index",
         Run::Repo(|repo, _, cx| commands::unstage(repo, Vec::new(), cx)))
-        .needs(&[Need::Staged]).advanced();
+        .needs(&[Need::Staged]).advanced().meanwhile();
     CONTINUE = command("ongoing.continue", "app.command.continue", IconName::Check,
         "continue merge rebase cherry-pick revert",
         Run::Repo(commands::continue_ongoing))
@@ -1425,14 +1444,14 @@ commands! {
         .wants(Kind::Files).reads().menu_only();
     INCLUDE = command("changes.include", "app.simple.include_file", IconName::Check, "include in commit",
         Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::Yes, cx))))
-        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only().meanwhile();
     LEAVE_OUT = command("changes.leave_out", "app.simple.leave_out", IconName::Minus, "exclude from commit",
         Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::No, cx))))
-        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only().meanwhile();
     INCLUDE_ONLY = command("changes.include_only", "app.simple.include_only", IconName::Check,
         "commit only this file",
         Run::Page(|view, object, _, cx| with_files(object, |files| view.include(files, Include::Only, cx))))
-        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only();
+        .wants(Kind::Files).needs(&[Need::FromWorktree]).menu_only().meanwhile();
     DISCARD_CHANGES = command("changes.discard_all_of", "app.simple.discard_changes", IconName::Undo2,
         "discard restore",
         Run::Object(|repo, object, window, cx| {
@@ -1445,10 +1464,10 @@ commands! {
         .reads().advanced().menu_only();
     STAGE_FILES = command("changes.stage", "app.changes.stage", IconName::Plus, "stage add index",
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::stage(repo, files.paths(), cx))))
-        .wants(Kind::Files).named("app.changes.stage_files").needs(&[Need::FromUnstaged]).advanced();
+        .wants(Kind::Files).named("app.changes.stage_files").needs(&[Need::FromUnstaged]).advanced().meanwhile();
     UNSTAGE_FILES = command("changes.unstage", "app.changes.unstage", IconName::Minus, "unstage index reset",
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::unstage(repo, files.paths(), cx))))
-        .wants(Kind::Files).named("app.changes.unstage_files").needs(&[Need::FromStaged]).advanced();
+        .wants(Kind::Files).named("app.changes.unstage_files").needs(&[Need::FromStaged]).advanced().meanwhile();
     DISCARD_FILES = command("changes.discard", "app.changes.discard", IconName::Trash, "discard restore checkout",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));
@@ -1600,7 +1619,7 @@ commands! {
             let root = repo.read(cx).path();
             files.files.iter().for_each(|file| cx.open_with_system(&root.join(&file.path)));
         })))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).meanwhile();
     EDIT_OUTSIDE = command("file.edit", "desktop.tools.edit_file", IconName::ExternalLink, "external editor open ide",
         Run::Object(|repo, object, window, cx| with_files(object, |files| {
             commands::open_files_with(repo, files, window, cx);
@@ -1618,7 +1637,7 @@ commands! {
                 cx.reveal_path(&repo.read(cx).path().join(&file.path));
             }
         })))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]);
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).meanwhile();
 
     // ---- A repository in the recent list or in a tab ----
     OPEN_PROJECT = command("project.open", "app.project.open", IconName::FolderOpen, "open recent",

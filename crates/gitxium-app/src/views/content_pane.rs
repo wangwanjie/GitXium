@@ -261,13 +261,6 @@ impl ContentPane {
         self.content.value.as_ref()?.as_ref()
     }
 
-    /// First and last selected line, counted from 1.
-    pub fn selected_lines(&self) -> Option<(u32, u32)> {
-        let (from, to) = self.picked?;
-        let number = |ix: usize| u32::try_from(ix + 1).ok();
-        Some((number(from.min(to))?, number(from.max(to))?))
-    }
-
     /// A click selects a line, or lets go of it; with Shift it extends the selection.
     fn pick(&mut self, ix: usize, extend: bool, cx: &mut Context<Self>) {
         self.picked = match self.picked {

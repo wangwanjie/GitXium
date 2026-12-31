@@ -31,6 +31,7 @@ use crate::{
     desktop::Desktop,
     session::{TabSession, WindowSession},
     state::{filter::RepoFilters, history_layout::HistoryLayout},
+    views::browse::BrowseLook,
 };
 
 const MAX_IDENTITIES: usize = 6;
@@ -153,6 +154,8 @@ pub struct Settings {
     pub filters: Vec<RepoFilters>,
     /// Addresses and form of work recaps. The command line reads it as well.
     pub recap: recap::Preferences,
+    /// What the window with the files of a version shows.
+    pub browse: BrowseLook,
     /// Fonts, tools, the arrangement of the home page and custom actions.
     pub desktop: Desktop,
 }
@@ -194,6 +197,7 @@ impl Default for Settings {
             history: HistoryLayout::default(),
             filters: Vec::new(),
             recap: recap::Preferences::default(),
+            browse: BrowseLook::default(),
             desktop: Desktop::default(),
         }
     }

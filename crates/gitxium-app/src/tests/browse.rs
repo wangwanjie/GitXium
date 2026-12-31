@@ -1,8 +1,10 @@
 //! Browsing the files of a commit and getting a single old file back.
 
+use gitxium_core::browse::LineMarks;
 use gpui_kit::test::TestQueryExt as _;
 
 use super::{preview::label, *};
+use crate::views::browse::{self, BrowseView};
 
 impl Ui {
     /// Runs a menu entry of the only file of the selected commit.
@@ -17,14 +19,6 @@ impl Ui {
             window.right_click(("commit-file-row", 0usize), cx)
         });
         self.choose_entry(cx, entry).await;
-    }
-
-    async fn wait_first_line(&self, cx: &mut TestAppContext, text: &str) {
-        self.wait(cx, |window, _| {
-            let line = window.try_find(("content-line", 0usize));
-            line.is_some_and(|line| line.label() == Some(text))
-        })
-        .await;
     }
 
     async fn wait_selected(&self, cx: &mut TestAppContext, row: &str) {
@@ -111,6 +105,113 @@ async fn a_deleted_file_comes_back_from_the_commit_that_deleted_it(cx: &mut Test
     assert_eq!(repo.git(&["status", "--porcelain", "-uall"]), "?? docs/manual.md");
 }
 
+/// The window with the files of a version.
+#[derive(Clone, Copy)]
+pub(super) struct Browse(AnyWindowHandle);
+
+impl Ui {
+    pub(super) async fn browse(&self, cx: &mut TestAppContext, commit: &str) -> Browse {
+        self.press(cx, primary!("2"));
+        self.menu_on(cx, commit, "Browse files").await;
+        let known = self.handle.window_id();
+        let mut found = None;
+        self.wait(cx, |_, cx| {
+            found = cx
+                .windows()
+                .into_iter()
+                .find(|window| window.window_id() != known);
+            found.is_some()
+        })
+        .await;
+        let window = Browse(found.unwrap());
+        cx.simulate_window_resize(window.0, gpui_kit::size(px(1400.), px(900.)));
+        window
+    }
+}
+
+impl Browse {
+    async fn wait(self, cx: &mut TestAppContext, ready: impl FnMut(&mut Window, &mut App) -> bool) {
+        cx.wait_for(self.0, TIMEOUT, ready).await;
+    }
+
+    async fn wait_for(self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.wait(cx, |window, _| window.try_find(name.clone()).is_some())
+            .await;
+    }
+
+    async fn wait_gone(self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.wait(cx, |window, _| window.try_find(name.clone()).is_none())
+            .await;
+    }
+
+    pub(super) async fn wait_selected(self, cx: &mut TestAppContext, row: &str) {
+        let row = id(row.to_owned());
+        self.wait(cx, |window, _| {
+            window
+                .try_find(row.clone())
+                .is_some_and(|row| row.selected() == Some(true))
+        })
+        .await;
+    }
+
+    pub(super) fn view(self, cx: &mut TestAppContext) -> Entity<BrowseView> {
+        self.act(cx, |_, cx| browse::of_window(self.0.window_id(), cx).unwrap())
+    }
+
+    pub(super) async fn wait_text(self, cx: &mut TestAppContext, text: &str) {
+        let view = self.view(cx);
+        self.wait(cx, |_, cx| {
+            view.read(cx)
+                .code()
+                .read(cx)
+                .text()
+                .is_some_and(|shown| shown == text)
+        })
+        .await;
+    }
+
+    pub(super) fn act<R>(self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.0, |_, window, cx| {
+            window.render_frame(cx);
+            let result = act(window, cx);
+            window.render_frame(cx);
+            result
+        })
+        .unwrap()
+    }
+
+    pub(super) fn click(self, cx: &mut TestAppContext, name: &str) {
+        let name = id(name.to_owned());
+        self.act(cx, |window, cx| window.click(name, cx));
+    }
+
+    fn press(self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    fn says(self, cx: &mut TestAppContext, name: &'static str) -> String {
+        self.act(cx, |window, _| label(window, name))
+    }
+
+    fn marks(self, cx: &mut TestAppContext) -> LineMarks {
+        let view = self.view(cx);
+        self.act(cx, |_, cx| view.read(cx).code().read(cx).marks())
+    }
+
+    async fn menu_on(self, cx: &mut TestAppContext, row: &str, entry: &str) {
+        let row = id(row.to_owned());
+        self.act(cx, |window, cx| window.right_click(row, cx));
+        self.wait_for(cx, "popup-menu").await;
+        self.act(cx, |window, cx| {
+            let item = window.find_all_by_label(entry).pop().expect("a menu entry");
+            let item = item.path().last().unwrap().clone();
+            window.within("popup-menu").click(item, cx);
+        });
+    }
+}
+
 #[gpui_kit::test]
 async fn every_file_of_a_commit_can_be_browsed(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
@@ -120,39 +221,165 @@ async fn every_file_of_a_commit_can_be_browsed(cx: &mut TestAppContext) {
     repo.commit("src/b.txt", "new b\n", "Four");
     let ui = Ui::repo(cx, &repo, false).await;
     let head = repo.git(&["rev-parse", "HEAD"]);
-    ui.press(cx, primary!("2"));
-    ui.menu_on(cx, &old, "Browse files").await;
-    ui.wait_selected(cx, "browse:src").await;
-    assert_eq!(
-        ui.act(cx, |window, _| label(window, "file-page-title")),
-        format!("Files in {}", &old[..8])
-    );
-    // With the keys into a folder and to a file the commit did not change
-    ui.press(cx, "enter");
-    ui.wait_selected(cx, "browse:src/deep").await;
-    ui.press(cx, "j");
-    ui.wait_first_line(cx, "old b").await;
-    ui.click(cx, "browse-compare");
-    ui.wait_for(cx, "diff-body").await;
-    ui.click(cx, "browse-content");
-    ui.press(cx, "left");
-    ui.wait_selected(cx, "browse:src").await;
-    ui.press(cx, "j");
-    ui.wait_first_line(cx, "old readme").await;
+    let browse = ui.browse(cx, &old).await;
+    // Begins with what the commit changed
+    browse.wait_selected(cx, "browse:readme").await;
+    browse.wait_text(cx, "old readme\n").await;
+    assert_eq!(browse.says(cx, "browse-footer"), "Changed files: 1");
+    assert_eq!(browse.says(cx, "browse-about"), "Three");
+    // With the keys into folders and to files the commit did not change
+    browse.press(cx, "up");
+    browse.wait_selected(cx, "browse:src").await;
+    browse.press(cx, "right");
+    browse.wait_for(cx, "browse:src/b.txt").await;
+    browse.press(cx, "right");
+    browse.wait_selected(cx, "browse:src/deep").await;
+    // The file stays while folders are walked through
+    browse.wait_text(cx, "old readme\n").await;
+    browse.press(cx, "down");
+    browse.wait_text(cx, "old b\n").await;
+    browse.press(cx, "left");
+    browse.wait_selected(cx, "browse:src").await;
+    browse.press(cx, "left");
+    browse.wait_gone(cx, "browse:src/b.txt").await;
 
     // The filter looks into all folders
-    ui.click(cx, "browse-filter");
-    ui.act(cx, |window, cx| window.input("A.TXT", cx));
-    ui.wait_first_line(cx, "deep").await;
-    ui.wait_gone(cx, "browse:readme").await;
-    ui.press(cx, "escape");
-    ui.wait_for(cx, "browse:readme").await;
+    browse.click(cx, "browse-filter");
+    browse.act(cx, |window, cx| window.input("A.TXT", cx));
+    browse.wait_for(cx, "browse:src/deep/a.txt").await;
+    browse.wait_gone(cx, "browse:readme").await;
+    browse.press(cx, "enter");
+    browse.wait_text(cx, "deep\n").await;
 
-    // Back to the list, with nothing checked out
-    ui.click(cx, "close-file-page");
+    // The page behind it stays, and nothing is checked out
     ui.wait_for(cx, "history-list").await;
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[gpui_kit::test]
+async fn changed_files_have_a_list_marks_and_a_diff(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let text = |second: &str| format!("one\n{second}\nthree\nfour\n");
+    repo.commit("a/one.txt", &text("two"), "One");
+    repo.commit("gone.txt", "gone\n", "Two");
+    repo.commit("same.txt", "same\n", "Three");
+    repo.write("a/one.txt", &text("changed"));
+    repo.git(&["rm", "-q", "gone.txt"]);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Change"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_selected(cx, "browse:a/one.txt").await;
+    browse.wait_text(cx, &text("changed")).await;
+    let view = browse.view(cx);
+    browse
+        .wait(cx, |_, cx| view.read(cx).code().read(cx).place().1 == 1)
+        .await;
+    assert_eq!(browse.marks(cx).added, vec![1..2]);
+    assert_eq!(browse.says(cx, "browse-place"), "1/1");
+
+    browse.click(cx, "browse-changed");
+    browse.wait_gone(cx, "browse:same.txt").await;
+    browse.click(cx, "browse-diff");
+    browse.wait_for(cx, "diff-body").await;
+    browse.click(cx, "browse-content");
+    browse.wait_gone(cx, "diff-body").await;
+    // Past the last change the next file goes on. A deleted one has nothing but its diff
+    browse.click(cx, "browse-next");
+    browse.wait_selected(cx, "browse:gone.txt").await;
+    browse.wait_for(cx, "diff-body").await;
+    assert!(browse.act(cx, |window, _| window.try_find("browse-restore").is_none()));
+    // The choice of the list is kept for the next window
+    assert!(browse.act(cx, |_, cx| settings(cx).browse.only_changed));
+    browse.click(cx, "browse-all");
+    browse.wait_for(cx, "browse:same.txt").await;
+}
+
+#[gpui_kit::test]
+async fn a_merge_shows_what_each_side_and_the_merge_itself_did(cx: &mut TestAppContext) {
+    let repo = conflicted_repo();
+    repo.write("note.txt", "by hand\n");
+    repo.write("more.txt", "more\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Merge"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_for(cx, "browse-basis-3").await;
+    browse.click(cx, "browse-basis-2");
+    browse
+        .wait(cx, |window, _| {
+            window.find("browse-basis-2").selected() == Some(true)
+        })
+        .await;
+    browse.click(cx, "browse-basis-3");
+    browse.wait_text(cx, "more\n").await;
+    let footer = |window: &mut Window| label(window, "browse-footer");
+    browse
+        .wait(cx, |window, _| footer(window) == "Changed files: 2")
+        .await;
+}
+
+#[gpui_kit::test]
+async fn authors_and_blame_are_shown_on_demand(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let old = repo.commit("a.rs", "use b;\n\nfn one() {\n    1\n}\n\nfn two() {}\n", "One");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &old).await;
+    let view = browse.view(cx);
+    let stories = |cx: &App| view.read(cx).code().read(cx).story_lines();
+    browse.wait(cx, |_, cx| stories(cx) == [2, 6]).await;
+    assert!(browse.act(cx, |window, _| window.try_find("browse-blame-lines").is_none()));
+    browse.click(cx, "browse-blame");
+    browse.wait_for(cx, "browse-blame-lines").await;
+    browse
+        .wait(cx, |_, cx| view.read(cx).code().read(cx).blamed())
+        .await;
+    browse.act(cx, |_, cx| {
+        update_settings(cx, |settings| assert!(settings.browse.blame))
+    });
+    // A line leads to its commit, in the window of the repository
+    browse.act(cx, |window, cx| {
+        window.click_at("browse-blame-lines", point(px(20.), px(30.)), cx);
+    });
+    ui.wait_selected(cx, &old).await;
+}
+
+#[gpui_kit::test]
+async fn the_same_version_has_one_window_and_another_can_be_chosen(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", "first\n", "One");
+    repo.git(&["branch", "early"]);
+    let two = repo.commit("a", "second\n", "Two");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &two).await;
+    browse.wait_text(cx, "second\n").await;
+    ui.menu_on(cx, &two, "Browse files").await;
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+
+    browse.click(cx, "browse-version");
+    browse.wait_for(cx, "revision:early").await;
+    browse.act(cx, |window, cx| window.input("early", cx));
+    browse
+        .wait(cx, |window, _| {
+            window.find("revision:early").selected() == Some(true)
+        })
+        .await;
+    browse.press(cx, "enter");
+    browse.wait_text(cx, "first\n").await;
+    assert_eq!(browse.says(cx, "browse-about"), "One");
+    // Whatever Git understands can be typed
+    browse.click(cx, "browse-version");
+    browse.wait_for(cx, "revision:early").await;
+    browse.act(cx, |window, cx| window.input("early~0", cx));
+    browse.wait_for(cx, "revision:early~0").await;
+    browse.press(cx, "escape");
+    browse.press(cx, primary!("w"));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 }
 
 #[gpui_kit::test]
@@ -162,22 +389,23 @@ async fn restoring_asks_before_unsaved_work_is_replaced(cx: &mut TestAppContext)
     repo.commit("a", "new\n", "Two");
     repo.write("a", "mine\n");
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.press(cx, primary!("2"));
-    ui.menu_on(cx, &old, "Browse files").await;
-    ui.wait_selected(cx, "browse:a").await;
-    ui.click(cx, "browse-restore");
-    ui.wait_for(cx, "ok").await;
-    ui.click(cx, "cancel");
-    ui.wait_gone(cx, "ok").await;
+    let browse = ui.browse(cx, &old).await;
+    browse.wait_text(cx, "old\n").await;
+    browse.click(cx, "browse-restore");
+    browse.wait_for(cx, "ok").await;
+    browse.click(cx, "cancel");
+    browse.wait_gone(cx, "ok").await;
     assert_eq!(repo.read("a"), "mine\n");
     // The staged version can be replaced alone
-    ui.menu_on(cx, "browse:a", "Restore to staged content only").await;
-    ui.wait(cx, |_, _| repo.git(&["show", ":a"]) == "old").await;
+    browse
+        .menu_on(cx, "browse:a", "Restore to staged content only")
+        .await;
+    browse.wait(cx, |_, _| repo.git(&["show", ":a"]) == "old").await;
     assert_eq!(repo.read("a"), "mine\n");
-    ui.click(cx, "browse-restore");
-    ui.wait_for(cx, "ok").await;
-    ui.click(cx, "ok");
-    ui.wait(cx, |_, _| repo.read("a") == "old\n").await;
+    browse.click(cx, "browse-restore");
+    browse.wait_for(cx, "ok").await;
+    browse.click(cx, "ok");
+    browse.wait(cx, |_, _| repo.read("a") == "old\n").await;
     ui.wait_visible(cx, "notice-undo").await;
     ui.click(cx, "notice-undo");
     ui.wait(cx, |_, _| repo.read("a") == "mine\n").await;
@@ -189,13 +417,12 @@ async fn a_file_is_exported_to_the_chosen_place(cx: &mut TestAppContext) {
     let old = repo.commit("a", "old\n", "One");
     repo.commit("a", "new\n", "Two");
     let ui = Ui::repo(cx, &repo, false).await;
-    ui.press(cx, primary!("2"));
-    ui.menu_on(cx, &old, "Browse files").await;
-    ui.wait_selected(cx, "browse:a").await;
+    let browse = ui.browse(cx, &old).await;
+    browse.wait_text(cx, "old\n").await;
     let folder = tempfile::tempdir().unwrap();
     let target = folder.path().join("copy");
     for chosen in [None, Some(target.clone())] {
-        ui.click(cx, "browse-export");
+        browse.click(cx, "browse-export");
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| chosen);
@@ -203,4 +430,24 @@ async fn a_file_is_exported_to_the_chosen_place(cx: &mut TestAppContext) {
     ui.wait(cx, |_, _| target.exists()).await;
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "old\n");
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[gpui_kit::test]
+async fn pages_open_where_the_repository_is(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let old = repo.commit("a", "old\n", "One");
+    repo.commit("a", "new\n", "Two");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &old).await;
+    browse.wait_text(cx, "old\n").await;
+    browse.click(cx, "browse-history");
+    ui.wait_for(cx, "file-page-title").await;
+    browse.click(cx, "browse-in-history");
+    ui.wait_gone(cx, "file-page-title").await;
+    ui.wait_selected(cx, &old).await;
+    // Without its tab there is nowhere to go, which is said and does no harm
+    ui.press(cx, primary!("w"));
+    ui.wait_gone(cx, "workspace").await;
+    browse.click(cx, "browse-history");
+    browse.wait_text(cx, "old\n").await;
 }

@@ -33,7 +33,7 @@ use crate::{
     state::{RepoState, Running},
     terminal::layout::{Axis, Toward},
     views::{
-        about, annotations,
+        about, annotations, browse,
         connections::{self, Section},
         crash_reports, custom_actions, explain, guide,
         history::{columns::next_detail_place, scope::toggle_current},
@@ -457,6 +457,15 @@ impl Command {
         self.needs.iter().try_for_each(|need| scene.check(*need, object))
     }
 
+    /// Whether this leads to a page or changes the window of the repository, instead of only asking and working.
+    pub(super) fn needs_home(&self) -> bool {
+        match self.run {
+            Run::App(_) | Run::Workspace(_) | Run::Page(_) | Run::Tabs(_) | Run::List => true,
+            Run::Repo(_) | Run::Commit(_) | Run::Ref(_) => false,
+            Run::Object(_) => self.id.starts_with("compare.") || *self == LINE_HISTORY,
+        }
+    }
+
     pub(super) fn run(&self, call: Call, window: &mut Window, cx: &mut App) {
         let Call {
             shell,
@@ -625,10 +634,10 @@ commands! {
         Run::Workspace(|view, window, cx| view.step(false, window, cx)))
         .on(|| Box::new(NavigateForward)).keys_by_system(&["cmd-]"], &["alt-right"]).reads().advanced();
     BROWSE_COMMIT = command("commit.browse", "app.browse.commit", IconName::FolderTree, "browse files tree ls-tree",
-        Run::Page(Workspace::browse))
+        Run::Object(browse::open_object))
         .wants(Kind::Commit).named("app.browse.files").reads().advanced();
     BROWSE_REF = command("branch.browse", "app.browse.ref", IconName::FolderTree, "browse files tree branch tag",
-        Run::Page(Workspace::browse))
+        Run::Object(browse::open_object))
         .wants(Kind::Ref).named("app.browse.files").reads().advanced();
     NEXT_CHANGE = command("diff.next_change", "diff.command.next", IconName::ArrowDown, "next change hunk diff",
         Run::Workspace(|view, window, cx| view.step_change(true, window, cx)))

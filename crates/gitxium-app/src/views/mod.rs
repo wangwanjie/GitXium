@@ -3,7 +3,7 @@
 pub mod about;
 pub mod annotations;
 pub mod blame;
-pub mod browser;
+pub mod browse;
 pub mod changes;
 pub mod clone_form;
 pub mod command_form;

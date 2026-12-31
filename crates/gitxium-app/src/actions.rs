@@ -172,6 +172,7 @@ pub fn perform(command: &'static Command, target: Option<Target>, window: &mut W
     // The caller may be the very view the command changes
     window.defer(cx, move |window, cx| {
         let Some(shell) = windows::shell_of(window.window_handle().window_id(), cx) else {
+            perform_apart(command, target, window, cx);
             return;
         };
         match prepare(command, target, &shell, window, cx) {
@@ -180,6 +181,27 @@ pub fn perform(command: &'static Command, target: Option<Target>, window: &mut W
             Err(reason) => windows::refuse(reason, window, cx),
         }
     });
+}
+
+/// The same in a window that shows something of a repository without being its own, such as the files of a version.
+/// Pages open where the repository is, which comes to the front; questions are asked here.
+fn perform_apart(command: &'static Command, target: Option<Target>, window: &mut Window, cx: &mut App) {
+    let repo = target.as_ref().and_then(|target| target.repo.as_ref()?.upgrade());
+    let Some((id, shell)) = repo.as_ref().and_then(|repo| windows::home_of(repo, cx)) else {
+        windows::refuse(t!("browse.closed"), window, cx);
+        return;
+    };
+    if command.needs_home() {
+        let key = repo.map(|repo| windows::worktree_key(&repo.read(cx).path()));
+        windows::bring_forward(id, key, cx);
+        windows::later(id, cx, move |_, window, cx| perform(command, target, window, cx));
+        return;
+    }
+    match prepare(command, target, &shell, window, cx) {
+        Ok(Some(call)) => command.run(call, window, cx),
+        Ok(None) => {}
+        Err(reason) => windows::refuse(reason, window, cx),
+    }
 }
 
 /// Runs a custom action on what is selected now.

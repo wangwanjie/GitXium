@@ -331,19 +331,15 @@ async fn lines_are_followed_from_the_browser_and_a_file_history(cx: &mut TestApp
     let latest = repo.git(&["rev-parse", "HEAD"]);
     let ui = Ui::repo(cx, &repo, false).await;
     ui.history(cx, &latest).await;
-    ui.menu_on(cx, &latest, "Browse files").await;
-    ui.wait_for(cx, "browse:a.rs").await;
-    ui.click(cx, "browse:a.rs");
-    ui.wait(cx, |window, _| {
-        window.try_find(("content-line", 2usize)).is_some()
-    })
-    .await;
-    ui.act(cx, |window, cx| {
-        window.click(("content-line", 1usize), cx);
-        let shift = gpui_kit::Modifiers::shift();
-        window.click_with_modifiers(("content-line", 2usize), shift, cx);
+    let browse = ui.browse(cx, &latest).await;
+    browse.wait_selected(cx, "browse:a.rs").await;
+    browse.wait_text(cx, "// head\nfn one() {\n    2\n}\n").await;
+    let view = browse.view(cx);
+    browse.act(cx, |_, cx| {
+        let code = view.read(cx).code().clone();
+        code.update(cx, |code, cx| code.select_lines(1..3, cx));
     });
-    ui.click(cx, "browse-lines");
+    browse.click(cx, "browse-lines");
     ui.page_title(cx, "History of lines 2–3 in a.rs").await;
     ui.wait(cx, |window, _| {
         label(window, "line-history-count") == "Changed in 2 commits"

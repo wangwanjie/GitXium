@@ -43,6 +43,7 @@ gpui_kit::assets::icon_assets!(
         Minimize2,
         Link,
         LocateFixed,
+        Lock,
         Pencil,
         PanelBottom,
         PanelBottomDashed,

@@ -29,7 +29,6 @@ pub use places::Trail;
 
 use super::{
     blame::{BlameEvent, BlameView},
-    browser::BrowserView,
     changes::ChangesView,
     commit_box::CommitBox,
     common,
@@ -108,10 +107,6 @@ enum Subject {
     },
     History,
     Compare(CompareEnd, CompareEnd),
-    Browser {
-        commit: String,
-        name: String,
-    },
     Lines(LineHistoryQuery),
     Reflog(String),
 }
@@ -121,7 +116,6 @@ enum FilePage {
     Blame(Entity<BlameView>),
     History(Entity<HistoryView>),
     Compare(Entity<CompareView>),
-    Browser(Entity<BrowserView>),
     Lines(Entity<LineHistoryView>),
     Reflog(Entity<ReflogView>),
 }
@@ -521,7 +515,6 @@ impl Workspace {
                 FilePage::Blame(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::History(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Compare(view) => view.update(cx, |view, cx| view.focus(window, cx)),
-                FilePage::Browser(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Lines(view) => view.update(cx, |view, cx| view.focus(window, cx)),
                 FilePage::Reflog(view) => view.update(cx, |view, cx| view.focus(window, cx)),
             }
@@ -667,11 +660,6 @@ impl Workspace {
                     let changed = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
                     (FilePage::Compare(view), vec![subscription, changed])
                 }
-                Subject::Browser { commit, name } => {
-                    let view = cx.new(|cx| BrowserView::new(repo, commit.clone(), name.clone(), window, cx));
-                    let subscription = cx.observe(&view, |_, _, cx| cx.emit(SelectionChanged));
-                    (FilePage::Browser(view), vec![subscription])
-                }
                 Subject::Lines(query) => {
                     let view = cx.new(|cx| LineHistoryView::new(repo, query.clone(), cx));
                     let subscriptions = vec![
@@ -717,16 +705,6 @@ impl Workspace {
             return;
         };
         self.open_file(path, Subject::History, window, cx);
-    }
-
-    /// Opens all files of a commit, branch or tag.
-    pub fn browse(&mut self, object: &Object, window: &mut Window, cx: &mut Context<Self>) {
-        let (commit, name) = match object {
-            Object::Commit(id) => (id.clone(), format::short_id(id).to_owned()),
-            Object::Ref { info, .. } => (info.target.clone(), info.name.clone()),
-            _ => return,
-        };
-        self.open_file(String::new(), Subject::Browser { commit, name }, window, cx);
     }
 
     fn navigate(&mut self, target: Navigate, window: &mut Window, cx: &mut Context<Self>) {
@@ -837,11 +815,8 @@ impl Workspace {
         }
         match (self.file.as_ref().map(|file| &file.view), self.page) {
             (Some(FilePage::History(history)), _) => history.read(cx).preview(cx),
-            // The browser already shows the whole content
-            (
-                Some(FilePage::Blame(_) | FilePage::Browser(_) | FilePage::Lines(_) | FilePage::Reflog(_)),
-                _,
-            ) => None,
+            // These already show the whole content
+            (Some(FilePage::Blame(_) | FilePage::Lines(_) | FilePage::Reflog(_)), _) => None,
             (Some(FilePage::Compare(view)), _) => view.read(cx).preview(),
             (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).preview(),
             (None, _) => self.professional.as_ref()?.history.read(cx).preview(cx),
@@ -919,7 +894,6 @@ impl Workspace {
         }
         match (self.file.as_ref().map(|file| &file.view), self.page) {
             (Some(FilePage::Compare(view)), _) => view.update(cx, |view, cx| view.search(window, cx)),
-            (Some(FilePage::Browser(view)), _) => view.update(cx, |view, cx| view.search(window, cx)),
             (Some(FilePage::History(history)), _) => {
                 history.update(cx, |history, cx| history.search(window, cx));
             }
@@ -970,7 +944,6 @@ impl Workspace {
         } else {
             match (self.file.as_ref().map(|file| &file.view), self.page) {
                 (Some(FilePage::Compare(view)), _) => view.read(cx).diff().clone(),
-                (Some(FilePage::Browser(view)), _) => view.read(cx).diff().clone(),
                 (Some(FilePage::History(view)), _) => view.read(cx).diff().clone(),
                 (None, Page::Changes) => self.professional.as_ref()?.changes.read(cx).diff().clone(),
                 (None, Page::History) => self.professional.as_ref()?.history.read(cx).diff().clone(),
@@ -1181,7 +1154,6 @@ impl Workspace {
             history.read(cx).selection(kind, cx)
         } else {
             match self.file.as_ref().map(|file| &file.view) {
-                Some(FilePage::Browser(view)) => view.read(cx).selection(),
                 Some(FilePage::Lines(view)) => view.read(cx).selection(),
                 Some(FilePage::Reflog(view)) => view.read(cx).selection(),
                 None if self.page == Page::Changes => {
@@ -1215,7 +1187,6 @@ impl Workspace {
                 view.clone().into_any_element(),
             ),
             FilePage::Compare(view) => (t!("app.compare.page_title"), view.clone().into_any_element()),
-            FilePage::Browser(view) => (view.read(cx).title(), view.clone().into_any_element()),
             FilePage::Lines(view) => (view.read(cx).title(), view.clone().into_any_element()),
             FilePage::Reflog(view) => (view.read(cx).title(), view.clone().into_any_element()),
             FilePage::History(view) => (

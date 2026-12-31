@@ -83,6 +83,17 @@ struct ApartWindows(Vec<ApartWindow>);
 
 impl Global for ApartWindows {}
 
+/// A window about a repository that is not its own, such as the one with the files of a version.
+struct Guest {
+    handle: AnyWindowHandle,
+    repo: WeakEntity<RepoState>,
+}
+
+#[derive(Default)]
+struct Guests(Vec<Guest>);
+
+impl Global for Guests {}
+
 #[derive(Default)]
 pub struct Windows(Vec<OpenWindow>);
 
@@ -94,6 +105,8 @@ pub fn init(cx: &mut App) {
         cx.global_mut::<Windows>().0.retain(|window| window.id() != id);
         let apart = &mut cx.default_global::<ApartWindows>().0;
         apart.retain(|window| window.handle.window_id() != id);
+        let guests = &mut cx.default_global::<Guests>().0;
+        guests.retain(|guest| guest.handle.window_id() != id);
         if all(cx).is_empty() {
             crate::actions::menus::install_empty(cx);
         }
@@ -305,6 +318,30 @@ fn owner(repo: &Entity<RepoState>, cx: &App) -> Option<WindowId> {
         .map(OpenWindow::id)
 }
 
+/// Has questions and notices about a repository appear in this window while it is in use.
+pub fn register_guest(window: &Window, repo: &Entity<RepoState>, cx: &mut App) {
+    cx.default_global::<Guests>().0.push(Guest {
+        handle: window.window_handle(),
+        repo: repo.downgrade(),
+    });
+}
+
+/// The window in use, if it is a guest of the repository. What was asked for there must not be answered behind it.
+fn guest_in_use(repo: &Entity<RepoState>, cx: &App) -> Option<AnyWindowHandle> {
+    let active = cx.active_window()?;
+    let guests = &cx.try_global::<Guests>()?.0;
+    guests
+        .iter()
+        .any(|guest| guest.handle == active && guest.repo.entity_id() == repo.entity_id())
+        .then_some(active)
+}
+
+/// The window of a repository with its shell, for windows that belong to neither.
+pub fn home_of(repo: &Entity<RepoState>, cx: &App) -> Option<(WindowId, Entity<Shell>)> {
+    let id = owner(repo, cx)?;
+    Some((id, shell_of(id, cx)?))
+}
+
 /// Runs in the window of a repository, whichever tab is in front there. Does nothing once its tab is closed.
 pub fn in_window_of(
     repo: &Entity<RepoState>,
@@ -325,7 +362,9 @@ pub fn in_window_of(
 pub fn present(repo: &Entity<RepoState>, cx: &mut App, show: impl FnOnce(&mut Window, &mut App) + 'static) {
     let repo = repo.clone();
     cx.defer(move |cx| {
-        if let Some(id) = owner(&repo, cx) {
+        if let Some(guest) = guest_in_use(&repo, cx) {
+            let _ = guest.update(cx, |_, window, cx| window.defer(cx, show));
+        } else if let Some(id) = owner(&repo, cx) {
             later(id, cx, move |shell, window, cx| {
                 shell.present(&repo.downgrade(), Box::new(show), window, cx);
             });
@@ -337,7 +376,9 @@ pub fn present(repo: &Entity<RepoState>, cx: &mut App, show: impl FnOnce(&mut Wi
 pub fn tell(repo: &Entity<RepoState>, notice: Notification, cx: &mut App) {
     let repo = repo.clone();
     cx.defer(move |cx| {
-        if let Some(id) = owner(&repo, cx) {
+        if let Some(guest) = guest_in_use(&repo, cx) {
+            let _ = guest.update(cx, |_, window, cx| window.push_notification(notice, cx));
+        } else if let Some(id) = owner(&repo, cx) {
             later(id, cx, move |shell, window, cx| {
                 let notice = match shell.background_name(&repo.downgrade(), cx) {
                     Some(name) => notice.title(name),

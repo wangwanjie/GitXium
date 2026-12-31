@@ -115,6 +115,81 @@ async fn every_entry_copies_the_same_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn messages_are_copied_whole(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let older = repo.commit("a.txt", "a\n", "First\n\nWith a reason");
+    repo.git(&["tag", "-a", "v1", "-m", "Version 1"]);
+    repo.git(&["tag", "light"]);
+    let newer = repo.commit("a.txt", "b\n", "Second");
+    repo.git(&["commit", "-q", "--allow-empty", "--allow-empty-message", "-m", ""]);
+    let silent = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", "c\n");
+    repo.git(&["stash", "push", "-q", "-m", "Half: done"]);
+    let stash = format!("stash:{}", repo.git(&["rev-parse", "stash@{0}"]));
+    let ui = Ui::repo(cx, &repo, false).await;
+    let copied = async |cx: &mut TestAppContext, text: &str| {
+        ui.wait(cx, |_, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some(text)
+        })
+        .await;
+    };
+
+    ui.wait_for(cx, &stash).await;
+    ui.open_menu(cx, &stash);
+    ui.choose(cx, "Copy stash message");
+    copied(cx, "Half: done").await;
+    ui.click(cx, "section:Tags");
+    ui.wait_for(cx, "refs/tags/v1").await;
+    ui.open_menu(cx, "refs/tags/v1");
+    ui.choose(cx, "Copy tag message");
+    copied(cx, "Version 1").await;
+    ui.open_menu(cx, "refs/tags/light");
+    ui.choose(cx, "Copy tag message");
+    ui.wait(cx, |_, cx| {
+        cx.default_global::<actions::LastRefusal>().0 == "This tag has no message"
+    })
+    .await;
+    assert_eq!(ui.copied(cx).as_deref(), Some("Version 1"), "nothing to copy");
+
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &older).await;
+    ui.open_menu(cx, &older);
+    ui.choose(cx, "Copy commit message");
+    copied(cx, "First\n\nWith a reason").await;
+    ui.open_menu(cx, &silent);
+    ui.choose(cx, "Copy commit message");
+    ui.wait(cx, |_, cx| {
+        cx.default_global::<actions::LastRefusal>().0 == "There is no message to copy"
+    })
+    .await;
+    assert_eq!(ui.copied(cx).as_deref(), Some("First\n\nWith a reason"));
+
+    ui.click(cx, &newer);
+    ui.wait(cx, |window, cx| {
+        if window.try_find("copy-message").is_some() {
+            window.click("copy-message", cx);
+        }
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("Second")
+    })
+    .await;
+    ui.press(cx, "shift-down");
+    ui.wait_for(cx, "history-selection").await;
+    ui.open_menu(cx, &newer);
+    ui.choose(cx, "Copy commit messages");
+    copied(cx, "Second\n\nFirst\n\nWith a reason").await;
+
+    // A copy that is still being read gives way to a later one
+    ui.act(cx, |window, cx| {
+        let state = crate::windows::shell_of(window.window_handle().window_id(), cx).unwrap();
+        let state = state.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::copy_commit_messages(&state, vec![older.clone()], window, cx);
+        crate::commands::copy("later".into(), window, cx);
+    });
+    ui.settle(cx).await;
+    assert_eq!(ui.copied(cx).as_deref(), Some("later"));
+}
+
+#[gpui_kit::test]
 async fn a_menu_fetches_the_remote_it_was_opened_on(cx: &mut TestAppContext) {
     let repo = repo_with_two_remotes();
     let old = repo.git(&["rev-parse", "HEAD"]);

@@ -316,6 +316,7 @@ const MENU: &[&registry::Command] = &[
     &registry::BROWSE_COMMIT,
     &registry::COMMIT_BRANCH,
     &registry::COPY_COMMIT,
+    &registry::COPY_MESSAGE,
 ];
 
 impl Render for LineHistoryView {

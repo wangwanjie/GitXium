@@ -539,6 +539,7 @@ impl TimelineView {
                             &[
                                 &registry::COPY_SHORT_COMMIT,
                                 &registry::COPY_COMMIT,
+                                &registry::COPY_MESSAGE,
                                 &registry::COMMIT_TERMINAL,
                             ],
                             &menu_target,

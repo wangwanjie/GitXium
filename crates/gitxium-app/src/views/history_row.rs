@@ -292,6 +292,7 @@ pub fn commit_menu(
         .separator()
         .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
         .item(item(&registry::COPY_COMMIT, &target, cx))
+        .item(item(&registry::COPY_MESSAGE, &target, cx))
         .item(item(&registry::COPY_LINK, &target, cx))
         .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
             menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(

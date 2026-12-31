@@ -4,6 +4,7 @@
 mod bisect;
 mod branches;
 mod carry;
+mod clipboard;
 mod custom;
 mod edit_commit;
 mod files;
@@ -55,6 +56,7 @@ use crate::{
 pub use bisect::*;
 pub use branches::*;
 pub use carry::*;
+pub use clipboard::*;
 pub use custom::*;
 pub use edit_commit::*;
 pub use files::*;

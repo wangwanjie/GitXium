@@ -408,6 +408,7 @@ const MENU: &[&registry::Command] = &[
     &registry::COMMIT_TAG,
     &registry::CHECKOUT_COMMIT,
     &registry::COPY_COMMIT,
+    &registry::COPY_MESSAGE,
 ];
 
 impl Render for ReflogView {

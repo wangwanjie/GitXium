@@ -348,6 +348,7 @@ const BRANCH: &[Node] = &[
         Title::Commit,
         &[
             C(&all::COPY_COMMIT),
+            C(&all::COPY_MESSAGE),
             C(&all::COPY_LINK),
             C(&all::EXPORT_COMMIT),
             C(&all::ARCHIVE_COMMIT),

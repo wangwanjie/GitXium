@@ -27,6 +27,7 @@ use super::{
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     list,
     preview::{Items, PreviewFile, PreviewList},
+    release_notes,
 };
 use crate::{
     actions::{
@@ -401,6 +402,21 @@ impl CompareView {
             .into_any_element()
     }
 
+    /// Between two versions the commits are of interest as well as the files.
+    fn render_notes_button(&self) -> Option<Button> {
+        let (CompareSide::Revision { name: from }, CompareSide::Revision { name: to }) =
+            (&self.from.side, &self.to.side)
+        else {
+            return None;
+        };
+        let (repo, from, to) = (self.repo.clone(), from.clone(), to.clone());
+        let label = t!("recap.release.title");
+        let button = common::icon_button("compare-notes", IconName::ScrollText, label);
+        Some(button.on_click(move |_, window, cx| {
+            release_notes::open(&repo, Some(from.clone()), Some(to.clone()), window, cx);
+        }))
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let content = self.content.value.clone();
         let muted = cx.theme().muted_foreground;
@@ -464,6 +480,7 @@ impl CompareView {
                     .child(Icon::new(IconName::ArrowRight).small().text_color(muted))
                     .child(self.render_end("compare-to", &self.to, commits.1.as_ref(), cx))
                     .child(div().flex_1())
+                    .children(self.render_notes_button())
                     .child(
                         common::icon_button("compare-swap", IconName::Replace, t!("app.compare.swap"))
                             .label(t!("app.compare.swap"))

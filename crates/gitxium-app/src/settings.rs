@@ -16,6 +16,7 @@ use gitxium_core::{
         shelf::{self, FILE, MAX_RECENT},
     },
     model::Whitespace,
+    recap,
     safety::CheckOptions,
 };
 pub use gitxium_core::{
@@ -149,6 +150,8 @@ pub struct Settings {
     pub history: HistoryLayout,
     /// Saved and recent history filters of each repository.
     pub filters: Vec<RepoFilters>,
+    /// Addresses and form of work recaps. The command line reads it as well.
+    pub recap: recap::Preferences,
     /// Fonts, tools, the arrangement of the home page and custom actions.
     pub desktop: Desktop,
 }
@@ -189,6 +192,7 @@ impl Default for Settings {
             active_tab: 0,
             history: HistoryLayout::default(),
             filters: Vec::new(),
+            recap: recap::Preferences::default(),
             desktop: Desktop::default(),
         }
     }

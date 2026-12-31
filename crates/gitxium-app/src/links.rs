@@ -128,6 +128,12 @@ fn follow(text: &str, window: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// Opens a repository of the user's list at one of its commits.
+pub fn open_commit(path: PathBuf, id: String, window: &mut Window, cx: &mut Context<Shell>) {
+    let commit = Some(id);
+    open(Link { path, commit }, window, cx);
+}
+
 /// Opens the repository, and shows the commit once it is there.
 fn open(link: Link, window: &mut Window, cx: &mut Context<Shell>) {
     let folder = link.path.clone();

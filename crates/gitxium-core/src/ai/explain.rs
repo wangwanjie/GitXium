@@ -13,6 +13,8 @@ pub enum Subject {
     Changes,
     Error,
     Conflict,
+    /// A summary of what somebody did, for a report.
+    Recap,
 }
 
 /// Everything that goes to the model, already without secrets.
@@ -165,6 +167,26 @@ impl Assistant<'_> {
         })
     }
 
+    /// `report` is a finished recap, and `repositories` are the names of those with commits in it. Only messages of
+    /// commits are in there, never content of files.
+    pub fn recap_question(&self, repositories: Vec<String>, report: &str) -> Result<Question> {
+        self.provider()?;
+        if repositories.is_empty() {
+            return Err(GitError::new(
+                ErrorCode::NothingToCommit,
+                "there are no commits to summarize",
+            ));
+        }
+        let text = sanitize(report, self.settings.input_limit());
+        Ok(Question {
+            subject: Subject::Recap,
+            sent: repositories,
+            withheld: vec![],
+            truncated: text.ends_with("[truncated]\n"),
+            text,
+        })
+    }
+
     /// Sends a question and returns the explanation.
     pub fn ask(&self, question: &Question, language: &str, cancel: &Cancel) -> Result<String> {
         let language = language_name(language);
@@ -189,6 +211,14 @@ suggest a command that discards work without saying so. Be brief."
 kept, and a suggested resolution. Be brief."
                 ),
                 "Conflict",
+            ),
+            Subject::Recap => (
+                format!(
+                    "Write a short work report in plain {language} from this list of commits. Put the most important \
+results first, by project, combine commits that belong together, and leave out trifles. List unfinished work at the end \
+if there is any. Use Markdown, state only what the list says, and reply with the report alone."
+                ),
+                "Commits",
             ),
         };
         self.complete(&format!("{task} {GUARD}"), &wrap(label, &question.text), cancel)
@@ -260,6 +290,26 @@ mod tests {
         let off = AiSettings::default();
         let refused = Assistant::new(&off, &NoKeys).changes_question(&t.repo, &DiffSource::Worktree, &[]);
         assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn a_recap_is_sent_without_secrets_and_only_with_commits() {
+        let settings = enabled();
+        let assistant = Assistant::new(&settings, &NoKeys);
+        let report = "## app\n\n- Use password=hunter2hunter2\n";
+        let question = assistant.recap_question(vec!["app".into()], report).unwrap();
+        assert_eq!(
+            (question.subject, question.sent.as_slice()),
+            (Subject::Recap, &["app".to_owned()][..])
+        );
+        assert!(!question.text.contains("hunter2"), "{}", question.text);
+        assert!(assistant.recap_question(vec![], report).is_err());
+        let off = AiSettings::default();
+        assert!(
+            Assistant::new(&off, &NoKeys)
+                .recap_question(vec!["app".into()], report)
+                .is_err()
+        );
     }
 
     // Windows has no such names

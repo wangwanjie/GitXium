@@ -64,6 +64,11 @@ pub fn conflict_question(settings: &AiSettings, file: &ConflictFile) -> Result<Q
     Assistant::new(settings, &KEYS).conflict_question(file)
 }
 
+/// What a summary of a recap would send.
+pub fn recap_question(settings: &AiSettings, repositories: Vec<String>, report: &str) -> Result<Question> {
+    Assistant::new(settings, &KEYS).recap_question(repositories, report)
+}
+
 /// Sends exactly the question that was shown. Blocks; run in the background.
 pub fn explain(settings: &AiSettings, question: &Question, cancel: &Cancel) -> Result<String> {
     Assistant::new(settings, &KEYS).ask(question, current_language().code(), cancel)

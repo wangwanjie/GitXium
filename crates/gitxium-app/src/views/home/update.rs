@@ -86,6 +86,8 @@ impl Home {
             window.push_notification(t!("desktop.update.nothing"), cx);
             return;
         }
+        // The rows tell what becomes of them
+        self.close_recap(window, cx);
         self.updating = Updating {
             outcomes: paths
                 .iter()

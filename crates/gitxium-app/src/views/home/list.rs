@@ -185,7 +185,11 @@ pub(super) struct Row {
 }
 
 impl Row {
-    fn name(&self) -> String {
+    pub(super) fn path(&self) -> &Path {
+        &self.entry.path
+    }
+
+    pub(super) fn name(&self) -> String {
         let alias = self.entry.alias.clone();
         alias.unwrap_or_else(|| folder_name(&self.entry.path))
     }
@@ -204,7 +208,7 @@ impl Row {
 }
 
 /// All sections with their rows. A favorite that is in a group is in both places.
-fn sections(library: &Library, recent: &[RecentRepo]) -> Vec<(Section, Vec<Row>)> {
+pub(super) fn sections(library: &Library, recent: &[RecentRepo]) -> Vec<(Section, Vec<Row>)> {
     let row = |entry: &Entry| {
         let last = recent.iter().find(|recent| recent.path == entry.path);
         Row {
@@ -343,7 +347,8 @@ impl Home {
     }
 
     /// Gives the keyboard to the filter, from which the arrow leads to the rows and Enter opens what was found.
-    pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_recap(window, cx);
         self.filter.update(cx, |filter, cx| filter.focus(window, cx));
     }
 
@@ -359,7 +364,10 @@ impl Home {
 
     /// Gives the keyboard to the list.
     pub fn focus_list(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
+        match &self.recap {
+            Some(recap) => recap.update(cx, |recap, cx| recap.focus(window, cx)),
+            None => self.focus.focus(window, cx),
+        }
     }
 
     /// Changes the selection with the rows on the page at hand.

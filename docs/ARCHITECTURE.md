@@ -126,6 +126,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | flow | Git Flow，键名与 git-flow 命令行相同；完成到哪一步从仓库推算，不靠计数 | write 会话 |
 | maintenance / worktree::manage | 仓库维护（不动快照和引用日志）；工作树移动、锁定、修复、清理和带上忽略内容 | write 会话 |
 | handover | 任务交接：汇总、留言（`gitxium/handover.jsonl`）、按文件或块接收；步骤来自 `journal::steps` | agent 会话 |
+| recap | 工作回顾（`gather` 逐个仓库读取自己的提交，`Recap::assemble` 合并去重）、时间段（`recap::period`）、版本说明与上一个标签（`recap::release`）、排成 Markdown 或纯文本（`recap::text`，文案由调用方经 `Labels` 提供） | recap 会话 |
 | projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
 | sourcetree | 读取 SourceTree 的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
@@ -180,6 +181,7 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `views/diff_lines`：差异里的行选择（点选、增减、范围、拖选），包括不相邻的行；差异面板和 PR 差异共用，新的差异视图也用它。
 - `views/home/list` 的 `MENU` 是首页仓库菜单的命令列表；命令用 `object.projects()` 取得一个或多个仓库，加上 `.many(…)` 才会出现在多选菜单里。
 - `views/home/list`：整页是一个只排版可见行的列表；`rebuild` 只在筛选或设置变化时重新整理行，绘制时不再遍历全部仓库。
+- `views/home/recap`：工作回顾，打开时占用首页列表的位置。每读完一个仓库就在后台重新整理一次行；选项存在设置的 `recap`，命令行也读取其中的邮箱。`views/release_notes` 是版本说明对话框，从标签、命令和比较页打开。
 - `views/home/sourcetree`：预览并导入 `core::sourcetree` 读到的内容，由 `Library::adopt` 一次写入，已有的条目不动；账号交给 `connections::suggest`，填好地址等待令牌，登录成功才保存。
 - `views/merge_window`：合并窗口，状态在 `state/merging`。它经 `windows::register_apart` 登记，关闭窗口、退出和更新前由 `closing` 一并询问。
   冲突页和它共用 `state/result_text`（结果编辑器、选择与撤销）和 `views/side_texts`（空行对齐、联动滚动）；不要各写一份。

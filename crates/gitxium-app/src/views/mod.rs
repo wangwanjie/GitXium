@@ -48,6 +48,7 @@ pub mod preview;
 pub mod rebase_plan;
 pub mod ref_tree;
 pub mod reflog;
+pub mod release_notes;
 pub mod replay;
 pub mod rescue;
 pub mod rework;

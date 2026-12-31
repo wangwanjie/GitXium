@@ -39,6 +39,7 @@ use crate::{
     closing::{self, What},
     commands, dialogs,
     icons::IconName,
+    links,
     session::{self, Place, TabSession, WindowSession},
     settings::{AppSettings, Appearance, settings},
     state::{RepoEvent, RepoState},
@@ -192,6 +193,7 @@ impl Shell {
             window,
             |this, _, event: &HomeEvent, window, cx| match event {
                 HomeEvent::Open(path) => this.open(path.clone(), window, cx),
+                HomeEvent::OpenCommit(path, id) => links::open_commit(path.clone(), id.clone(), window, cx),
                 HomeEvent::Selected => this.refresh_menus(window, cx),
             },
         )
@@ -777,6 +779,12 @@ impl Shell {
     pub fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
         self.home.update(cx, |home, cx| home.focus_filter(window, cx));
+    }
+
+    /// What the user did, across all repositories.
+    pub fn show_recap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+        self.home.update(cx, |home, cx| home.open_recap(window, cx));
     }
 
     pub fn scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

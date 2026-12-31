@@ -44,6 +44,8 @@ pub struct Preferences {
     pub arrange: text::Arrange,
     pub merges: bool,
     pub without_unfinished: bool,
+    /// Repositories the page does not look at.
+    pub left_out: Vec<PathBuf>,
 }
 
 impl Preferences {

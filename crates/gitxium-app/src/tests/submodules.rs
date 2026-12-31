@@ -107,6 +107,8 @@ async fn one_is_changed_taken_down_and_removed(cx: &mut TestAppContext) {
     ui.wait(cx, |_, _| repo.read(".gitmodules").contains("branch = next"))
         .await;
     repo.git(&["commit", "-qm", "follow next"]);
+    // While it fades out there would be two of them
+    ui.wait_gone(cx, "sheet").await;
     ui.settle(cx).await;
 
     ui.open_menu(cx, ROW);
@@ -115,6 +117,7 @@ async fn one_is_changed_taken_down_and_removed(cx: &mut TestAppContext) {
     ui.click(cx, "sheet-submit");
     // It counts as missing now, so the reminder offers to get it again
     ui.wait_for(cx, "submodules-missing").await;
+    ui.wait_gone(cx, "sheet").await;
     assert!(!repo.path().join("libs/lib/lib.txt").exists());
     ui.settle(cx).await;
     ui.open_menu(cx, ROW);

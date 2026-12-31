@@ -7,6 +7,7 @@ pub mod autofetch;
 pub mod bisect;
 pub mod blame;
 pub mod branches;
+pub mod browse;
 pub mod bytes;
 pub mod candidate;
 pub mod carry;

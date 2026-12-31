@@ -19,6 +19,7 @@
   "diff.command.previous": "上一处改动",
   "diff.command.save": "保存正在编辑的文件",
   "diff.commit_lines": "提交所选行",
+  "diff.divider": "两侧之间的分隔线，拖动调整宽度，双击恢复各一半",
   "diff.edit.back": "返回差异",
   "diff.edit.closing": "{name} 中没有保存的编辑",
   "diff.edit.discard": "放弃编辑",

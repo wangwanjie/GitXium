@@ -28,6 +28,8 @@ use crate::{
         result_text::States,
     },
     views::{
+        common::Split,
+        halves::Halves,
         overview,
         side_texts::{Blank, Level, Linked, Pads, level},
     },
@@ -395,7 +397,7 @@ impl Columns {
 
     pub fn render(&self, titles: &[String; 2], cx: &Context<MergeView>) -> AnyElement {
         let pane = |id: &'static str, ix: usize| {
-            div().id(id).test_support().flex_1().min_w_0().h_full().child(
+            div().id(id).test_support().min_w_0().h_full().child(
                 Editor::new(&self.panes[ix].editor)
                     .h(gpui_kit::relative(1.))
                     .bordered(false)
@@ -403,12 +405,23 @@ impl Columns {
                     .aria_label(titles[ix].clone()),
             )
         };
+        let (left, right) = (pane("merge-left", 0), pane("merge-right", 1));
+        let gutter = self.render_gutter(cx);
+        let sides = Halves::new("merge-divider", Split::MergeColumns, move |share, _, _| {
+            h_flex()
+                .size_full()
+                .items_stretch()
+                // Shares of what the bands leave
+                .child(left.flex_grow(share).flex_shrink(1.).flex_basis(px(0.)))
+                .child(gutter)
+                .child(right.flex_grow(1. - share).flex_shrink(1.).flex_basis(px(0.)))
+                .into_any_element()
+        })
+        .between(GUTTER);
         h_flex()
             .size_full()
             .items_stretch()
-            .child(pane("merge-left", 0))
-            .child(self.render_gutter(cx))
-            .child(pane("merge-right", 1))
+            .child(div().flex_1().min_w_0().h_full().child(sides))
             .child(self.overview(cx))
             .into_any_element()
     }

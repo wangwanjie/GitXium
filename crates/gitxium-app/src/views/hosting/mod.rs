@@ -28,6 +28,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel},
         scroll::ScrollableElement as _,
         tab::{Tab, TabBar},
         v_flex,
@@ -852,24 +853,22 @@ impl Render for HostingView {
                     cx,
                 )
             }
-            Some(_) => h_flex()
-                .size_full()
-                .items_stretch()
+            Some(_) => h_resizable("pulls-split")
+                .on_resize(common::Split::Pulls.keep())
                 .child(
-                    v_flex()
-                        .w(rems(22.))
-                        .flex_none()
-                        .min_h_0()
-                        .border_r_1()
-                        .border_color(cx.theme().border)
-                        .child(self.render_filter(cx))
-                        .child(div().flex_1().min_h_0().child(self.render_list(window, cx))),
+                    resizable_panel()
+                        .size(common::Split::Pulls.size(rems(22.).to_pixels(window.rem_size()), cx))
+                        .size_range(px(220.)..px(640.))
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .child(self.render_filter(cx))
+                                .child(div().flex_1().min_h_0().child(self.render_list(window, cx))),
+                        ),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
+                    resizable_panel()
+                        .size_range(px(300.)..px(10_000.))
                         .child(self.render_open(window, cx)),
                 )
                 .into_any_element(),

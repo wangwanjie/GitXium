@@ -46,6 +46,13 @@ pub enum Split {
     /// Both versions beside the result.
     ConflictColumns,
     Merge,
+    /// The left side of every comparison of two versions, as a share of the width.
+    Diff,
+    /// The same for both versions in the merge window.
+    MergeColumns,
+    Tasks,
+    Pulls,
+    PullFiles,
 }
 
 impl Split {
@@ -65,6 +72,22 @@ impl Split {
 
     pub fn size(self, usual: Pixels, cx: &App) -> Pixels {
         self.chosen(cx).unwrap_or(usual)
+    }
+
+    /// The share of the left side, for a split that keeps that instead of a width.
+    pub fn share(self, cx: &App) -> f32 {
+        let share = settings(cx).splits.get(&self.name(0)).copied();
+        share.filter(|share| *share > 0. && *share < 1.).unwrap_or(0.5)
+    }
+
+    pub fn keep_share(self, share: f32, cx: &mut App) {
+        update_settings(cx, |settings| {
+            if share == 0.5 {
+                settings.splits.remove(&self.name(0));
+            } else {
+                settings.splits.insert(self.name(0), share);
+            }
+        });
     }
 
     /// Remembers the sizes once a divider was dragged. The last part takes what is left, so it has none of its own.

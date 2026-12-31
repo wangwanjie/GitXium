@@ -19,6 +19,7 @@
   "diff.command.previous": "Previous Change",
   "diff.command.save": "Save Edited File",
   "diff.commit_lines": "Commit lines",
+  "diff.divider": "Divider between both sides; drag to resize, double-click for equal halves",
   "diff.edit.back": "Back to Diff",
   "diff.edit.closing": "Unsaved edits in {name}",
   "diff.edit.discard": "Discard Edits",

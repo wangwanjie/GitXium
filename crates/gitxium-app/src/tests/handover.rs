@@ -15,8 +15,8 @@ fn lines(first: &str, last: &str) -> String {
     format!("{first}\n{}{last}\n", "same\n".repeat(20))
 }
 
-struct Scene {
-    repo: TestRepo,
+pub(super) struct Scene {
+    pub(super) repo: TestRepo,
     one: Repository,
     two: Repository,
     /// The commits of the first task, oldest first.
@@ -24,7 +24,7 @@ struct Scene {
 }
 
 /// Two agents changed the same file in folders of their own while the person has a draft.
-fn scene() -> Scene {
+pub(super) fn scene() -> Scene {
     let repo = TestRepo::new();
     repo.commit("shared.txt", &lines("a", "z"), "Base");
     repo.commit("mine.txt", "1\n", "Mine");
@@ -64,7 +64,7 @@ fn commit(work: &Repository, text: &str, message: &str) -> String {
     work.commit(message, &Default::default()).unwrap()
 }
 
-async fn show_tasks(ui: &Ui, cx: &mut TestAppContext) {
+pub(super) async fn show_tasks(ui: &Ui, cx: &mut TestAppContext) {
     ui.act(cx, |window, cx| perform(&registry::HANDOVER, None, window, cx));
     ui.wait_for(cx, "handover-view").await;
 }

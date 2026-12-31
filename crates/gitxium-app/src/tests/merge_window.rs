@@ -619,3 +619,29 @@ async fn compared_folders_are_read_again(cx: &mut TestAppContext) {
         .wait(cx, |window, _| window.try_find("pair-file:m.txt").is_none())
         .await;
 }
+
+#[gpui_kit::test]
+async fn both_versions_share_the_width_as_the_user_likes(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, vec![], |_| {}).await;
+    let folder = tempfile::tempdir().unwrap();
+    let out = write(folder.path(), "out", "from git\n");
+    let window = ui.merge(cx, unrelated(folder.path(), &out)).await;
+    window.wait_label(cx, "merge-state", "2 of 2").await;
+    let widths = |cx: &mut TestAppContext| {
+        window.act(cx, |window, _| {
+            ["merge-left", "merge-gutter", "merge-right"]
+                .map(|name| f32::from(window.find(name).bounds().size.width))
+        })
+    };
+    let before = widths(cx);
+    assert!((before[0] - before[2]).abs() < 1.5, "{before:?}");
+    window.act(cx, |window, cx| {
+        let from = window.find("merge-divider").bounds().center();
+        window.drag(from, from + point(px(80.), px(0.)), cx);
+    });
+    let after = widths(cx);
+    assert!((after[0] - before[0] - 80.).abs() < 1.5, "{before:?} {after:?}");
+    // The bands in between keep their place and their clicks
+    assert_eq!(after[1], before[1]);
+    assert!((before[2] - after[2] - 80.).abs() < 1.5, "{before:?} {after:?}");
+}

@@ -52,6 +52,7 @@ use super::{
     common,
     diff_lines::DiffLines,
     find::{self, FindBar, FindEvent, Finder},
+    halves,
 };
 use crate::{
     actions::{
@@ -1166,11 +1167,11 @@ impl DiffPane {
         let take = self.take();
         let staged = self.is_staged().filter(|_| self.allows_partial());
         if staged.is_none() && take.is_none() {
-            return diff.into_any_element();
+            return halves::diff(diff, &self.diff, cx);
         }
         let staged = staged.unwrap_or(false);
         if content.anchors.len() > MAX_MARKERS {
-            return diff.into_any_element();
+            return halves::diff(diff, &self.diff, cx);
         }
         let owner = cx.entity().downgrade();
         let markers = content.anchors.iter().enumerate().map(|(ix, position)| {
@@ -1183,7 +1184,8 @@ impl DiffPane {
         } else {
             diff
         };
-        diff.gutter_markers(markers)
+        let diff = diff
+            .gutter_markers(markers)
             .render_gutter_marker(move |marker, _, _| {
                 let ix = positions
                     .iter()
@@ -1222,8 +1224,8 @@ impl DiffPane {
                                 .item(item(t!("app.diff.discard_hunk"), Partial::Discard).danger())
                         }
                     })
-            })
-            .into_any_element()
+            });
+        halves::diff(diff, &self.diff, cx)
     }
 
     fn render_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -266,6 +266,7 @@
   "desktop.tools.comparing": "Opening the diff program",
   "desktop.tools.diff": "External diff program",
   "desktop.tools.edit_file": "Open file in editor",
+  "desktop.tools.edit_in": "Open in {editor}",
   "desktop.tools.editor": "External editor",
   "desktop.tools.external_diff": "Compare in external program",
   "desktop.tools.not_found": "{name}: no program was found. Choose one in the settings.",

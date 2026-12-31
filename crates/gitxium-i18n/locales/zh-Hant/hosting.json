@@ -196,6 +196,7 @@
   "hosting.command.web_remote": "開啟遠端網頁",
   "hosting.command.web_file": "開啟檔案網頁",
   "hosting.command.connections": "帳號與連線…",
+  "hosting.open_on": "在 {host} 上開啟",
   "app.alias.view_pulls": "MR/PR/程式碼審查/合併請求清單",
   "app.alias.view_issues": "問題/缺陷/工單",
   "app.alias.view_annotations": "行批註/告訴代理程式怎麼改/審查意見",
@@ -207,5 +208,11 @@
   "app.alias.branch_web": "在瀏覽器開啟分支",
   "app.alias.remote_web": "在瀏覽器開啟遠端",
   "app.alias.file_web": "在瀏覽器開啟檔案",
-  "app.alias.app_accounts": "登入/存取權杖/SSH 金鑰/代理/網路設定"
+  "app.alias.app_accounts": "登入/存取權杖/SSH 金鑰/代理/網路設定",
+  "hosting.reason.no_site": "沒有帶網頁位址的遠端",
+  "hosting.subject.commit": "提交",
+  "hosting.subject.file": "檔案",
+  "hosting.subject.project": "專案",
+  "hosting.subject.ref": "分支或標籤",
+  "hosting.subject.remote": "遠端"
 }

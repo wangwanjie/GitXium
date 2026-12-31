@@ -266,6 +266,7 @@
   "desktop.tools.comparing": "外部差分ツールを開く",
   "desktop.tools.diff": "外部差分ツール",
   "desktop.tools.edit_file": "ファイルをエディターで開く",
+  "desktop.tools.edit_in": "{editor} で開く",
   "desktop.tools.editor": "外部エディター",
   "desktop.tools.external_diff": "外部ツールで比較",
   "desktop.tools.not_found": "{name}が見つかりません。設定でプログラムを選んでください。",

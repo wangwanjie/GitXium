@@ -41,6 +41,38 @@ pub fn tool_name(kind: ToolKind) -> String {
     }
 }
 
+/// The editor that is used as long as none was chosen.
+#[derive(Default)]
+struct FoundEditor(Option<String>);
+
+impl Global for FoundEditor {}
+
+/// Looks for the installed editors once, so that menus can name the one that will open.
+pub fn find_editor(cx: &mut App) {
+    // Names in tests must not depend on what is installed
+    if cfg!(test) {
+        return;
+    }
+    let work = cx.background_spawn(async { Tool::default_for(ToolKind::Editor) });
+    cx.spawn(async move |cx| {
+        if let Ok(tool) = work.await {
+            cx.update(|cx| {
+                cx.set_global(FoundEditor(Some(program_label(&tool))));
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
+/// What the program is called that opens files, as far as it is known.
+pub fn editor_name(cx: &App) -> Option<String> {
+    let chosen = settings(cx).desktop.tools.chosen(ToolKind::Editor);
+    chosen
+        .map(program_label)
+        .or_else(|| cx.try_global::<FoundEditor>()?.0.clone())
+}
+
 /// Nothing suitable is installed or the chosen program is gone: the way out is in the settings.
 fn explain(kind: ToolKind, error: GitError, window: &mut Window, cx: &mut App) {
     use gitxium_core::ErrorCode::NotFound;

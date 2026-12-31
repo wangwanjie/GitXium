@@ -266,6 +266,7 @@
   "desktop.tools.comparing": "打开外部对比工具",
   "desktop.tools.diff": "外部对比工具",
   "desktop.tools.edit_file": "在编辑器中打开文件",
+  "desktop.tools.edit_in": "在 {editor} 中打开",
   "desktop.tools.editor": "外部编辑器",
   "desktop.tools.external_diff": "用外部工具对比",
   "desktop.tools.not_found": "没有找到{name}。请在设置中选择程序。",

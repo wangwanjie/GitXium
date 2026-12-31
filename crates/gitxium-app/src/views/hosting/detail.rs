@@ -129,7 +129,7 @@ impl HostingView {
                                     common::icon_button(
                                         "pull-web",
                                         IconName::ExternalLink,
-                                        t!("hosting.open_page"),
+                                        hosting::open_label(&page),
                                     )
                                     .on_click(move |_, _, cx| hosting::open(&page, cx)),
                                 )
@@ -436,7 +436,7 @@ impl HostingView {
                                     common::icon_button(
                                         "issue-web",
                                         IconName::ExternalLink,
-                                        t!("hosting.open_page"),
+                                        hosting::open_label(&page),
                                     )
                                     .on_click(move |_, _, cx| hosting::open(&page, cx)),
                                 )

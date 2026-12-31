@@ -196,6 +196,7 @@
   "hosting.command.web_remote": "打开远端网页",
   "hosting.command.web_file": "打开文件网页",
   "hosting.command.connections": "账号与连接…",
+  "hosting.open_on": "在 {host} 上打开",
   "app.alias.view_pulls": "MR/PR/代码评审/合并请求列表",
   "app.alias.view_issues": "问题/缺陷/工单",
   "app.alias.view_annotations": "行批注/告诉智能体怎么改/评审意见",
@@ -207,5 +208,11 @@
   "app.alias.branch_web": "在浏览器打开分支",
   "app.alias.remote_web": "在浏览器打开远端",
   "app.alias.file_web": "在浏览器打开文件",
-  "app.alias.app_accounts": "登录/访问令牌/SSH 密钥/代理/网络设置"
+  "app.alias.app_accounts": "登录/访问令牌/SSH 密钥/代理/网络设置",
+  "hosting.reason.no_site": "没有带网页地址的远端",
+  "hosting.subject.commit": "提交",
+  "hosting.subject.file": "文件",
+  "hosting.subject.project": "项目",
+  "hosting.subject.ref": "分支或标签",
+  "hosting.subject.remote": "远端"
 }

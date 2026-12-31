@@ -667,7 +667,7 @@ impl CommitDetailView {
                                                 cx.notify();
                                             });
                                         })
-                                        .context_menu(move |menu, _, cx| {
+                                        .context_menu(move |menu, window, cx| {
                                             let Some(owner) = menu_owner.upgrade() else {
                                                 return menu;
                                             };
@@ -681,6 +681,8 @@ impl CommitDetailView {
                                                 other => other.name(),
                                             };
                                             let target = Target::new(&this.repo, object);
+                                            // By default half of the window, which would cut off the end
+                                            let menu = menu.max_h(window.viewport_size().height * 0.9);
                                             file_menu(menu.label(title), &target, cx)
                                         })
                                 })
@@ -717,27 +719,39 @@ fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
 /// Opening is about the file on disk, so it is refused once that is gone or a new one of the same name.
 fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
     let groups: [&[&'static registry::Command]; 4] = [
-        &[&registry::PREVIEW_FILES, &registry::OPEN_VERSION],
+        &[
+            &registry::PREVIEW_FILES,
+            &registry::OPEN_VERSION,
+            &registry::EDIT_OUTSIDE,
+            &registry::OPEN_FILE,
+            &registry::REVEAL_FILE,
+        ],
+        &[
+            &registry::EXTERNAL_DIFF,
+            &registry::FILE_HISTORY,
+            &registry::LINE_HISTORY,
+            &registry::BLAME,
+            &registry::EXPLAIN_FILES,
+        ],
         &[
             &registry::RESTORE_FILE,
             &registry::RESTORE_FILE_BEFORE,
             &registry::RESTORE_FILE_INDEX,
-            &registry::EXPORT_FILE,
             &registry::TAKE_OUT_FILE,
         ],
-        &[&registry::FILE_HISTORY, &registry::LINE_HISTORY, &registry::BLAME],
         &[
-            &registry::OPEN_FILE,
-            &registry::EDIT_OUTSIDE,
-            &registry::EXTERNAL_DIFF,
-            &registry::REVEAL_FILE,
+            &registry::COPY_PATH,
+            &registry::COPY_FULL_PATH,
+            &registry::WEB_FILE,
+            &registry::EXPORT_FILE,
         ],
     ];
     let menu = crate::commands::with_submodule_item(menu, target, cx);
-    let menu = groups
-        .iter()
-        .fold(menu, |menu, group| items(menu, group, target, cx).separator());
-    custom_items(items(menu, &[&registry::COPY_PATH], target, cx), target, cx)
+    let menu = groups.iter().enumerate().fold(menu, |menu, (ix, group)| {
+        let menu = if ix > 0 { menu.separator() } else { menu };
+        items(menu, group, target, cx)
+    });
+    custom_items(menu, target, cx)
 }
 
 impl Render for CommitDetailView {

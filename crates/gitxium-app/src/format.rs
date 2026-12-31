@@ -237,6 +237,31 @@ pub fn change_name(kind: ChangeKind) -> String {
     }
 }
 
+/// Columns a name may take in the middle of a sentence, such as an entry of a menu.
+const NAME_COLUMNS: usize = 32;
+
+/// Leaves out the middle of a long name: branches often share their beginning, and the end tells them apart.
+pub fn shortened(name: &str) -> String {
+    // Characters of East Asian scripts are twice as wide
+    let columns = |c: char| if c >= '\u{1100}' { 2 } else { 1 };
+    if name.chars().map(columns).sum::<usize>() <= NAME_COLUMNS {
+        return name.to_owned();
+    }
+    let half = (NAME_COLUMNS - 1) / 2;
+    let fitting = |chars: &mut dyn Iterator<Item = char>| -> String {
+        let mut used = 0;
+        chars
+            .take_while(|c| {
+                used += columns(*c);
+                used <= half
+            })
+            .collect()
+    };
+    let start = fitting(&mut name.chars());
+    let end = fitting(&mut name.chars().rev());
+    format!("{start}…{}", end.chars().rev().collect::<String>())
+}
+
 /// Splits a path into `(folder with trailing slash, file name)`.
 pub fn split_path(path: &str) -> (&str, &str) {
     match path.trim_end_matches('/').rfind('/') {
@@ -262,6 +287,22 @@ pub fn stash_title(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_lose_their_middle() {
+        assert_eq!(shortened("main"), "main");
+        let limit = "a".repeat(NAME_COLUMNS);
+        assert_eq!(shortened(&limit), limit);
+        let long = format!("feature/{}-login", "x".repeat(40));
+        let short = shortened(&long);
+        assert_eq!(short.chars().count(), NAME_COLUMNS - 1);
+        assert!(
+            short.starts_with("feature/x") && short.ends_with("x-login"),
+            "{short}"
+        );
+        // Wide characters count twice
+        assert_eq!(shortened(&"功能".repeat(20)).chars().count(), 15);
+    }
 
     #[test]
     fn splits_paths_including_folders() {

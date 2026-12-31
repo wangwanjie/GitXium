@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    address::{Platform, Project, RemoteAddress, check_base},
+    address::{Platform, Project, RemoteAddress, check_base, host_of},
     detect::Servers,
     http::Token,
 };
@@ -154,6 +154,15 @@ impl Accounts {
             return self.servers.project(address);
         };
         Some(address.on(platform))
+    }
+
+    /// The host whose web pages belong to a remote, with its port where that is known. Unlike `project` it does not take
+    /// a known platform, only an address that could have pages.
+    pub fn web_host(&self, url: &str) -> Option<String> {
+        match self.project(url) {
+            Some(project) => host_of(&project.base).map(str::to_owned),
+            None => Some(RemoteAddress::parse(url)?.host),
+        }
     }
 }
 

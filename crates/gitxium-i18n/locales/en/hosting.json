@@ -196,6 +196,7 @@
   "hosting.command.web_remote": "Open remote web page",
   "hosting.command.web_file": "Open file web page",
   "hosting.command.connections": "Accounts and connections…",
+  "hosting.open_on": "Open on {host}",
   "app.alias.view_pulls": "merge request/review/open requests",
   "app.alias.view_issues": "bugs/tickets/tasks",
   "app.alias.view_annotations": "notes on lines/tell the agent what to change",
@@ -207,5 +208,11 @@
   "app.alias.branch_web": "open branch in browser",
   "app.alias.remote_web": "open remote in browser",
   "app.alias.file_web": "open file in browser",
-  "app.alias.app_accounts": "sign in/access token/SSH key/proxy"
+  "app.alias.app_accounts": "sign in/access token/SSH key/proxy",
+  "hosting.reason.no_site": "No remote has a web address",
+  "hosting.subject.commit": "commit",
+  "hosting.subject.file": "file",
+  "hosting.subject.project": "project",
+  "hosting.subject.ref": "branch or tag",
+  "hosting.subject.remote": "remote"
 }

@@ -42,8 +42,9 @@ use super::{
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-        asking_item, item, perform, plain_item,
+        asking_item, item, items, perform, plain_item,
         registry::{self, Command},
+        submenu,
         target::{Object, Target},
     },
     commands::custom_items,
@@ -1227,6 +1228,7 @@ fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App
         .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
+/// Commands for one branch or tag, in the same order as those of a commit.
 fn ref_menu(
     menu: PopupMenu,
     repo: &Entity<RepoState>,
@@ -1235,62 +1237,80 @@ fn ref_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let target = Target::new(repo, Object::of_ref(info));
-    let checkout = if info.kind == RefKind::Tag {
-        &registry::CHECKOUT_TAG
-    } else {
-        &registry::SWITCH
-    };
-    let look = &[&registry::PREVIEW_REF, &registry::SHOW_REF, &registry::BROWSE_REF];
-    let compare = [
-        &registry::COMPARE_BASE_REF,
-        &registry::COMPARE_REF,
-        &registry::COMPARE_REF_FOLDER,
-    ];
     // By default half of the window, which would cut off the end
     let menu = menu
         .max_h(window.viewport_size().height * 0.9)
         .label(info.name.clone());
-    let menu = add(menu, &target, &[checkout], cx).separator();
-    let menu = transfer_menu(menu, repo, info, cx).separator();
-    let menu = if info.is_head {
-        // It cannot be merged into itself, so this asks which one to bring in
-        menu.item(asking_item(&registry::INTEGRATE, repo, cx))
-    } else {
-        add(menu, &target, &[&registry::INTEGRATE], cx)
+    let menu = match info.kind {
+        RefKind::Tag => add(menu, &target, &[&registry::CHECKOUT_TAG], cx),
+        // Nothing of this applies to the branch that is checked out
+        _ if info.is_head => menu,
+        _ => items(menu, &[&registry::SWITCH, &registry::REF_WORKTREE], &target, cx),
     };
-    let menu = add(menu, &target, &[&registry::REF_BRANCH], cx).separator();
-    let menu = add(menu, &target, look, cx);
-    let menu = compare_menu(menu, compare, &target, window, cx).separator();
+    let menu = add(menu, &target, &[&registry::REF_BRANCH, &registry::REF_TAG], cx)
+        .when(info.kind == RefKind::LocalBranch, |menu| {
+            add(menu, &target, &[&registry::BRANCH_TERMINAL], cx)
+        })
+        .separator();
+    let menu = add(
+        menu,
+        &target,
+        &[&registry::PREVIEW_REF, &registry::SHOW_REF, &registry::BROWSE_REF],
+        cx,
+    )
+    .when(!info.is_head, |menu| {
+        add(menu, &target, &[&registry::COMPARE_REF_HEAD], cx)
+    });
+    let menu = add(menu, &target, &[&registry::COMPARE_REF_FOLDER], cx);
+    let compare = &[&registry::COMPARE_BASE_REF, &registry::COMPARE_REF];
+    let menu = compare_menu(menu, compare, &target, window, cx)
+        .when(info.kind == RefKind::Tag, |menu| {
+            add(menu, &target, &[&registry::TAG_RELEASE_NOTES], cx)
+        })
+        .separator();
+    let menu = if info.is_head {
+        // It cannot be merged into itself, so these ask for the other one
+        menu.item(asking_item(&registry::INTEGRATE, repo, cx))
+            .item(asking_item(&registry::REBASE_ONTO, repo, cx))
+    } else {
+        add(menu, &target, &[&registry::INTEGRATE, &registry::REBASE_ONTO], cx)
+            .when(info.kind == RefKind::LocalBranch, |menu| {
+                add(menu, &target, &[&registry::SWITCH_AND_REBASE], cx)
+            })
+    };
+    let menu = menu.when(is_flow_branch(repo, info, cx), |menu| {
+        add(menu, &target, &[&registry::FLOW_FINISH], cx)
+    });
+    let menu = transfer_menu(menu.separator(), repo, info, cx);
     let menu = match info.kind {
         RefKind::LocalBranch => add(
             menu,
             &target,
-            &[
-                &registry::RENAME_BRANCH,
-                &registry::SET_UPSTREAM,
-                &registry::BRANCH_TERMINAL,
-            ],
+            &[&registry::SET_UPSTREAM, &registry::RENAME_BRANCH],
             cx,
-        )
-        .when(is_flow_branch(repo, info, cx), |menu| {
-            add(menu, &target, &[&registry::FLOW_FINISH], cx)
-        }),
-        RefKind::Tag => {
-            let menu = add(menu, &target, &[&registry::TAG_RELEASE_NOTES], cx);
-            on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx)
-        }
+        ),
+        RefKind::Tag => on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx),
         RefKind::RemoteBranch => menu,
     };
-    let menu = add(
-        menu,
+    let copy: &[&'static Command] = if info.kind == RefKind::Tag {
+        &[
+            &registry::COPY_REF,
+            &registry::COPY_REF_COMMIT,
+            &registry::COPY_TAG_MESSAGE,
+        ]
+    } else {
+        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT]
+    };
+    let menu = submenu(
+        menu.separator(),
+        Some(IconName::Copy),
+        t!("app.menu.copy"),
+        copy,
         &target,
-        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
+        window,
         cx,
-    )
-    .when(info.kind == RefKind::Tag, |menu| {
-        add(menu, &target, &[&registry::COPY_TAG_MESSAGE], cx)
-    });
-    let menu = add(menu, &target, &[&registry::WEB_REF], cx).separator();
+    );
+    let menu = add(menu, &target, &[&registry::WEB_REF, &registry::ARCHIVE_REF], cx).separator();
     let menu = add(menu, &target, &[&registry::DELETE_REF], cx);
     let menu = if info.kind == RefKind::Tag {
         on_each_remote(menu, repo, info, &registry::DELETE_REMOTE_TAG, cx)

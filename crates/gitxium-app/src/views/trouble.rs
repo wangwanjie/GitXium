@@ -382,6 +382,8 @@ impl Render for Trouble {
             .child(
                 v_flex()
                     .max_h(rems(30.))
+                    // The bar lies on top of the content and would cover the buttons
+                    .pr_4()
                     .overflow_y_scrollbar()
                     .when(!signs.is_empty(), |this| {
                         this.child(

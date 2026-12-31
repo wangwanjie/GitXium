@@ -21,6 +21,13 @@ pub enum UpstreamChoice {
     Unknown { remote: String, branch: String },
 }
 
+/// Where `git switch` goes.
+pub(crate) struct Destination {
+    pub args: Vec<String>,
+    /// Full name of a branch that exists.
+    pub target: String,
+}
+
 impl Repository {
     /// All branches and tags, excluding internal snapshot refs.
     pub fn refs(&self) -> Result<Vec<RefInfo>> {
@@ -157,6 +164,20 @@ impl Repository {
 
     /// Switches branches; a remote branch name creates a tracking branch with the same name.
     pub fn switch(&self, name: &str) -> Result<()> {
+        let Some(destination) = self.destination(name)? else {
+            return Ok(());
+        };
+        let overwrite = self.guard_ignored(&destination.target)?;
+        self.mutate("switch", name, |git| {
+            git.args(["switch", "-q", overwrite])
+                .args(&destination.args)
+                .run()?;
+            Ok(())
+        })
+    }
+
+    /// What a name to switch to stands for; `None` when it is the current branch before its first commit.
+    pub(crate) fn destination(&self, name: &str) -> Result<Option<Destination>> {
         check_revision(name)?;
         self.require_worktree()?;
         let exists = |full: &str| -> Result<bool> {
@@ -193,7 +214,7 @@ impl Repository {
                     args.extend(["--track".into(), "-c".into(), name.to_owned(), only.clone()]);
                     only.clone()
                 }
-                [] if self.ongoing_unborn(name)? => return Ok(()),
+                [] if self.ongoing_unborn(name)? => return Ok(None),
                 [] => {
                     return Err(
                         GitError::new(ErrorCode::NotFound, format!("no branch named {name}"))
@@ -208,11 +229,7 @@ impl Repository {
                 }
             }
         };
-        let overwrite = self.guard_ignored(&target)?;
-        self.mutate("switch", name, |git| {
-            git.args(["switch", "-q", overwrite]).args(&args).run()?;
-            Ok(())
-        })
+        Ok(Some(Destination { args, target }))
     }
 
     /// The current branch exists only in HEAD until the first commit.

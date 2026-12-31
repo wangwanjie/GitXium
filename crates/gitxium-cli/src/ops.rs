@@ -34,7 +34,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    blocks,
+    blocks, branch_sync,
     branches::{self, Gone},
     plan::Plan,
     rewriting,
@@ -330,6 +330,10 @@ pub fn recent_commits(repo: &Repository, revision: &str, limit: usize) -> Result
     commits.truncate(limit);
     Ok(commits)
 }
+
+/// Ignored files are the one case in which neither helps, so the first sentence stays general.
+const CARRY_HINT: &str = "Uncommitted changes can come along or wait on this branch: switch with --bring or --leave \
+(over MCP `changes` set to bring or leave). Ignored files have to be moved away first.";
 
 pub const REMOTE_UNDO_NOTE: &str = "Only local state is restored; the remote keeps what was sent to it.";
 
@@ -860,6 +864,7 @@ impl Operation {
                     status.behind
                 );
                 preview.notes.push("The count reflects the last fetch.".into());
+                preview.notes.extend(branch_sync::warn_of_rewritten(repo));
             }
             Self::Merge { revision, mode } => {
                 let source = DiffSource::Range {
@@ -1055,7 +1060,15 @@ impl Operation {
             Self::BranchDeleteRemote { remote, branch } => {
                 repo.delete_remote_branch_at(remote, branch, bound.remote_branch.as_deref())?;
             }
-            Self::Switch { name } => repo.switch(name)?,
+            Self::Switch { name } => {
+                repo.switch(name).map_err(|error| match error.code {
+                    ErrorCode::DirtyWorktree => error.with_hint(CARRY_HINT),
+                    _ => error,
+                })?;
+                let mut reply = done;
+                branch_sync::add_waiting(repo, &mut reply);
+                return Ok(reply);
+            }
             Self::Detach { revision } => repo.checkout_detached(revision)?,
             Self::Fetch { options } => repo.fetch_with(options, cancel, on_progress)?,
             Self::Pull { options } => repo.pull_with(*options, cancel, on_progress)?,

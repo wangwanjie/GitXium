@@ -20,7 +20,7 @@ fn run_on_ref(
     });
 }
 
-fn still_there(repo: &Repository, info: &RefInfo) -> Result<()> {
+pub(super) fn still_there(repo: &Repository, info: &RefInfo) -> Result<()> {
     if repo.resolve(&info.full_name).ok().as_ref() == Some(&info.target) {
         Ok(())
     } else {
@@ -29,6 +29,15 @@ fn still_there(repo: &Repository, info: &RefInfo) -> Result<()> {
 }
 
 pub fn switch_to(repo: &Entity<RepoState>, info: &RefInfo, _: &mut Window, cx: &mut App) {
+    // Changes that are in the way are looked for first, because Git would only refuse
+    if repo.read(cx).status().is_none_or(|status| !status.is_clean()) {
+        switch_with_changes(repo, info, cx);
+    } else {
+        switch_now(repo, info, cx);
+    }
+}
+
+pub(super) fn switch_now(repo: &Entity<RepoState>, info: &RefInfo, cx: &mut App) {
     run_on_ref(repo, Op::new("switch"), info, cx, |repo, name| repo.switch(name));
 }
 

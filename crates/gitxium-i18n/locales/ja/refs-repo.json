@@ -29,7 +29,7 @@
   "action.worktree.unlock": "ワークツリーのロックを解除",
   "app.alias.branch_delete_gone": "リモートで削除されたブランチ / ローカルブランチを一括削除",
   "app.alias.branch_pull_all": "すべてのブランチを更新",
-  "app.alias.branch_tidy": "古いブランチを削除",
+  "app.alias.branch_tidy": "古いブランチを削除 / スカッシュ済みブランチ",
   "app.alias.file_submodule_commits": "中の変更内容",
   "app.alias.flow_abort": "完了を取りやめる",
   "app.alias.flow_continue": "競合解決後に続行",

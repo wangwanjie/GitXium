@@ -13,6 +13,7 @@ use crate::{
     journal::{Blockers, Raw, nul_joined, nul_split},
     model::{DiffSource, FileChange, Oid, Stash},
     repo::Repository,
+    runner::Git,
 };
 
 mod partial;
@@ -76,7 +77,7 @@ impl Repository {
         self.stash_tip()
     }
 
-    fn stash_tip(&self) -> Result<Option<String>> {
+    pub(crate) fn stash_tip(&self) -> Result<Option<String>> {
         let output = self
             .git()
             .args(["rev-parse", "-q", "--verify", "refs/stash"])
@@ -102,53 +103,64 @@ impl Repository {
             .filter(|message| !message.is_empty());
         let paths = clean_paths(&options.paths)?;
         self.mutate("stash.push", message.unwrap_or_default(), |git| {
-            self.refuse_unsaveable_changes()?;
-            // Files whose removal is staged come back as well, unless the index stays
-            if !options.keep_index
-                && let Some(head) = self.head_commit()?
-            {
-                self.guard_ignored(&head)?;
-            }
-            let nothing = || {
-                GitError::new(ErrorCode::NothingToCommit, "there are no changes to stash")
-                    .with_hint("Include untracked files if only new files exist.")
-            };
-            if !paths.is_empty() {
-                return if self.stash_files_only(&paths, message, options.keep_index, true)? {
-                    Ok(())
-                } else {
-                    Err(nothing())
-                };
-            }
-            // `git stash` itself fails for files whose folder was replaced by a link
-            let behind_link = |(_, above): &(Raw, Raw)| above.under(self.root()).is_symlink();
-            if self.blocked_files()?.iter().any(behind_link) {
-                self.stash_files_only(&paths, message, options.keep_index, options.include_untracked)?;
-                return Ok(());
-            }
-            let before = self.stash_tip()?;
-            let mut git = git.args(["stash", "push", "-q"]);
-            if options.include_untracked {
-                git = git.arg("--include-untracked");
-            }
-            if options.keep_index {
-                git = git.arg("--keep-index");
-            }
-            if let Some(message) = message {
-                git = git.args(["-m", message]);
-            }
-            git.run()?;
-            // Git reports success even when there was nothing to save
-            if self.stash_tip()? == before {
-                return Err(nothing());
-            }
-            Ok(())
+            self.stash_now(git, &paths, message, options)
         })
+    }
+
+    /// Stashes as part of an operation that is recorded already.
+    pub(crate) fn stash_now(
+        &self,
+        git: Git,
+        paths: &[Raw],
+        message: Option<&str>,
+        options: &StashOptions,
+    ) -> Result<()> {
+        self.refuse_unsaveable_changes()?;
+        // Files whose removal is staged come back as well, unless the index stays
+        if !options.keep_index
+            && let Some(head) = self.head_commit()?
+        {
+            self.guard_ignored(&head)?;
+        }
+        let nothing = || {
+            GitError::new(ErrorCode::NothingToCommit, "there are no changes to stash")
+                .with_hint("Include untracked files if only new files exist.")
+        };
+        if !paths.is_empty() {
+            return if self.stash_files_only(paths, message, options.keep_index, true)? {
+                Ok(())
+            } else {
+                Err(nothing())
+            };
+        }
+        // `git stash` itself fails for files whose folder was replaced by a link
+        let behind_link = |(_, above): &(Raw, Raw)| above.under(self.root()).is_symlink();
+        if self.blocked_files()?.iter().any(behind_link) {
+            self.stash_files_only(paths, message, options.keep_index, options.include_untracked)?;
+            return Ok(());
+        }
+        let before = self.stash_tip()?;
+        let mut git = git.args(["stash", "push", "-q"]);
+        if options.include_untracked {
+            git = git.arg("--include-untracked");
+        }
+        if options.keep_index {
+            git = git.arg("--keep-index");
+        }
+        if let Some(message) = message {
+            git = git.args(["-m", message]);
+        }
+        git.run()?;
+        // Git reports success even when there was nothing to save
+        if self.stash_tip()? == before {
+            return Err(nothing());
+        }
+        Ok(())
     }
 
     /// Builds the stash from exactly these files. `git stash push -- <paths>` would also record whatever else is
     /// staged, and bring it back when the stash is applied. Returns `false` when none of the files has changes.
-    fn stash_files_only(
+    pub(crate) fn stash_files_only(
         &self,
         paths: &[Raw],
         message: Option<&str>,
@@ -354,23 +366,25 @@ impl Repository {
     fn apply_stash(&self, stash: &Stash, pop: bool) -> Result<()> {
         self.guard_ignored_since(Some(&format!("{}^1", stash.id)), &stash.id)?;
         let action = if pop { "stash.pop" } else { "stash.apply" };
-        self.mutate(action, &stash.message, |git| {
-            let name = self.position(stash)?;
-            let apply = |git: crate::runner::Git, options: &[&str]| {
-                git.args(["stash", "apply", "-q"]).args(options).arg(&name).run()
-            };
-            // Restoring what was staged is only possible while the index still fits; git then changes nothing
-            if let Err(error) = apply(git, &["--index"]) {
-                if !error.message.contains("without --index") {
-                    return Err(self.explain_apply(error));
-                }
-                apply(self.git().writes(), &[]).map_err(|error| self.explain_apply(error))?;
+        self.mutate(action, &stash.message, |git| self.apply_now(git, stash, pop))
+    }
+
+    /// Applies a stash as part of an operation that is recorded already.
+    pub(crate) fn apply_now(&self, git: Git, stash: &Stash, pop: bool) -> Result<()> {
+        let name = self.position(stash)?;
+        let apply =
+            |git: Git, options: &[&str]| git.args(["stash", "apply", "-q"]).args(options).arg(&name).run();
+        // Restoring what was staged is only possible while the index still fits; git then changes nothing
+        if let Err(error) = apply(git, &["--index"]) {
+            if !error.message.contains("without --index") {
+                return Err(self.explain_apply(error));
             }
-            if pop {
-                self.git().writes().args(["stash", "drop", "-q", &name]).run()?;
-            }
-            Ok(())
-        })
+            apply(self.git().writes(), &[]).map_err(|error| self.explain_apply(error))?;
+        }
+        if pop {
+            self.git().writes().args(["stash", "drop", "-q", &name]).run()?;
+        }
+        Ok(())
     }
 
     /// In quiet mode git does not mention conflicts, but the index shows them.
@@ -610,7 +624,7 @@ impl Repository {
         })
     }
 
-    fn find_stash(&self, id: &str) -> Result<Stash> {
+    pub(crate) fn find_stash(&self, id: &str) -> Result<Stash> {
         self.stashes()?
             .into_iter()
             .find(|stash| stash.id == id)

@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use crate::{
     Repository,
     branches::{BranchPullOptions, Picked},
+    carry::Carry,
     commit::{CommitOptions, ResetMode},
     impact::Change,
     projects::Advance,
@@ -156,6 +157,32 @@ fn common_operations_start_few_processes() {
     test.add_origin();
     limit("refresh", 18, &|| refresh(repo));
     limit("open", 1, &|| drop(Repository::open(repo.root()).unwrap()));
+}
+
+/// Two snapshots, a stash and a switch in one step. Whoever does the four by hand starts more.
+#[test]
+fn switching_with_changes_is_one_operation() {
+    let test = TestRepo::new();
+    test.commit("a", "one\n", "one");
+    test.git(&["branch", "side"]);
+    test.commit("a", "two\n", "two");
+    let repo = &test.repo;
+    // The first operation finds nothing known, which has a limit of its own
+    repo.create_branch("first", None, false).unwrap();
+    for (carry, most) in [(Carry::Leave, 38), (Carry::Bring, 42)] {
+        for file in 0..40 {
+            test.write(&format!("many/{file}"), "new\n");
+        }
+        test.write("a", "three\n");
+        let (_, commands) = trace::during(repo.root(), || repo.switch_with("side", carry).unwrap());
+        assert!(
+            commands.len() <= most,
+            "{carry:?}: {}\n{}",
+            commands.len(),
+            commands.join("\n")
+        );
+        repo.undo().unwrap();
+    }
 }
 
 /// Remote branches come in thousands, so no operation may ask about them one by one.

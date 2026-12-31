@@ -1,5 +1,6 @@
 //! Speaks the real protocol to `gitxium mcp` over stdio.
 
+mod branch_sync_mcp;
 mod common;
 mod edits;
 mod handover;

@@ -210,7 +210,7 @@ impl Object {
                 Some(file) => format::split_path(&file.path).1.to_owned(),
                 None => t!("app.common.file_count", count = files.files.len()),
             },
-            Self::Stash(stash) => stash.message.clone(),
+            Self::Stash(stash) => format::stash_title(&stash.message),
             Self::Stashes(stashes) => t!("repo.stash.selected", count = stashes.len()),
             Self::Worktree(worktree) => worktree
                 .branch

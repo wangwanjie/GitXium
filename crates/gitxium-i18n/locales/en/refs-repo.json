@@ -29,7 +29,7 @@
   "action.worktree.unlock": "Unlock worktree",
   "app.alias.branch_delete_gone": "remote branch was deleted / clean up local branches",
   "app.alias.branch_pull_all": "update all branches / pull everything",
-  "app.alias.branch_tidy": "delete old branches / clean up",
+  "app.alias.branch_tidy": "delete old branches / clean up / squash-merged branches",
   "app.alias.file_submodule_commits": "what changed inside",
   "app.alias.flow_abort": "give up finishing",
   "app.alias.flow_continue": "go on after conflicts",

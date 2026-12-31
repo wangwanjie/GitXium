@@ -118,6 +118,9 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | impact | 会拿走内容的操作：先算影响，再按状态标识执行 | write 会话 |
 | rewrite / topology / edit_commit / rebuild | 整理历史、保留合并的整理、拆分与并入较早的提交；`rebuild` 在临时索引和临时对象库里做出新提交，核对后才移动分支 | write 会话 |
 | publish / sync | 推送计划、分步同步、结果未知的推送 | write 会话 |
+| branches::absorbed | 按内容识别压缩合并和变基合并的分支：先比文件名和模式，相同的才逐行比较；所有分支共用约 5 个进程，只看主分支最近 1 万个提交，拿不准就不报 | write 会话 |
+| carry | 带着改动切换分支：一起带过去（冲突进入冲突页），或作为带标记的贮藏留在原分支；中途失败自动撤回 | write 会话 |
+| rewritten | 从远端跟踪分支的引用日志看出它被改写，分清自己的提交，移到新版本 | write 会话 |
 | branches / autofetch | 多个分支、标签一起处理（清理、批量推送 / 获取 / 删除；`branches::pull` 批量快进），后台静默获取与退避 | write 会话 |
 | cloning / sparse / submodule / lfs | 部分克隆、稀疏检出、子模块、LFS；只看不改的部分不依赖 `git-lfs` | write 会话 |
 | flow | Git Flow，键名与 git-flow 命令行相同；完成到哪一步从仓库推算，不靠计数 | write 会话 |

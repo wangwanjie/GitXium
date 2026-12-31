@@ -12,6 +12,7 @@ use gitxium_core::{
     ErrorCode, GitError, Repository, Result,
     branches::BranchPullOptions,
     candidate::CommitScope,
+    carry::Carry,
     commit::{Author, CommitOptions},
     integrate::MergeMode,
     integration::RebaseOptions,
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use crate::{
     actions,
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
-    blocks, branches, capabilities, compare, conflicts,
+    blocks, branch_sync, branches, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
     explain, files, flows, handover, history, history_steps, hosting,
     mcp::edits::steps_of,
@@ -590,11 +591,20 @@ pub fn run(cli: &Cli) -> Outcome {
             },
         ),
         Command::Branch { command } => branch(cli, &repo, command.as_ref()),
-        Command::Switch { name, detach } => {
+        Command::Switch {
+            name,
+            detach,
+            bring,
+            leave,
+        } => {
             let operation = if *detach {
                 Operation::Detach {
                     revision: name.clone(),
                 }
+            } else if *bring {
+                branch_sync::switch(name, Carry::Bring)
+            } else if *leave {
+                branch_sync::switch(name, Carry::Leave)
             } else {
                 Operation::Switch { name: name.clone() }
             };
@@ -735,9 +745,14 @@ pub fn run(cli: &Cli) -> Outcome {
                 let state = match (&branch.protection, branch.merged) {
                     (Some(_), _) => "keep",
                     (None, true) => "merged",
+                    (None, false) if branch.absorbed.is_some() => "absorbed",
                     (None, false) => "gone",
                 };
-                let _ = writeln!(text, "{state} {}", branch.name);
+                let _ = write!(text, "{state} {}", branch.name);
+                if let Some(how) = branch_sync::absorbed_text(branch) {
+                    let _ = write!(text, "  ({how}; {} commit(s) only here)", branch.lonely_commits);
+                }
+                text.push('\n');
             }
             reply(&plan, text)
         }
@@ -961,6 +976,9 @@ fn branch(cli: &Cli, repo: &Repository, command: Option<&BranchCommand>) -> Outc
                 this_worktree_only: *this_worktree_only,
             },
         },
+        Some(BranchCommand::TakeNew) => {
+            return change(cli, repo, "sync.take_new", || branch_sync::take_new(repo));
+        }
         Some(BranchCommand::DeleteGone { names, force }) => {
             return change(cli, repo, "branch.delete", || {
                 branches::delete_gone(repo, names, *force)

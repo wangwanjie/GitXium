@@ -40,6 +40,7 @@ macro_rules! primary {
 // Below the macro, which they use
 mod actions;
 mod batches;
+mod branch_sync;
 mod browse;
 mod closing;
 mod commits;

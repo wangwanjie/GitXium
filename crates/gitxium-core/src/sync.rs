@@ -4,7 +4,12 @@
 //! A push whose connection breaks may still have arrived. That is written down before sending and only settled by
 //! asking the remote, never by pushing again.
 
-use std::{collections::BTreeMap, fs, path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::PathBuf,
+    time::UNIX_EPOCH,
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -17,11 +22,12 @@ use crate::{
     publish::{PushCommit, PushEffect, PushPlan, PushUpdate, Upstream},
     remote::{Progress, PullMode, PushOptions},
     repo::Repository,
+    rewritten::Rewritten,
     runner::Cancel,
 };
 
 /// Commits listed per direction; counts are always complete.
-const MAX_COMMITS: usize = 50;
+pub(crate) const MAX_COMMITS: usize = 50;
 const CHECKS_FILE: &str = "sync.json";
 const PUSHES_FILE: &str = "pushes.json";
 const INCOMPLETE_FILE: &str = "incomplete-pushes.json";
@@ -140,6 +146,10 @@ pub struct SyncPlan {
     pub checked_at: Option<i64>,
     pub incoming: Commits,
     pub outgoing: Commits,
+    /// The remote branch was replaced, and this branch still builds on what it was before. `outgoing` then also lists
+    /// commits that were taken away there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewritten: Option<Rewritten>,
     /// What an upload would send.
     pub push: Option<PushPlan>,
     /// Pushes with an unknown result, oldest first.
@@ -172,6 +182,7 @@ impl Repository {
             checked_at: None,
             incoming: Commits::default(),
             outgoing: Commits::default(),
+            rewritten: None,
             push: None,
             pending: self.pending_pushes(),
         };
@@ -183,6 +194,7 @@ impl Repository {
                 (&plan.state, &plan.branch, &plan.head, &plan.remote),
                 (&plan.target, &plan.target_id),
                 plan.push.as_ref().map(|push| (&push.urls, &push.updates)),
+                plan.rewritten.as_ref().map(|rewritten| &rewritten.fork),
             )
         ));
         Ok(plan)
@@ -223,8 +235,9 @@ impl Repository {
         plan.target = Some(format!("{remote}/{name}"));
         plan.target_id = self.resolve(&format!("refs/remotes/{remote}/{name}")).ok();
         plan.remote = Some(remote);
+        let mut only_here = HashSet::new();
         if let Some(theirs) = &plan.target_id {
-            [plan.outgoing, plan.incoming] = self.log_sides(theirs)?;
+            [plan.outgoing, plan.incoming] = self.log_sides(theirs, &mut only_here)?;
         }
         let state = match (&tracked, &plan.target_id) {
             (None, Some(_)) => SyncState::SameName,
@@ -238,6 +251,11 @@ impl Repository {
             },
         };
         plan.state = state;
+        if let (SyncState::Ahead | SyncState::Diverged, Some(target), Some(theirs)) =
+            (state, &plan.target, &plan.target_id)
+        {
+            plan.rewritten = self.find_rewritten(target, theirs, &only_here, plan.incoming.count)?;
+        }
         if plan.state == SyncState::UpToDate {
             return self.fill_incomplete(plan);
         }
@@ -290,8 +308,8 @@ impl Repository {
         Ok(())
     }
 
-    /// What HEAD has and `theirs` lacks, and the other way round.
-    fn log_sides(&self, theirs: &str) -> Result<[Commits; 2]> {
+    /// What HEAD has and `theirs` lacks, and the other way round. `only_here` gets the complete first side.
+    fn log_sides(&self, theirs: &str, only_here: &mut HashSet<Oid>) -> Result<[Commits; 2]> {
         let (mut ours, mut incoming) = (Commits::default(), Commits::default());
         self.git()
             .args(["log", "--left-right", "--no-show-signature", "--encoding=UTF-8"])
@@ -304,9 +322,13 @@ impl Repository {
                     &mut incoming
                 };
                 side.count += 1;
-                if side.commits.len() < MAX_COMMITS
-                    && let Some((id, subject)) = line.get(1..).and_then(|line| line.split_once('\0'))
-                {
+                let Some((id, subject)) = line.get(1..).and_then(|line| line.split_once('\0')) else {
+                    return true;
+                };
+                if line.starts_with('<') {
+                    only_here.insert(id.to_owned());
+                }
+                if side.commits.len() < MAX_COMMITS {
                     side.commits.push(PushCommit {
                         id: id.to_owned(),
                         subject: subject.to_owned(),
@@ -628,7 +650,7 @@ impl Repository {
         }
     }
 
-    fn still(&self, plan: &SyncPlan) -> Result<()> {
+    pub(crate) fn still(&self, plan: &SyncPlan) -> Result<()> {
         // Without an upstream the remote was a choice, which has to be repeated to get the same plan
         if self.sync_plan(plan.remote.as_deref())?.id == plan.id {
             Ok(())

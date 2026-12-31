@@ -28,6 +28,9 @@ pub fn button_label(state: &RepoState, simple: bool) -> String {
         return t!("app.sync.verify");
     }
     let target = plan.target.clone().unwrap_or_default();
+    if plan.rewritten.is_some() {
+        return t!("branch_sync.rewritten.button", name = target);
+    }
     let (ahead, behind) = (plan.outgoing.count, plan.incoming.count);
     match plan.state {
         SyncState::Unborn | SyncState::Detached => t!("app.command.sync"),
@@ -50,10 +53,13 @@ pub fn status(state: &RepoState) -> Option<String> {
     let plan = state.sync.value.as_ref()?;
     let remote = plan.remote.as_ref()?;
     let mut parts = vec![];
-    if matches!(plan.state, SyncState::Behind | SyncState::Diverged) {
+    if let Some(rewritten) = &plan.rewritten {
+        // The other commits here are not the user's, so they do not count as something to upload
+        parts.push(t!("branch_sync.rewritten.status", count = rewritten.own.count));
+    } else if matches!(plan.state, SyncState::Behind | SyncState::Diverged) {
         parts.push(t!("app.sync.not_integrated", count = plan.incoming.count));
     }
-    if matches!(plan.state, SyncState::Ahead | SyncState::Diverged) {
+    if plan.rewritten.is_none() && matches!(plan.state, SyncState::Ahead | SyncState::Diverged) {
         parts.push(t!("app.sync.not_uploaded", count = plan.outgoing.count));
     }
     parts.push(match plan.checked_at {

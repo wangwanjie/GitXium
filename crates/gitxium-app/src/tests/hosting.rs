@@ -6,7 +6,7 @@ use gitxium_core::{
     model::DiffSource,
     testing::{Answer, TestServer},
 };
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::{Modifiers, MouseButton, component::WindowExt as _};
 use serde_json::{Value, json};
 
 use super::*;
@@ -133,6 +133,14 @@ async fn a_review_with_remarks_is_shown_and_then_sent_once(cx: &mut TestAppConte
     ui.act(cx, |_, cx| view.update(cx, |view, cx| view.show_files(cx)));
     ui.wait_for(cx, "pull-file:a.txt").await;
     ui.click(cx, "pull-file:a.txt");
+    ui.wait(cx, |window, _| !window.find_all("source").is_empty())
+        .await;
+    ui.drag_lines(cx, "new", "old");
+    ui.click_line(cx, "new", MouseButton::Right, Modifiers::none(), 1);
+    assert!(ui.menu_entry(cx, "Add a remark").1);
+    ui.choose(cx, "Copy with line numbers");
+    ui.wait_gone(cx, "popup-menu").await;
+    assert!(ui.clipboard(cx).contains("+ new\n"));
     ui.wait(cx, |window, cx| {
         let patch = view.read(cx).patch_view();
         crate::views::hosting::PatchView::select(&patch, 2, cx);

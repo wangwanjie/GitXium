@@ -6,8 +6,7 @@ mod overview;
 mod sides;
 
 use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeSet,
+    cell::Cell,
     ops::{Range, RangeInclusive},
     path::PathBuf,
     rc::Rc,
@@ -19,28 +18,25 @@ use gitxium_core::{
     candidate::StagedLines,
     content::is_missing_object,
     index::LineEdit,
-    model::{DiffLine, DiffOptions, DiffSource, LineKind, LineSelection, Whitespace},
+    model::{DiffLine, DiffOptions, DiffSource, LineSelection, Whitespace},
     pairs::Pair,
     view::{Reach, Rest},
 };
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window,
-    base::{ElementExt as _, TextSelection},
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    base::ElementExt as _,
     canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         diff::{
-            Diff, DiffAnnotation, DiffDecoration, DiffEvent, DiffGutterMarker, DiffHunkSeparator,
-            DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight,
-            DiffState,
+            Diff, DiffAnnotation, DiffEvent, DiffGutterMarker, DiffHunkSeparator, DiffInlineUnit,
+            DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
         },
         h_flex,
-        input::Copy,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
         notification::Notification,
         v_flex,
@@ -54,6 +50,7 @@ use serde::{Deserialize, Serialize};
 use self::sides::SidesView;
 use super::{
     common,
+    diff_lines::DiffLines,
     find::{self, FindBar, FindEvent, Finder},
 };
 use crate::{
@@ -161,17 +158,9 @@ pub struct DiffPane {
     find: Finder,
     /// The match on show.
     found: Option<(DiffLinePosition, Range<usize>)>,
-    hovered: Hovered,
+    lines: Entity<DiffLines>,
     /// The owner can commit staged lines.
     commits: bool,
-    /// Rows selected one by one, which no range of the component covers. It has no selection of its own then.
-    picked: BTreeSet<usize>,
-    /// The selection of the component. A press clears that before anybody can ask what it was.
-    range: Option<DiffLineRange>,
-    /// Where a range starts that Shift extends, and where text picked within a line is.
-    anchor: Option<usize>,
-    /// The line the left button went down on.
-    pressed: Option<DiffLinePosition>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -195,24 +184,14 @@ impl DiffPane {
                 .with_inline_unit(look.unit)
                 .with_context_lines(Some(look.context))
         });
+        let lines = cx.new(|cx| DiffLines::new(&diff, cx));
         let subscriptions = vec![
-            cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
-                DiffEvent::SelectionStarted(range) => {
-                    this.anchor = this.row(range.side(), range.start());
-                }
-                DiffEvent::SelectionChanged(_) => {
-                    // The event may be about a selection that has been replaced since
-                    this.range = this.diff.read(cx).selected_lines();
-                    if this.range.is_some() {
-                        this.picked.clear();
-                    }
-                    cx.notify();
-                }
-                DiffEvent::Scrolled => {
+            cx.observe(&lines, |_, _, cx| cx.notify()),
+            cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| {
+                if matches!(event, DiffEvent::Scrolled) {
                     this.at_change = None;
                     cx.notify();
                 }
-                _ => {}
             }),
             cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
                 let look = Look::of(cx);
@@ -258,12 +237,8 @@ impl DiffPane {
             focus: cx.focus_handle(),
             find: None,
             found: None,
-            hovered: Hovered::default(),
+            lines,
             commits: false,
-            picked: BTreeSet::new(),
-            range: None,
-            anchor: None,
-            pressed: None,
             _subscriptions: subscriptions,
         }
     }
@@ -379,7 +354,7 @@ impl DiffPane {
 
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.found = None;
-        self.forget_rows();
+        self.lines.update(cx, |lines, cx| lines.show(None, cx));
         self.at_change = None;
         self.reach = Reach::Short;
         self.sides = None;
@@ -561,8 +536,8 @@ impl DiffPane {
             bar.update(cx, |bar, cx| bar.refresh(cx));
         }
         self.at_change = None;
-        // Rows of the previous diff mean other lines in this one
-        self.forget_rows();
+        self.lines
+            .update(cx, |lines, cx| lines.show(Some(after.clone()), cx));
         self.show_sides(&after, cx);
         self.diff.update(cx, |diff, cx| {
             let line = before.and_then(|_| diff.top_visible_line(DiffSide::Modified));
@@ -720,181 +695,14 @@ impl DiffPane {
 
     // ---- Selected lines ----
 
-    /// Whether lines can be selected for a command. Elsewhere the pointer only picks text.
-    fn picks_lines(&self) -> bool {
+    /// Whether there are commands for selected lines, which the bar offers. Elsewhere they are only copied and annotated.
+    fn offers_parts(&self) -> bool {
         self.has_text() && (self.take().is_some() || self.is_staged().is_some() && self.allows_partial())
-    }
-
-    fn row(&self, side: DiffSide, line: usize) -> Option<usize> {
-        patch::row_of(self.content.value.as_ref()?.read.hunks(), side, line)
-    }
-
-    fn forget_rows(&mut self) {
-        self.picked.clear();
-        self.range = None;
-        self.anchor = None;
-        self.pressed = None;
-    }
-
-    /// The selected rows, however they were selected.
-    fn rows(&self, cx: &App) -> BTreeSet<usize> {
-        let Some(content) = &self.content.value else {
-            return BTreeSet::new();
-        };
-        if !self.picked.is_empty() {
-            return self.picked.clone();
-        }
-        let diff = self.diff.read(cx);
-        if let Some(range) = diff.selected_lines() {
-            return patch::covered_rows(content.read.hunks(), &range);
-        }
-        // Text picked within a line stands for that line
-        let line = self.anchor.filter(|_| self.picks_lines());
-        line.filter(|_| !diff.selected_text(cx).is_empty())
-            .into_iter()
-            .collect()
-    }
-
-    /// Selects exactly these rows. Where a range of the component covers them it is used, as the keyboard extends that.
-    fn set_rows(&mut self, rows: BTreeSet<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(content) = self.content.value.clone() else {
-            return;
-        };
-        let Some(view) = &content.view else {
-            return;
-        };
-        let across = self.diff.read(cx).mode() == DiffMode::Unified;
-        let range = patch::range_of(content.read.hunks(), view.path(), &rows, across);
-        self.picked = if range.is_some() { BTreeSet::new() } else { rows };
-        self.range = range.clone();
-        TextSelection::clear(window, cx);
-        // The component hears of the cleared text later and would drop lines that are selected before that
-        cx.defer_in(window, move |this, _, cx| {
-            this.range = range.clone();
-            this.diff
-                .update(cx, |diff, cx| diff.set_selected_lines(range, cx));
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    /// A press with the primary key adds a line or takes it out again, with Shift it selects up to that line.
-    /// Returns whether the press was one of these.
-    fn press_with_key(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let (add, extend) = (event.modifiers.secondary(cx), event.modifiers.shift);
-        if event.button != MouseButton::Left || !(add || extend) || !self.picks_lines() {
-            return false;
-        }
-        let line = self.hovered.line();
-        let Some(row) = line.and_then(|line| self.row(line.side(), line.line())) else {
-            return false;
-        };
-        let Some(content) = self.content.value.clone() else {
-            return false;
-        };
-        let rows = if extend {
-            let start = *self.anchor.get_or_insert(row);
-            self.span(start, row, cx)
-        } else {
-            // This very press has made the component forget its range
-            let mut rows = match &self.range {
-                Some(range) => patch::covered_rows(content.read.hunks(), range),
-                None => self.picked.clone(),
-            };
-            if !rows.remove(&row) {
-                rows.insert(row);
-            }
-            self.anchor = Some(row);
-            rows
-        };
-        self.pressed = None;
-        self.set_rows(rows, window, cx);
-        self.focus(window, cx);
-        true
-    }
-
-    /// A plain press on a line begins a new selection. Told before the component hears of the press, so that lines
-    /// selected afterwards are known to be its own.
-    fn press(&mut self, cx: &mut Context<Self>) {
-        // Buttons between the lines keep their presses to themselves
-        self.pressed = None;
-        if self.hovered.line().is_some() && self.picks_lines() {
-            self.picked.clear();
-            self.range = None;
-            self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
-            cx.notify();
-        }
-    }
-
-    /// Everything between two rows. Side by side only the lines on the side of the first one are next to each other.
-    fn span(&self, from: usize, to: usize, cx: &App) -> BTreeSet<usize> {
-        let mut rows: BTreeSet<usize> = (from.min(to)..=from.max(to)).collect();
-        let content = self.content.value.as_ref();
-        if self.diff.read(cx).mode() == DiffMode::Split
-            && let Some(content) = content
-        {
-            let lines: Vec<&DiffLine> = content.lines().collect();
-            let kind = |row: usize| lines.get(row).map(|line| line.kind);
-            let ends = [kind(from), kind(to)];
-            let other = match ends {
-                _ if ends.contains(&Some(LineKind::Removed)) && ends.contains(&Some(LineKind::Added)) => None,
-                _ if ends.contains(&Some(LineKind::Removed)) => Some(LineKind::Added),
-                _ if ends.contains(&Some(LineKind::Added)) => Some(LineKind::Removed),
-                _ => None,
-            };
-            rows.retain(|row| other.is_none() || kind(*row) != other);
-        }
-        rows
-    }
-
-    /// The button went up: a click selects its line, and text picked over several lines becomes these lines.
-    fn release(&mut self, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pressed) = self.pressed.take() else {
-            return;
-        };
-        if !self.picks_lines() {
-            return;
-        }
-        let Some(content) = self.content.value.clone() else {
-            return;
-        };
-        let Some(start) = self.row(pressed.side(), pressed.line()) else {
-            return;
-        };
-        let text = self.diff.read(cx).selected_text(cx);
-        let hovered = self.hovered.line();
-        let end = match hovered.and_then(|line| self.row(line.side(), line.line())) {
-            Some(end) => end,
-            // Outside of the text, where it may have scrolled on
-            None => patch::text_end(content.read.hunks(), start, pressed.side(), &text),
-        };
-        self.anchor = Some(start);
-        if start != end || text.is_empty() && clicks == 1 {
-            let rows = self.span(start, end, cx);
-            self.set_rows(rows, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// The component copies its own selection; lines selected one by one are only known here.
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        match &self.content.value {
-            Some(content) if !self.picked.is_empty() && !self.editing => {
-                let text = copy_rows(&content.read, &self.picked, false);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            _ => cx.propagate(),
-        }
     }
 
     fn selection(&self, cx: &App) -> Option<LineSelection> {
         let content = self.content.value.as_ref()?;
-        let rows = self.rows(cx);
+        let rows = self.lines.read(cx).rows(cx);
         if rows.is_empty() {
             return None;
         }
@@ -927,8 +735,7 @@ impl DiffPane {
             }));
             return;
         }
-        self.forget_rows();
-        self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
+        self.lines.update(cx, |lines, cx| lines.clear(cx));
         let (op, edit) = match action {
             Partial::Stage => (Op::quiet("stage.lines"), LineEdit::Stage),
             Partial::Unstage => (Op::quiet("unstage.lines"), LineEdit::Unstage),
@@ -1064,36 +871,13 @@ impl DiffPane {
         }
     }
 
-    /// A right click on another line is about that line, inside the selection about all of it.
-    fn point_at(&mut self, cx: &mut Context<Self>) {
-        let Some(line) = self.hovered.line() else {
-            return;
-        };
-        let Some(row) = self.row(line.side(), line.line()) else {
-            return;
-        };
-        // Text picked within a line is a selection of its own
-        let diff = self.diff.read(cx);
-        let has_lines = !self.picked.is_empty() || diff.selected_lines().is_some();
-        let has_text = !has_lines && !diff.selected_text(cx).is_empty();
-        if has_text || self.rows(cx).contains(&row) {
-            return;
-        }
-        let single = DiffLineRange::new(line.path().clone(), line.side(), line.line(), line.line());
-        self.picked.clear();
-        self.range = Some(single.clone());
-        self.anchor = Some(row);
-        self.diff
-            .update(cx, |diff, cx| diff.set_selected_lines(Some(single), cx));
-    }
-
     fn line_menu(&self, menu: PopupMenu, owner: &WeakEntity<Self>, cx: &App) -> PopupMenu {
         let Some(content) = self.content.value.clone() else {
             return menu;
         };
         let range = self.diff.read(cx).selected_lines();
         let picked = self.diff.read(cx).selected_text(cx);
-        let rows = self.rows(cx);
+        let rows = self.lines.read(cx).rows(cx);
         let has_lines = if rows.is_empty() {
             Err(t!("app.reason.no_lines"))
         } else {
@@ -1101,7 +885,7 @@ impl DiffPane {
         };
         // A remark is about one place
         let has_range = match &range {
-            None if !self.picked.is_empty() => Err(t!("app.reason.scattered_lines")),
+            None if self.lines.read(cx).is_scattered() => Err(t!("app.reason.scattered_lines")),
             None => Err(t!("app.reason.no_lines")),
             Some(_) => Ok(()),
         };
@@ -1232,7 +1016,7 @@ impl DiffPane {
     /// Commands for the selected lines. Without any it tells how to select them and keeps its place: if it came and went,
     /// the text would jump under the pointer with every click.
     fn render_selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.picks_lines() {
+        if !self.offers_parts() {
             return None;
         }
         let bar = h_flex()
@@ -1365,17 +1149,7 @@ impl DiffPane {
     }
 
     fn render_text(&self, content: &Arc<PreparedDiff>, cx: &mut Context<Self>) -> AnyElement {
-        let hovered = self.hovered.clone();
-        let path = content.view.as_ref().map(|view| view.path().clone());
-        let picked = patch::stretches(content.read.hunks(), &path.unwrap_or_default(), &self.picked);
-        let color = cx.theme().selection;
-        let diff = Diff::new(&self.diff)
-            .on_line_hover(move |line, _, cx| hovered.set(line, cx))
-            .decorations(
-                picked
-                    .into_iter()
-                    .map(|range| DiffDecoration::new(range).with_background(color)),
-            )
+        let diff = DiffLines::decorate(&self.lines, Diff::new(&self.diff), cx)
             .header_visible(false)
             // One hunk with the whole file needs no heading; the folds tell how much is left out
             .hunk_separator(if content.read.whole.is_some() {
@@ -1543,32 +1317,6 @@ enum Partial {
     Commit,
 }
 
-/// The line under the pointer.
-#[derive(Clone, Default)]
-struct Hovered {
-    line: Rc<RefCell<Option<DiffLinePosition>>>,
-    /// Set during the event that brought the pointer here.
-    fresh: Rc<Cell<bool>>,
-}
-
-impl Hovered {
-    fn line(&self) -> Option<DiffLinePosition> {
-        self.line.borrow().clone()
-    }
-
-    fn set(&self, line: Option<&DiffLinePosition>, cx: &mut App) {
-        if line.is_some() {
-            self.fresh.set(true);
-            let fresh = self.fresh.clone();
-            cx.defer(move |_| fresh.set(false));
-        } else if self.fresh.get() {
-            // Going from line to line, the new one may be told before the old one is left
-            return;
-        }
-        *self.line.borrow_mut() = line.cloned();
-    }
-}
-
 fn position(content: &PreparedDiff, line: &DiffLine) -> Option<DiffLinePosition> {
     patch::position(content.view.as_ref()?.path(), line)
 }
@@ -1652,42 +1400,9 @@ impl Render for DiffPane {
             .when(!is_editing, |this| {
                 // The bar appears with the selection a right click makes. The click has to stay inside this element, or
                 // its menu would not show
+                let pane = v_flex().id("diff-lines").test_support().flex_1().min_h_0();
                 this.child(
-                    v_flex()
-                        .id("diff-lines")
-                        .test_support()
-                        .flex_1()
-                        .min_h_0()
-                        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            if event.button == MouseButton::Right {
-                                this.point_at(cx);
-                            } else if this.press_with_key(event, window, cx) {
-                                cx.stop_propagation();
-                            } else if event.button == MouseButton::Left {
-                                this.press(cx);
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                // The line numbers select lines by themselves
-                                let selects = this.diff.read(cx).selected_lines().is_none();
-                                this.pressed = this.hovered.line().filter(|_| selects && this.picks_lines());
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                                this.release(event.click_count, window, cx);
-                            }),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                                this.release(event.click_count, window, cx);
-                            }),
-                        )
-                        .on_action(cx.listener(Self::copy))
+                    DiffLines::listen(&self.lines, pane)
                         .children(self.render_selection_bar(cx))
                         .child(div().flex_1().min_h_0().child(self.render_body(window, cx)))
                         .context_menu(move |menu, _, cx| match owner.upgrade() {

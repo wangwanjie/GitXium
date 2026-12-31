@@ -21,7 +21,7 @@ impl Ui {
         })
     }
 
-    fn click_line(
+    pub(super) fn click_line(
         &self,
         cx: &mut TestAppContext,
         text: &str,
@@ -36,7 +36,7 @@ impl Ui {
     }
 
     /// Everything is drawn anew between going down and up, as it is for a hand.
-    fn click_place(
+    pub(super) fn click_place(
         &self,
         cx: &mut TestAppContext,
         position: Point<Pixels>,
@@ -87,7 +87,7 @@ impl Ui {
         self.click_line(cx, text, MouseButton::Left, key, 1);
     }
 
-    fn drag_lines(&self, cx: &mut TestAppContext, from: &str, to: &str) {
+    pub(super) fn drag_lines(&self, cx: &mut TestAppContext, from: &str, to: &str) {
         let (from, to) = (self.line_place(cx, from), self.line_place(cx, to));
         self.act(cx, |window, cx| {
             window.drag(
@@ -265,4 +265,36 @@ async fn staged_lines_are_unstaged_or_committed_together(cx: &mut TestAppContext
     assert_eq!(repo.git(&["show", ":file.txt"]), "A\nb\nC\nd\ne");
     assert_eq!(repo.git(&["status", "--porcelain"]), "MM file.txt\nA  other.txt");
     ui.wait_gone(cx, "commit-part").await;
+}
+
+#[gpui_kit::test]
+async fn lines_of_a_recorded_change_are_selected_to_copy_and_annotate_them(cx: &mut TestAppContext) {
+    let repo = edited();
+    repo.git(&["commit", "-qam", "Change"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.press(cx, primary!("2"));
+    ui.wait_for(cx, &head).await;
+    ui.click(cx, &head);
+    let row = ("commit-file-row", 0usize);
+    ui.wait(cx, |window, _| window.try_find(row).is_some()).await;
+    ui.act(cx, |window, cx| window.click(row, cx));
+    ui.wait(cx, |window, _| !window.find_all("source").is_empty())
+        .await;
+    ui.drag_lines(cx, "c", "C");
+    // There is nothing to stage, so no bar takes room
+    ui.act(cx, |window, _| {
+        assert!(window.try_find("selection-bar").is_none())
+    });
+    ui.click_line(cx, "C", MouseButton::Right, Modifiers::none(), 1);
+    assert!(ui.menu_entry(cx, "Add a remark").1 && ui.menu_entry(cx, "Copy with line numbers").1);
+    ui.forget_copy(cx);
+    ui.choose(cx, "Copy with line numbers");
+    ui.wait_gone(cx, "popup-menu").await;
+    assert_eq!(ui.copied(cx).unwrap(), "file.txt\n    3 - c\n    3 + C\n");
+    // Apart from each other they can be copied, but a remark is about one place
+    ui.pick(cx, "C");
+    ui.pick_also(cx, "E");
+    ui.click_line(cx, "E", MouseButton::Right, Modifiers::none(), 1);
+    assert!(!ui.menu_entry(cx, "Add a remark").1 && ui.menu_entry(cx, "Copy with line numbers").1);
 }

@@ -16,6 +16,7 @@ pub mod connections;
 pub mod content_pane;
 pub mod crash_reports;
 pub mod custom_actions;
+pub mod diff_lines;
 pub mod diff_pane;
 pub mod explain;
 pub mod find;

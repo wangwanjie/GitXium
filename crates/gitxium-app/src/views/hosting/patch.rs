@@ -17,14 +17,14 @@ use gpui_kit::{
     div,
 };
 
-use super::super::{annotations, common};
+use super::super::{annotations, common, diff_lines::DiffLines};
 use crate::{
     actions::own_item,
     icons::IconName,
     settings::settings,
     state::{
         RepoState,
-        patch::{PreparedDiff, copy_lines},
+        patch::{PreparedDiff, copy_rows},
     },
 };
 
@@ -34,6 +34,7 @@ const MAX_LINES: usize = 20_000;
 pub struct PatchView {
     repo: Entity<RepoState>,
     diff: Entity<DiffState>,
+    lines: Entity<DiffLines>,
     /// Name of the file, and the pull request as it was read.
     shown: Option<(String, (String, Option<Origin>))>,
     content: Option<Arc<PreparedDiff>>,
@@ -47,9 +48,13 @@ impl PatchView {
         } else {
             DiffMode::Unified
         };
+        let diff = cx.new(|cx| DiffState::new([], cx).with_mode(mode));
+        let lines = cx.new(|cx| DiffLines::new(&diff, cx));
+        cx.observe(&lines, |_, _, cx| cx.notify()).detach();
         Self {
             repo,
-            diff: cx.new(|cx| DiffState::new([], cx).with_mode(mode)),
+            diff,
+            lines,
             shown: None,
             content: None,
             generation: 0,
@@ -65,6 +70,7 @@ impl PatchView {
         self.generation += 1;
         self.content = None;
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
+        self.lines.update(cx, |lines, cx| lines.show(None, cx));
         self.shown = file.as_ref().map(|(file, number, origin)| {
             (file.change.path.clone(), (source(*number), Some(origin.clone())))
         });
@@ -88,6 +94,8 @@ impl PatchView {
                 if this.generation == generation {
                     this.diff
                         .update(cx, |diff, cx| diff.set_files(content.view.clone(), cx));
+                    this.lines
+                        .update(cx, |lines, cx| lines.show(Some(content.clone()), cx));
                     this.content = Some(content);
                     cx.notify();
                 }
@@ -128,24 +136,43 @@ impl PatchView {
         let Some(content) = &self.content else {
             return menu;
         };
-        let range = self.diff.read(cx).selected_lines();
-        let check = match &range {
-            Some(_) => Ok(()),
-            None => Err(t!("app.reason.no_lines")),
+        let (diff, lines) = (self.diff.read(cx), self.lines.read(cx));
+        let rows = lines.rows(cx);
+        let has_lines = if rows.is_empty() {
+            Err(t!("app.reason.no_lines"))
+        } else {
+            Ok(())
         };
-        let text = range
-            .as_ref()
-            .map(|range| copy_lines(&content.read, range, false))
-            .unwrap_or_default();
+        // A remark is about one place
+        let has_range = match diff.selected_lines() {
+            None if lines.is_scattered() => Err(t!("app.reason.scattered_lines")),
+            None => Err(t!("app.reason.no_lines")),
+            Some(_) => Ok(()),
+        };
+        let picked = diff.selected_text(cx);
+        let text = if picked.is_empty() {
+            copy_rows(&content.read, &rows, false)
+        } else {
+            picked
+        };
+        let numbered = copy_rows(&content.read, &rows, true);
+        let write = |text: String| {
+            move |_: &mut Window, cx: &mut App| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
+        };
         let owner = owner.clone();
-        menu.item(own_item(t!("hosting.note.add"), &check, move |window, cx| {
+        menu.item(own_item(t!("hosting.note.add"), &has_range, move |window, cx| {
             if let Some(view) = owner.upgrade() {
                 Self::add_remark(&view, window, cx);
             }
         }))
-        .item(own_item(t!("app.diff.copy"), &check, move |_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        }))
+        .item(own_item(t!("app.diff.copy"), &has_lines, write(text)))
+        .item(own_item(
+            t!("app.diff.copy_numbered"),
+            &has_lines,
+            write(numbered),
+        ))
     }
 }
 
@@ -178,7 +205,7 @@ impl Render for PatchView {
                 t!("hosting.no_patch"),
                 cx,
             ),
-            (Some(_), Some(_)) => Diff::new(&self.diff)
+            (Some(_), Some(_)) => DiffLines::decorate(&self.lines, Diff::new(&self.diff), cx)
                 .header_visible(false)
                 .soft_wrap(settings(cx).wrap_diff)
                 .into_any_element(),
@@ -210,8 +237,7 @@ impl Render for PatchView {
                     .child(t!("app.diff.truncated", count = MAX_LINES))
             }))
             .child(
-                div()
-                    .id("patch-lines")
+                DiffLines::listen(&self.lines, div().id("patch-lines").test_support())
                     .flex_1()
                     .min_h_0()
                     .child(body)

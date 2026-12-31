@@ -461,7 +461,9 @@ impl Repository {
                 ContentSource::Worktree => match (pinned()?, self.submodule_at(path)) {
                     (Some(recorded), None) => Ok(recorded),
                     (Some(_), Some(inner)) => inner.head_commit(),
-                    (None, _) => Ok(None),
+                    // Not added yet
+                    (None, Some(inner)) => inner.head_commit(),
+                    (None, None) => Ok(None),
                 },
             }
         };

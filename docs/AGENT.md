@@ -186,7 +186,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `clone_repository` | 克隆，可只取一部分 | `url`、`path`、`depth`、`branch`、`single_branch`、`filter`、`folders`、`submodules`、`add_to_list`、`group` | |
 | `create_repository` | 在文件夹里新建仓库 | `path`、`add_to_list`、`group` | |
 | `update_projects` | 获取并快进多个仓库的当前分支，需要决定的一律跳过并说明原因 | `paths` 或 `group` | |
-| `manage_submodules` | 初始化、更新、同步地址 | `action`（init / update / sync）、`paths` | |
+| `manage_submodules` | 添加、修改、初始化、更新、移除子模块 | `action`（init / update / update_latest / fetch / sync，配合 `paths`；add / edit / remove / deinit，配合 `path`、`url`、`branch`、`purge`、`discard`） | 有内容找不回来时要 `confirm` |
 | `manage_lfs` | 管理规则、下载内容、锁定和解锁 | `action`（track / untrack / pull / lock / unlock）、`patterns`、`lockable`、`paths`、`path`、`force` | 强制解开别人的锁 |
 | `manage_storage` | 稀疏检出、补全历史、整理对象库 | `action`（set_sparse / disable_sparse / unshallow / collect_garbage / repack / commit_graph / pack_refs）、`folders`、`remote` | |
 | `manage_local_files` | 把已跟踪文件的改动只留在本机、重新跟踪、放回等待中的内容，或停止跟踪（文件留在本机，别人拉取后会失去自己的那份） | `action`（keep / track / put_back / stop_tracking）、`paths`、`no_ignore` | |
@@ -491,7 +491,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `file <路径> [--revision V] [--staged] [-o 文件]`、`files [版本] [--path P] [--limit N] [--cursor C]` | 某个版本的文件内容和文件列表 |
 | `annotations [add <路径> -L 起,止 -t 文字 [--staged] [--old] \| edit <编号> -t 文字 \| remove <编号…> \| remove --all]` | 差异上的批注 |
 | `pr [list \| show \| commits \| remarks \| create \| comment \| review \| merge \| checkout]`、`issue …` | 托管平台的 PR 和 Issue；`review --on-line 路径:行=文字` 写行评论 |
-| `submodule [list \| init \| update \| sync [路径…] \| commits <路径> [--staged]]` | 子模块 |
+| `submodule [list \| init \| update [--latest] \| fetch \| sync [路径…] \| commits <路径> [--staged] \| add <地址> [文件夹] [-b 分支] \| edit <路径> [--url U] [--branch B \| --default-branch] \| remove <路径> [--purge] [--discard] \| deinit <路径> [--discard]]` | 子模块；`remove` 默认保留 `.git/modules` 里的仓库，撤销不用下载。会失去内容时要 `--yes` |
 | `lfs [track [--lockable] \| untrack \| pull \| locks \| lock \| unlock [--force]]` | Git LFS；解开别人的锁要 `--yes` |
 | `sparse [show [--within 目录] \| set <目录…> \| disable]`、`unshallow [远端]`、`maintenance [gc \| repack \| commit-graph \| pack-refs]` | 检出范围、补全历史、仓库维护 |
 | `local [list \| keep <路径…> \| track <路径…> \| put-back <路径…>]` | 改动只留在本机的文件 |

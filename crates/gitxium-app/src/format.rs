@@ -41,7 +41,8 @@ pub fn operation(op: &Op, cx: &App) -> String {
 
 /// Names an operation of the interface. That is a journal action, except for a few steps only the interface has.
 pub fn operation_in(op: &Op, simple: bool) -> String {
-    let name = if op.name.starts_with("app.") {
+    let own = ["app.", "repo.", "branch_sync."];
+    let name = if own.iter().any(|start| op.name.starts_with(start)) {
         translate(op.name, &[])
     } else {
         action_in(op.name, simple)
@@ -325,6 +326,18 @@ pub fn stash_title(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_of_the_interface_have_names() {
+        for name in [
+            "app.worktree.checking",
+            "repo.submodule.checking",
+            "branch_sync.carry.checking",
+            "submodule.add",
+        ] {
+            assert!(!operation_in(&Op::quiet(name), false).contains(name), "{name}");
+        }
+    }
 
     #[test]
     fn long_names_lose_their_middle() {

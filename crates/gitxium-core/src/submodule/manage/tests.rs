@@ -497,6 +497,14 @@ fn every_kind_of_difference_has_its_commits() {
     assert_eq!(ends(range("HEAD~1", "HEAD")), both);
     assert_eq!(ends(range("HEAD~2", "HEAD~1")), [None, first.clone()]);
     assert_eq!(ends(DiffSource::Commit { id: "HEAD".into() }), both);
+    let nested = repo.path().join("nested");
+    Repository::init(&nested).unwrap();
+    let identity = ["-c", "user.name=x", "-c", "user.email=x@x"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "x"];
+    repo.git(&[&["-C", "nested"][..], &identity, &commit].concat());
+    let head = repo.git(&["-C", "nested", "rev-parse", "HEAD"]);
+    let untracked = repo.repo.submodule_pointers(&DiffSource::Unstaged, "nested/");
+    assert_eq!(untracked.unwrap(), [None, Some(head)]);
     assert_eq!(ends(DiffSource::Restoring { id: "HEAD~1".into() }), [next, first]);
 }
 
@@ -526,4 +534,23 @@ fn entries_are_checked_while_typing() {
     };
     assert_eq!(follow(".").check(), Ok(()));
     assert_eq!(follow("-x").check(), Err(SubmoduleProblem::Branch));
+}
+
+/// Git keeps the repositories of submodules once per worktree.
+#[test]
+fn linked_worktrees_have_their_own() {
+    let (repo, _library) = project();
+    let there = repo.sibling("linked");
+    repo.git(&["worktree", "add", "-q", "-b", "topic", &there.to_string_lossy()]);
+    let linked = Repository::open(&there).unwrap();
+    let state = |of: &Repository| of.submodules().unwrap().first().map(|module| module.state);
+    assert_eq!(state(&linked), Some(SubmoduleState::NotInitialized));
+    linked.update_submodules(&[], &Cancel::new(), &mut quiet).unwrap();
+    assert_eq!(state(&linked), Some(SubmoduleState::UpToDate));
+    linked.remove_submodule(PATH, true, false).unwrap();
+    assert_eq!(state(&linked), None);
+    assert_eq!(state(&repo.repo), Some(SubmoduleState::UpToDate), "left alone");
+    assert_eq!(repo.read("libs/a b/lib.txt"), "2");
+    linked.undo().unwrap();
+    assert_eq!(state(&linked), Some(SubmoduleState::NotInitialized));
 }

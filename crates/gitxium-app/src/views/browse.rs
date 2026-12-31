@@ -602,10 +602,12 @@ impl BrowseView {
         detail.map(|detail| detail.parents.clone()).unwrap_or_default()
     }
 
-    /// A deleted file only exists as a change, and one that was not changed only as content.
+    /// A deleted file only exists as a change, and one that was not changed only as content. A submodule has no content
+    /// but the commits its change brings.
     fn compares(&self) -> bool {
         match &self.shown {
             Some(file) if file.is_gone() => true,
+            Some(file) if file.kind == TreeKind::Submodule => file.change.is_some(),
             Some(file) => self.comparing && file.change.is_some(),
             None => false,
         }

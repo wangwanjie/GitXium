@@ -231,6 +231,9 @@ fn prepare(
         repo: state,
         ..view.scene(cx)
     };
+    if let Some(running) = command.waits_for(&scene) {
+        return Err(scene.wait_for(running));
+    }
     if object.is_none() && command.can_ask() {
         command.check_offer(&scene, None)?;
         return Ok(None);

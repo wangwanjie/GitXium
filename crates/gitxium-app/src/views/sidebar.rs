@@ -21,6 +21,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         scroll::Scrollbar,
+        spinner::Spinner,
         tooltip::Tooltip,
         v_flex,
     },
@@ -679,6 +680,7 @@ impl Sidebar {
             .then(|| Target::new(&self.repo, Object::of_ref(info)));
         let icon_color = if info.is_head { theme.primary } else { muted };
         let icon = Icon::new(common::marked_icon(info)).text_color(icon_color);
+        let is_next = info.kind != RefKind::Tag && self.repo.read(cx).switching_to() == Some(&info.name);
         let tracking = tracking(info);
         let waits = info.kind == RefKind::LocalBranch && self.source.has_waiting(&info.name);
         // The menu key right-clicks as well, so the row under it decides what the menu is about
@@ -701,7 +703,13 @@ impl Sidebar {
             row_base(key.clone(), label_text, chosen, cx)
         }
         .pl(indent(*depth))
-        .child(icon.xsmall())
+        .map(|this| {
+            if is_next {
+                this.child(Spinner::new().xsmall())
+            } else {
+                this.child(icon.xsmall())
+            }
+        })
         .child(
             div()
                 .flex_1()

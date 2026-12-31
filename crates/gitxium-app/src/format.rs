@@ -8,9 +8,11 @@ use gitxium_core::{
     model::ChangeKind,
     projects::{Advance, Skip},
 };
-use gitxium_i18n::{action_name, t};
+use gitxium_i18n::{action_name, t, translate};
 use gpui_kit::App;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+
+use crate::state::Op;
 
 /// Name of a journal action; simple mode replaces Git jargon with everyday words.
 pub fn action(name: &str, cx: &App) -> String {
@@ -30,6 +32,23 @@ pub fn action_in(name: &str, simple: bool) -> String {
         "pull" => t!("app.simple.action.pull"),
         "push" => t!("app.simple.action.push"),
         _ => action_name(name),
+    }
+}
+
+pub fn operation(op: &Op, cx: &App) -> String {
+    operation_in(op, crate::settings::settings(cx).simple)
+}
+
+/// Names an operation of the interface. That is a journal action, except for a few steps only the interface has.
+pub fn operation_in(op: &Op, simple: bool) -> String {
+    let name = if op.name.starts_with("app.") {
+        translate(op.name, &[])
+    } else {
+        action_in(op.name, simple)
+    };
+    match &op.target {
+        Some(target) => format!("{name} · {target}"),
+        None => name,
     }
 }
 

@@ -151,6 +151,10 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `state/ref_index`：引用按完整名排序，用 `find`、`contains`、`of_kind` 查，不要遍历全部引用。
 - `views/sidebar/listing`：侧栏的行在后台生成；新的请求替换旧任务，过期的结果不会显示。
 - 历史从哪些提交开始（`RepoState::tips`）没有变化时不重读。大块的旧数据用 `state::discard` 在后台释放。
+- 用户发起的操作用高优先级在后台运行，排在各项读取之前。操作期间监视到的变化先记下，操作结束时一起刷新，最多推迟 3 秒（`RepoState::notice`）。
+- 同一仓库的改动一次一个：`RepoState::changing` 给出正在进行的那个，`Command::waits_for` 让其他会改仓库的命令先等它，并说明在等什么。
+  提交前的检查用 `hold` / `release` 占位。暂存、保存文件等标了 `.meanwhile()` 的命令不受限，照旧排队；传输（`long`）期间本地操作也可以发起并排队。
+- `Repository::mutate` 执行前若 `index.lock` 被别的程序占用，最多等 5 秒；超过 60 秒没动过的锁视为残留，直接交给 git 报告。
 - `foreground`（仅 `driver` 功能）：记录界面线程被占用的时间，用法见 [PERFORMANCE.md](PERFORMANCE.md)。
 
 ## 托管平台

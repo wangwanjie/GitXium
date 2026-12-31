@@ -3,7 +3,8 @@
 use gitxium_core::{ErrorCode, GitError, fixes, model::JournalEntry};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    WeakEntity, Window,
     component::{
         Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -18,12 +19,14 @@ use super::Shell;
 use crate::{
     commands, dialogs, format,
     state::{Completion, RepoState, WATCHING},
-    views::{journal::actor_name, toolbar, workspace::Workspace},
+    views::{journal::actor_name, workspace::Workspace},
 };
 
 /// Marks success notices, so a new one replaces the previous instead of piling up.
 struct SuccessNotice;
 struct ExternalNotice;
+/// Marks a failure by what it says, so the same one is shown once.
+struct FailureNotice;
 
 /// Where a notice comes from.
 pub struct Source {
@@ -45,7 +48,7 @@ impl Source {
 
 /// Reports how an operation ended, with "undo" or the details one click away.
 pub fn notify_finished(source: Source, completion: &Completion, window: &mut Window, cx: &mut App) {
-    let name = toolbar::op_name(completion.op.name, cx);
+    let name = format::operation(&completion.op, cx);
     if let Some(error) = completion.error.clone() {
         // The commit box asks for the missing name and email itself
         let asked = error.code == ErrorCode::IdentityMissing
@@ -60,8 +63,10 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
             format!("{}\n{}", format::error_title(&error), format::error_hint(&error))
         };
         let (repo, refusal) = (source.state, error.clone());
+        let same = SharedString::from(format!("{title}\n{message}\n{}", error.message));
         window.push_notification(
             Notification::error(message)
+                .id1::<FailureNotice>(same)
                 .title(title)
                 .autohide(false)
                 .when(fixes::names_files(&error), |notice| {

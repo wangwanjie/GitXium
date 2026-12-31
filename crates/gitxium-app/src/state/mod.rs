@@ -24,7 +24,7 @@ pub use load::Load;
 pub use ref_index::RefIndex;
 #[cfg(test)]
 pub use repo::TEST_WATCHERS;
-pub use repo::{Completion, FlowState, Op, RepoEvent, RepoState, WATCHING};
+pub use repo::{Completion, FlowState, Op, RepoEvent, RepoState, Running, WATCHING};
 pub use resolution::ConflictDraft;
 pub use scope::{HistoryScope, ScopeRefs};
 

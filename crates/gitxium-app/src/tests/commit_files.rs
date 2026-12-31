@@ -55,7 +55,7 @@ impl Ui {
         })
     }
 
-    fn double_click_on(&self, cx: &mut TestAppContext, name: &str) {
+    pub(super) fn double_click_on(&self, cx: &mut TestAppContext, name: &str) {
         let position = self.area(cx, name).center();
         self.act(cx, |window, cx| {
             for click_count in [1, 2] {

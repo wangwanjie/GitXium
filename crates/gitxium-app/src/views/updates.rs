@@ -3,7 +3,11 @@
 //! The dialog follows Sparkle, which people know from other applications: what is new comes before the decision, and a
 //! version can be put off or skipped.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 use gitxium_core::{
     ErrorCode, GitError,
@@ -11,9 +15,9 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Empty, Entity, FontWeight, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -28,7 +32,7 @@ use gpui_kit::{
     },
     div, img,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
 use crate::{
@@ -51,6 +55,80 @@ pub static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec()))
 });
 
+/// Around the content of the dialog, in rems. The edges that can be dragged lie in it.
+const PADDING: f32 = 1.;
+
+/// How much of an edge can be grabbed.
+const GRIP: Pixels = px(8.);
+
+/// An edge or a corner by which the dialog is made larger or smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Left,
+    Right,
+    Bottom,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Edge {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Left => "update-edge-left",
+            Self::Right => "update-edge-right",
+            Self::Bottom => "update-edge-bottom",
+            Self::BottomLeft => "update-corner-left",
+            Self::BottomRight => "update-corner-right",
+        }
+    }
+
+    /// Which way the width grows with the pointer: 0 when this edge leaves it alone.
+    fn across(self) -> f32 {
+        match self {
+            Self::Left | Self::BottomLeft => -1.,
+            Self::Right | Self::BottomRight => 1.,
+            Self::Bottom => 0.,
+        }
+    }
+
+    fn is_low(self) -> bool {
+        matches!(self, Self::Bottom | Self::BottomLeft | Self::BottomRight)
+    }
+}
+
+/// How things were when an edge was grabbed.
+struct Grab {
+    from: Point<Pixels>,
+    width: Pixels,
+    height: Pixels,
+}
+
+/// The dialog is as wide as the user left it, as far as the window has room for it.
+fn width(window: &Window, cx: &App) -> Pixels {
+    let chosen = settings(cx).desktop.updates_width.map(px);
+    let usual = rems(36.).to_pixels(window.rem_size());
+    fit_width(chosen.unwrap_or(usual), window)
+}
+
+fn fit_width(width: Pixels, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let least = rems(30.).to_pixels(rem);
+    let most = window.viewport_size().width - rems(2.).to_pixels(rem);
+    width.clamp(least, most.max(least))
+}
+
+/// In a low window the notes give way, so that the buttons below them stay in view.
+fn fit_height(height: Pixels, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let least = rems(6.).to_pixels(rem);
+    // The dialog starts a tenth of the window below its top, and the rest of it takes the other part
+    let most = window.viewport_size().height * 0.9 - rems(AROUND_NOTES).to_pixels(rem);
+    height.clamp(least, most.max(least))
+}
+
+/// Room for everything in the dialog except the notes, in rems.
+const AROUND_NOTES: f32 = 21.;
+
 pub struct UpdateView {
     updater: Entity<Updater>,
     /// Whether this installation can update itself, which decides about offering to do so.
@@ -59,6 +137,9 @@ pub struct UpdateView {
     own: Option<News>,
     /// What the version on offer brings.
     offered: Option<(Release, Option<News>)>,
+    grab: Option<Grab>,
+    /// Height of the notes in the last frame, as short ones take less than they may.
+    notes_height: Rc<Cell<Pixels>>,
 }
 
 /// Notes about one or more versions, ready to be shown.
@@ -110,6 +191,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
             able: updater.read(cx).is_able(),
             own: own.and_then(|note| News::new(&[note])),
             offered: None,
+            grab: None,
+            notes_height: Rc::default(),
         };
         view.take_offer(cx);
         view
@@ -118,10 +201,12 @@ pub fn open(window: &mut Window, cx: &mut App) {
         updater.dialog = Some(view.downgrade());
         updater.check(true, cx);
     });
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         dialog
             .entrance(crate::motion::DIALOG)
-            .w(rems(36.).to_pixels(window.rem_size()))
+            .w(width(window, cx))
+            // The view has it instead, as whatever is outside of the view is cut off, and its lower edge can be dragged
+            .pb_0()
             .title(t!("update.title"))
             .child(view.clone())
     });
@@ -342,11 +427,10 @@ impl UpdateView {
             _ => return None,
         };
         let theme = cx.theme();
-        // In a low window the notes give way, so that the buttons below them stay in view
-        let rem = window.rem_size();
-        let around = rems(24.).to_pixels(rem);
-        let height =
-            (window.viewport_size().height - around).clamp(rems(6.).to_pixels(rem), rems(18.).to_pixels(rem));
+        let chosen = settings(cx).desktop.updates_height.map(px);
+        let usual = rems(18.).to_pixels(window.rem_size());
+        let height = fit_height(chosen.unwrap_or(usual), window);
+        let measured = self.notes_height.clone();
         let title = news
             .as_ref()
             .map_or_else(|| t!("update.whats_new").into(), |news| news.title.clone());
@@ -391,7 +475,21 @@ impl UpdateView {
                     .border_1()
                     .border_color(theme.border)
                     .rounded(theme.radius)
-                    .child(div().max_h(height).p_3().overflow_y_scrollbar().child(text)),
+                    .child(
+                        canvas(move |area, _, _| measured.set(area.size.height), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(
+                        div()
+                            .map(|this| match chosen {
+                                Some(_) => this.h(height),
+                                None => this.max_h(height),
+                            })
+                            .p_3()
+                            .overflow_y_scrollbar()
+                            .child(text),
+                    ),
             );
         Some(news.into_any_element())
     }
@@ -506,6 +604,108 @@ impl UpdateView {
     }
 }
 
+impl UpdateView {
+    /// An edge or a corner. Two clicks give the dialog its usual size again.
+    fn edge(&self, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (lit, mark) = (theme.drag_border, theme.muted_foreground);
+        let name = edge.name();
+        let beside = rems(-PADDING);
+        div()
+            .id(name)
+            .test_support()
+            .group(name)
+            .absolute()
+            // Not the text or the scrollbar below it
+            .occlude()
+            .map(|this| match edge {
+                Edge::Left | Edge::Right => {
+                    this.top_0()
+                        .bottom_0()
+                        .w(GRIP)
+                        .cursor_ew_resize()
+                        .map(|this| match edge {
+                            Edge::Left => this.left(beside),
+                            _ => this.right(beside),
+                        })
+                }
+                Edge::Bottom => this
+                    .left(beside)
+                    .right(beside)
+                    .bottom_0()
+                    .h(GRIP)
+                    .cursor_ns_resize(),
+                Edge::BottomLeft => this.left(beside).bottom_0().size(GRIP * 2.).cursor_nesw_resize(),
+                Edge::BottomRight => this.right(beside).bottom_0().size(GRIP * 2.).cursor_nwse_resize(),
+            })
+            .map(|this| {
+                let line = div().absolute().group_hover(name, move |this| this.bg(lit));
+                match edge {
+                    Edge::Left => this.child(line.left_0().top_0().h_full().w(px(2.))),
+                    Edge::Right => this.child(line.right_0().top_0().h_full().w(px(2.))),
+                    Edge::Bottom => this.child(line.left_0().bottom_0().w_full().h(px(2.))),
+                    // Always there, so that one sees that the size can be changed
+                    Edge::BottomRight => this.child(
+                        div()
+                            .absolute()
+                            .right(px(5.))
+                            .bottom(px(5.))
+                            .size(px(7.))
+                            .border_r_1()
+                            .border_b_1()
+                            .border_color(mark)
+                            .group_hover(name, move |this| this.border_color(lit)),
+                    ),
+                    Edge::BottomLeft => this,
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count > 1 {
+                        this.grab = None;
+                        update_settings(cx, |settings| {
+                            if edge.across() != 0. {
+                                settings.desktop.updates_width = None;
+                            }
+                            if edge.is_low() {
+                                settings.desktop.updates_height = None;
+                            }
+                        });
+                        cx.notify();
+                    } else {
+                        this.grab = Some(Grab {
+                            from: event.position,
+                            width: width(window, cx),
+                            height: this.notes_height.get(),
+                        });
+                    }
+                }),
+            )
+            .on_drag(edge, |_, _, _, cx| cx.new(|_| Empty))
+    }
+
+    fn drag(&mut self, edge: Edge, to: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(grab) = &self.grab else {
+            return;
+        };
+        // The dialog stays in the middle, so that both sides move and the edge keeps up with the pointer
+        let wider = (to.x - grab.from.x) * 2. * edge.across();
+        let width = fit_width(grab.width + wider, window);
+        let height = fit_height(grab.height + (to.y - grab.from.y), window);
+        update_settings(cx, |settings| {
+            if edge.across() != 0. {
+                settings.desktop.updates_width = Some(width.into());
+            }
+            if edge.is_low() {
+                settings.desktop.updates_height = Some(height.into());
+            }
+        });
+        cx.notify();
+    }
+}
+
 impl Render for UpdateView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = self.updater.read(cx).stage.clone();
@@ -515,14 +715,34 @@ impl Render for UpdateView {
         };
         let (skip, later) = self.postponing(&stage, cx).unzip();
         let buttons = self.buttons(&stage, cx);
+        let news = self.news(&stage, window, cx);
+        // Without notes nothing in the dialog could make use of more height
+        let edges: &[Edge] = if news.is_some() {
+            &[
+                Edge::Left,
+                Edge::Right,
+                Edge::Bottom,
+                Edge::BottomLeft,
+                Edge::BottomRight,
+            ]
+        } else {
+            &[Edge::Left, Edge::Right]
+        };
+        let edges: Vec<_> = edges.iter().map(|edge| self.edge(*edge, cx)).collect();
         v_flex()
             .id("updates")
             .test_support()
+            .relative()
+            .pb(rems(PADDING))
             .gap_4()
             .text_sm()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, window, cx| {
+                let edge = *event.drag(cx);
+                this.drag(edge, event.event.position, window, cx);
+            }))
             .child(self.header(&stage, cx))
             .children(progress)
-            .children(self.news(&stage, window, cx))
+            .children(news)
             .children(self.automatic(&stage, cx))
             .child(
                 h_flex()
@@ -531,5 +751,6 @@ impl Render for UpdateView {
                     .child(div().children(skip.flatten()))
                     .child(h_flex().gap_2().children(later).children(buttons)),
             )
+            .children(edges)
     }
 }

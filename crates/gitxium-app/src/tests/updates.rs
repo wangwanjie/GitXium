@@ -6,7 +6,11 @@ use gitxium_core::{
 };
 
 use super::*;
-use crate::{actions::registry, desktop::Updates, updates};
+use crate::{
+    actions::registry,
+    desktop::{Motion, Updates},
+    updates,
+};
 
 struct Installed {
     server: TestServer,
@@ -248,6 +252,79 @@ async fn the_dialog_decides_about_later_downloads_and_remembers_the_look(cx: &mu
     });
     ui.click(cx, "update-automatic");
     cx.update(|cx| assert_eq!(settings(cx).desktop.updates, Updates::Download));
+}
+
+#[gpui_kit::test]
+async fn the_dialog_can_be_resized_and_keeps_its_size(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        settings.desktop.motion = Motion::Reduced;
+    })
+    .await;
+    let _app = Installed::new(cx, true, releases::answer);
+    let resize = |cx: &mut TestAppContext, width: f32, height: f32| {
+        cx.simulate_window_resize(ui.handle, gpui_kit::size(px(width), px(height)));
+        ui.act(cx, |_, _| {});
+    };
+    resize(cx, 1280., 900.);
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-install").await;
+    let drag = |cx: &mut TestAppContext, edge: &str, x: f32, y: f32| {
+        let from = ui.area(cx, edge).center();
+        ui.act(cx, |window, cx| window.drag(from, from + point(px(x), px(y)), cx));
+        ui.act(cx, |_, _| {});
+        let to = ui.area(cx, edge).center();
+        (f32::from(to.x - from.x), f32::from(to.y - from.y))
+    };
+    let near = |moved: (f32, f32), wanted: (f32, f32)| {
+        let is_near = (moved.0 - wanted.0).abs() < 3. && (moved.1 - wanted.1).abs() < 3.;
+        assert!(is_near, "{moved:?} {wanted:?}");
+    };
+    let usual = ui.area(cx, "updates").size;
+    // The edge stays below the pointer although the dialog is centered
+    // Only sideways, as wider text takes fewer lines
+    let right = drag(cx, "update-edge-right", 60., 0.);
+    near((right.0, 0.), (60., 0.));
+    let left = drag(cx, "update-edge-left", -40., 0.);
+    near((left.0, 0.), (-40., 0.));
+    near(drag(cx, "update-edge-bottom", 0., 70.), (0., 70.));
+    near(drag(cx, "update-corner-right", 20., 30.), (20., 30.));
+    near(drag(cx, "update-corner-left", 10., -20.), (10., -20.));
+    let chosen = ui.area(cx, "updates").size;
+    assert!(
+        (chosen.width - usual.width - px(220.)).abs() < px(3.),
+        "{chosen:?}"
+    );
+    assert!(chosen.height > usual.height, "{usual:?} {chosen:?}");
+
+    ui.click(cx, "update-later");
+    ui.wait_gone(cx, "updates").await;
+    ui.perform(cx, &registry::CHECK_UPDATES);
+    ui.wait_for(cx, "update-install").await;
+    assert_eq!(ui.area(cx, "updates").size, chosen);
+
+    // However far it is pulled and however small the window gets, everything stays within reach
+    for (width, height) in [(1280., 900.), (880., 560.)] {
+        resize(cx, width, height);
+        for pull in [3000., -3000.] {
+            drag(cx, "update-corner-right", pull, pull);
+            let notes = ui.area(cx, "update-notes");
+            assert!(notes.size.height > px(60.), "{pull} {notes:?}");
+            let (skip, install) = (ui.area(cx, "update-skip"), ui.area(cx, "update-install"));
+            assert!(skip.right() < install.left(), "{pull} {skip:?} {install:?}");
+            let whole = ui.area(cx, "updates");
+            assert!(whole.left() > px(0.) && whole.right() < px(width), "{whole:?}");
+            assert!(whole.bottom() <= px(height), "{pull} {whole:?}");
+            assert!(install.bottom() < whole.bottom(), "{pull} {install:?}");
+        }
+    }
+
+    resize(cx, 1280., 900.);
+    ui.double_click_on(cx, "update-corner-right");
+    assert_eq!(ui.area(cx, "updates").size, usual);
+    cx.update(|cx| {
+        assert_eq!(settings(cx).desktop.updates_width, None);
+        assert_eq!(settings(cx).desktop.updates_height, None);
+    });
 }
 
 #[test]

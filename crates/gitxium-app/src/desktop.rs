@@ -175,6 +175,10 @@ pub struct Desktop {
     pub skipped_update: Option<String>,
     /// When releases were last looked at successfully, in seconds since 1970.
     pub updates_checked: Option<i64>,
+    /// Width of the dialog about updates in pixels, once the user has dragged its edge.
+    pub updates_width: Option<f32>,
+    /// Height of the notes in that dialog, likewise.
+    pub updates_height: Option<f32>,
 }
 
 impl Default for Desktop {
@@ -203,6 +207,8 @@ impl Default for Desktop {
             updates: Updates::default(),
             skipped_update: None,
             updates_checked: None,
+            updates_width: None,
+            updates_height: None,
         }
     }
 }

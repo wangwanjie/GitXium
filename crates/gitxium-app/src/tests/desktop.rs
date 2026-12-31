@@ -262,7 +262,7 @@ async fn settings_are_found_in_all_sections_and_changed_there(cx: &mut TestAppCo
     assert!(ui.act(cx, |window, _| window.try_find("setting-language").is_none()));
     ui.click(cx, "setting-column-id");
     let shown = |cx: &App| settings(cx).history.shown().len();
-    assert_eq!(cx.update(|cx| shown(cx)), 4);
+    assert_eq!(cx.update(|cx| shown(cx)), 5);
     // Choosing a section ends the search
     ui.click(cx, Section::General.id());
     ui.wait_for(cx, "setting-language").await;

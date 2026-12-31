@@ -44,7 +44,7 @@
   "guide.history.restore_where_simple": "時間軸裡每個版本右側的「回到這個版本」",
   "guide.history.search": "搜尋和篩選",
   "guide.history.search_simple": "在目前頁面搜尋",
-  "guide.history.search_text": "可以搜尋說明、作者或提交編號。漏斗按鈕還能按日期、分支、檔案和變更內容篩選。",
+  "guide.history.search_text": "可以搜尋說明、作者或 SHA。漏斗按鈕還能按日期、分支、檔案和變更內容篩選。",
   "guide.history.search_text_simple": "在時間軸裡搜尋版本，在「我的變更」裡搜尋檔案，開啟了變更時搜尋其中的文字。",
   "guide.history.search_where": "歷史清單上方的搜尋框",
   "guide.history.search_where_simple": "按快速鍵，搜尋框就會出現",

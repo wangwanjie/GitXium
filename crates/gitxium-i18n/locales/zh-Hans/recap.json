@@ -48,7 +48,7 @@
   "recap.release.count": "{count} 个提交",
   "recap.release.from": "从",
   "recap.release.head": "当前提交",
-  "recap.release.ids": "提交号",
+  "recap.release.ids": "提交的 SHA",
   "recap.release.title": "版本说明",
   "recap.release.to": "到",
   "recap.release.truncated": "提交太多，只列出最近的一部分。",

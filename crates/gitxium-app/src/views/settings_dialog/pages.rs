@@ -572,6 +572,13 @@ fn history(current: &Settings, cx: &App) -> Vec<Group> {
                     cx,
                 ),
                 switch(
+                    "setting-column-graph",
+                    t!("app.settings.column_graph"),
+                    String::new(),
+                    shown(Column::Graph),
+                    |settings, _| settings.history.toggle(Column::Graph),
+                ),
+                switch(
                     "setting-column-author",
                     t!("app.settings.column_author"),
                     String::new(),

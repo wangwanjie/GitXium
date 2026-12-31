@@ -1,10 +1,12 @@
 //! The header of the commit list, whose columns can be resized, moved and hidden, and the menu for the layout.
 
+use std::{cell::Cell, rc::Rc};
+
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Empty, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    TestSupportExt as _, WeakEntity, Window, canvas,
     component::{
         ActiveTheme as _, h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -14,15 +16,22 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{super::common, HistoryView};
+use super::{
+    super::{common, graph},
+    HistoryView,
+};
 use crate::{
     icons::IconName,
     settings::{settings, update_settings},
-    state::history_layout::{Column, ColumnLayout, DetailPlace, HistoryLayout},
+    state::{
+        HistoryScope,
+        history_layout::{Boundary, Column, ColumnLayout, DetailPlace, GAP, HistoryLayout, fit},
+    },
 };
 
 pub(super) fn column_name(column: Column) -> String {
     match column {
+        Column::Graph => t!("app.columns.graph"),
         Column::Subject => t!("app.columns.subject"),
         Column::Author => t!("app.filter.author"),
         Column::Date => t!("app.columns.date"),
@@ -32,6 +41,7 @@ pub(super) fn column_name(column: Column) -> String {
 
 fn key(column: Column) -> &'static str {
     match column {
+        Column::Graph => "graph",
         Column::Subject => "subject",
         Column::Author => "author",
         Column::Date => "date",
@@ -43,8 +53,8 @@ fn edit(cx: &mut App, edit: impl FnOnce(&mut HistoryLayout)) {
     update_settings(cx, |settings| edit(&mut settings.history));
 }
 
-/// The edge of a column under the pointer.
-struct Edge(Column);
+/// The boundary on the left of a column, on its way to another place.
+struct Edge;
 
 /// A header on its way to another place.
 struct Moving(Column);
@@ -65,12 +75,50 @@ impl Render for MovingLabel {
     }
 }
 
-/// How a column is resized: where the pointer started, and which way makes it wider.
-#[derive(Clone, Copy)]
-pub(super) struct Resizing {
-    from: Pixels,
-    width: f32,
-    grows_right: bool,
+/// Below the header and the rows, on both sides, in rems.
+const PADDING: f32 = 1.;
+
+/// How the columns fit into the list as it was drawn last.
+#[derive(Default)]
+pub(super) struct Shape {
+    /// Those on screen, with the widths they really have.
+    columns: Vec<ColumnLayout>,
+    /// The most lines beside each other that were seen. It only grows, so that nothing moves back and forth while the
+    /// list is scrolled, and starts over with another selection of branches.
+    lanes: u16,
+    scope: Option<HistoryScope>,
+    /// Of the header, once it has been laid out.
+    width: Rc<Cell<Option<Pixels>>>,
+    /// The boundary being dragged: where the pointer took it, and what is on both sides.
+    dragged: Option<(Column, Pixels, Boundary)>,
+}
+
+impl Shape {
+    pub fn columns(&self) -> &[ColumnLayout] {
+        &self.columns
+    }
+
+    /// What there is for the columns, in rems. Before the first layout nothing has to give way.
+    fn room(&self, window: &Window) -> f32 {
+        self.width.get().map_or(f32::from(u16::MAX), |width| {
+            width / rems(1.).to_pixels(window.rem_size()) - 2. * PADDING
+        })
+    }
+}
+
+/// Widens the graph when rows turn out to have more lines than there is room for.
+pub(super) fn make_room(lanes: u16, view: &WeakEntity<HistoryView>, cx: &mut App) {
+    let narrow = view.read_with(cx, |this, _| this.shape.lanes < lanes);
+    if narrow.unwrap_or(false) {
+        let view = view.clone();
+        // The list is just being laid out
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.shape.lanes = this.shape.lanes.max(lanes);
+                cx.notify();
+            });
+        });
+    }
 }
 
 /// Columns, rows and details, for the button and for a right click on the header.
@@ -163,87 +211,153 @@ impl HistoryView {
             .dropdown_menu(|menu, _, cx| layout_menu(menu, None, cx))
     }
 
-    /// Remembers where a column is before its edge is dragged.
-    fn grab_edge(&mut self, column: Column, from: Pixels, cx: &App) {
-        let shown = settings(cx).history.shown();
-        let place = |wanted| shown.iter().position(|known| known.column == wanted);
-        self.resizing = shown
-            .iter()
-            .find(|known| known.column == column)
-            .map(|known| Resizing {
-                from,
-                width: known.width,
-                // Columns behind the message are pushed to the right end, so their left edge moves
-                grows_right: place(column) < place(Column::Subject),
-            });
+    /// Whether neighbours in the list are neighbours in the history. Lines between others would mean nothing.
+    pub(super) fn has_graph(&self) -> bool {
+        self.matches.is_none() && self.path.is_none()
     }
 
-    fn drag_edge(&mut self, column: Column, x: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let Some(resizing) = self.resizing else {
-            return;
+    /// Decides which columns are on screen and how wide they are, for the header and all rows.
+    fn shape_columns(&mut self, window: &Window, cx: &App) {
+        let layout = &settings(cx).history;
+        let mut columns = layout.shown();
+        columns.retain(|known| known.column != Column::Graph || self.has_graph());
+        if self.has_graph() {
+            let scope = self.repo.read(cx).scope();
+            if self.shape.scope.as_ref() != Some(scope) {
+                self.shape.scope = Some(scope.clone());
+                self.shape.lanes = 0;
+            }
+            self.shape.lanes = self.shape.lanes.max(self.lanes_on_screen(window, cx));
+        }
+        for known in &mut columns {
+            if known.column == Column::Graph && known.width == 0. {
+                known.width = graph::width_for(self.shape.lanes);
+            }
+        }
+        fit(&mut columns, self.shape.room(window));
+        self.shape.columns = columns;
+    }
+
+    /// Looked up before the rows are laid out, so that the first frame is right already.
+    fn lanes_on_screen(&self, window: &Window, cx: &App) -> u16 {
+        let Some(rows) = self.rows(cx) else {
+            return 0;
         };
-        let moved = (x - resizing.from) / rems(1.).to_pixels(window.rem_size());
-        let width = resizing.width + if resizing.grows_right { moved } else { -moved };
-        edit(cx, |layout| layout.resize(column, width));
+        let height = rems(settings(cx).history.row_height()).to_pixels(window.rem_size());
+        let scroll = self.scroll.0.borrow();
+        let top = (-scroll.base_handle.offset().y / height).max(0.) as usize;
+        let shown = scroll.base_handle.bounds().size.height;
+        let shown = if shown > px(0.) {
+            shown
+        } else {
+            window.viewport_size().height
+        };
+        let count = (shown / height).max(0.) as usize + 2;
+        (top..top + count)
+            .map_while(|ix| rows.graph(ix))
+            .map(|row| row.width)
+            .max()
+            .unwrap_or(0)
     }
 
-    pub(super) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let columns = settings(cx).history.shown();
-        let subject = columns.iter().position(|known| known.column == Column::Subject);
-        let cells = columns.iter().enumerate().map(|(ix, known)| {
-            let edge_right = Some(ix) < subject;
-            self.render_heading(known, edge_right, cx)
-        });
-        let cells: Vec<AnyElement> = cells.collect();
+    fn grab_boundary(&mut self, column: Column, from: Pixels, window: &Window) {
+        let room = self.shape.room(window);
+        let boundary = Boundary::before(column, &self.shape.columns, room);
+        self.shape.dragged = boundary.map(|boundary| (column, from, boundary));
+    }
+
+    fn drag_boundary(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
+        if let Some((_, from, boundary)) = self.shape.dragged {
+            let distance = (x - from) / rems(1.).to_pixels(window.rem_size());
+            edit(cx, |layout| boundary.move_by(distance, layout));
+        }
+    }
+
+    pub(super) fn render_header(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.shape_columns(window, cx);
+        let columns = &self.shape.columns;
+        let cells: Vec<AnyElement> = (0..columns.len())
+            .map(|ix| self.render_heading(&columns[ix], ix > 0, cx))
+            .collect();
+        let (known, owner) = (self.shape.width.clone(), cx.entity().downgrade());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if known.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
+                    // Another width may leave less to some columns
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0();
         h_flex()
             .id("history-header")
             .test_support()
+            .relative()
             .flex_none()
             .h(rems(1.6))
             .w_full()
             .px_4()
             .gap_2()
+            .child(measure)
             .border_b_1()
             .border_color(cx.theme().border)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, window, cx| {
-                let column = event.drag(cx).0;
-                this.drag_edge(column, event.event.position.x, window, cx);
+                this.drag_boundary(event.event.position.x, window, cx);
             }))
             .children(cells)
             .into_any_element()
     }
 
-    fn render_heading(&self, known: &ColumnLayout, edge_right: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_heading(&self, known: &ColumnLayout, has_left: bool, cx: &mut Context<Self>) -> AnyElement {
         let column = known.column;
         let name: SharedString = column_name(column).into();
         let highlight = cx.theme().primary;
-        let edge = (column != Column::Subject).then(|| {
-            div()
-                .id(SharedString::from(format!("column-edge:{}", key(column))))
+        let is_dragged =
+            cx.has_active_drag() && self.shape.dragged.is_some_and(|(dragged, ..)| dragged == column);
+        // Fills the gap between the two columns, with a line right in the middle
+        let edge = has_left.then(|| {
+            let group: SharedString = format!("column-edge:{}", key(column)).into();
+            h_flex()
+                .id(group.clone())
                 .test_support()
+                .group(group.clone())
                 .absolute()
                 .top_0()
                 .h_full()
-                .w(px(9.))
-                .map(|this| {
-                    if edge_right {
-                        this.right(px(-8.))
-                    } else {
-                        this.left(px(-8.))
-                    }
-                })
+                .left(rems(-GAP))
+                .w(rems(GAP))
+                .justify_center()
                 .cursor_col_resize()
-                .hover(|this| this.bg(highlight.opacity(0.35)))
+                .child(
+                    div()
+                        .w(px(2.))
+                        .h_full()
+                        .when(is_dragged, |this| this.bg(highlight))
+                        .group_hover(group, |this| this.bg(highlight)),
+                )
                 .on_mouse_down(
                     gpui_kit::MouseButton::Left,
-                    cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
-                        this.grab_edge(column, event.position.x, cx);
+                    cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                        if event.click_count == 2 {
+                            this.shape.dragged = None;
+                            if let Some(owner) = Boundary::owner(column, &this.shape.columns) {
+                                edit(cx, |layout| layout.reset_width(owner));
+                            }
+                        } else {
+                            this.grab_boundary(column, event.position.x, window);
+                        }
                         cx.stop_propagation();
                     }),
                 )
-                .on_drag(Edge(column), |_, _, _, cx| cx.new(|_| Empty))
+                .on_drag(Edge, |_, _, _, cx| cx.new(|_| Empty))
         });
         let label = name.clone();
         super::super::history_row::fitted(div(), known)
@@ -257,7 +371,6 @@ impl HistoryView {
                 h_flex()
                     .id("label")
                     .size_full()
-                    .when(column == Column::Date, |this| this.justify_end())
                     .child(div().min_w_0().truncate().child(name))
                     .on_drag(Moving(column), move |_, _, _, cx| {
                         cx.new(|_| MovingLabel(label.clone()))

@@ -25,7 +25,7 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The language is global to the process, so only one window test may run at a time.
-static LANGUAGE: Mutex<()> = Mutex::new(());
+pub(crate) static LANGUAGE: Mutex<()> = Mutex::new(());
 
 macro_rules! primary {
     ($key:literal) => {
@@ -55,6 +55,7 @@ mod first_use;
 mod fixes;
 mod guide;
 mod handover;
+mod history_columns;
 mod history_page;
 mod home;
 mod home_worktrees;

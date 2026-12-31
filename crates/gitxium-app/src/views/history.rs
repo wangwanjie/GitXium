@@ -44,7 +44,7 @@ use super::{
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     glide::Glide,
     graph,
-    history_row::{commit_menu, render_columns, render_row},
+    history_row::{commit_menu, fitted, render_columns, render_row},
     list::{self, RowAnchor},
     luggage::TabView,
     preview::{Items, PreviewList},
@@ -59,8 +59,11 @@ use crate::{
     icons::IconName,
     settings::{AppSettings, settings},
     state::{
-        CommitList, HistoryRow, Load, RepoEvent, RepoState, ScopeRefs, filter::FilterForm, history::layout,
-        history_layout::DetailPlace, repo::SLOW_AFTER,
+        CommitList, HistoryRow, Load, RepoEvent, RepoState, ScopeRefs,
+        filter::FilterForm,
+        history::layout,
+        history_layout::{Column, DetailPlace},
+        repo::SLOW_AFTER,
     },
 };
 
@@ -124,7 +127,7 @@ pub struct HistoryView {
     selected_ix: Option<usize>,
     /// The keyboard is on the row for uncommitted changes, above all commits.
     on_changes: bool,
-    resizing: Option<columns::Resizing>,
+    shape: columns::Shape,
     /// The selection comes from another window or session, and the commit may be gone.
     returning: bool,
     marks: selection::Marks,
@@ -238,7 +241,7 @@ impl HistoryView {
             selected: None,
             selected_ix: None,
             on_changes: false,
-            resizing: None,
+            shape: columns::Shape::default(),
             returning: false,
             marks: selection::Marks::default(),
             anchor: None,
@@ -592,6 +595,11 @@ impl HistoryView {
             count = self.repo.read(cx).change_count()
         )
         .into();
+        let has_graph = self
+            .shape
+            .columns()
+            .iter()
+            .any(|known| known.column == Column::Graph);
         Some(
             h_flex()
                 .id("uncommitted")
@@ -611,24 +619,26 @@ impl HistoryView {
                 .when(!self.on_changes, |this| {
                     this.hover(|this| this.bg(theme.list_hover))
                 })
-                .child(
-                    div()
-                        .ml(rems(graph::LANE_WIDTH * 0.2))
-                        .flex_none()
-                        .size(rems(0.6))
-                        .rounded_full()
-                        .border_1()
-                        .border_dashed()
-                        .border_color(theme.warning),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("app.columns.open_changes")),
-                )
+                .children(self.shape.columns().iter().map(|known| {
+                    let cell = fitted(h_flex(), known).h_full().gap_2();
+                    match known.column {
+                        Column::Graph => cell.child(graph::uncommitted(cx)).into_any_element(),
+                        Column::Subject => cell
+                            .id("uncommitted-label")
+                            .test_support()
+                            .when(!has_graph, |this| this.child(graph::uncommitted(cx)))
+                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!("app.columns.open_changes")),
+                            )
+                            .into_any_element(),
+                        _ => cell.into_any_element(),
+                    }
+                }))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::OpenChanges)))
                 .into_any_element(),
         )
@@ -868,12 +878,11 @@ impl HistoryView {
             return self.render_no_match(window, cx);
         }
         let matches = self.matches.as_ref().map(|matches| matches.rows.clone());
-        // Filtered rows are not neighbours, so lanes between them would be meaningless
-        let show_graph = matches.is_none() && self.path.is_none();
+        let show_graph = self.has_graph();
         let refs = self.repo.read(cx).refs.value.clone().unwrap_or_default();
         let head = self.repo.read(cx).status().and_then(|status| status.head.clone());
         let look = &settings(cx).history;
-        let (columns, height) = (look.shown(), look.row_height());
+        let (columns, height) = (self.shape.columns().to_vec(), look.row_height());
         // With only the current branch on screen nothing could stand out
         let dim = look.dim && self.path.is_none() && self.repo.read(cx).scope().refs != ScopeRefs::Current;
         let on_changes = self.on_changes;
@@ -894,6 +903,8 @@ impl HistoryView {
                 .map(|(_, ix, _)| rows.graph(*ix).filter(|_| show_graph))
                 .collect();
             let lanes = graphs.iter().flatten().map(|row| row.width).max().unwrap_or(1);
+            // Going to a commit far away is only known here
+            columns::make_room(lanes, &owner, cx);
             let selected: Vec<bool> = owner
                 .read_with(cx, |this, _| {
                     let selected = |ix: usize| !on_changes && this.is_selected(ix);
@@ -911,7 +922,7 @@ impl HistoryView {
                     let (repo, id, path) = (repo.clone(), item.commit.id.clone(), path.clone());
                     let dimmed = dim && !item.in_head;
                     let lane = graph.as_ref().map(|row| graph::lane_color(row.color, cx));
-                    let graph = graph.map(|row| graph::cell(row, lanes, is_head).into_any_element());
+                    let graph = graph.map(|row| graph::cell(row, is_head).into_any_element());
                     render_row(&item, &refs, selected, dimmed, height, cx)
                         .relative()
                         .when(!selected, |this| {
@@ -1015,7 +1026,7 @@ impl Render for HistoryView {
             let list = v_flex()
                 .size_full()
                 .children(self.render_selection(cx))
-                .child(self.render_header(cx))
+                .child(self.render_header(window, cx))
                 .children(self.render_changes_row(cx))
                 .child(
                     div()

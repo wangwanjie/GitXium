@@ -372,6 +372,10 @@ mod tests {
 
     #[test]
     fn ages_are_short() {
+        // Window tests in the same process change the language, also between the two sides of a comparison
+        let _language = crate::tests::LANGUAGE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = 1_800_000_000;
         let key = |elapsed: i64| age_from(now, now - elapsed);
         assert_eq!(key(-50), t!("app.age.now"));

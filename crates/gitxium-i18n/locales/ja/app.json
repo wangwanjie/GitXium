@@ -1363,6 +1363,7 @@
   "app.settings.check_whitespace_hint": "行末の空白など。Git の core.whitespace の規則に従います。",
   "app.settings.column_author": "作者を表示",
   "app.settings.column_date": "日時を表示",
+  "app.settings.column_graph": "グラフを表示",
   "app.settings.column_id": "コミット ID を表示",
   "app.settings.conflicts": "競合解決のレイアウト",
   "app.settings.conflicts_columns": "3 列",

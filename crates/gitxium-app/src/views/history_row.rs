@@ -151,7 +151,7 @@ fn render_cell(
 
 /// The first letter of an author in their color, small enough for the lowest rows.
 fn initial(name: &str, cx: &App) -> impl IntoElement + use<> {
-    let letter = name.chars().next().map_or('?', |first| first);
+    let letter = name.chars().next().unwrap_or('?');
     h_flex()
         .flex_none()
         .size(rems(1.2))

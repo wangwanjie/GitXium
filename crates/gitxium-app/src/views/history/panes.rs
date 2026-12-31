@@ -320,7 +320,7 @@ impl HistoryView {
                 .update(cx, |detail, cx| detail.set_open_file(None, cx));
             self.diff.update(cx, |diff, cx| diff.show(None, cx));
         }
-        let mut content = (below + right > 0.).then(|| self.render_aside(window, cx));
+        let mut content = (below + right > 0.).then(|| self.render_aside(cx));
         let mut drawer = |edge: Edge, place: DetailPlace, progress: f32, cx: &mut Context<Self>| {
             (progress > 0.).then(|| {
                 let size = self.size_of(edge, cx);
@@ -359,7 +359,7 @@ impl HistoryView {
     }
 
     /// Message and files with the diff of one of them.
-    fn render_aside(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_aside(&self, cx: &mut Context<Self>) -> AnyElement {
         let beside = self.panes.content == DetailPlace::Below;
         let edge = if beside { Edge::InfoWidth } else { Edge::InfoHeight };
         let (least, rest) = edge.limits();
@@ -386,7 +386,7 @@ impl HistoryView {
                     this.w_full().min_h(px(rest))
                 }
             })
-            .child(self.render_diff(window, cx))
+            .child(self.render_diff(cx))
             .child(self.render_edge(edge, cx));
         div()
             .id("history-detail")
@@ -399,7 +399,7 @@ impl HistoryView {
             .into_any_element()
     }
 
-    fn render_diff(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_diff(&self, cx: &App) -> AnyElement {
         if self.diff.read(cx).target().is_some() {
             return self.diff.clone().into_any_element();
         }

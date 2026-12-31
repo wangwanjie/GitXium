@@ -564,6 +564,8 @@ async fn another_branch_is_rebased_onto_the_current_one(cx: &mut TestAppContext)
     ui.act(cx, |window, _| {
         assert!(window.try_find(("strategy", 0usize)).is_none())
     });
+    // A click while the dialog still moves misses
+    ui.wait_visible(cx, "integrate-apply").await;
     ui.click(cx, "integrate-apply");
     ui.wait(cx, |_, _| {
         repo.git(&["log", "--format=%s", "topic"]) == "Topic work\nMain work\nBase"
@@ -585,6 +587,8 @@ async fn another_branch_is_rebased_onto_the_current_one(cx: &mut TestAppContext)
     .await;
     start(&ui, cx);
     ui.wait_for(cx, "integration-view").await;
+    // A click while the dialog still moves misses
+    ui.wait_visible(cx, "integrate-apply").await;
     ui.click(cx, "integrate-apply");
     ui.wait_for(cx, "ongoing").await;
     ui.settle(cx).await;

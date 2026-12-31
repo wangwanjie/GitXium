@@ -39,6 +39,7 @@ use super::{
     commit_detail::{CommitDetailEvent, CommitDetailView},
     common,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
+    glide::Glide,
     graph,
     history_row::{commit_menu, render_columns, render_row},
     list::{self, RowAnchor},
@@ -125,6 +126,7 @@ pub struct HistoryView {
     diff: Entity<DiffPane>,
     focus: FocusHandle,
     row_anchor: RowAnchor,
+    glide: Glide,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -217,6 +219,7 @@ impl HistoryView {
             diff,
             focus: cx.focus_handle().tab_stop(true),
             row_anchor: RowAnchor::default(),
+            glide: Glide::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -756,7 +759,8 @@ impl HistoryView {
         let owner = cx.entity().downgrade();
         let (repo, anchor, current) = (self.repo.clone(), self.row_anchor.clone(), self.selected_ix);
         let path = self.path.clone();
-        uniform_list("history", count, move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("history", count, move |range, _, cx| {
             let commit_ix = |row: usize| matches.as_ref().map_or(Some(row), |rows| rows.get(row).copied());
             let visible: Vec<(usize, usize, HistoryRow)> = range
                 .filter_map(|row| {
@@ -788,6 +792,10 @@ impl HistoryView {
                     let lane = graph.as_ref().map(|row| graph::lane_color(row.color, cx));
                     let graph = graph.map(|row| graph::cell(row, lanes, is_head).into_any_element());
                     render_row(&item, &refs, selected, dimmed, height, cx)
+                        .relative()
+                        .when(!selected, |this| {
+                            this.child(glide.row(SharedString::from(item.commit.id.clone()).into()))
+                        })
                         .child(render_columns(
                             &item,
                             &refs,
@@ -834,8 +842,13 @@ impl HistoryView {
         })
         .size_full()
         .px_2()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        div()
+            .size_full()
+            .relative()
+            .child(self.glide.layer(cx.theme().list_hover, cx.theme().radius))
+            .child(list)
+            .into_any_element()
     }
 }
 

@@ -62,7 +62,6 @@ pub fn render_row(
         .rounded(theme.radius)
         .text_sm()
         .when(selected, |this| this.bg(common::selection(cx)))
-        .when(!selected, |this| this.hover(|this| this.bg(theme.list_hover)))
 }
 
 /// `graph` goes in front of the message, wherever that column is, and `lane` is the color the commit has in it.

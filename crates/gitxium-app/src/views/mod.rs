@@ -22,6 +22,7 @@ pub mod explain;
 pub mod find;
 pub mod fixes;
 pub mod flow_banner;
+pub mod glide;
 pub mod graph;
 pub mod guide;
 pub mod handover;

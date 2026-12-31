@@ -1,8 +1,18 @@
 //! Whether animations are shown. By default the system decides, where people who get dizzy have turned them off.
 
+use std::time::Duration;
+
 use gpui_kit::{App, AppContext as _};
 
 use crate::{desktop::Motion, settings::settings};
+
+/// Something appears or goes in place, such as the highlight of a row.
+pub const FADE: Duration = Duration::from_millis(120);
+/// Something small moves to its next place, such as the highlight between rows or the mark of a chosen segment.
+pub const SLIDE: Duration = Duration::from_millis(160);
+/// A whole panel comes in or goes out.
+#[allow(dead_code, reason = "the panels that use it are built on top of this")]
+pub const PANEL: Duration = Duration::from_millis(220);
 
 /// Applies the preference. Called again when a window comes to the front, as the system's may have changed.
 pub fn apply(cx: &mut App) {

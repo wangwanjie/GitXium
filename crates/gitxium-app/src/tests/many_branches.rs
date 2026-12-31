@@ -184,3 +184,22 @@ async fn long_lists_lay_out_only_what_is_visible(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "sheet-submit").await;
     assert_eq!(*entered.borrow(), [1, 2, COUNT - 1]);
 }
+
+#[gpui_kit::test]
+async fn enter_does_not_close_a_form_that_is_not_complete(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    repo.commit("a", "a", "one");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "refs/heads/main").await;
+    ui.perform(cx, &registry::CREATE_BRANCH);
+    ui.wait_for(cx, "dialog").await;
+    ui.press(cx, "enter");
+    let start = Instant::now();
+    ui.wait(cx, |_, _| start.elapsed() > Duration::from_millis(500))
+        .await;
+    assert!(ui.shows(cx, "dialog"));
+    ui.act(cx, |window, cx| window.input("topic", cx));
+    ui.press(cx, "enter");
+    ui.wait_for(cx, "refs/heads/topic").await;
+    ui.wait_gone(cx, "dialog").await;
+}

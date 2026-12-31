@@ -74,6 +74,8 @@ pub fn ask(
             .entrance(crate::motion::DIALOG)
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(t!("browse.revision.title"))
+            // Enter reaches the dialog as well. It has to stay until the answer to what was typed is there
+            .on_ok(|_, _, _| false)
             .child(picker.clone())
     });
     // Not before: the dialog gives the focus back to whatever had it when it was opened

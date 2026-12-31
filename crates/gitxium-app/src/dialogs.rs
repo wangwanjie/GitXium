@@ -257,6 +257,8 @@ pub fn prompt(
             .entrance(crate::motion::DIALOG)
             .w(rems(30.).to_pixels(window.rem_size()))
             .title(title.clone())
+            // The form closes it once it is complete. By itself, Enter would close it with everything entered so far
+            .on_ok(|_, _, _| false)
             .child(form.clone())
     });
 }

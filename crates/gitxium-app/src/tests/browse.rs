@@ -796,6 +796,16 @@ async fn enter_waits_for_the_version_that_was_typed(cx: &mut TestAppContext) {
     browse.wait_text(cx, "second\n").await;
     browse.click(cx, "browse-version");
     browse.wait_for(cx, "revision:aaa").await;
+    // With nothing to go to, the question stays, however long looking for it took
+    browse.act(cx, |window, cx| window.input("no such version", cx));
+    browse.press(cx, "enter");
+    browse.wait_gone(cx, "revision:aaa").await;
+    let start = std::time::Instant::now();
+    browse
+        .wait(cx, |_, _| start.elapsed() > Duration::from_millis(500))
+        .await;
+    assert!(browse.act(cx, |window, _| window.try_find("dialog").is_some()));
+    browse.press(cx, primary!("a"));
     browse.act(cx, |window, cx| window.input(&one, cx));
     browse.press(cx, "enter");
     browse.wait_text(cx, "first\n").await;

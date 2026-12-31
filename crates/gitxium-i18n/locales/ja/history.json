@@ -98,7 +98,6 @@
   "app.search.mine": "自分のコミット",
   "app.search.one_content": "content: と regex: は合わせて 1 回だけ使えます。",
   "app.search.path_hint": "例: src/main.rs。複数は ; で区切る",
-  "app.search.placeholder": "メッセージ・作者・ID、または author: after: path: content:",
   "app.search.press_enter": "Enter でファイル・ブランチ・変更内容を検索",
   "app.search.regex": "変更内容を正規表現として検索",
   "app.search.regex_label": "変更行の正規表現",

@@ -9,6 +9,7 @@ use gitxium_core::{
     graph::{GraphBuilder, GraphRow, GraphRows},
     history::{Commit, CommitRow, HistoryStore},
     model::Oid,
+    people::Written,
     query::{PersonMatch, QueryMatcher, SearchQuery},
 };
 
@@ -122,6 +123,30 @@ impl CommitList {
         chunks.find_map(|(chunk, start)| Some(start + chunk.commits.find(id)?))
     }
 
+    /// Everybody who wrote something, each way of writing a name and an address once.
+    pub fn authors(&self) -> Vec<Written> {
+        // Authors repeat for thousands of commits and are stored once per chunk, so the text is only looked at once
+        let mut known: HashMap<(*const u8, *const u8), usize> = HashMap::new();
+        let mut places: HashMap<(String, String), usize> = HashMap::new();
+        let mut all: Vec<Written> = Vec::new();
+        for commit in self.iter() {
+            let (name, email) = (commit.author(), commit.email());
+            let place = *known.entry((name.as_ptr(), email.as_ptr())).or_insert_with(|| {
+                let text = (name.to_string(), email.to_string());
+                *places.entry(text).or_insert_with_key(|(name, email)| {
+                    all.push(Written {
+                        name: name.clone(),
+                        email: email.clone(),
+                        commits: 0,
+                    });
+                    all.len() - 1
+                })
+            });
+            all[place].commits += 1;
+        }
+        all
+    }
+
     /// Rows that meet the query, as far as a commit can tell by itself.
     pub fn search(&self, query: &SearchQuery) -> Vec<usize> {
         let matcher = QueryMatcher::new(query);
@@ -186,6 +211,18 @@ mod tests {
             list.push(layout(&mut builder, None, commits));
         }
         list
+    }
+
+    #[test]
+    fn counts_authors_across_chunks() {
+        let mut authors = list(2001).authors();
+        authors.sort_by_key(|author| author.commits);
+        let found: Vec<_> = authors
+            .iter()
+            .map(|author| (author.name.as_str(), author.commits))
+            .collect();
+        assert_eq!(found, [("李雷", 1000), ("Ada", 1001)]);
+        assert!(CommitList::default().authors().is_empty());
     }
 
     #[test]

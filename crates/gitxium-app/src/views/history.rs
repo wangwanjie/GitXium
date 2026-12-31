@@ -1,8 +1,12 @@
 //! Commit history: graph, search, details and diffs, for the whole repository or one file.
 
+mod bar;
 pub mod columns;
 mod filter;
+mod jump;
 mod panes;
+mod paths;
+mod people;
 pub mod scope;
 mod search;
 mod selection;
@@ -149,6 +153,10 @@ pub struct HistoryView {
     focus: FocusHandle,
     row_anchor: RowAnchor,
     glide: Glide,
+    measured: bar::Measured,
+    crowd: people::Crowd,
+    paths: paths::Paths,
+    jump: jump::Jump,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -164,7 +172,7 @@ impl HistoryView {
     ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(t!("app.search.placeholder"))
+                .placeholder(t!("history_bar.search.hint"))
                 .clean_on_escape()
         });
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
@@ -188,15 +196,22 @@ impl HistoryView {
                 DiffPaneEvent::Commit(_) => {}
             }),
             cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
-            cx.subscribe(&repo, |this, _, event: &RepoEvent, cx| match event {
-                RepoEvent::History if this.path.is_none() => this.on_rows_changed(cx),
-                RepoEvent::Refs if this.path.is_some() => {
-                    // Loaded when it is drawn, which never happens for one kept for going back
-                    this.outdated = true;
-                    cx.notify();
-                }
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &repo,
+                window,
+                |this, _, event: &RepoEvent, window, cx| match event {
+                    RepoEvent::History if this.path.is_none() => {
+                        this.on_rows_changed(cx);
+                        this.go_on_jumping(window, cx);
+                    }
+                    RepoEvent::Refs if this.path.is_some() => {
+                        // Loaded when it is drawn, which never happens for one kept for going back
+                        this.outdated = true;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| match event {
                 // Searching contents reads every diff, so it waits for Enter
                 InputEvent::Change if !this.search.in_content => this.run_search(false, cx),
@@ -255,6 +270,10 @@ impl HistoryView {
             focus: cx.focus_handle().tab_stop(true),
             row_anchor: RowAnchor::default(),
             glide: Glide::default(),
+            measured: bar::Measured::default(),
+            crowd: people::Crowd::default(),
+            paths: paths::Paths::new(window, cx),
+            jump: jump::Jump::new(window, cx),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -341,8 +360,9 @@ impl HistoryView {
     /// Texts copied into inputs must follow a language change.
     pub fn relabel(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| {
-            input.set_placeholder(t!("app.search.placeholder"), window, cx);
+            input.set_placeholder(t!("history_bar.search.hint"), window, cx);
         });
+        self.relabel_bar(window, cx);
     }
 
     fn list<'a>(&'a self, cx: &'a App) -> &'a Load<CommitList> {
@@ -456,6 +476,7 @@ impl HistoryView {
         let Some(list) = self.rows(cx).cloned() else {
             return;
         };
+        self.count_people(cx);
         let before = self.selected_ix;
         // Lists mostly grow at the end, so the old position usually still holds
         self.selected_ix = self.selected.as_ref().and_then(|id| {
@@ -987,6 +1008,7 @@ impl Render for HistoryView {
             self.load_file_history(cx);
         }
         self.sync_place(window, cx);
+        self.sync_path(window, cx);
         self.follow(cx);
         self.track_viewport(window, cx);
         self.row_anchor.clear();

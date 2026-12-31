@@ -156,6 +156,15 @@ pub fn discard(
     }
 }
 
+/// Goes back to the last commit, with staged changes and new files. An empty list means everything to the engine.
+pub fn discard_all(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
+    let change = Change::Discard {
+        paths: Vec::new(),
+        staged: true,
+    };
+    request(repo, change, window, cx);
+}
+
 /// Takes back the newest step that changed something here.
 pub fn undo(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let entries = repo.read(cx).journal.value.clone();

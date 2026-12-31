@@ -158,7 +158,7 @@ async fn conditions_can_be_typed_kept_and_copied(cx: &mut TestAppContext) {
             .unwrap_or_default();
         copied.starts_with("git log ")
             && copied.contains(r"'-Gcall\([12]\)'")
-            && copied.contains("--author=test@")
+            && copied.contains("--author=<test@")
     })
     .await;
 

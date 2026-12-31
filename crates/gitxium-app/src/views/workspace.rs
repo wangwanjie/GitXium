@@ -12,6 +12,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, NavigationDirection, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    base::motion::{Transition, TransitionState},
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -20,7 +21,7 @@ use gpui_kit::{
         tab::{Tab, TabBar},
         v_flex,
     },
-    div, px,
+    div, px, rems,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,8 +62,8 @@ use crate::{
     commands::{CompareEnd, Navigate},
     format,
     icons::IconName,
-    motion::Swap,
-    settings::{AppSettings, settings},
+    motion::{self, Swap},
+    settings::{AppSettings, settings, update_settings},
     state::{HistoryScope, RepoEvent, RepoState, filter::SavedFilter},
     surface, windows,
 };
@@ -156,6 +157,8 @@ pub struct Workspace {
     simple_shown: bool,
     /// What this tab brought from another window and what the views of a mode have not taken yet.
     luggage: Luggage,
+    /// How far the sidebar has come out, from 0 to 1.
+    sidebar_shown: TransitionState<f32>,
     /// Fades a page in: the mode, the page, and the page about a file over it.
     swap: Swap<(bool, Page, Option<*const FileSpec>)>,
 }
@@ -246,6 +249,7 @@ impl Workspace {
             terminal_full: false,
             simple_shown: settings(cx).simple,
             luggage,
+            sidebar_shown: TransitionState::default(),
             swap: Swap::default(),
         };
         this.ensure_mode(window, cx);
@@ -566,8 +570,29 @@ impl Workspace {
         self.in_sidebar(cx, |sidebar, cx| sidebar.fold_all(folded, cx));
     }
 
-    /// A terminal or a diff that fills the window would hide what happens there.
+    /// Folds the sidebar away or brings it back, in all windows.
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sidebar = self.professional.as_ref().map(|views| &views.sidebar);
+        // Nobody could see where the keyboard is
+        if sidebar.is_some_and(|sidebar| sidebar.read(cx).has_focus(window, cx)) {
+            self.focus(window, cx);
+        }
+        update_settings(cx, |settings| settings.sidebar_hidden ^= true);
+        cx.notify();
+    }
+
+    /// Whether the page on screen has its own button for the sidebar.
+    fn has_sidebar_button(&self, cx: &App) -> bool {
+        let history = self.professional.as_ref().map(|views| &views.history);
+        self.page == Page::History
+            && self.file.is_none()
+            && history.is_some_and(|history| !history.read(cx).covers())
+    }
+
+    /// A terminal or a diff that fills the window would hide what happens there, and so would a sidebar that is folded
+    /// away.
     fn in_sidebar(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Sidebar, &mut Context<Sidebar>)) {
+        update_settings(cx, |settings| settings.sidebar_hidden = false);
         self.show_repository(cx);
         self.leave_full(cx);
         if let Some(professional) = &self.professional {
@@ -1168,6 +1193,9 @@ impl Workspace {
             return None;
         }
         if kind == Kind::Refs && !settings(cx).simple {
+            if settings(cx).sidebar_hidden {
+                return None;
+            }
             return self.professional.as_ref()?.sidebar.read(cx).selection(cx);
         }
         let object = if settings(cx).simple {
@@ -1266,7 +1294,13 @@ impl Workspace {
         }
     }
 
-    fn render_professional(&self, views: &Professional, opacity: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_professional(
+        &self,
+        views: &Professional,
+        opacity: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let main = match (&self.file, self.page) {
             (Some(file), _) => self.render_file_page(&file.spec.path, &file.view, cx),
             (None, Page::Changes) => views.changes.clone().into_any_element(),
@@ -1277,6 +1311,50 @@ impl Workspace {
         };
         let repo = self.state.clone();
         let sidebar_width = repo.read(cx).widths.sidebar.unwrap_or(settings(cx).sidebar_width);
+        let is_hidden = settings(cx).sidebar_hidden;
+        let shown = self.sidebar_shown.sample(
+            if is_hidden { 0. } else { 1. },
+            Transition::new(motion::PANEL),
+            window,
+            cx,
+        );
+        let shown = shown.value.clamp(0., 1.);
+        if shown < 1. {
+            // It keeps its width and slides out of sight, instead of being laid out anew for every width in between
+            let width = sidebar_width.clamp(170., 420.);
+            // From the first frame on, or it could not take the keyboard
+            let sidebar = (shown > 0. || !is_hidden).then(|| {
+                div()
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .w(px(width * shown))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .w(px(width))
+                            .child(views.sidebar.clone()),
+                    )
+            });
+            return h_flex()
+                .size_full()
+                .items_stretch()
+                .children(sidebar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(rems(0.5 * (1. - shown)))
+                        .pr_2()
+                        .child(surface::sheet(cx).child(faded(main, opacity))),
+                )
+                .into_any_element();
+        }
         h_resizable("workspace-split")
             .with_handle_appearance(surface::seam())
             .on_resize(move |state, _, cx| {
@@ -1316,8 +1394,11 @@ impl Workspace {
                     this.go(back, window, cx);
                 }))
         };
+        let is_hidden = settings(cx).sidebar_hidden;
+        let sidebar = (is_hidden && !self.has_sidebar_button(cx)).then(sidebar_button);
         h_flex()
             .flex_none()
+            .children(sidebar)
             .child(step("go-back", IconName::ArrowLeft, t!("app.nav.back"), true))
             .child(step(
                 "go-forward",
@@ -1352,6 +1433,18 @@ impl Workspace {
     }
 }
 
+/// Folds the sidebar away and brings it back.
+pub fn sidebar_button() -> Button {
+    let command = &registry::TOGGLE_SIDEBAR;
+    common::icon_button(
+        "toggle-sidebar",
+        IconName::PanelLeft,
+        t!("history_bar.sidebar.toggle"),
+    )
+    .tooltip_with_action(t!("history_bar.sidebar.toggle"), &*command.action(), None)
+    .on_click(move |_, window, cx| perform(command, None, window, cx))
+}
+
 /// A page that has just taken the place of another one.
 fn faded(page: AnyElement, opacity: f32) -> impl IntoElement {
     div().size_full().opacity(opacity).child(page)
@@ -1381,7 +1474,7 @@ impl Render for Workspace {
                 .px_2()
                 .child(surface::sheet(cx).child(faded(self.render_simple(views), opacity)))
                 .into_any_element(),
-            (_, Some(views)) if !simple => self.render_professional(views, opacity, cx),
+            (_, Some(views)) if !simple => self.render_professional(views, opacity, window, cx),
             _ => div().into_any_element(),
         };
         if let Some(full) = &self.full {

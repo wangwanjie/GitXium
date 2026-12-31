@@ -132,6 +132,8 @@ pub struct Settings {
     /// The user's own keys by command id; an empty list means none.
     pub keymap: BTreeMap<String, Vec<String>>,
     pub sidebar_width: f32,
+    /// The sidebar of professional mode is folded away.
+    pub sidebar_hidden: bool,
     pub detail_width: f32,
     pub files_width: f32,
     /// Sizes of the first parts of the other split views, in pixels, by `views::common::Split`.
@@ -182,6 +184,7 @@ impl Default for Settings {
             scheme_explained: true,
             keymap: BTreeMap::new(),
             sidebar_width: 220.,
+            sidebar_hidden: false,
             detail_width: 460.,
             files_width: 320.,
             splits: BTreeMap::new(),

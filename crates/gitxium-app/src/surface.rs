@@ -31,9 +31,6 @@ const CLEAR_SHEET: f32 = 0.5;
 const READABLE: f32 = 4.5;
 const NOTICEABLE: f32 = 3.;
 
-/// How much of what is behind it a menu lets through. It cannot be blurred there, so it must stay a hint.
-const MENU: f32 = 0.96;
-
 /// Whether the system was asked for less transparency, as of the last look.
 struct Reduced(bool);
 
@@ -207,7 +204,8 @@ fn veil(color: Hsla, behind: Hsla) -> Hsla {
     })
 }
 
-/// Fits the colors that lie on a sheet to glass. Goes over a theme that has just been applied.
+/// Fits the colors that lie on a sheet to glass. Goes over a theme that has just been applied. Menus stay opaque: GPUI
+/// cannot blur what is behind them within the window, so it would show through as a second text.
 pub fn frost(cx: &mut App) {
     if !is_frosted(cx) {
         return;
@@ -215,7 +213,6 @@ pub fn frost(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.list_hover = veil(theme.list_hover, theme.background);
         theme.sidebar_accent = veil(theme.sidebar_accent, theme.background);
-        theme.popover = theme.popover.alpha(MENU);
     });
 }
 

@@ -436,6 +436,29 @@ async fn resting_on_a_message_tells_more_about_the_commit(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn the_card_does_not_cover_the_menu_of_a_commit(cx: &mut TestAppContext) {
+    let (repo, [three, ..]) = varied();
+    let ui = open(cx, &repo, Motion::Reduced).await;
+    ui.wait_for(cx, &three).await;
+    let row = id(three);
+    ui.act(cx, |window, cx| {
+        window.within(row.clone()).hover("commit-subject", cx);
+        window.within(row.clone()).right_click("commit-subject", cx);
+    });
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!ui.shows(cx, "commit-card"));
+    }
+    // Once the menu is closed, resting there tells more again
+    ui.press(cx, "escape");
+    let elsewhere = id("history-search");
+    ui.act(cx, |window, cx| window.hover(elsewhere, cx));
+    ui.act(cx, |window, cx| window.within(row).hover("commit-subject", cx));
+    ui.wait_for(cx, "commit-card").await;
+}
+
+#[gpui_kit::test]
 async fn the_highlight_follows_the_pointer_over_the_files(cx: &mut TestAppContext) {
     let (repo, [three, ..]) = varied();
     let ui = open(cx, &repo, Motion::Reduced).await;

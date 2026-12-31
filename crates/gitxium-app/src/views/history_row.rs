@@ -174,7 +174,15 @@ struct CommitCard {
 }
 
 impl Render for CommitCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The pointer still rests on the row when its menu opens, which the card would cover
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("PopupMenu"))
+        {
+            return div();
+        }
         let (theme, commit) = (cx.theme(), &self.commit);
         let quiet = theme.muted_foreground;
         // Clear of the pointer

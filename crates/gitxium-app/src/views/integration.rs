@@ -48,6 +48,8 @@ pub struct IntegrationView {
     /// Stops the work when nobody waits for it any more.
     cancel: Cancel,
     dialog: Option<DialogId>,
+    /// Another branch moves, and is checked out for it. Only a rebase makes sense then.
+    elsewhere: bool,
 }
 
 /// Merges of any kind conflict in the same files; a rebase does so depending on what it does with merges.
@@ -64,19 +66,49 @@ impl Drop for IntegrationView {
 }
 
 pub fn open(repo: &Entity<RepoState>, plan: IntegrationPlan, window: &mut Window, cx: &mut App) {
-    let title = t!(
-        "app.integrate.title",
-        source = source_name(&plan),
-        name = target_name(plan.branch.as_ref(), &plan.head)
-    );
+    show(repo, plan, Strategy::Merge, false, window, cx);
+}
+
+/// The same with a rebase chosen already.
+pub fn open_rebase(repo: &Entity<RepoState>, plan: IntegrationPlan, window: &mut Window, cx: &mut App) {
+    show(repo, plan, Strategy::Rebase, false, window, cx);
+}
+
+/// For a plan of `switch_rebase_plan`.
+pub fn open_switch_rebase(
+    repo: &Entity<RepoState>,
+    plan: IntegrationPlan,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    show(repo, plan, Strategy::Rebase, true, window, cx);
+}
+
+fn show(
+    repo: &Entity<RepoState>,
+    plan: IntegrationPlan,
+    strategy: Strategy,
+    elsewhere: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (source, name) = (source_name(&plan), target_name(plan.branch.as_ref(), &plan.head));
+    let title = if elsewhere {
+        t!("app.integrate.title_elsewhere", source = source, name = name)
+    } else if strategy == Strategy::Rebase {
+        t!("app.integrate.title_rebase", source = source, name = name)
+    } else {
+        t!("app.integrate.title", source = source, name = name)
+    };
     let view = cx.new(|_| IntegrationView {
         repo: repo.clone(),
         plan,
-        strategy: Strategy::Merge,
+        strategy,
         options: RebaseOptions::default(),
         predictions: HashMap::new(),
         cancel: Cancel::new(),
         dialog: None,
+        elsewhere,
     });
     view.update(cx, |view, cx| view.predict(cx));
     let shown = view.clone();
@@ -183,6 +215,12 @@ impl IntegrationView {
         };
         window.close_dialog_by_id(id, cx);
         let plan = self.plan.clone();
+        if self.elsewhere {
+            commands::run(&self.repo.clone(), Op::new("switch.rebase"), cx, move |repo| {
+                repo.switch_and_rebase(&plan, options.keep_merges)
+            });
+            return;
+        }
         let name = if strategy == Strategy::Rebase {
             "rebase"
         } else {
@@ -264,7 +302,9 @@ impl Render for IntegrationView {
         let (dirty, merges) = (plan.dirty, plan.own_merges);
         let rebases = self.strategy == Strategy::Rebase;
         // Everyday mode does not talk about rebasing and the like
-        let offered: &[Strategy] = if settings(cx).simple {
+        let offered: &[Strategy] = if self.elsewhere {
+            &[Strategy::Rebase]
+        } else if settings(cx).simple {
             &[Strategy::Merge]
         } else {
             &Strategy::ALL
@@ -275,13 +315,23 @@ impl Render for IntegrationView {
             .test_support()
             .gap_3()
             .text_sm()
-            .child(t!(
-                "app.integrate.intro",
-                source = source,
-                name = name,
-                incoming = plan.incoming_count,
-                own = plan.own_count
-            ))
+            .child(if self.elsewhere {
+                t!(
+                    "app.integrate.intro_elsewhere",
+                    source = source,
+                    name = name,
+                    incoming = plan.incoming_count,
+                    own = plan.own_count
+                )
+            } else {
+                t!(
+                    "app.integrate.intro",
+                    source = source,
+                    name = name,
+                    incoming = plan.incoming_count,
+                    own = plan.own_count
+                )
+            })
             .when(plan.incoming_count > 0, |this| {
                 this.child(
                     v_flex()
@@ -299,30 +349,32 @@ impl Render for IntegrationView {
                         .when(more > 0, |this| this.child(t!("app.publish.more", count = more))),
                 )
             })
-            .child(
-                RadioGroup::vertical("strategy")
-                    .selected_index(offered.iter().position(|strategy| *strategy == self.strategy))
-                    .children(offered.iter().enumerate().map(|(ix, strategy)| {
-                        let available = self.plan.blocker(*strategy).is_none();
-                        Radio::new(("strategy", ix)).label(Self::label(*strategy)).child(
-                            div().text_xs().text_color(muted).child(if available {
-                                self.describe(*strategy, &source, &name)
-                            } else {
-                                self.plan
-                                    .blocker(*strategy)
-                                    .map(Self::explain)
-                                    .unwrap_or_default()
-                            }),
-                        )
-                    }))
-                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                        if let Some(strategy) = offered.get(*ix) {
-                            this.strategy = *strategy;
-                            this.predict(cx);
-                            cx.notify();
-                        }
-                    })),
-            )
+            .when(!self.elsewhere, |this| {
+                this.child(
+                    RadioGroup::vertical("strategy")
+                        .selected_index(offered.iter().position(|strategy| *strategy == self.strategy))
+                        .children(offered.iter().enumerate().map(|(ix, strategy)| {
+                            let available = self.plan.blocker(*strategy).is_none();
+                            Radio::new(("strategy", ix)).label(Self::label(*strategy)).child(
+                                div().text_xs().text_color(muted).child(if available {
+                                    self.describe(*strategy, &source, &name)
+                                } else {
+                                    self.plan
+                                        .blocker(*strategy)
+                                        .map(Self::explain)
+                                        .unwrap_or_default()
+                                }),
+                            )
+                        }))
+                        .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                            if let Some(strategy) = offered.get(*ix) {
+                                this.strategy = *strategy;
+                                this.predict(cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .when(rebases && merges > 0, |this| {
                 this.child(
                     Checkbox::new("keep-merges")
@@ -333,7 +385,8 @@ impl Render for IntegrationView {
                         })),
                 )
             })
-            .when(rebases && dirty, |this| {
+            // What is not committed belongs to the branch that is left
+            .when(rebases && dirty && !self.elsewhere, |this| {
                 this.child(
                     Checkbox::new("autostash")
                         .label(t!("merge.autostash"))
@@ -345,11 +398,11 @@ impl Render for IntegrationView {
             })
             .children(prediction)
             .children(warnings.into_iter().map(|text| warning(text, cx)))
-            .child(
-                div()
-                    .text_color(muted)
-                    .child(t!("app.integrate.undo", source = source)),
-            )
+            .child(div().text_color(muted).child(if self.elsewhere {
+                t!("app.integrate.undo_elsewhere", source = source, name = name)
+            } else {
+                t!("app.integrate.undo", source = source)
+            }))
             .child(
                 h_flex()
                     .justify_end()

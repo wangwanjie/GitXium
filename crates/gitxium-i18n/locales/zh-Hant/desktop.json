@@ -274,6 +274,7 @@
   "desktop.tools.comparing": "開啟外部比對工具",
   "desktop.tools.diff": "外部比對工具",
   "desktop.tools.edit_file": "在編輯器中開啟檔案",
+  "desktop.tools.edit_in": "在 {editor} 中開啟",
   "desktop.tools.editor": "外部編輯器",
   "desktop.tools.external_diff": "用外部工具比對",
   "desktop.tools.not_found": "找不到{name}。請在設定中選擇程式。",

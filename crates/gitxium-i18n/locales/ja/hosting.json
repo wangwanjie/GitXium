@@ -196,6 +196,7 @@
   "hosting.command.web_remote": "リモートのページを開く",
   "hosting.command.web_file": "ファイルのページを開く",
   "hosting.command.connections": "アカウントと接続…",
+  "hosting.open_on": "{host} で開く",
   "app.alias.view_pulls": "MR/PR/レビュー",
   "app.alias.view_issues": "不具合/チケット",
   "app.alias.view_annotations": "行メモ/エージェントへの指示",
@@ -207,5 +208,11 @@
   "app.alias.branch_web": "ブランチをブラウザで開く",
   "app.alias.remote_web": "リモートをブラウザで開く",
   "app.alias.file_web": "ファイルをブラウザで開く",
-  "app.alias.app_accounts": "サインイン/トークン/SSH 鍵/プロキシ"
+  "app.alias.app_accounts": "サインイン/トークン/SSH 鍵/プロキシ",
+  "hosting.reason.no_site": "Web アドレスのあるリモートがありません",
+  "hosting.subject.commit": "コミット",
+  "hosting.subject.file": "ファイル",
+  "hosting.subject.project": "プロジェクト",
+  "hosting.subject.ref": "ブランチまたはタグ",
+  "hosting.subject.remote": "リモート"
 }

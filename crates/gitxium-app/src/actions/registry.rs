@@ -17,15 +17,16 @@ use gitxium_i18n::{Language, t, translate, translate_in};
 use gpui_kit::{Action, App, Context, Entity, Window};
 
 use super::{
-    scene::{Need, Scene, missing},
+    scene::{Head, Need, Scene, missing},
     schemes::Keys,
     target::{FileSource, Files, Kind, Object},
     *,
 };
 use crate::{
     closing,
-    commands::{self, Version, copy},
-    hosting::{self, Place},
+    commands::{self, Version, WorktreeFrom, copy},
+    format::shortened,
+    hosting,
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
     shell::Shell,
@@ -93,11 +94,13 @@ pub struct Command {
     pub id: &'static str,
     /// Translation key of the name without an object.
     label: &'static str,
-    /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}` and `{base}`.
+    /// Translation key of the name with an object; may use `{name}`, `{count}`, `{branch}`, `{base}` and `{editor}`.
     named: Option<&'static str>,
     /// Translation key of the name for several commits or repositories at once; may use `{count}`. Without it the
     /// command takes only one.
     many: Option<&'static str>,
+    /// The names above say where the current branch is, so `{key}_detached` is used when there is none.
+    names_head: bool,
     pub icon: IconName,
     /// English Git words, so commands are found whatever the interface language is.
     pub words: &'static str,
@@ -146,6 +149,7 @@ const fn command(
         label,
         named: None,
         many: None,
+        names_head: false,
         icon,
         words,
         scope,
@@ -173,6 +177,11 @@ impl Command {
 
     const fn many(mut self, key: &'static str) -> Self {
         self.many = Some(key);
+        self
+    }
+
+    const fn names_head(mut self) -> Self {
+        self.names_head = true;
         self
     }
 
@@ -298,37 +307,62 @@ impl Command {
                 t!("desktop.home.add_favorite")
             };
         }
-        if let (Some(key), Some(object)) = (self.many, object)
-            && (object.is_several() || object.kind() == Kind::Files && object.count() > 1)
+        if self.opens_page()
+            && let Some(site) = scene.site(object)
         {
-            return translate(key, &[("count", &object.count().to_string())]);
+            return hosting::open_on(&site.host);
         }
-        match (self.named, object) {
-            // Without a base its name would leave a gap in the text
-            (Some("app.compare.with_base"), Some(_)) if scene.compare_base().is_none() => self.label(),
+        let several = object
+            .is_some_and(|object| object.is_several() || object.kind() == Kind::Files && object.count() > 1);
+        let key = match (self.many.filter(|_| several), object) {
+            (Some(many), _) => Some(many),
+            (None, None) => None,
             // Several have no name in common
-            (_, Some(Object::Refs(refs))) if refs.len() != 1 => self.label(),
-            (Some(key), Some(object)) => {
-                let (name, count, branch) = (object.name(), object.count().to_string(), scene.branch());
-                let base = scene
-                    .compare_base()
-                    .map_or_else(String::new, |base| base.label.clone());
-                translate(
-                    key,
-                    &[
-                        ("name", &name),
-                        ("count", &count),
-                        ("branch", &branch),
-                        ("base", &base),
-                    ],
-                )
-            }
-            (_, Some(Object::Project(path))) if self.id == PIN_TAB.id && scene.is_pinned(path) => {
-                t!("app.command.unpin_tab")
-            }
-            _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
-            _ => self.label(),
+            (None, Some(Object::Refs(refs))) if refs.len() != 1 => None,
+            (None, Some(_)) => self.named,
+        };
+        let Some((key, object)) = key.zip(object) else {
+            return match object {
+                Some(Object::Project(path)) if self.id == PIN_TAB.id && scene.is_pinned(path) => {
+                    t!("app.command.unpin_tab")
+                }
+                _ if self.id == UNDO.id => scene.undo_label().unwrap_or_else(|| self.label()),
+                _ => self.label(),
+            };
+        };
+        let base = scene.compare_base().map(|base| shortened(&base.label));
+        // Without these the name would leave a gap in the text
+        if key == "app.compare.with_base" && base.is_none()
+            || key == EDIT_IN && scene.editor.is_none()
+            || self.names_head && scene.head().is_none()
+        {
+            return self.label();
         }
+        let (key, branch) = match scene.head() {
+            Some(Head::Branch(name)) => (key.to_owned(), shortened(&name)),
+            Some(Head::Detached) if self.names_head => (format!("{key}_detached"), String::new()),
+            _ => (key.to_owned(), String::new()),
+        };
+        translate(
+            &key,
+            &[
+                ("name", &shortened(&object.name())),
+                ("count", &object.count().to_string()),
+                ("branch", &branch),
+                ("base", &base.unwrap_or_default()),
+                ("editor", scene.editor.as_deref().unwrap_or_default()),
+            ],
+        )
+    }
+
+    /// Whether it opens a web page, whose host its name tells.
+    pub fn opens_page(&self) -> bool {
+        [&WEB_PROJECT, &WEB_COMMIT, &WEB_REF, &WEB_REMOTE, &WEB_FILE].contains(&self)
+    }
+
+    /// The icon in menus. Only the usual commands have one there: a column full of them helps nobody to find anything.
+    pub fn menu_icon(&self) -> Option<IconName> {
+        PICTURED.contains(&self).then_some(self.icon)
     }
 
     /// Whether the palette can ask for the object when nothing is selected.
@@ -385,8 +419,12 @@ impl Command {
     #[cfg(test)]
     pub fn translation_keys(&self) -> Vec<String> {
         let mut keys = vec![self.label.to_owned()];
-        keys.extend(self.named.map(str::to_owned));
-        keys.extend(self.many.map(str::to_owned));
+        for key in [self.named, self.many].into_iter().flatten() {
+            keys.push(key.to_owned());
+            if self.names_head {
+                keys.push(format!("{key}_detached"));
+            }
+        }
         if !self.is_handled_by_lists() {
             keys.push(self.alias_key());
         }
@@ -526,9 +564,10 @@ commands! {
         "explain ai changes",
         Run::Repo(|repo, window, cx| explain::changes(repo, DiffSource::Worktree, Vec::new(), window, cx)))
         .needs(&[Need::Changes]).reads();
-    WEB_PROJECT = command("web.project", "hosting.command.web_project", IconName::ExternalLink,
+    WEB_PROJECT = command("web.project", "hosting.command.web_project", IconName::Globe,
         "browse web page github gitlab gitee",
-        Run::Repo(|repo, _, cx| hosting::open_place(repo, Place::Project, None, cx))).reads();
+        Run::Repo(|repo, _, cx| hosting::open_page_of(repo, None, cx)))
+        .needs(&[Need::Site]).reads();
     RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
         Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Commits, window, cx)))
         .on(|| Box::new(ShowRescue)).reads();
@@ -826,6 +865,15 @@ commands! {
         "compare diff branch worktree",
         Run::Object(commands::compare_with_folder))
         .wants(Kind::Ref).named("app.compare.with_folder").reads().advanced();
+    COMPARE_COMMIT_HEAD = command("compare.commit_head", "app.compare.commit_with_head", IconName::Columns2,
+        "compare diff commit current branch head",
+        Run::Object(commands::compare_with_head))
+        .wants(Kind::Commit).named("app.compare.with_head").names_head().needs(&[Need::NotHead]).reads().advanced();
+    COMPARE_REF_HEAD = command("compare.ref_head", "app.compare.ref_with_head", IconName::Columns2,
+        "compare diff branch current branch head",
+        Run::Object(commands::compare_with_head))
+        .wants(Kind::Ref).named("app.compare.with_head").names_head().needs(&[Need::NotHead, Need::Commits])
+        .reads().advanced();
     COMPARE_CLEAR = command("compare.clear", "app.compare.clear", IconName::Close, "compare clear base",
         Run::Repo(|repo, _, cx| commands::set_compare_base(repo, None, cx)))
         .needs(&[Need::CompareBase]).reads().advanced();
@@ -913,9 +961,9 @@ commands! {
             explain::changes(repo, DiffSource::Commit { id }, Vec::new(), window, cx);
         }))
         .reads();
-    WEB_COMMIT = command("commit.web", "hosting.command.web_commit", IconName::ExternalLink, "browse web page commit",
-        Run::Commit(|repo, id, _, cx| hosting::open_place(repo, Place::Commit(id), None, cx)))
-        .reads();
+    WEB_COMMIT = command("commit.web", "hosting.command.web_commit", IconName::Globe, "browse web page commit",
+        Run::Object(|repo, object, _, cx| hosting::open_page_of(repo, Some(object), cx)))
+        .wants(Kind::Commit).needs(&[Need::Site]).reads();
     COMMIT_BRANCH = command("commit.branch", "app.history.branch_here", IconName::GitBranch, "branch from commit",
         Run::Commit(|repo, id, window, cx| commands::create_branch(repo, Some(id), window, cx)));
     BISECT_FROM = command("commit.bisect", "app.bisect.from_here", IconName::Search, "bisect good commit",
@@ -923,27 +971,39 @@ commands! {
         .professional();
     COMMIT_TAG = command("commit.tag", "app.history.tag_here", IconName::Tag, "tag commit",
         Run::Commit(|repo, id, window, cx| commands::create_tag(repo, Some(id), window, cx)));
+    COMMIT_WORKTREE = command("commit.worktree", "app.history.worktree_here", IconName::FolderTree,
+        "worktree add from commit",
+        Run::Commit(|repo, id, _, cx| commands::add_worktree_at(repo, WorktreeFrom::Commit(id), cx)))
+        .professional();
+    CONTAINING = command("commit.containing", "app.containing.command", IconName::GitBranch,
+        "branch tag --contains which branches include commit",
+        Run::Commit(commands::show_containing))
+        .reads();
     CHECKOUT_COMMIT = command("commit.checkout", "app.history.checkout", IconName::Check, "checkout detached head",
         Run::Commit(|repo, id, _, cx| commands::checkout_commit(repo, id, cx)))
         .needs(&[Need::Settled]).advanced();
-    CHERRY_PICK = command("commit.cherry_pick", "app.history.cherry_pick", IconName::Copy, "cherry-pick",
+    CHERRY_PICK = command("commit.cherry_pick", "app.history.cherry_pick", IconName::Cherry, "cherry-pick",
         Run::Object(|repo, object, window, cx| {
             commands::replay(repo, ReplayAction::CherryPick, object.commits().to_vec(), window, cx);
         }))
-        .wants(Kind::Commit).many("app.history.cherry_pick").needs(&[Need::Settled, Need::NotHead]).advanced();
+        .wants(Kind::Commit).named("app.history.cherry_pick_named").many("app.history.cherry_pick_many").names_head().needs(&[Need::Settled, Need::NotHead]).advanced();
     REVERT = command("commit.revert", "app.history.revert", IconName::Undo2, "revert",
         Run::Object(|repo, object, window, cx| {
             commands::replay(repo, ReplayAction::Revert, object.commits().to_vec(), window, cx);
         }))
-        .wants(Kind::Commit).many("app.history.revert").needs(&[Need::Settled]).advanced();
+        .wants(Kind::Commit).named("app.history.revert_named").many("app.history.revert_many").needs(&[Need::Settled]).advanced();
     INTEGRATE_COMMIT = command("commit.integrate", "app.history.integrate", IconName::GitMerge,
         "merge squash rebase onto commit",
         Run::Commit(commands::integrate_commit))
-        .needs(&[Need::Settled, Need::NotHead]).advanced();
+        .named("app.history.integrate_named").names_head().needs(&[Need::Settled, Need::NotHead]).advanced();
+    REBASE_ONTO_COMMIT = command("commit.rebase_onto", "app.history.rebase_onto", IconName::GitCompareArrows,
+        "rebase onto commit",
+        Run::Commit(commands::rebase_onto_commit))
+        .named("app.history.rebase_onto_named").names_head().needs(&[Need::Settled, Need::NotHead]).advanced();
     ORGANIZE = command("commit.organize", "app.history.organize", IconName::GripVertical,
         "interactive rebase squash fixup reword reorder drop",
         Run::Commit(commands::organize_history))
-        .needs(&[Need::Settled, Need::HasLater]).advanced();
+        .named("app.history.organize_named").needs(&[Need::Settled, Need::HasLater]).advanced();
     SPLIT_COMMIT = command("commit.split", "app.history.split", IconName::Scissors,
         "split divide break up commit",
         Run::Commit(commands::split_commit))
@@ -1022,13 +1082,32 @@ commands! {
             commands::create_branch(repo, Some(info.name.clone()), window, cx);
         }))
         .named("app.branch.from_named");
+    REF_TAG = command("branch.tag", "app.branch.tag_here", IconName::Tag, "tag branch tip",
+        Run::Ref(|repo, info, window, cx| commands::create_tag(repo, Some(info.target.clone()), window, cx)))
+        .named("app.branch.tag_here_named");
+    REF_WORKTREE = command("branch.worktree", "app.branch.worktree", IconName::FolderTree,
+        "worktree add checkout branch",
+        Run::Ref(|repo, info, _, cx| commands::add_worktree_at(repo, WorktreeFrom::Branch(info.clone()), cx)))
+        .named("app.branch.worktree_named").needs(&[Need::Branch, Need::NotHead, Need::FreeBranch, Need::Commits])
+        .professional();
     INTEGRATE = command("branch.integrate", "app.branch.integrate", IconName::GitMerge,
         "merge squash rebase fast-forward no-ff branch",
         Run::Ref(|repo, info, window, cx| {
             // A short name would mean the tag when a branch and a tag share it
             commands::integrate(repo, info.full_name.clone(), window, cx);
         }))
-        .named("app.branch.integrate_named").needs(&[Need::NotHead, Need::Settled, Need::Commits]);
+        .named("app.branch.integrate_named").names_head().needs(&[Need::NotHead, Need::Settled, Need::Commits]);
+    REBASE_ONTO = command("branch.rebase_onto", "app.branch.rebase_onto", IconName::GitCompareArrows,
+        "rebase onto branch",
+        Run::Ref(|repo, info, window, cx| commands::rebase_onto(repo, info.full_name.clone(), window, cx)))
+        .named("app.branch.rebase_onto_named").names_head()
+        .needs(&[Need::NotHead, Need::Settled, Need::Commits]).advanced();
+    SWITCH_AND_REBASE = command("branch.switch_rebase", "app.branch.switch_rebase", IconName::GitCompareArrows,
+        "checkout switch and rebase onto current branch",
+        Run::Ref(|repo, info, window, cx| commands::switch_and_rebase(repo, info.name.clone(), window, cx)))
+        .named("app.branch.switch_rebase_named").names_head()
+        .needs(&[Need::LocalBranch, Need::NotHead, Need::FreeBranch, Need::OnBranch, Need::Settled, Need::Commits])
+        .advanced();
     RENAME_BRANCH = command("branch.rename", "app.branch.rename", IconName::Pencil, "rename branch",
         Run::Ref(|repo, info, window, cx| commands::rename_branch(repo, info.name.clone(), window, cx)))
         .needs(&[Need::LocalBranch]);
@@ -1038,22 +1117,9 @@ commands! {
     COPY_REF = command("branch.copy_name", "app.branch.copy_name", IconName::Copy, "copy branch tag name",
         Run::Ref(|_, info, window, cx| copy(info.name.clone(), window, cx)))
         .reads();
-    WEB_REF = command("branch.web", "hosting.command.web_branch", IconName::ExternalLink, "browse web page branch",
-        Run::Object(|repo, object, _, cx| {
-            if let Object::Ref { info, remote } = object {
-                let place = match (info.kind, info.name.split_once('/')) {
-                    (RefKind::RemoteBranch, Some((_, branch))) => Place::Branch(branch.to_owned()),
-                    // The page of the tag's commit exists whatever the platform calls tags
-                    (RefKind::Tag, _) => Place::Commit(info.target.clone()),
-                    _ => match info.upstream.as_deref().and_then(|name| name.split_once('/')) {
-                        Some((_, branch)) => Place::Branch(branch.to_owned()),
-                        None => Place::Commit(info.target.clone()),
-                    },
-                };
-                hosting::open_place(repo, place, remote.clone(), cx);
-            }
-        }))
-        .wants(Kind::Ref).reads();
+    WEB_REF = command("branch.web", "hosting.command.web_branch", IconName::Globe, "browse web page branch",
+        Run::Object(|repo, object, _, cx| hosting::open_page_of(repo, Some(object), cx)))
+        .wants(Kind::Ref).needs(&[Need::Site]).reads();
     COPY_REF_COMMIT = command("branch.copy_commit", "app.branch.copy_commit", IconName::Copy,
         "copy commit id of branch tag rev-parse",
         Run::Ref(|_, info, window, cx| copy(info.target.clone(), window, cx)))
@@ -1095,13 +1161,9 @@ commands! {
             }
         }))
         .wants(Kind::Remote).reads();
-    WEB_REMOTE = command("remote.web", "hosting.command.web_remote", IconName::ExternalLink, "browse web page remote",
-        Run::Object(|repo, object, _, cx| {
-            if let Object::Remote(remote) = object {
-                hosting::open_place(repo, Place::Project, Some(remote.name.clone()), cx);
-            }
-        }))
-        .wants(Kind::Remote).reads();
+    WEB_REMOTE = command("remote.web", "hosting.command.web_remote", IconName::Globe, "browse web page remote",
+        Run::Object(|repo, object, _, cx| hosting::open_page_of(repo, Some(object), cx)))
+        .wants(Kind::Remote).needs(&[Need::Site]).reads();
     REMOVE_REMOTE = command("remote.remove", "app.remote.remove", IconName::Trash, "remote remove delete",
         Run::Object(|repo, object, window, cx| {
             if let Object::Remote(remote) = object {
@@ -1287,7 +1349,7 @@ commands! {
                 commands::integrate(repo, info.full_name.clone(), window, cx);
             }
         }))
-        .wants(Kind::Refs).named("app.branch.integrate_named")
+        .wants(Kind::Refs).named("app.branch.integrate_named").names_head()
         .needs(&[Need::OneRef, Need::NotHead, Need::Settled, Need::Commits]).professional().menu_only();
     REFS_DELETE = command("refs.delete", "repo.refs.delete", IconName::Trash, "delete branches tags",
         Run::Object(|repo, object, _, cx| {
@@ -1498,18 +1560,9 @@ commands! {
             explain::changes(repo, source, files.paths(), window, cx);
         })))
         .wants(Kind::Files).reads();
-    WEB_FILE = command("file.web", "hosting.command.web_file", IconName::ExternalLink, "browse web page file blob",
-        Run::Object(|repo, object, _, cx| with_files(object, |files| {
-            if let Some(file) = files.single() {
-                let revision = match &files.source {
-                    FileSource::Commit(id) | FileSource::Tree(id) => Some(id.clone()),
-                    _ => None,
-                };
-                let place = Place::File { revision, path: file.path.clone(), line: None };
-                hosting::open_place(repo, place, None, cx);
-            }
-        })))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded]).reads();
+    WEB_FILE = command("file.web", "hosting.command.web_file", IconName::Globe, "browse web page file blob",
+        Run::Object(|repo, object, _, cx| hosting::open_page_of(repo, Some(object), cx)))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::Site]).reads();
     BLAME = command("file.blame", "app.file.blame", IconName::User, "blame annotate",
         Run::Page(|view, object, window, cx| with_files(object, |files| view.show_blame(files, window, cx))))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Recorded, Need::OnDisk]).reads().advanced();
@@ -1582,7 +1635,7 @@ commands! {
         Run::Object(|repo, object, window, cx| with_files(object, |files| {
             commands::open_files_with(repo, files, window, cx);
         })))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::OnDisk]).reads();
+        .wants(Kind::Files).named(EDIT_IN).needs(&[Need::OneFile, Need::OnDisk]).reads();
     EXTERNAL_DIFF = command("file.external_diff", "desktop.tools.external_diff", IconName::Columns2,
         "external difftool compare",
         Run::Object(|repo, object, window, cx| with_files(object, |files| {
@@ -1890,6 +1943,61 @@ commands! {
         .on(|| Box::new(Activate)).keys(&["enter"]).reads();
 }
 
+/// Commands with an icon in menus.
+const PICTURED: &[&Command] = &[
+    &COMMIT_BRANCH,
+    &COMMIT_TAG,
+    &COMMIT_WORKTREE,
+    &REF_BRANCH,
+    &REF_TAG,
+    &REF_WORKTREE,
+    &PREVIEW_COMMIT,
+    &PREVIEW_REF,
+    &PREVIEW_STASH,
+    &PREVIEW_FILES,
+    &BROWSE_COMMIT,
+    &BROWSE_REF,
+    &COMPARE_COMMIT_HEAD,
+    &COMPARE_REF_HEAD,
+    &COMPARE_COMMIT_FOLDER,
+    &COMPARE_REF_FOLDER,
+    &EXTERNAL_DIFF,
+    &INTEGRATE,
+    &INTEGRATE_COMMIT,
+    &REBASE_ONTO,
+    &REBASE_ONTO_COMMIT,
+    &SWITCH_AND_REBASE,
+    &ORGANIZE,
+    &CHERRY_PICK,
+    &REVERT,
+    &PULL,
+    &PUSH,
+    &REFS_PULL,
+    &REFS_PUSH,
+    &REFS_FETCH,
+    &FETCH_REMOTE,
+    &PUSH_TAG,
+    &FILE_HISTORY,
+    &EDIT_OUTSIDE,
+    &REVEAL_FILE,
+    &RESTORE_FILE,
+    &EXPLAIN_COMMIT,
+    &EXPLAIN_FILES,
+    &WEB_COMMIT,
+    &WEB_REF,
+    &WEB_REMOTE,
+    &WEB_FILE,
+    &RENAME_BRANCH,
+    &DELETE_REF,
+    &REFS_DELETE,
+    &DROP_STASH,
+    &REMOVE_REMOTE,
+    &REMOVE_WORKTREE,
+];
+
+/// Names the program, which is only known while the application runs.
+const EDIT_IN: &str = "desktop.tools.edit_in";
+
 fn with_files(object: &Object, run: impl FnOnce(&Files)) {
     if let Object::Files(files) = object {
         run(files);
@@ -1953,7 +2061,7 @@ mod tests {
                     let text = translate_in(language, &key, &[]);
                     assert_ne!(text, key, "{} lacks {key} in {}", command.id, language.code());
                     // Anything else would show up literally in a menu
-                    let rest = ["{name}", "{count}", "{branch}", "{base}"]
+                    let rest = ["{name}", "{count}", "{branch}", "{base}", "{editor}"]
                         .iter()
                         .fold(text, |text, known| text.replace(known, ""));
                     assert!(!rest.contains(['{', '}']), "{key}: unknown placeholder in {rest}");

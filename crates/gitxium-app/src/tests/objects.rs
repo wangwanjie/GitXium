@@ -103,7 +103,7 @@ async fn simple_menus_leave_the_ticks_alone(cx: &mut TestAppContext) {
     // Nothing here is about the index, which simple mode does not have
     assert!(!ui.menu(cx).iter().any(|(label, _)| label.contains("tage")));
     ui.forget_copy(cx);
-    ui.choose(cx, "Copy full path");
+    ui.choose(cx, "Copy absolute path");
     ui.wait_gone(cx, "popup-menu").await;
     let copied = ui.copied(cx).unwrap();
     assert!(
@@ -236,9 +236,9 @@ async fn refs_and_journal_entries_can_be_named_and_found(cx: &mut TestAppContext
     let topic = repo.git(&["rev-parse", "topic"]);
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait_for(cx, "refs/heads/topic").await;
-    ui.open_menu(cx, "refs/heads/topic");
     ui.forget_copy(cx);
-    ui.choose(cx, "Copy its commit");
+    ui.submenu_on(cx, "refs/heads/topic", "Copy", "Copy its commit ID")
+        .await;
     ui.wait_gone(cx, "popup-menu").await;
     assert_eq!(ui.copied(cx).unwrap(), topic);
     // The row the menu was on still has the keyboard

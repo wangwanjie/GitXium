@@ -1,7 +1,7 @@
 //! Bringing two branches together: which branch moves where, before anything moves.
 
 use crate::{
-    error::{GitError, Result},
+    error::{ErrorCode, GitError, Result},
     integrate::MergeMode,
     model::Oid,
     repo::Repository,
@@ -134,8 +134,39 @@ pub(crate) fn short_ref(name: &str) -> &str {
 impl Repository {
     /// Compares the current branch with another one. Changes nothing.
     pub fn integration_plan(&self, source: &str) -> Result<IntegrationPlan> {
-        let source_head = self.resolve(source)?;
-        let head = self.resolve("HEAD")?;
+        let (source_head, head) = (self.resolve(source)?, self.resolve("HEAD")?);
+        self.relate(source, source_head, self.current_branch()?, head)
+    }
+
+    /// Like `integration_plan` with the sides swapped: how another local branch relates to the current one, which stays
+    /// where it is. Only meant for a rebase with `switch_and_rebase`. Changes nothing.
+    pub fn switch_rebase_plan(&self, branch: &str) -> Result<IntegrationPlan> {
+        self.check_ref_name("refs/heads/", branch)?;
+        let Some(current) = self.current_branch()? else {
+            return Err(GitError::invalid("no branch is checked out")
+                .with_hint("Check out the branch that the other one should be based on."));
+        };
+        if current == branch {
+            return Err(GitError::invalid(format!("{branch} is already checked out"))
+                .with_hint("Choose another branch to put on top of it."));
+        }
+        let head = self.resolve(&format!("refs/heads/{branch}"))?;
+        let source_head = self.resolve("HEAD")?;
+        self.relate(
+            &format!("refs/heads/{current}"),
+            source_head,
+            Some(branch.to_owned()),
+            head,
+        )
+    }
+
+    fn relate(
+        &self,
+        source: &str,
+        source_head: Oid,
+        branch: Option<String>,
+        head: Oid,
+    ) -> Result<IntegrationPlan> {
         let count = |args: &[&str]| -> Result<usize> {
             let output = self.git().args(["rev-list", "--count"]).args(args).run()?;
             output
@@ -166,9 +197,57 @@ impl Repository {
             ongoing: self.ongoing_blocks(),
             dirty: self.has_tracked_changes()?,
             staged: index.code != 0,
-            branch: self.current_branch()?,
+            branch,
             source_head,
             head,
+        })
+    }
+
+    /// Checks out the branch of a plan from `switch_rebase_plan` and puts its own commits on top of the branch that was
+    /// checked out until then. One undo takes back both steps.
+    pub fn switch_and_rebase(&self, plan: &IntegrationPlan, keep_merges: bool) -> Result<()> {
+        self.require_worktree()?;
+        let options = RebaseOptions {
+            autostash: false,
+            keep_merges,
+        };
+        let branch = plan
+            .branch
+            .as_deref()
+            .ok_or_else(|| GitError::invalid("no branch to rebase"))?;
+        let recheck = || {
+            let now = self.switch_rebase_plan(branch)?;
+            if (&now.source, &now.head, &now.source_head) != (&plan.source, &plan.head, &plan.source_head)
+                || now.own_published != plan.own_published
+            {
+                return Err(GitError::stale("one of the two branches"));
+            }
+            if now.blocker_with(Strategy::Rebase, options).is_some() {
+                return Err(GitError::invalid("the branch cannot be rebased now")
+                    .with_hint("Preview it again to see what is in the way."));
+            }
+            // Git would only notice at the commit that brings the file, and stop in the middle
+            if let Some(path) = self.inspect_switch(branch)?.files.first() {
+                return Err(GitError::new(
+                    ErrorCode::DirtyWorktree,
+                    format!("{path} is in the way of a file of {branch}"),
+                )
+                .with_hint("Commit it, stash it or move it away first."));
+            }
+            Ok(())
+        };
+        // Refused before anything is recorded
+        recheck()?;
+        self.guard_ignored(&plan.head)?;
+        self.mutate("switch.rebase", branch, |git| {
+            recheck()?;
+            git.env("GIT_EDITOR", ":")
+                .env("GIT_SEQUENCE_EDITOR", ":")
+                .arg("rebase")
+                .args(keep_merges.then_some("--rebase-merges"))
+                .args([&plan.source, branch])
+                .run()?;
+            Ok(())
         })
     }
 
@@ -224,7 +303,7 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{error::ErrorCode, remote::PushOptions, runner::Cancel, testing::TestRepo};
+    use crate::{prediction::Prediction, remote::PushOptions, runner::Cancel, testing::TestRepo};
 
     /// `main` and `topic` each have one commit of their own.
     fn diverged() -> TestRepo {
@@ -280,6 +359,88 @@ mod tests {
         for strategy in Strategy::ALL {
             assert_eq!(plan.blocker(strategy), Some(StrategyBlocker::UpToDate));
         }
+    }
+
+    #[test]
+    fn another_branch_is_checked_out_and_rebased_in_one_step() {
+        let repo = diverged();
+        // Git would take the tag for the branch
+        repo.git(&["tag", "topic", "main"]);
+        repo.write("untracked", "mine");
+        let (main, topic) = (
+            repo.git(&["rev-parse", "refs/heads/main"]),
+            repo.git(&["rev-parse", "refs/heads/topic"]),
+        );
+        let plan = repo.repo.switch_rebase_plan("topic").unwrap();
+        assert_eq!(
+            (plan.source_name(), plan.branch.as_deref()),
+            ("main", Some("topic"))
+        );
+        assert_eq!((plan.incoming_count, plan.own_count), (1, 1));
+        assert_eq!(
+            repo.repo
+                .predict(&plan, Strategy::Rebase, false, &Cancel::new())
+                .unwrap(),
+            Prediction::Clean
+        );
+        repo.repo.switch_and_rebase(&plan, false).unwrap();
+        assert_eq!(repo.git(&["branch", "--show-current"]), "topic");
+        assert_eq!(repo.git(&["log", "--format=%s", "HEAD"]), "topic\nmain\none");
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/main"]), main);
+        assert_eq!(repo.repo.journal(1).unwrap()[0].action, "switch.rebase");
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/topic"]), topic);
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), main);
+        assert_eq!(repo.read("untracked"), "mine");
+    }
+
+    #[test]
+    fn a_conflict_while_rebasing_another_branch_can_be_taken_back() {
+        let repo = diverged();
+        repo.commit("t", "ours", "main too");
+        let (main, topic) = (
+            repo.git(&["rev-parse", "main"]),
+            repo.git(&["rev-parse", "topic"]),
+        );
+        let plan = repo.repo.switch_rebase_plan("topic").unwrap();
+        let error = repo.repo.switch_and_rebase(&plan, false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        repo.repo.abort_ongoing().unwrap();
+        assert_eq!(repo.git(&["rev-parse", "topic"]), topic);
+        // The abort is a step of its own
+        repo.repo.undo().unwrap();
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), main);
+        assert_eq!(repo.git(&["rev-parse", "topic"]), topic);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn rebasing_another_branch_is_refused_before_anything_changes() {
+        let repo = diverged();
+        let refused = |plan: &IntegrationPlan, code: ErrorCode| {
+            let error = repo.repo.switch_and_rebase(plan, false).unwrap_err();
+            assert_eq!(error.code, code, "{error:?}");
+            assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+            assert_eq!(repo.repo.journal(1).unwrap(), vec![]);
+        };
+        let plan = repo.repo.switch_rebase_plan("topic").unwrap();
+        // A new file where the branch has one of its own
+        repo.write("t", "mine");
+        refused(&plan, ErrorCode::DirtyWorktree);
+        std::fs::remove_file(repo.path().join("t")).unwrap();
+        repo.write("a", "edited");
+        refused(&plan, ErrorCode::InvalidArgument);
+        repo.git(&["checkout", "-q", "--", "a"]);
+        repo.commit("m", "more", "moved on");
+        refused(&plan, ErrorCode::StalePlan);
+        for name in ["main", "missing", "--all"] {
+            assert!(repo.repo.switch_rebase_plan(name).is_err(), "{name}");
+        }
+        repo.git(&["switch", "-q", "--detach"]);
+        assert!(repo.repo.switch_rebase_plan("topic").is_err());
     }
 
     #[test]

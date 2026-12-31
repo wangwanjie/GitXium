@@ -65,5 +65,7 @@
   "action.handover.accept": "タスクの変更を取り込み",
   "action.restore_file.index": "ファイル1つのステージ内容を復元",
   "action.commit.split": "コミットを分割",
-  "action.commit.amend_into": "過去のコミットを修正"
+  "action.commit.amend_into": "過去のコミットを修正",
+  "action.app.containing.looking": "コミットを含むブランチを検索",
+  "action.switch.rebase": "ブランチをチェックアウトしてリベース"
 }

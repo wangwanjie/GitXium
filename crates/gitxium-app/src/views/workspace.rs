@@ -1126,6 +1126,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn compared_ends(&self, cx: &App) -> Option<(CompareEnd, CompareEnd)> {
+        match self.file.as_ref().map(|file| &file.view) {
+            Some(FilePage::Compare(view)) => Some(view.read(cx).ends()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn compared_lines(&self, cx: &App) -> Vec<String> {
         match self.file.as_ref().map(|file| &file.view) {
             Some(FilePage::Compare(view)) => view.read(cx).changed_lines(cx),

@@ -587,7 +587,7 @@ impl HostingView {
             })
             .when_some(page, |this, page| {
                 this.child(
-                    common::icon_button("hosting-web", IconName::ExternalLink, t!("hosting.open_page"))
+                    common::icon_button("hosting-web", IconName::ExternalLink, hosting::open_label(&page))
                         .on_click(move |_, _, cx| hosting::open(&page, cx)),
                 )
             })
@@ -840,7 +840,7 @@ impl Render for HostingView {
             Some(place) if !place.project.platform.has_api() => {
                 let open = place.project.page(&WebPage::Pulls).map(|page| {
                     Button::new("hosting-web-only")
-                        .label(t!("hosting.open_page"))
+                        .label(hosting::open_label(&page))
                         .on_click(move |_, _, cx| hosting::open(&page, cx))
                 });
                 common::empty_with(

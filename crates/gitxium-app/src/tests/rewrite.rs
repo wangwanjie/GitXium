@@ -518,7 +518,7 @@ async fn the_tip_of_a_branch_is_integrated_by_its_name(cx: &mut TestAppContext) 
     ui.wait_for(cx, &topic).await;
     ui.wait_for(cx, "refs/heads/topic").await;
     ui.open_menu(cx, &topic);
-    ui.choose(cx, "Merge into the current branch");
+    ui.choose(cx, "Merge this commit into main");
     ui.wait_for(cx, "integration-view").await;
     let label = ui.act(cx, |window, _| {
         window
@@ -542,7 +542,7 @@ async fn the_tip_of_a_branch_is_integrated_by_its_name(cx: &mut TestAppContext) 
     // A commit inside a branch has no name of its own
     ui.wait_gone(cx, "integration-view").await;
     ui.open_menu(cx, &one);
-    ui.choose(cx, "Merge into the current branch");
+    ui.choose(cx, "Merge this commit into main");
     ui.wait_for(cx, "integration-view").await;
     let label = ui.act(cx, |window, _| {
         window

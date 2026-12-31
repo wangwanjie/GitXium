@@ -374,12 +374,9 @@ impl Shell {
 
     pub fn scene<'a>(&self, cx: &'a App) -> Scene<'a> {
         Scene {
-            repo: self.active_state(cx),
-            settings: settings(cx),
             tabs: self.tabs.len(),
-            windows: windows::all(cx),
             window: Some(self.window),
-            closed_tabs: session::closed_count(cx),
+            ..Scene::of(self.active_state(cx), cx)
         }
     }
 

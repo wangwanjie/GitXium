@@ -69,6 +69,7 @@ mod merge_window;
 mod merging;
 mod motion;
 mod navigation;
+mod object_menus;
 mod objects;
 mod past;
 mod preview;

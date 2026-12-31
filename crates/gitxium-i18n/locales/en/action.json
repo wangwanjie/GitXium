@@ -65,5 +65,7 @@
   "action.handover.accept": "Take changes from task",
   "action.restore_file.index": "Restore one staged file",
   "action.commit.split": "Split commit",
-  "action.commit.amend_into": "Amend an older commit"
+  "action.commit.amend_into": "Amend an older commit",
+  "action.app.containing.looking": "Look for branches with a commit",
+  "action.switch.rebase": "Check out branch and rebase"
 }

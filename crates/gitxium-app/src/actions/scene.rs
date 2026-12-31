@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use gitxium_core::{
+    hosting::Accounts,
     journal::{next_redo, next_undo, sent_since},
     model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefInfo, RefKind, Status},
     submodule::SubmoduleState,
@@ -12,8 +13,9 @@ use gpui_kit::{App, WindowId};
 
 use super::target::{FileSource, Files, Kind, Object};
 use crate::{
-    commands::CompareEnd,
+    commands::{self, CompareEnd},
     format::operation_in,
+    hosting::{self, Site},
     impact::entry_name_in,
     session,
     settings::{Settings, settings},
@@ -30,6 +32,17 @@ pub struct Scene<'a> {
     pub window: Option<WindowId>,
     /// Tabs and windows that can be opened again.
     pub closed_tabs: usize,
+    /// What is known about servers, for the names of web pages.
+    pub accounts: Option<&'a Accounts>,
+    /// The program that opens files.
+    pub editor: Option<String>,
+}
+
+/// What the current position is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    Branch(String),
+    Detached,
 }
 
 /// A condition of a command. The first one that does not hold is the reason shown to the user.
@@ -130,6 +143,8 @@ pub enum Need {
     UnlockedWorktree,
     /// The file is a submodule.
     SubmoduleFile,
+    /// There is a remote with an address that can have web pages.
+    Site,
 }
 
 impl<'a> Scene<'a> {
@@ -142,6 +157,8 @@ impl<'a> Scene<'a> {
             windows: windows::all(cx),
             window: None,
             closed_tabs: session::closed_count(cx),
+            accounts: hosting::known(cx),
+            editor: commands::editor_name(cx),
         }
     }
 
@@ -150,12 +167,26 @@ impl<'a> Scene<'a> {
         repo.status().ok_or_else(|| t!("app.reason.loading"))
     }
 
-    /// The checked-out branch, for labels such as "Merge topic into main".
-    pub fn branch(&self) -> String {
-        self.status()
-            .ok()
-            .and_then(|status| status.branch.clone())
-            .unwrap_or_else(|| "HEAD".into())
+    /// Where the repository is, for labels such as "Merge topic into main". `None` while that is being read.
+    pub fn head(&self) -> Option<Head> {
+        let status = self.status().ok()?;
+        Some(status.branch.clone().map_or(Head::Detached, Head::Branch))
+    }
+
+    /// The remote and host whose page would open.
+    pub fn site(&self, object: Option<&Object>) -> Option<Site> {
+        hosting::site(self.repo?, self.accounts, object)
+    }
+
+    fn check_site(&self, object: Option<&Object>) -> Result<(), String> {
+        let repo = self.repo.ok_or_else(|| t!("app.reason.no_repository"))?;
+        if self.site(object).is_some() {
+            Ok(())
+        } else if repo.remotes.value.is_none() {
+            Err(t!("app.reason.loading"))
+        } else {
+            Err(t!("hosting.reason.no_site"))
+        }
     }
 
     pub fn check(&self, need: Need, object: Option<&Object>) -> Result<(), String> {
@@ -217,6 +248,7 @@ impl<'a> Scene<'a> {
                 );
                 require(skips, || t!("app.reason.nothing_to_skip"))
             }
+            Need::Site => self.check_site(object),
             Need::CompareBase => require(self.compare_base().is_some(), || t!("app.reason.no_compare_base")),
             Need::Recent => require(!self.settings.recent.is_empty(), || t!("app.home.recent_empty")),
             Need::Flow => require(self.flow().is_some_and(|flow| flow.config.is_some()), || {
@@ -306,6 +338,7 @@ impl<'a> Scene<'a> {
     fn check_object(&self, need: Need, object: &Object) -> Option<Result<(), String>> {
         let require = |holds: bool, reason: String| Some(if holds { Ok(()) } else { Err(reason) });
         match (need, object) {
+            (Need::Site, object) => Some(self.check_site(Some(object))),
             (Need::NotHead, Object::Commit(id)) => {
                 let head = self.status().ok().and_then(|status| status.head.as_ref());
                 require(head != Some(id), t!("app.reason.is_head"))

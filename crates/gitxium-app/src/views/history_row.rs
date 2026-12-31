@@ -17,10 +17,14 @@ use crate::{
     actions::{
         item,
         registry::{self, Command},
+        reset_title,
+        scene::Scene,
+        submenu,
         target::{Object, Target},
     },
     commands::custom_items,
     format,
+    icons::IconName,
     state::{
         HistoryRow, RefIndex, RepoState,
         history_layout::{Column, ColumnLayout},
@@ -297,23 +301,18 @@ fn render_subject(
         .into_any_element()
 }
 
-/// Comparing needs several entries, which would push the everyday ones off the screen.
+/// Comparing with something picked before, which is needed less often than the entries above it.
 pub fn compare_menu(
     menu: PopupMenu,
-    commands: [&'static Command; 3],
+    commands: &[&'static Command],
     target: &Target,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let target = target.clone();
-    menu.submenu(t!("app.compare.page_title"), window, cx, move |menu, _, cx| {
-        commands
-            .iter()
-            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
-    })
+    submenu(menu, None, t!("app.compare.more"), commands, target, window, cx)
 }
 
-/// Commands for one commit.
+/// Commands for one commit, from what leaves everything as it is to what rewrites history.
 pub fn commit_menu(
     menu: PopupMenu,
     repo: &Entity<RepoState>,
@@ -322,77 +321,116 @@ pub fn commit_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let target = Target::new(repo, Object::Commit(id.to_owned()));
+    let add = |menu: PopupMenu, commands: &[&'static Command], cx: &App| {
+        commands
+            .iter()
+            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    };
     // The longest menu there is; by default half of the window cuts a row in two
-    let menu = menu.max_h(window.viewport_size().height * 0.9);
-    let menu = [&registry::PREVIEW_COMMIT, &registry::BROWSE_COMMIT]
-        .into_iter()
-        .fold(menu.label(format::short_id(id).to_owned()), |menu, command| {
-            menu.item(item(command, &target, cx))
-        });
-    let compare = [
-        &registry::COMPARE_BASE_COMMIT,
-        &registry::COMPARE_COMMIT,
-        &registry::COMPARE_COMMIT_FOLDER,
-    ];
-    let menu = compare_menu(menu, compare, &target, window, cx).separator();
-    let menu = [
-        &registry::CHECKOUT_COMMIT,
-        &registry::COMMIT_BRANCH,
-        &registry::COMMIT_TAG,
-        &registry::BISECT_FROM,
-        &registry::COMMIT_TERMINAL,
-    ]
-    .into_iter()
-    .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    let menu = menu
+        .max_h(window.viewport_size().height * 0.9)
+        .label(format::short_id(id).to_owned());
+    let menu = add(
+        menu,
+        &[
+            &registry::CHECKOUT_COMMIT,
+            &registry::COMMIT_BRANCH,
+            &registry::COMMIT_TAG,
+            &registry::COMMIT_WORKTREE,
+        ],
+        cx,
+    )
     .separator();
-    let menu = [
-        &registry::CHERRY_PICK,
-        &registry::REVERT,
-        &registry::INTEGRATE_COMMIT,
-        &registry::MOVE_COMMITS,
-    ]
-    .into_iter()
-    .fold(menu, |menu, command| menu.item(item(command, &target, cx)));
-    let rewrite = target.clone();
-    let menu = menu
-        .submenu(t!("app.history.rewrite"), window, cx, move |menu, _, cx| {
-            [
-                &registry::REWORD,
-                &registry::SQUASH,
-                &registry::FIXUP,
-                &registry::SPLIT_COMMIT,
-                &registry::DROP_COMMIT,
-                &registry::AMEND_INTO,
-                &registry::CORRECT_AUTHOR,
-            ]
-            .into_iter()
-            .fold(menu, |menu, command| menu.item(item(command, &rewrite, cx)))
-            .separator()
-            .item(item(&registry::ORGANIZE, &rewrite, cx))
-        })
-        .separator();
-    let (reset, export) = (target.clone(), target.clone());
-    let menu = menu
-        .submenu(t!("app.history.reset"), window, cx, move |menu, _, cx| {
-            menu.item(item(&registry::RESET_SOFT, &reset, cx))
-                .item(item(&registry::RESET_MIXED, &reset, cx))
-                .item(item(&registry::RESET_HARD, &reset, cx))
-        })
-        .item(item(&registry::RESTORE_VERSION, &target, cx))
-        .separator()
-        .item(item(&registry::COPY_SHORT_COMMIT, &target, cx))
-        .item(item(&registry::COPY_COMMIT, &target, cx))
-        .item(item(&registry::COPY_MESSAGE, &target, cx))
-        .item(item(&registry::COPY_LINK, &target, cx))
-        .submenu(t!("app.archive.export"), window, cx, move |menu, _, cx| {
-            menu.item(item(&registry::EXPORT_COMMIT, &export, cx)).item(item(
-                &registry::ARCHIVE_COMMIT,
-                &export,
-                cx,
-            ))
-        })
-        .separator()
-        .item(item(&registry::EXPLAIN_COMMIT, &target, cx))
-        .item(item(&registry::WEB_COMMIT, &target, cx));
+    let menu = add(
+        menu,
+        &[
+            &registry::PREVIEW_COMMIT,
+            &registry::BROWSE_COMMIT,
+            &registry::COMPARE_COMMIT_HEAD,
+            &registry::COMPARE_COMMIT_FOLDER,
+        ],
+        cx,
+    );
+    let compare = [&registry::COMPARE_BASE_COMMIT, &registry::COMPARE_COMMIT];
+    let menu = compare_menu(menu, &compare, &target, window, cx);
+    let menu = add(
+        menu,
+        &[
+            &registry::CONTAINING,
+            &registry::EXPLAIN_COMMIT,
+            &registry::BISECT_FROM,
+            &registry::COMMIT_TERMINAL,
+        ],
+        cx,
+    )
+    .separator();
+    let menu = add(
+        menu,
+        &[
+            &registry::INTEGRATE_COMMIT,
+            &registry::REBASE_ONTO_COMMIT,
+            &registry::ORGANIZE,
+            &registry::CHERRY_PICK,
+            &registry::REVERT,
+        ],
+        cx,
+    )
+    .separator();
+    let reset = reset_title(&Scene::of(Some(repo.read(cx)), cx));
+    let menu = submenu(
+        menu,
+        None,
+        reset,
+        &[
+            &registry::RESET_SOFT,
+            &registry::RESET_MIXED,
+            &registry::RESET_HARD,
+        ],
+        &target,
+        window,
+        cx,
+    );
+    let menu = submenu(
+        menu,
+        Some(IconName::Pencil),
+        t!("app.history.rewrite"),
+        &[
+            &registry::REWORD,
+            &registry::SQUASH,
+            &registry::FIXUP,
+            &registry::SPLIT_COMMIT,
+            &registry::DROP_COMMIT,
+            &registry::AMEND_INTO,
+            &registry::CORRECT_AUTHOR,
+        ],
+        &target,
+        window,
+        cx,
+    );
+    let menu = add(menu, &[&registry::MOVE_COMMITS, &registry::RESTORE_VERSION], cx).separator();
+    let menu = submenu(
+        menu,
+        Some(IconName::Copy),
+        t!("app.menu.copy"),
+        &[
+            &registry::COPY_SHORT_COMMIT,
+            &registry::COPY_COMMIT,
+            &registry::COPY_MESSAGE,
+            &registry::COPY_LINK,
+        ],
+        &target,
+        window,
+        cx,
+    );
+    let menu = add(menu, &[&registry::WEB_COMMIT], cx);
+    let menu = submenu(
+        menu,
+        None,
+        t!("app.archive.export"),
+        &[&registry::EXPORT_COMMIT, &registry::ARCHIVE_COMMIT],
+        &target,
+        window,
+        cx,
+    );
     custom_items(menu, &target, cx)
 }

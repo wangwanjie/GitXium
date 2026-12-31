@@ -9,6 +9,7 @@ use gpui_kit::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, WindowId, 
 use super::{
     Invoke, OpenProject, RunCustom, ShowWindow,
     registry::{self as all, Command},
+    reset_title,
     scene::Scene,
     target::{Kind, Object},
     unavailable,
@@ -85,6 +86,8 @@ enum Title {
     Commit,
     /// Names the branch or tag selected in the sidebar, or says how many there are.
     Refs,
+    /// Names the branch that a reset moves.
+    Reset,
 }
 
 use Node::{Command as C, Separator, Text};
@@ -171,6 +174,9 @@ const VIEW: &[Node] = &[
             Separator,
             C(&all::COMPARE_COMMIT),
             C(&all::COMPARE_REF),
+            Separator,
+            C(&all::COMPARE_COMMIT_HEAD),
+            C(&all::COMPARE_REF_HEAD),
             Separator,
             C(&all::COMPARE_COMMIT_FOLDER),
             C(&all::COMPARE_REF_FOLDER),
@@ -307,12 +313,16 @@ const REPOSITORY: &[Node] = &[
 const BRANCH: &[Node] = &[
     C(&all::CREATE_BRANCH),
     C(&all::SWITCH),
+    C(&all::REF_WORKTREE),
+    C(&all::REF_TAG),
     Separator,
     // Also in the repository menu, but this is where they are looked for
     C(&all::PULL),
     C(&all::PUSH),
     C(&all::FETCH),
     C(&all::INTEGRATE),
+    C(&all::REBASE_ONTO),
+    C(&all::SWITCH_AND_REBASE),
     Node::Group(
         Title::Refs,
         &[
@@ -357,13 +367,16 @@ const BRANCH: &[Node] = &[
             Separator,
             C(&all::COMMIT_BRANCH),
             C(&all::COMMIT_TAG),
+            C(&all::COMMIT_WORKTREE),
             C(&all::CHECKOUT_COMMIT),
+            C(&all::CONTAINING),
             C(&all::BISECT_FROM),
             C(&all::COMMIT_TERMINAL),
             Separator,
             C(&all::CHERRY_PICK),
             C(&all::REVERT),
             C(&all::INTEGRATE_COMMIT),
+            C(&all::REBASE_ONTO_COMMIT),
             C(&all::ORGANIZE),
             C(&all::SPLIT_COMMIT),
             C(&all::AMEND_INTO),
@@ -378,7 +391,7 @@ const BRANCH: &[Node] = &[
             Separator,
             C(&all::RESTORE_VERSION),
             Node::Group(
-                Title::Plain("app.history.reset"),
+                Title::Reset,
                 &[C(&all::RESET_SOFT), C(&all::RESET_MIXED), C(&all::RESET_HARD)],
             ),
         ],
@@ -584,6 +597,7 @@ fn entries<'a>(
                         Some(commit) => t!("app.menu.commit_named", name = commit.name()),
                         None => t!("app.menu.commit"),
                     },
+                    Title::Reset => reset_title(scene),
                     Title::Refs => {
                         selection(Kind::Refs).map_or_else(|| t!("app.menu.refs"), |refs| refs.name())
                     }

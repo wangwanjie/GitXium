@@ -65,5 +65,7 @@
   "action.handover.accept": "從任務接收改動",
   "action.restore_file.index": "還原單一檔案的暫存內容",
   "action.commit.split": "拆分提交",
-  "action.commit.amend_into": "修訂較早的提交"
+  "action.commit.amend_into": "修訂較早的提交",
+  "action.app.containing.looking": "尋找包含提交的分支",
+  "action.switch.rebase": "簽出分支並重定基底"
 }

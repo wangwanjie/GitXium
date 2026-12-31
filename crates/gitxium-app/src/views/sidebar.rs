@@ -1266,7 +1266,10 @@ fn ref_menu(
         .when(is_flow_branch(repo, info, cx), |menu| {
             add(menu, &target, &[&registry::FLOW_FINISH], cx)
         }),
-        RefKind::Tag => on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx),
+        RefKind::Tag => {
+            let menu = add(menu, &target, &[&registry::TAG_RELEASE_NOTES], cx);
+            on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx)
+        }
         RefKind::RemoteBranch => menu,
     };
     let menu = add(

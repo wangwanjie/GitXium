@@ -290,13 +290,10 @@ fn contains_folded(text: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-/// First second of a day in local time, and the first one after it. Takes `2026-12-24`, `today`, `yesterday` and
-/// how long ago it was, such as `7d`, `2w`, `3m` or `1y`.
-pub fn day(text: &str, now: &ZonedDateTime) -> std::result::Result<(i64, i64), QueryError> {
-    let wrong = || QueryError::Date(text.to_owned());
-    let today = now.date();
+/// A day as it is typed: `2026-12-24`, `today`, `yesterday` and how long ago it was, such as `7d`, `2w`, `3m` or `1y`.
+pub fn date(text: &str, today: Date) -> std::result::Result<Date, QueryError> {
     let ago = |span: Span| today.checked_sub(span).ok();
-    let date = match text.to_ascii_lowercase().as_str() {
+    match text.to_ascii_lowercase().as_str() {
         "today" => Some(today),
         "yesterday" => today.yesterday().ok(),
         // The parser alone would also accept `20261224` and a time after the date
@@ -317,7 +314,13 @@ pub fn day(text: &str, now: &ZonedDateTime) -> std::result::Result<(i64, i64), Q
             }
         }),
     }
-    .ok_or_else(wrong)?;
+    .ok_or_else(|| QueryError::Date(text.to_owned()))
+}
+
+/// First second of a day in local time, and the first one after it. For the forms of a day, see [`date`].
+pub fn day(text: &str, now: &ZonedDateTime) -> std::result::Result<(i64, i64), QueryError> {
+    let wrong = || QueryError::Date(text.to_owned());
+    let date = date(text, now.date())?;
     let zone = now.time_zone().clone();
     let start = |date: Date| Some(date.to_zoned_datetime(zone.clone()).ok()?.timestamp().as_second());
     let next = date.tomorrow().ok().ok_or_else(wrong)?;

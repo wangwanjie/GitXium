@@ -69,6 +69,7 @@ mod navigation;
 mod objects;
 mod past;
 mod preview;
+mod recap;
 mod recovery;
 mod reopen;
 mod repo_tools;

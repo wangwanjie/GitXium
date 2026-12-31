@@ -37,6 +37,7 @@ use crate::{
         crash_reports, custom_actions, explain, guide,
         history::{columns::next_detail_place, scope::toggle_current},
         hosting::Kind as HostingKind,
+        release_notes,
         rescue::Section as RescueSection,
         rework::Wish,
         settings_dialog, shortcuts,
@@ -765,6 +766,16 @@ commands! {
     CREATE_TAG = command("tag.create", "app.command.tag", IconName::Tag, "tag create",
         Run::Repo(|repo, window, cx| commands::create_tag(repo, None, window, cx)))
         .on(|| Box::new(CreateTag)).needs(&[Need::Commits]);
+    RELEASE_NOTES = command("repository.release_notes", "recap.release.command", IconName::ScrollText,
+        "release notes changelog log tag",
+        Run::Repo(|repo, window, cx| release_notes::open(repo, None, None, window, cx)))
+        .needs(&[Need::Commits]).reads();
+    TAG_RELEASE_NOTES = command("tag.release_notes", "recap.release.command", IconName::ScrollText,
+        "release notes changelog log tag",
+        Run::Ref(|repo, info, window, cx| {
+            release_notes::open(repo, None, Some(info.full_name.clone()), window, cx);
+        }))
+        .wants(Kind::Ref).named("recap.release.command_named").needs(&[Need::Tag]).reads().menu_only();
     CHECKPOINT = command("repository.checkpoint", "app.command.checkpoint", IconName::Save, "checkpoint snapshot",
         Run::Repo(commands::create_checkpoint))
         .on(|| Box::new(CreateCheckpoint));
@@ -1679,6 +1690,10 @@ commands! {
     // ---- The application ----
     SCAN_FOLDER = command("app.scan", "desktop.home.scan", IconName::FolderSearch, "scan find repositories folder",
         Run::App(Shell::scan_folder))
+        .reads();
+    RECAP = command("app.recap", "recap.command", IconName::ClipboardList,
+        "recap report standup daily weekly today yesterday week",
+        Run::App(Shell::show_recap))
         .reads();
     IMPORT_SOURCETREE = command("app.import_sourcetree", "import.command", IconName::FolderTree,
         "sourcetree import bookmarks accounts migrate atlassian",

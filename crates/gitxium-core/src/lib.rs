@@ -62,6 +62,7 @@ pub mod proxy;
 pub mod publish;
 pub mod query;
 pub mod rebuild;
+pub mod recap;
 pub mod reflog;
 pub mod refs;
 pub mod remote;

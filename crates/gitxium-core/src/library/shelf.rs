@@ -419,7 +419,7 @@ fn unusable(reason: &str) -> GitError {
     .with_hint("Nothing was changed. Start GitXium once; it puts a damaged file aside.")
 }
 
-fn read_settings(config: &Path) -> Result<Value> {
+pub(crate) fn read_settings(config: &Path) -> Result<Value> {
     let bytes = match std::fs::read(config.join(FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Null),
         bytes => bytes?,

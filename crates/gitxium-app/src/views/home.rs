@@ -2,6 +2,7 @@
 
 mod drop;
 mod list;
+mod recap;
 mod scan;
 mod sourcetree;
 mod update;
@@ -12,6 +13,7 @@ use gitxium_core::{
     ErrorCode, GitError,
     cloning::CloneOptions,
     hosting::{Account, GitLogin},
+    model::Oid,
     remote::Progress as CloneProgress,
     runner::Cancel,
 };
@@ -21,7 +23,7 @@ use gpui_kit::{
     IntoElement, ListAlignment, ListState, MouseButton, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
@@ -31,6 +33,8 @@ use gpui_kit::{
     },
     div, px, rems,
 };
+
+pub use recap::labels;
 
 use super::{clone_form, common::Split, list::RowAnchor, selection::Selection};
 use crate::{
@@ -57,6 +61,8 @@ const OVERDRAW: f32 = 200.;
 
 pub enum HomeEvent {
     Open(PathBuf),
+    /// The repository with this commit in view.
+    OpenCommit(PathBuf, Oid),
     /// Other repositories are selected than before.
     Selected,
 }
@@ -73,6 +79,8 @@ pub struct Home {
     filter: Entity<InputState>,
     overviews: Entity<Overviews>,
     updating: update::Updating,
+    /// Takes the place of the list while it is open.
+    recap: Option<Entity<recap::RecapPage>>,
     selected: Selection<list::Place>,
     focus: FocusHandle,
     anchor: RowAnchor,
@@ -113,6 +121,7 @@ impl Home {
             filter,
             overviews,
             updating: update::Updating::default(),
+            recap: None,
             selected: Selection::default(),
             focus: cx.focus_handle().tab_stop(true),
             anchor: RowAnchor::default(),
@@ -192,6 +201,8 @@ impl Home {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its progress is shown above the list
+        self.close_recap(window, cx);
         let name = repository_name(&url);
         let path = folder.join(&name);
         let cancel = Cancel::new();
@@ -405,6 +416,14 @@ impl Home {
                 &registry::SCAN_FOLDER,
             ),
         ];
+        let report = side_button(
+            "home-recap",
+            IconName::ClipboardList,
+            t!("recap.title"),
+            &registry::RECAP,
+        )
+        .selected(self.recap.is_some())
+        .tooltip(t!("recap.side_hint"));
         v_flex()
             .id("home-side")
             .test_support()
@@ -414,6 +433,7 @@ impl Home {
             .gap_5()
             .child(side_group(t!("desktop.home.start"), start, cx))
             .child(side_group(t!("desktop.home.arrange"), arrange, cx))
+            .child(side_group(t!("recap.side"), [report], cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -438,7 +458,10 @@ impl Render for Home {
             .cloning
             .as_ref()
             .map(|cloning| self.render_cloning(cloning, cx));
-        let list = self.render_list(cloning, cx);
+        let list = match &self.recap {
+            Some(recap) => recap.clone().into_any_element(),
+            None => self.render_list(cloning, cx),
+        };
         let root = div().id("home").test_support();
         Self::attach_drop(root, cx)
             .relative()

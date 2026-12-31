@@ -154,6 +154,8 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `get_issue` | 一个 Issue 和它的评论 | `id`、`page`、`remote` |
 | `list_projects` | 桌面首页的分组和仓库 | `group`、`status`（另看分支、领先落后和改动）、`skip` |
 | `scan_folder` | 在文件夹里找 Git 仓库，并指出哪些已在首页 | `folder`、`depth` |
+| `get_work_recap` | 用户在一段时间里做了什么，供写日报、周报：自己的提交按仓库和日期列出（拣选、变基、修补后的同一提交只算一次），以及未提交和未推送的数量 | `period`（today / yesterday / this_week / last_week，默认 today）或 `since`、`until`；`paths` 或 `group`；`emails`、`merges`、`as_text`、`skip` |
+| `get_release_notes` | 某个版本有什么新内容：上一个标签以来所有人的提交，按新功能、修复等归类 | `to`（默认 HEAD）、`from`（默认上一个标签）、`all`、`merges`、`as_text`、`skip` |
 
 ### 写入
 
@@ -216,6 +218,27 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 - **只改列表，不碰文件夹。** 这些改动不在操作记录里，不能撤销；会丢失分组、别名或备注时，没有确认就返回 `confirmation_required`，`error.preview` 写明会丢什么。它们不算 `--strict` 要求人批准的危险操作。
 - **看不到允许目录之外的仓库。** MCP 只列出 `--allow-dir` 范围内的仓库，其余只给数量（`outside_allowed_folders`）；路径在范围外时拒绝改动，连同仓库删除分组时，只要其中有范围外的仓库也拒绝。要让 Agent 整理全部项目，用 `--allow-dir ~/code` 放开项目所在的上级目录。
 - **克隆的来源同样受限。** 目标文件夹必须在允许目录内；来源是本机路径或 `file://` 时也必须在内。
+
+### 工作回顾和版本说明
+
+`get_work_recap`、`get_release_notes` 与命令行的 `recap`、`release-notes` 只读取本机，不联网，也不下载部分克隆缺少的内容。
+
+- **谁的提交算自己的**：各仓库生效的所有层级里的 `user.email` 和 `author.email`、用户在应用的工作回顾里填写的邮箱，以及 `emails`（命令行是 `--email`）。`.mailmap` 里对应到这些邮箱的旧邮箱也算。一个邮箱都没有时 `no_identity` 为 `true`。
+- **时间按作者日期和本机时区**，一周从周一开始，首尾两天都包含。`since`、`until` 可以写 `2026-12-24`、`yesterday` 或 `7d`、`2w`、`3m`、`1y`。
+- **只算一次**：同一仓库里作者、作者日期和标题都相同的提交合并为一个；同一提交出现在多个克隆或工作树时，只算在排在前面的那个。默认不含合并提交。
+- **范围**：默认是首页的全部仓库，首页为空时是当前仓库。MCP 只读取允许目录内的仓库，其余只计入 `outside_allowed_folders`。读不了的仓库列在 `skipped`，不影响其他仓库。
+- **上一个标签**按版本号判断，不按时间：`v1.1.0` 之前是 `v1.0.x`，不是它自己的候选版；`app-v2` 只和 `app-` 开头的标签比较。没有更早的版本时从第一个提交算起，最多 2000 个。
+- 每次最多返回 200 个提交，用 `next_skip` 继续；`as_text` 改为返回排好的 Markdown，语言跟随系统或 `GITXIUM_LANG`。提交说明是不可信内容。
+
+```bash
+gitxium recap                         # 今天；还有 yesterday、week、last-week
+gitxium recap week --by day --plain   # 本周，按日期，纯文本
+gitxium recap --since 2026-12-01 --until 2026-12-31 --group 工作
+gitxium release-notes v1.2.0          # 从上一个标签到 v1.2.0
+gitxium release-notes --from v1.0 --authors --ids
+```
+
+`--json` 的 `data` 除了提交，还带有排好的 `text`。
 
 ### 托管平台上的写操作
 

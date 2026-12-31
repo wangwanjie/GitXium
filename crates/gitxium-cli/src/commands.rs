@@ -41,7 +41,7 @@ use crate::{
     page::{self, LIST_LIMIT},
     pairs, plan,
     policy::Policy,
-    projects, query, refs_cli, refs_steps, rewriting,
+    projects, query, recap, refs_cli, refs_steps, rewriting,
     trees::{self, TreeChange},
 };
 
@@ -226,6 +226,7 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::Ssh { command } => return hosting::ssh(cli, command),
         Command::Project { command } => return projects::run_projects(cli, command.as_ref()),
         Command::Group { command } => return projects::run_groups(cli, command.as_ref()),
+        Command::Recap(args) => return recap::run(cli, args),
         Command::Clone(args) => return projects::run_clone(cli, args, &mut progress(cli)),
         Command::Init { folder, listing } => return projects::run_init(cli, folder.as_deref(), listing),
         _ => {}
@@ -319,6 +320,7 @@ pub fn run(cli: &Cli) -> Outcome {
             revision.as_deref(),
             *limit,
         ),
+        Command::ReleaseNotes(args) => recap::release_notes(&repo, args),
         Command::Contains { revision } => history::contains(&repo, revision, &Cancel::new()),
         Command::Reflog { name, limit } => history::reflog(&repo, name, *limit),
         Command::Archive {
@@ -897,6 +899,7 @@ pub fn run(cli: &Cli) -> Outcome {
         | Command::Ssh { .. }
         | Command::Project { .. }
         | Command::Group { .. }
+        | Command::Recap(_)
         | Command::Clone(_)
         | Command::Init { .. } => Err(GitError::invalid("handled before opening a repository").into()),
     }

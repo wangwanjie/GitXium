@@ -3,7 +3,7 @@
 
 use gitxium_core::{
     GitError, Result,
-    ai::Question,
+    ai::{Question, Subject},
     model::{ConflictFile, DiffSource},
     runner::Cancel,
 };
@@ -92,7 +92,7 @@ pub fn conflict(file: &ConflictFile, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn show(question: Result<Question>, window: &mut Window, cx: &mut App) {
+pub fn show(question: Result<Question>, window: &mut Window, cx: &mut App) {
     match question {
         Ok(question) => open(question, window, cx),
         Err(error) => {
@@ -102,7 +102,7 @@ fn show(question: Result<Question>, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn is_ready(window: &mut Window, cx: &mut App) -> bool {
+pub fn is_ready(window: &mut Window, cx: &mut App) -> bool {
     if ai::is_ready(&settings(cx).ai) {
         return true;
     }
@@ -113,6 +113,10 @@ fn is_ready(window: &mut Window, cx: &mut App) -> bool {
 }
 
 fn open(question: Question, window: &mut Window, cx: &mut App) {
+    let title = match question.subject {
+        Subject::Recap => t!("recap.summary.title"),
+        _ => t!("hosting.explain.title"),
+    };
     let view = cx.new(|_| ExplainView {
         question,
         reading: false,
@@ -122,7 +126,7 @@ fn open(question: Question, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .w(rems(40.).to_pixels(window.rem_size()))
-            .title(t!("hosting.explain.title"))
+            .title(title.clone())
             .child(view.clone())
     });
 }
@@ -164,7 +168,11 @@ impl ExplainView {
                     .children(names.into_iter().map(|name| div().truncate().child(name)))
             })
         };
-        let sent = list(t!("hosting.explain.sent"), &self.question.sent, cx);
+        let sent = match self.question.subject {
+            Subject::Recap => t!("recap.summary.sent"),
+            _ => t!("hosting.explain.sent"),
+        };
+        let sent = list(sent, &self.question.sent, cx);
         let withheld = list(t!("hosting.explain.withheld"), &self.question.withheld, cx);
         let size = format::size(self.question.size() as u64);
         v_flex()
@@ -289,7 +297,10 @@ impl Render for ExplainView {
                             .label(if matches!(self.stage, Stage::Failed(_)) {
                                 t!("app.common.retry")
                             } else {
-                                t!("hosting.explain.send")
+                                match self.question.subject {
+                                    Subject::Recap => t!("recap.summary.send"),
+                                    _ => t!("hosting.explain.send"),
+                                }
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     )

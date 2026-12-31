@@ -17,9 +17,9 @@ use crate::{
 };
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
-const SECRET: &str = "s3cr3t-T0ken-value";
+pub(super) const SECRET: &str = "s3cr3t-T0ken-value";
 
-fn platform() -> TestServer {
+pub(super) fn platform() -> TestServer {
     TestServer::start(|asked| {
         let pull = |number: u64| {
             json!({ "number": number, "title": format!("Change {number}"), "state": "open", "user": { "login": "ann" }, "body": "Why",
@@ -85,14 +85,14 @@ fn sent(server: &TestServer) -> Vec<Value> {
         .collect()
 }
 
-fn hosted_repo(server: &TestServer) -> TestRepo {
+pub(super) fn hosted_repo(server: &TestServer) -> TestRepo {
     let repo = changed_repo();
     repo.git(&["remote", "add", "origin", &format!("{}/o/app.git", server.url)]);
     repo
 }
 
 /// Puts an account into the settings folder and its token into the store for tests.
-fn sign_in(ui: &Ui, server: &TestServer, token: &str) {
+pub(super) fn sign_in(ui: &Ui, server: &TestServer, token: &str) {
     let accounts = json!({ "accounts": [{ "platform": "gitea", "base": server.url, "login": "me" }] });
     std::fs::write(ui.config.path().join("accounts.json"), accounts.to_string()).unwrap();
     hosting::KEYS

@@ -11,7 +11,7 @@ use gpui_kit::{
     div, rems,
 };
 
-use super::super::diff_pane::Look;
+use super::super::{diff_pane::Look, halves};
 use crate::settings::{AppSettings, settings};
 
 /// Enough unchanged lines for every choice of how many are shown.
@@ -80,11 +80,13 @@ impl Render for Preview {
             .border_1()
             .border_color(theme.border)
             .overflow_hidden()
-            .child(
+            .child(halves::diff(
                 Diff::new(&self.diff)
                     .header_visible(false)
                     .hunk_separator(DiffHunkSeparator::LineInfo)
                     .soft_wrap(settings(cx).wrap_diff),
-            )
+                &self.diff,
+                cx,
+            ))
     }
 }

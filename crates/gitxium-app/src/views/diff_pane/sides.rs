@@ -32,7 +32,7 @@ use crate::{
     format,
     icons::IconName,
     state::{Load, repo::SLOW_AFTER},
-    views::{common, content_pane},
+    views::{common, content_pane, halves::Halves},
 };
 
 /// Bytes in one line of the view.
@@ -307,10 +307,9 @@ impl SidesView {
             .into_any_element()
     }
 
-    fn render_beside(&self, sides: &Sides, cx: &App) -> AnyElement {
+    fn render_beside(sides: &Sides, share: f32, cx: &App) -> AnyElement {
         let side = |label: String, picture: &Option<Picture>, raw: &Option<RawContent>| {
             v_flex()
-                .flex_1()
                 .min_w_0()
                 .h_full()
                 .child(
@@ -337,9 +336,16 @@ impl SidesView {
             .id("sides-images")
             .test_support()
             .size_full()
-            .child(side(t!("app.preview.before"), &sides.old, &sides.raw.old))
-            .child(div().w(gpui_kit::px(1.)).h_full().bg(cx.theme().border))
-            .child(side(t!("app.preview.after"), &sides.new, &sides.raw.new))
+            .child(
+                side(t!("app.preview.before"), &sides.old, &sides.raw.old)
+                    .id("sides-old")
+                    .test_support()
+                    .flex_none()
+                    .w(relative(share))
+                    .border_r_1()
+                    .border_color(cx.theme().border),
+            )
+            .child(side(t!("app.preview.after"), &sides.new, &sides.raw.new).flex_1())
             .into_any_element()
     }
 
@@ -531,7 +537,13 @@ impl Render for SidesView {
         let body = match (self.mode, &sides.old, &sides.new) {
             (Mode::Slide | Mode::Overlay, Some(old), Some(new)) => self.render_blend(old, new, cx),
             (Mode::Bytes, ..) => self.render_bytes(sides.clone(), cx),
-            _ if sides.has_pictures() => self.render_beside(&sides, cx),
+            _ if sides.has_pictures() => {
+                let sides = sides.clone();
+                Halves::new("diff-divider", common::Split::Diff, move |share, _, cx| {
+                    Self::render_beside(&sides, share, cx)
+                })
+                .into_any_element()
+            }
             _ => self.render_bytes(sides.clone(), cx),
         };
         v_flex()

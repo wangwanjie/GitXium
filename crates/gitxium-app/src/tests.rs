@@ -54,6 +54,7 @@ mod find_branch;
 mod first_use;
 mod fixes;
 mod guide;
+mod halves;
 mod handover;
 mod history_page;
 mod home;

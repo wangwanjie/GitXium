@@ -19,6 +19,7 @@
   "diff.command.previous": "前の変更",
   "diff.command.save": "編集中のファイルを保存",
   "diff.commit_lines": "選択行をコミット",
+  "diff.divider": "左右の区切り。ドラッグで幅を変更、ダブルクリックで半分ずつに戻す",
   "diff.edit.back": "差分に戻る",
   "diff.edit.closing": "{name} の保存していない編集",
   "diff.edit.discard": "編集を破棄",

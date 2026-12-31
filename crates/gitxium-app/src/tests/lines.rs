@@ -13,7 +13,7 @@ const AFTER: &str = "A\nb\nC\nd\nE\n";
 
 impl Ui {
     /// Where the line with this text is.
-    fn line_place(&self, cx: &mut TestAppContext, text: &str) -> Bounds<Pixels> {
+    pub(super) fn line_place(&self, cx: &mut TestAppContext, text: &str) -> Bounds<Pixels> {
         self.act(cx, |window, _| {
             let lines = window.find_all("source");
             let line = lines.iter().find(|line| line.value() == Some(text));
@@ -99,7 +99,7 @@ impl Ui {
     }
 
     /// The number of selected changes the bar tells.
-    fn picked_count(&self, cx: &mut TestAppContext) -> usize {
+    pub(super) fn picked_count(&self, cx: &mut TestAppContext) -> usize {
         let diff = self.act(cx, |_, cx| {
             let workspace = self.shell.read(cx).workspace().unwrap();
             workspace.read(cx).shown_diff(cx).expect("a diff on show")
@@ -107,7 +107,7 @@ impl Ui {
         self.act(cx, |_, cx| diff.read(cx).selected_changes(cx))
     }
 
-    async fn show_lines(&self, cx: &mut TestAppContext, row: &str) {
+    pub(super) async fn show_lines(&self, cx: &mut TestAppContext, row: &str) {
         self.wait_for(cx, row).await;
         self.click(cx, row);
         self.wait_for(cx, "selection-bar").await;

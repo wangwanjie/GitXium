@@ -21,7 +21,7 @@ impl Ui {
         })
     }
 
-    async fn open_change(&self, cx: &mut TestAppContext, row: &str) {
+    pub(super) async fn open_change(&self, cx: &mut TestAppContext, row: &str) {
         self.wait_for(cx, row).await;
         self.click(cx, row);
         self.wait_for(cx, "diff-more").await;
@@ -85,7 +85,7 @@ fn numbered(count: usize) -> String {
 }
 
 /// Two changes far apart in a file of 100 lines.
-fn long_file() -> TestRepo {
+pub(super) fn long_file() -> TestRepo {
     let repo = TestRepo::new();
     repo.commit("file.txt", &numbered(100), "Base");
     repo.write(
@@ -279,7 +279,7 @@ async fn another_encoding_is_shown_and_the_choice_is_remembered(cx: &mut TestApp
     .await;
 }
 
-fn picture(color: [u8; 4], width: u32) -> Vec<u8> {
+pub(super) fn picture(color: [u8; 4], width: u32) -> Vec<u8> {
     let mut data = Vec::new();
     image::RgbaImage::from_pixel(width, 8, image::Rgba(color))
         .write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)

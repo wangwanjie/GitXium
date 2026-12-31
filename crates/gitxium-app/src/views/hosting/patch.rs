@@ -17,7 +17,7 @@ use gpui_kit::{
     div,
 };
 
-use super::super::{annotations, common, diff_lines::DiffLines};
+use super::super::{annotations, common, diff_lines::DiffLines, halves};
 use crate::{
     actions::own_item,
     icons::IconName,
@@ -205,10 +205,12 @@ impl Render for PatchView {
                 t!("hosting.no_patch"),
                 cx,
             ),
-            (Some(_), Some(_)) => DiffLines::decorate(&self.lines, Diff::new(&self.diff), cx)
-                .header_visible(false)
-                .soft_wrap(settings(cx).wrap_diff)
-                .into_any_element(),
+            (Some(_), Some(_)) => {
+                let diff = DiffLines::decorate(&self.lines, Diff::new(&self.diff), cx)
+                    .header_visible(false)
+                    .soft_wrap(settings(cx).wrap_diff);
+                halves::diff(diff, &self.diff, cx)
+            }
             (Some(_), None) => div().into_any_element(),
         };
         let title = self.path().map(|path| {

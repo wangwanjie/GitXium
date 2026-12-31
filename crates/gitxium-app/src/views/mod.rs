@@ -25,6 +25,7 @@ pub mod flow_banner;
 pub mod glide;
 pub mod graph;
 pub mod guide;
+pub mod halves;
 pub mod handover;
 pub mod history;
 pub mod history_row;

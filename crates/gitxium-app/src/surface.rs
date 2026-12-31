@@ -320,19 +320,27 @@ pub fn solid_sheet(cx: &App) -> Div {
         .shadow(sheet_shadow(cx))
 }
 
+/// What a divider shows to the pointer.
+pub fn grip(axis: Axis, cx: &App) -> Div {
+    let grip = match axis {
+        Axis::Horizontal => div().w(px(3.)).h(px(36.)),
+        Axis::Vertical => div().h(px(3.)).w(px(36.)),
+    };
+    grip.flex_none()
+        .rounded_full()
+        .bg(cx.theme().drag_border.opacity(0.7))
+}
+
 /// Between a sheet and what lies next to it the edge of the sheet is line enough. The handle only shows itself to the
 /// pointer.
 pub fn seam() -> ResizeHandleRenderer {
     Rc::new(|handle, _, cx| {
         let line = div().flex_none().flex().items_center().justify_center();
-        let (line, grip) = match handle.axis() {
-            Axis::Horizontal => (line.w(px(1.)).h_full(), div().w(px(3.)).h(px(36.))),
-            Axis::Vertical => (line.h(px(1.)).w_full(), div().h(px(3.)).w(px(36.))),
+        let line = match handle.axis() {
+            Axis::Horizontal => line.w(px(1.)).h_full(),
+            Axis::Vertical => line.h(px(1.)).w_full(),
         };
-        let grip = grip
-            .flex_none()
-            .rounded_full()
-            .bg(cx.theme().drag_border.opacity(0.7));
+        let grip = grip(handle.axis(), cx);
         let is_idle = handle.state() == ResizeHandleState::Idle;
         Some(line.children((!is_idle).then_some(grip)).into_any_element())
     })

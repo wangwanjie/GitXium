@@ -13,7 +13,7 @@ const MAX_SHOWN: usize = 100_000;
 impl HostingView {
     pub(super) fn render_open(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.open.value {
-            Some(Opened::Pull(open)) => self.render_pull(open, cx),
+            Some(Opened::Pull(open)) => self.render_pull(open, window, cx),
             Some(Opened::Issue(open)) => self.render_issue(open, cx),
             None => match &self.open.error {
                 Some(error) => self.render_problem(error, window, cx),
@@ -45,7 +45,7 @@ impl HostingView {
         )
     }
 
-    fn render_pull(&self, open: &OpenPull, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pull(&self, open: &OpenPull, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let pull = &open.detail.pull;
         let is_open = pull.state == PullState::Open;
         let page = self.page(&WebPage::Pull(pull.number));
@@ -59,7 +59,7 @@ impl HostingView {
         let body = match self.part {
             Part::Talk => self.render_talk(open, cx),
             Part::Commits => self.render_commits(open, cx),
-            Part::Files => self.render_files(open, cx),
+            Part::Files => self.render_files(open, window, cx),
         };
         let blocked = self.sending;
         v_flex()
@@ -333,7 +333,7 @@ impl HostingView {
             .into_any_element()
     }
 
-    fn render_files(&self, open: &OpenPull, cx: &mut Context<Self>) -> AnyElement {
+    fn render_files(&self, open: &OpenPull, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.patch.read(cx).path().map(str::to_owned);
         let number = open.detail.pull.number;
         let origin = self.origin(open);
@@ -367,31 +367,29 @@ impl HostingView {
         });
         let rows: Vec<_> = rows.collect();
         let more = open.more_files.is_some();
-        h_flex()
+        let list = v_flex()
             .size_full()
-            .items_stretch()
+            .overflow_y_scrollbar()
+            .children(rows)
+            .when(more, |this| this.child(self.render_more("more-files", cx)));
+        let split = h_resizable("pull-files-split")
+            .on_resize(common::Split::PullFiles.keep())
+            .child(
+                resizable_panel()
+                    .size(common::Split::PullFiles.size(rems(18.).to_pixels(window.rem_size()), cx))
+                    .size_range(px(180.)..px(560.))
+                    .child(self.file_glide.behind(list, px(0.), cx)),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(240.)..px(10_000.))
+                    .child(self.patch.clone()),
+            );
+        div()
+            .size_full()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .w(rems(18.))
-                    .h_full()
-                    .flex_none()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        self.file_glide.behind(
-                            v_flex()
-                                .size_full()
-                                .overflow_y_scrollbar()
-                                .children(rows)
-                                .when(more, |this| this.child(self.render_more("more-files", cx))),
-                            px(0.),
-                            cx,
-                        ),
-                    ),
-            )
-            .child(div().flex_1().min_w_0().min_h_0().child(self.patch.clone()))
+            .child(split)
             .into_any_element()
     }
 

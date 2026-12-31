@@ -18,6 +18,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         h_flex,
+        resizable::{h_resizable, resizable_panel},
         scroll::ScrollableElement as _,
         tooltip::Tooltip,
         v_flex,
@@ -437,11 +438,7 @@ impl HandoverView {
             let _ = owner.update(cx, |this, cx| this.set_period(period, cx));
         });
         v_flex()
-            .w(rems(15.))
-            .h_full()
-            .flex_none()
-            .border_r_1()
-            .border_color(cx.theme().border)
+            .size_full()
             .child(
                 h_flex()
                     .flex_none()
@@ -1109,45 +1106,52 @@ impl Render for HandoverView {
             let (error, slow) = (self.task.error.clone(), self.task.is_slow());
             pending("task-error", error.as_ref(), slow, owner, window, cx)
         };
-        h_flex()
+        let split = h_resizable("tasks-split")
+            .on_resize(common::Split::Tasks.keep())
+            .child(
+                resizable_panel()
+                    .size(common::Split::Tasks.size(rems(15.).to_pixels(window.rem_size()), cx))
+                    .size_range(px(180.)..px(480.))
+                    .child(self.render_list(&tasks, cx)),
+            )
+            .child(
+                resizable_panel().size_range(px(300.)..px(10_000.)).child(
+                    v_flex()
+                        .size_full()
+                        .child(div().flex_1().min_h_0().child(details))
+                        .when(self.open.is_some(), |this| {
+                            this.child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        h_flex().flex_none().justify_end().px_2().child(
+                                            common::icon_button(
+                                                "task-diff-close",
+                                                IconName::Close,
+                                                t!("app.common.close"),
+                                            )
+                                            .xsmall()
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.close_file(cx);
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        ),
+                                    )
+                                    .child(div().flex_1().min_h_0().child(self.diff.clone())),
+                            )
+                        }),
+                ),
+            );
+        div()
             .id("handover-view")
             .test_support()
             .size_full()
-            .items_start()
-            .child(self.render_list(&tasks, cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(div().flex_1().min_h_0().child(details))
-                    .when(self.open.is_some(), |this| {
-                        this.child(
-                            v_flex()
-                                .flex_1()
-                                .min_h_0()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    h_flex().flex_none().justify_end().px_2().child(
-                                        common::icon_button(
-                                            "task-diff-close",
-                                            IconName::Close,
-                                            t!("app.common.close"),
-                                        )
-                                        .xsmall()
-                                        .on_click(cx.listener(
-                                            |this, _, _, cx| {
-                                                this.close_file(cx);
-                                                cx.notify();
-                                            },
-                                        )),
-                                    ),
-                                )
-                                .child(div().flex_1().min_h_0().child(self.diff.clone())),
-                        )
-                    }),
-            )
+            .child(split)
             .into_any_element()
     }
 }

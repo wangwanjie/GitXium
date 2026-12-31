@@ -214,7 +214,7 @@ impl Repository {
             .line())
     }
 
-    fn signs_commits(&self) -> Result<bool> {
+    pub(crate) fn signs_commits(&self) -> Result<bool> {
         let output = self
             .git()
             .args(["config", "--type=bool", "--get", "commit.gpgSign"])

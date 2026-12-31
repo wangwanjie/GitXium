@@ -184,6 +184,18 @@ impl Repository {
         strategy: Strategy,
         options: RebaseOptions,
     ) -> Result<()> {
+        self.integrate_restoring(plan, strategy, options, &[])
+    }
+
+    /// First takes back `reverts`, which removed something the other side still counts as included; see `taken_back`.
+    /// Everything is one step in the journal.
+    pub fn integrate_restoring(
+        &self,
+        plan: &IntegrationPlan,
+        strategy: Strategy,
+        options: RebaseOptions,
+        reverts: &[Oid],
+    ) -> Result<()> {
         // Git writes the name it is given into the merge message, so the short one is better unless it means a tag
         let means_source = |name: &str| self.resolve(name).is_ok_and(|id| id == plan.source_head);
         let source = Some(plan.source_name())
@@ -215,9 +227,14 @@ impl Repository {
             Strategy::Merge => MergeMode::Auto,
             Strategy::MergeCommit => MergeMode::NoFastForward,
             Strategy::Squash => MergeMode::Squash,
-            Strategy::Rebase => return self.rebase_checked(source, options, &recheck),
+            Strategy::Rebase if reverts.is_empty() => return self.rebase_checked(source, options, &recheck),
+            Strategy::Rebase => return self.restore_and_rebase(reverts, source, options, &recheck),
         };
-        self.merge_checked(source, mode, &recheck)
+        if reverts.is_empty() {
+            self.merge_checked(source, mode, &recheck)
+        } else {
+            self.restore_and_merge(reverts, source, mode, &recheck)
+        }
     }
 }
 

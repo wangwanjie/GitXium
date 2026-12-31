@@ -84,6 +84,7 @@ impl Repository {
 
     /// `git` decides which index is committed.
     pub(crate) fn run_commit(&self, git: Git, message: &str, options: &CommitOptions) -> Result<Oid> {
+        self.learn_resolutions();
         // `:` is git's own no-op editor and works on every platform
         let (git, signing) = options.sign.apply(git.env("GIT_EDITOR", ":"));
         let mut git = git.arg("commit").args(signing);

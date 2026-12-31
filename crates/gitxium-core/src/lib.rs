@@ -47,6 +47,7 @@ pub mod mailbox;
 pub mod maintenance;
 pub mod merge;
 pub mod message;
+pub mod missing;
 pub mod model;
 mod net;
 pub mod pairs;
@@ -80,6 +81,7 @@ pub mod status;
 pub mod storage;
 pub mod submodule;
 pub mod sync;
+pub mod taken_back;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tools;

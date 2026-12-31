@@ -76,6 +76,8 @@ pub struct ConflictDetails {
     pub change: Option<String>,
     /// For a rename, whether either of the new names was touched.
     pub on_disk: OnDisk,
+    /// Git wrote the text on disk itself, because it remembers how the same conflict was resolved before.
+    pub remembered: bool,
     /// The commit checked out in the folder of a submodule.
     pub checked_out: Option<CommitTitle>,
     /// See `Repository::conflict_version`; covers all names of a rename.
@@ -143,6 +145,10 @@ impl Repository {
             }
             None => (own_version, on_disk),
         };
+        let remembered = match &on_disk {
+            OnDisk::Changed(Some(text)) if rename.is_none() => self.is_from_memory(path, &stages, text)?,
+            _ => false,
+        };
         Ok(ConflictDetails {
             file,
             kind,
@@ -153,6 +159,7 @@ impl Repository {
             rename,
             change,
             on_disk,
+            remembered,
             checked_out,
             version,
         })

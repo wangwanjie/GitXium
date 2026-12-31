@@ -44,7 +44,12 @@ fn supports(version: Option<(u32, u32)>, needed: (u32, u32)) -> bool {
     version.is_none_or(|version| version >= needed)
 }
 
-enum Tried {
+/// Whether `try_merge` can take the common ancestor from the caller.
+pub(crate) fn can_replay() -> bool {
+    supports(git_version(), FOR_REPLAY)
+}
+
+pub(crate) enum Tried {
     Tree(Oid),
     Conflicts(Vec<String>),
 }
@@ -133,7 +138,14 @@ impl Repository {
         Ok(Prediction::Clean)
     }
 
-    fn try_merge(&self, base: Option<&str>, ours: &str, theirs: &str, cancel: &Cancel) -> Result<Tried> {
+    /// Merges into the object store, without touching index or worktree.
+    pub(crate) fn try_merge(
+        &self,
+        base: Option<&str>,
+        ours: &str,
+        theirs: &str,
+        cancel: &Cancel,
+    ) -> Result<Tried> {
         let output = self
             .git()
             .writes()

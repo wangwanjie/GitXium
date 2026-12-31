@@ -467,13 +467,14 @@ fn parse_ref(line: &str) -> Option<RefInfo> {
             .iter()
             .find_map(|time| time.parse().ok())
             .unwrap_or(0),
+        tagged: tag_time.parse().ok(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestRepo;
+    use crate::{runner::Git, testing::TestRepo};
 
     #[test]
     fn judges_names_like_git() {
@@ -526,8 +527,27 @@ mod tests {
         assert_eq!(main.upstream.as_deref(), Some("origin/main"));
         assert!(refs[1].worktree.is_some());
         assert_eq!(refs[4].target, first, "annotated tags are peeled");
+        assert_eq!((refs[3].tagged, refs[3].made()), (None, refs[3].time));
         repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
         assert!(repo.repo.refs().unwrap()[0].upstream_gone);
+    }
+
+    #[test]
+    fn annotated_tags_have_a_time_of_their_own() {
+        let repo = TestRepo::new();
+        let first = repo.commit("a", "a", "one");
+        let dated = Git::at(repo.path())
+            .writes()
+            .env("GIT_COMMITTER_DATE", "1900000000 +0000")
+            .args(["tag", "-a", "-m", "note", "later", &first]);
+        dated.run().unwrap();
+        repo.git(&["tag", "light", &first]);
+        let refs = repo.repo.refs().unwrap();
+        let tag = |name: &str| refs.iter().find(|info| info.name == name).unwrap();
+        assert_eq!(tag("later").made(), 1_900_000_000);
+        // That of its commit is known as well
+        assert_eq!(tag("later").time, tag("main").time);
+        assert_eq!(tag("light").made(), tag("main").time);
     }
 
     #[test]

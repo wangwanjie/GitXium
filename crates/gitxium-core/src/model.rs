@@ -109,6 +109,24 @@ pub struct RefInfo {
     pub worktree: Option<PathBuf>,
     /// Time of the target commit, in Unix seconds.
     pub time: i64,
+    /// When an annotated tag was made. Others have no time of their own.
+    pub tagged: Option<i64>,
+}
+
+impl RefInfo {
+    /// When this came to be, as far as is known: the time of the tag itself, or else that of its commit.
+    pub fn made(&self) -> i64 {
+        self.tagged.unwrap_or(self.time)
+    }
+}
+
+/// A branch that was checked out lately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecentBranch {
+    pub name: String,
+    /// When it was checked out the last time, in Unix seconds. Where the record does not go back that far, when it was
+    /// left.
+    pub time: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

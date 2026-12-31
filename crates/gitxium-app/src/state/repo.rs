@@ -17,7 +17,7 @@ use gitxium_core::{
     flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
     history::HistoryQuery,
-    model::{Actor, JournalEntry, Remote, Stash, Status, Worktree},
+    model::{Actor, JournalEntry, RecentBranch, Remote, Stash, Status, Worktree},
     remote::Progress,
     runner::Cancel,
     sequence::SequenceProgress,
@@ -178,8 +178,8 @@ pub struct RepoState {
     pub stashes: Load<Arc<Vec<Stash>>>,
     pub worktrees: Load<Arc<Vec<Worktree>>>,
     pub submodules: Load<Arc<Vec<Submodule>>>,
-    /// Names of branches used lately, latest first.
-    pub recent: Load<Arc<Vec<String>>>,
+    /// Branches used lately, latest first.
+    pub recent: Load<Arc<Vec<RecentBranch>>>,
     pub flow: Load<Arc<FlowState>>,
     pub journal: Load<Arc<Vec<JournalEntry>>>,
     /// How far a stopped rebase, cherry-pick or revert got.

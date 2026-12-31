@@ -205,21 +205,25 @@ impl Home {
         };
         let spot = match &self.lines[ix] {
             Line::Head { section, .. } | Line::Empty { section, .. } => end(section),
-            Line::Row { place, .. } => {
+            Line::Row { place, .. } | Line::Worktree { place, .. } => {
                 let rem = window.rem_size();
                 // Without the space around the row, see `render_line`
                 let is_last = ix + 1 == self.lines.len();
                 let bottom = bounds.bottom() - if is_last { rem * 1.5 } else { px(0.) };
                 let middle = (bounds.top() + rem * 0.25 + bottom) / 2.;
-                let is_below = at.y > middle + px(1.);
-                let next = match self.lines.get(ix + 1) {
+                // Worktrees belong to the repository above them, so only what comes after all of them is another place
+                let is_below = place.main.is_some() || at.y > middle + px(1.);
+                let below = self.lines[ix + 1..].iter();
+                let below = below.take_while(|line| matches!(line, Line::Worktree { .. }));
+                let after = ix + 1 + below.count();
+                let next = match self.lines.get(after) {
                     Some(Line::Row { place: next, .. }) if next.section == place.section => Some(next),
                     _ => None,
                 };
                 let (before, mark) = match next {
                     _ if !is_below => (Some(place.path.clone()), (ix, false)),
-                    Some(next) => (Some(next.path.clone()), (ix + 1, false)),
-                    None => (None, (ix, true)),
+                    Some(next) => (Some(next.path.clone()), (after, false)),
+                    None => (None, (after - 1, true)),
                 };
                 Spot {
                     before,

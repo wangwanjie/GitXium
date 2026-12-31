@@ -1,26 +1,33 @@
 //! Works out the rows of the sidebar. A repository may have tens of thousands of branches and tags, so this happens in
 //! the background, and only when something that is listed has changed.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use gitxium_core::{
     carry::waiting_on,
-    model::{RefInfo, RefKind, Remote, Stash, Worktree},
+    model::{RecentBranch, RefInfo, RefKind, Remote, Stash, Worktree},
+    recap::release::by_version,
     submodule::Submodule,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    super::ref_tree::{self, Node},
+    super::{
+        ref_tree::{self, Node},
+        unfold,
+    },
     Page, Row, Section,
 };
 use crate::state::{RefIndex, RepoState};
+
+/// Rows of tags that are listed until all of them are asked for.
+const LATEST_TAGS: usize = 10;
 
 /// What is listed. Cheap to copy.
 #[derive(Clone, Default)]
 pub(super) struct Source {
     refs: Arc<RefIndex>,
-    recent: Arc<Vec<String>>,
+    recent: Arc<Vec<RecentBranch>>,
     remotes: Arc<Vec<Remote>>,
     stashes: Arc<Vec<Stash>>,
     worktrees: Arc<Vec<Worktree>>,
@@ -94,6 +101,8 @@ pub struct Look {
     /// Keys of the folders that are the other way round.
     pub(super) toggled: BTreeSet<String>,
     pub(super) query: String,
+    /// Lists every tag, not only the latest.
+    pub(super) all_tags: bool,
 }
 
 impl Default for Look {
@@ -103,6 +112,7 @@ impl Default for Look {
             folded: false,
             toggled: BTreeSet::new(),
             query: String::new(),
+            all_tags: false,
         }
     }
 }
@@ -171,16 +181,19 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
 
     if !searching {
         let names = source.recent.iter();
-        let recent: Vec<&Arc<RefInfo>> = names
-            .filter_map(|name| source.refs.find(&format!("refs/heads/{name}")))
-            .filter(|info| !info.is_head)
+        let recent: Vec<(&Arc<RefInfo>, i64)> = names
+            .filter_map(|branch| {
+                let info = source.refs.find(&format!("refs/heads/{}", branch.name))?;
+                Some((info, branch.time))
+            })
+            .filter(|(info, _)| !info.is_head)
             .collect();
         add(Section::Recent, recent.len(), true, &mut |rows| {
-            rows.extend(recent.iter().map(|info| Row::Ref {
+            rows.extend(recent.iter().map(|(info, time)| Row::Ref {
                 info: Arc::clone(info),
                 label: info.name.clone(),
                 depth: 0,
-                recent: true,
+                recent: Some(*time),
             }));
         });
     }
@@ -208,15 +221,28 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
         .collect();
     add(Section::Remotes, listed.len(), false, &mut |rows| {
         for (remote, own) in &listed {
-            rows.push(Row::Remote((*remote).clone()));
+            rows.push(Row::Remote((*remote).clone(), own.len()));
             // The remote's own row right above already says which remote this is
             add_tree(rows, look, "remotes", &format!("{}/", remote.name), own, 1);
         }
     });
 
-    let tags = of(RefKind::Tag);
+    let mut tags = of(RefKind::Tag);
+    // Imported tags often have the same time, and then the version tells which one is newer
+    tags.sort_by(|one, two| {
+        let by_time = two.made().cmp(&one.made());
+        by_time.then_with(|| by_version(&two.name, &one.name))
+    });
     add(Section::Tags, tags.len(), false, &mut |rows| {
+        let start = rows.len();
         add_tree(rows, look, "tags", "", &tags, 0);
+        // The folders are complete, so commands on one of them cover everything in it
+        if !searching && rows.len() - start > LATEST_TAGS {
+            if !look.all_tags {
+                rows.truncate(start + LATEST_TAGS);
+            }
+            rows.push(Row::MoreTags(tags.len()));
+        }
     });
 
     let stashes = source.stashes.iter();
@@ -248,6 +274,13 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
     rows
 }
 
+/// The rows that come in when `before` turns into `after` because something was opened.
+pub(super) fn opened(before: &[Row], after: &[Row]) -> Range<usize> {
+    unfold::added(before.len(), after.len(), |ix, other| {
+        before[ix].is_same(&after[other])
+    })
+}
+
 /// Adds branches or tags with their folders. Results of a search are listed as they are.
 fn add_tree(
     rows: &mut Vec<Row>,
@@ -266,7 +299,7 @@ fn add_tree(
             info: Arc::clone(info),
             label: name.to_owned(),
             depth,
-            recent: false,
+            recent: None,
         }));
         return;
     }
@@ -281,7 +314,7 @@ fn add_tree(
             info: Arc::clone(refs[ix]),
             label,
             depth: depth + below,
-            recent: false,
+            recent: None,
         },
         Node::Folder {
             path,
@@ -322,6 +355,7 @@ mod tests {
             upstream_gone: false,
             worktree: None,
             time: 0,
+            tagged: None,
         }
     }
 
@@ -331,6 +365,7 @@ mod tests {
             folded: false,
             toggled: closed.iter().map(|key| (*key).to_owned()).collect(),
             query: query.into(),
+            all_tags: false,
         }
     }
 
@@ -345,7 +380,14 @@ mod tests {
         refs.push(info(RefKind::Tag, "v1"));
         Source {
             refs: Arc::new(RefIndex::new(refs)),
-            recent: Arc::new(vec!["topic/b".into(), "main".into(), "gone".into()]),
+            recent: Arc::new(
+                ["topic/b", "main", "gone"]
+                    .map(|name| RecentBranch {
+                        name: name.into(),
+                        time: 1,
+                    })
+                    .into(),
+            ),
             remotes: Arc::new(vec![Remote {
                 name: "origin".into(),
                 fetch_url: String::new(),
@@ -396,6 +438,95 @@ mod tests {
             ["section:Branches", "refs/heads/topic/a", "refs/heads/topic/b"]
         );
         assert!(keys(&rows(&source(0), &look("missing", &[]))).is_empty());
+    }
+
+    fn tagged(names: &[(&str, i64)]) -> Source {
+        let refs = names.iter().map(|(name, time)| RefInfo {
+            time: *time,
+            ..info(RefKind::Tag, name)
+        });
+        Source {
+            refs: Arc::new(RefIndex::new(refs.collect())),
+            ..Source::default()
+        }
+    }
+
+    fn tag_keys(source: &Source, all_tags: bool, query: &str) -> Vec<String> {
+        let look = Look {
+            collapsed: BTreeSet::new(),
+            all_tags,
+            ..look(query, &[])
+        };
+        let keys = keys(&rows(source, &look)).into_iter();
+        let tags = keys.filter(|key| key.contains("tags"));
+        tags.map(|key| key.replace("refs/tags/", "")).collect()
+    }
+
+    #[test]
+    fn the_latest_tags_come_first() {
+        let mut source = tagged(&[("v0.9", 5), ("v0.10", 5), ("v0.10-rc1", 5), ("v2", 3), ("old", 1)]);
+        assert_eq!(
+            tag_keys(&source, false, ""),
+            ["v0.10", "v0.10-rc1", "v0.9", "v2", "old"].map(|name| name.to_owned())
+        );
+        // An annotated tag counts from when it was made, not from its commit
+        let mut refs: Vec<RefInfo> = source.refs.refs.iter().map(|info| RefInfo::clone(info)).collect();
+        refs.iter_mut().find(|info| info.name == "old").unwrap().tagged = Some(9);
+        source.refs = Arc::new(RefIndex::new(refs));
+        assert_eq!(tag_keys(&source, false, "")[0], "old");
+    }
+
+    #[test]
+    fn many_tags_are_listed_on_demand_and_always_searched() {
+        let names: Vec<String> = (0..500).map(|ix| format!("v1.{ix}")).collect();
+        let names: Vec<(&str, i64)> = names.iter().map(|name| (name.as_str(), 1)).collect();
+        let source = tagged(&names);
+        let few = tag_keys(&source, false, "");
+        assert_eq!(few.len(), LATEST_TAGS + 1);
+        assert_eq!(
+            (few[0].as_str(), few[LATEST_TAGS].as_str()),
+            ("v1.499", "more-tags")
+        );
+        let all = tag_keys(&source, true, "");
+        assert_eq!(all.len(), 501);
+        assert_eq!(all[500], "more-tags");
+        assert_eq!(tag_keys(&source, false, "v1.123"), ["v1.123"]);
+        // Nothing to ask for when all of them fit
+        assert_eq!(
+            tag_keys(&tagged(&names[..LATEST_TAGS]), false, "").len(),
+            LATEST_TAGS
+        );
+    }
+
+    #[test]
+    fn a_shortened_list_of_tags_has_complete_folders() {
+        let mut names: Vec<String> = (0..30).map(|ix| format!("app/{ix}")).collect();
+        names.push("plain".into());
+        let names: Vec<(&str, i64)> = names.iter().map(|name| (name.as_str(), 1)).collect();
+        let source = tagged(&names);
+        let look = Look {
+            collapsed: BTreeSet::new(),
+            ..look("", &[])
+        };
+        let rows = rows(&source, &look);
+        let inside = rows.iter().find_map(|row| match row {
+            Row::Folder { refs, .. } => Some(refs.len()),
+            _ => None,
+        });
+        assert_eq!(inside, Some(30));
+    }
+
+    #[test]
+    fn only_what_is_opened_comes_in() {
+        let source = source(0);
+        let (open, closed) = (
+            rows(&source, &look("", &[])),
+            rows(&source, &look("", &["heads:topic/"])),
+        );
+        let new = opened(&closed, &open);
+        let new: Vec<String> = open[new].iter().map(|row| row.key().to_string()).collect();
+        assert_eq!(new, ["refs/heads/topic/a", "refs/heads/topic/b"]);
+        assert!(opened(&open, &closed).is_empty());
     }
 
     #[test]

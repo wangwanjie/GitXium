@@ -43,7 +43,7 @@ use crate::{
         settings_dialog, shortcuts,
         sidebar::Page,
         simple::Include,
-        updates,
+        trouble, updates,
         workspace::Workspace,
     },
     windows::{self, Destination},
@@ -513,6 +513,9 @@ commands! {
     RESCUE = command("view.rescue", "app.command.rescue", IconName::ArchiveRestore, "rescue recover lost reflog",
         Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Commits, window, cx)))
         .on(|| Box::new(ShowRescue)).reads();
+    TROUBLE = command("app.trouble", "trouble.command", IconName::ShieldAlert,
+        "help trouble problem wrong mistake fix how do i",
+        Run::Repo(trouble::open)).reads();
     BISECT = command("view.bisect", "app.command.bisect", IconName::Search, "bisect find bad commit",
         Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Bisect, window, cx)))
         .on(|| Box::new(ShowBisect)).reads().professional();

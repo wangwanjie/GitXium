@@ -86,6 +86,7 @@ mod tabs;
 mod terminal;
 mod terminals;
 mod tidy;
+mod trouble;
 mod updates;
 mod windows;
 

@@ -69,6 +69,7 @@ pub mod sync_status;
 pub mod taken_back;
 pub mod terminal;
 pub mod toolbar;
+pub mod trouble;
 pub mod updates;
 pub mod waiting;
 pub mod workspace;

@@ -482,6 +482,7 @@ const WINDOW: &[Node] = &[
 ];
 
 const HELP: &[Node] = &[
+    C(&all::TROUBLE),
     C(&all::GUIDE),
     C(&all::SHORTCUTS),
     C(&all::MENU_BAR),

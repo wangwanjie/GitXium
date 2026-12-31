@@ -5,7 +5,7 @@ use gitxium_core::runner::Git;
 use super::*;
 
 impl Ui {
-    fn type_text(&self, cx: &mut TestAppContext, text: &str) {
+    pub(super) fn type_text(&self, cx: &mut TestAppContext, text: &str) {
         self.act(cx, |window, cx| window.input(text, cx));
     }
 

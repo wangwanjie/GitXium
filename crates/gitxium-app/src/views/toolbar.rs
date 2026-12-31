@@ -430,4 +430,13 @@ pub fn status_bar(repo: &Entity<RepoState>, cx: &App) -> impl IntoElement + use<
                     .child(div().min_w_0().truncate().child(text)),
             )
         })
+        .child(
+            Button::new("trouble-open")
+                .xsmall()
+                .ghost()
+                .flex_none()
+                .label(t!("trouble.title"))
+                .tooltip(t!("trouble.hint"))
+                .on_click(|_, window, cx| perform(&registry::TROUBLE, None, window, cx)),
+        )
 }

@@ -680,13 +680,20 @@ impl Sidebar {
         let icon_color = if info.is_head { theme.primary } else { muted };
         let icon = Icon::new(common::marked_icon(info)).text_color(icon_color);
         let tracking = tracking(info);
-        let tooltip: SharedString = info.name.clone().into();
+        let waits = info.kind == RefKind::LocalBranch && self.source.has_waiting(&info.name);
         // The menu key right-clicks as well, so the row under it decides what the menu is about
-        let label_text = if info.is_head {
+        let mut label_text = if info.is_head {
             t!("repo.sidebar.current_named", name = info.name)
         } else {
             info.name.clone()
         };
+        let mut tooltip = info.name.clone();
+        if waits {
+            for text in [&mut label_text, &mut tooltip] {
+                *text = format!("{text} · {}", t!("branch_sync.waiting.mark"));
+            }
+        }
+        let tooltip: SharedString = tooltip.into();
         let chosen = self.chosen.contains(&info.full_name);
         if info.is_head {
             current_row(key.clone(), label_text, chosen, cx)
@@ -703,11 +710,19 @@ impl Sidebar {
                 .when(info.is_head, |this| this.font_semibold())
                 .child(label.clone()),
         )
+        .when(waits, |this| {
+            this.child(
+                Icon::new(IconName::Archive)
+                    .xsmall()
+                    .flex_none()
+                    .text_color(theme.warning),
+            )
+        })
         .when(!tracking.is_empty(), |this| {
             this.child(div().flex_none().text_xs().text_color(muted).child(tracking))
         })
         // Short names are fully visible, and a tooltip would cover the row's menu
-        .when(tooltip.chars().count() > LONG_NAME, |this| {
+        .when(waits || tooltip.chars().count() > LONG_NAME, |this| {
             this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         })
         .on_click(
@@ -1006,7 +1021,7 @@ impl Sidebar {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child(stash_title(&stash.message)),
+                .child(crate::format::stash_title(&stash.message)),
         )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
@@ -1015,7 +1030,7 @@ impl Sidebar {
         .context_menu(move |menu, _, cx| {
             let this = view.read(cx);
             let target = Target::new(&this.repo, this.stashes_at(&pressed, cx));
-            let menu = menu.label(stash_title(&target.object.name()));
+            let menu = menu.label(target.object.name());
             if target.object.is_several() {
                 return add(menu, &target, &[&registry::DROP_STASH], cx);
             }
@@ -1413,13 +1428,5 @@ impl Render for Sidebar {
             .child(Scrollbar::vertical(&self.scroll));
         // Outside the list, whose keys would otherwise take letters away from the text
         v_flex().size_full().child(filter).children(head).child(list)
-    }
-}
-
-/// Git prefixes messages with "On main: ", which only repeats what the tooltip shows.
-fn stash_title(message: &str) -> String {
-    match message.split_once(": ") {
-        Some((prefix, rest)) if prefix.starts_with("On ") => rest.to_owned(),
-        _ => message.to_owned(),
     }
 }

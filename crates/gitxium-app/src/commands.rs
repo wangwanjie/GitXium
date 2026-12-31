@@ -3,6 +3,7 @@
 
 mod bisect;
 mod branches;
+mod carry;
 mod custom;
 mod edit_commit;
 mod files;
@@ -24,6 +25,7 @@ mod recover;
 mod refs;
 mod rescue;
 mod rewrite;
+mod rewritten;
 mod stash;
 mod storage;
 mod submodules;
@@ -52,6 +54,7 @@ use crate::{
 
 pub use bisect::*;
 pub use branches::*;
+pub use carry::*;
 pub use custom::*;
 pub use edit_commit::*;
 pub use files::*;

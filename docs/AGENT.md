@@ -128,7 +128,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `get_line_history` | 某几行或某个函数被哪些提交改过，带那一段补丁 | `path`、`start_line` 与 `end_line` 或 `function`、`revision`、`skip`、`limit`（最多 50） |
 | `find_containing_refs` | 哪些分支和标签包含某个提交 | `revision`、`cursor` |
 | `get_reflog` | HEAD 或分支到过哪里，找回没有分支指向的提交 | `name`、`cursor` |
-| `list_merged_branches` | 已合并或上游已删除的本地分支，以及必须保留的原因 | `cursor` |
+| `list_merged_branches` | 已合并或上游已删除的本地分支，以及必须保留的原因；`absorbed` 表示改动已由压缩合并（`squashed`）或变基合并（`rebased`）进入主分支，并给出那边的提交，`lonely_commits` 仍如实列出只在该分支上的提交数 | `cursor` |
 | `check_changes` | 提交前检查暂存内容：密钥（只显示遮盖后的片段）、冲突标记、大文件、构建产物 | `whitespace`、`todos`、`cursor` |
 | `get_annotations` | 用户在差异上写的批注 | `cursor` |
 | `compare_files` | 比较允许目录内的任意两个文件或文件夹 | `old`、`new`、`path`、`encoding`、`cursor` |
@@ -164,11 +164,11 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `save_checkpoint` | 大改动之前存档，含未提交和未跟踪文件 | `name` | |
 | `hand_over_task` | 完成或中途停下时向用户交接 | `title`、`summary`、`checks`、`unfinished` | |
 | `discard_changes` | 丢弃未暂存改动（可撤销）；`staged` 连同已暂存的，也可只丢弃几块或几行 | `paths` 或 `all`、`staged`、`version` 加 `blocks` 或 `lines` | |
-| `manage_branches` | 新建、切换、分离检出、重命名、删除分支，设置或取消上游（`set_upstream`）；`delete_gone` 删除上游已消失的本地分支（以上次获取为准，不给 `names` 时只删不会丢提交的） | `action`、`name`、`names`、`new_name`、`start`、`switch`、`upstream`、`remote`、`force` | `delete_remote`；`delete_gone`，以及带 `force` 一次删除多个，会丢下独有提交时 |
-| `sync_remote` | 获取、拉取、推送；`pull_branches` 一次快进多个本地分支并逐个报告结果，不动其他工作树签出的分支 | `action`、`remote`、`branch`、`branches`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
+| `manage_branches` | 新建、切换、分离检出、重命名、删除分支，设置或取消上游（`set_upstream`）；`delete_gone` 删除上游已消失的本地分支（以上次获取为准，不给 `names` 时只删不会丢提交的）。切换时有未提交改动挡路，用 `changes` 选择一起带过去（`bring`）或留在原分支（`leave`） | `action`、`name`、`names`、`new_name`、`start`、`switch`、`changes`、`upstream`、`remote`、`force` | `delete_remote`；`delete_gone`，以及带 `force` 一次删除多个，会丢下独有提交时 |
+| `sync_remote` | 获取、拉取、推送；`pull_branches` 一次快进多个本地分支并逐个报告结果，不动其他工作树签出的分支；`take_new` 在远端分支被强制推送改写后，把当前分支移到新版本并接上自己的提交 | `action`、`remote`、`branch`、`branches`、`strategy`、`force`（带租约）、`tags`、`tags_only`、`tag` | `push` |
 | `integrate_changes` | 合并、变基、继续、跳过、中止 | `action`、`revision`、`strategy` | |
 | `resolve_conflict` | 解决一个冲突文件 | `path`、`resolution`（ours / theirs / delete / content / choices）、`content`、`choices`、`version` | |
-| `stash_changes` | 贮藏（可只选文件、块或行）、应用、弹出、删除，取出其中一个文件，或从贮藏建分支 | `action`（push / apply / pop / drop / take_file / branch）、`message`、`include_untracked`、`paths`、`keep_index`、`version` 加 `blocks` 或 `lines`、`index` 或 `id`、`path`、`name` | |
+| `stash_changes` | 贮藏（可只选文件、块或行）、应用、弹出、删除，取出其中一个文件，从贮藏建分支，或放回切换时留在当前分支的改动（`put_back`） | `action`（push / apply / pop / drop / take_file / branch / put_back）、`message`、`include_untracked`、`paths`、`keep_index`、`version` 加 `blocks` 或 `lines`、`index` 或 `id`、`path`、`name` | |
 | `manage_worktrees` | 增删、移动、锁定、分离、修复和清理工作树，便于多个 Agent 并行 | `action`（add / remove / move / lock / unlock / detach / repair / prune）、`path`、`branch`、`create_branch`、`start`、`detach`、`carry`、`to`、`reason`、`force` | `force` 删除 |
 | `undo_operation` | 撤销、重做、恢复到某条记录 | `action`、`id` | |
 | `stage_blocks` | 只暂存或取消暂存一个文件里的几块或几行 | `path`、`version`、`blocks` 或 `lines`、`unstage` | |
@@ -415,7 +415,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `branch [list [--limit N] [--cursor C] \| create \| rename \| delete \| delete-remote]` | 分支与标签列表、分支管理 |
 | `branch pull [名称…] [--this-worktree-only]` | 获取后快进多个本地分支，不给名称时为全部；逐个报告更新、跳过原因或失败，不合并也不变基 |
 | `branch delete-gone [名称…] [--force]` | 删除上游已消失的本地分支，以上次获取为准；含独有提交的要 `--force` 和 `--yes` |
-| `switch <名称> [--detach]` | 切换 |
+| `branch take-new` | 远端分支被改写（强制推送）后，把当前分支移到新版本，自己的提交接在上面；以上次获取为准，先运行 `fetch`，`--dry-run` 列出哪些提交是自己的 |
+| `switch <名称> [--detach \| --bring \| --leave]` | 切换；未提交的改动挡路时，`--bring` 一起带过去，`--leave` 留在原分支 |
 | `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
 | `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件（需要 Git 2.38，变基需要 2.40） |
 | `rebase <目标> [--autostash] [--keep-merges] \| --continue \| --skip \| --abort` | 变基 |
@@ -456,7 +457,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `move-commits <分支> [提交…] [--create] [--switch]` | 把提交移到另一个分支，当前分支退回；提交已在远端时要 `--yes` |
 | `fix-author [提交…] [--name N] [--email E] [--from 邮箱…]` | 改正未推送提交的作者；默认用当前身份，针对全部未推送的提交 |
 | `take-out <路径> [--delete] [--ignore]`、`take-out --list` | 把文件从未推送的提交里去掉；列出这些提交里的文件 |
-| `stash push [--keep-index] [--version V (--blocks … \| --lines …)] [路径…]`、`stash show [N \| ID] [-p] [--path P]`、`stash take-file <N \| ID> <路径>`、`stash branch <N \| ID> <名称>` | 贮藏一部分、查看、取出一个文件、建分支 |
+| `stash push [--keep-index] [--version V (--blocks … \| --lines …)] [路径…]`、`stash show [N \| ID] [-p] [--path P]`、`stash take-file <N \| ID> <路径>`、`stash put-back`（放回 `switch --leave` 留在当前分支的改动）、`stash branch <N \| ID> <名称>` | 贮藏一部分、查看、取出一个文件、建分支 |
 | `discard … [--staged \| --version V (--blocks … \| --lines …)]` | 连同已暂存的一起丢弃，或只丢弃几块、几行 |
 | `ignore <路径> [--folder \| --ending]`、`ignore --list` | 忽略规则 |
 | `patch export <文件 \| -> [--commit V… [--series] \| --staged] [--path P] [--replace]`、`patch check \| apply <文件 \| -> [--staged] [--reverse] [--three-way]`、`patch apply --commits` | 导出、检查、应用补丁 |

@@ -21,6 +21,7 @@ use gitxium_core::{
     // The tool macros expect the standard `Result` to be the one in scope
     Result as GitResult,
     branches::BranchPullOptions,
+    carry::Carry,
     commit::CommitOptions,
     handover::{Check, CheckResult, Statement},
     integrate::MergeMode,
@@ -50,7 +51,7 @@ use crate::{
     approval::{self, Channel, Pending},
     args::McpOptions,
     blocks::Choice,
-    branches, capabilities,
+    branch_sync, branches, capabilities,
     conflicts::{self, Take},
     execute::{self, Answer, Call, Gate},
     history_steps,
@@ -411,6 +412,13 @@ pub enum BranchAction {
     DeleteRemote,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangesChoice {
+    Bring,
+    Leave,
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct BranchParams {
     repository: Option<String>,
@@ -427,6 +435,9 @@ pub struct BranchParams {
     /// For create: switch to the new branch.
     #[serde(default)]
     switch: bool,
+    /// For switch, when uncommitted changes are in the way: bring them along, which may conflict, or leave them on the
+    /// current branch, where put_back of stash_changes restores them.
+    changes: Option<ChangesChoice>,
     /// For delete_remote.
     remote: Option<String>,
     /// For set_upstream, such as origin/main.
@@ -450,6 +461,9 @@ pub enum SyncAction {
     Pull,
     /// Fetch, then fast-forward `branches`, or without them all local branches, whether checked out or not.
     PullBranches,
+    /// After a force push by someone else: move the current branch to the new version of its remote branch and put the
+    /// commits made here on top, as of the last fetch. The preview tells them from the replaced ones.
+    TakeNew,
     Push,
 }
 
@@ -570,6 +584,8 @@ pub enum StashAction {
     TakeFile,
     /// Start the branch `name` where the stash was made, and bring its changes back there.
     Branch,
+    /// Put back what was left on the current branch when switching away from it.
+    PutBack,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1246,7 +1262,11 @@ impl Server {
                     start: p.start,
                     switch: p.switch,
                 },
-                BranchAction::Switch => Operation::Switch { name: name()? },
+                BranchAction::Switch => match p.changes {
+                    Some(ChangesChoice::Bring) => branch_sync::switch(&name()?, Carry::Bring),
+                    Some(ChangesChoice::Leave) => branch_sync::switch(&name()?, Carry::Leave),
+                    None => Operation::Switch { name: name()? },
+                },
                 BranchAction::Detach => Operation::Detach { revision: name()? },
                 BranchAction::Rename => Operation::BranchRename {
                     from: name()?,
@@ -1282,43 +1302,48 @@ impl Server {
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
         let ask = ask("sync_remote", &p, gate(p.dry_run, p.confirm));
-        let operation = match p.action {
-            SyncAction::Fetch => Operation::Fetch {
-                options: FetchOptions {
-                    remote: p.remote,
-                    ..FetchOptions::default()
-                },
-            },
-            SyncAction::Pull => Operation::Pull {
-                options: PullOptions {
-                    mode: match p.strategy {
-                        PullStrategy::FastForward => PullMode::FastForward,
-                        PullStrategy::Merge => PullMode::Merge,
-                        PullStrategy::Rebase => PullMode::Rebase,
+        let repository = p.repository.clone();
+        let build = move |_: &Scope, repo: &Repository, _: &Cancel| {
+            Ok(match p.action {
+                SyncAction::Fetch => Operation::Fetch {
+                    options: FetchOptions {
+                        remote: p.remote,
+                        ..FetchOptions::default()
                     },
-                    ..PullOptions::default()
                 },
-            },
-            SyncAction::PullBranches => Operation::BranchPull {
-                options: BranchPullOptions {
-                    names: p.branches,
-                    // Other worktrees may lie outside of the folders this session was given
-                    this_worktree_only: true,
+                SyncAction::Pull => Operation::Pull {
+                    options: PullOptions {
+                        mode: match p.strategy {
+                            PullStrategy::FastForward => PullMode::FastForward,
+                            PullStrategy::Merge => PullMode::Merge,
+                            PullStrategy::Rebase => PullMode::Rebase,
+                        },
+                        ..PullOptions::default()
+                    },
                 },
-            },
-            SyncAction::Push => Operation::Push {
-                options: PushOptions {
-                    remote: p.remote,
-                    branch: p.branch,
-                    force: p.force,
-                    tags: p.tags,
-                    tags_only: p.tags_only,
-                    tag: p.tag,
-                    ..PushOptions::default()
+                SyncAction::PullBranches => Operation::BranchPull {
+                    options: BranchPullOptions {
+                        names: p.branches,
+                        // Other worktrees may lie outside of the folders this session was given
+                        this_worktree_only: true,
+                    },
                 },
-            },
+                SyncAction::TakeNew => branch_sync::take_new(repo)?,
+                SyncAction::Push => Operation::Push {
+                    options: PushOptions {
+                        remote: p.remote,
+                        branch: p.branch,
+                        force: p.force,
+                        tags: p.tags,
+                        tags_only: p.tags_only,
+                        tag: p.tag,
+                        ..PushOptions::default()
+                    },
+                },
+            })
         };
-        self.change(context, p.repository, ask, Ok(operation)).await
+        self.write(context, repository, ask, build, |_, _, _| Ok(()))
+            .await
     }
 
     #[tool(
@@ -1443,6 +1468,7 @@ impl Server {
                     pop: true,
                 },
                 StashAction::Drop => Operation::StashDrop { index: index()? },
+                StashAction::PutBack => branch_sync::put_back(repo)?,
                 StashAction::TakeFile => history_steps::StashStep::TakeFile {
                     id: stash()?.id,
                     path: need(p.path, "path")?,

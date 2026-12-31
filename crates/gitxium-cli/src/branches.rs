@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    branch_sync,
     ops::{Operation, Preview},
     output,
 };
@@ -106,7 +107,14 @@ pub fn preview_deletion(gone: &Gone, preview: &mut Preview) {
     for branch in &gone.keep {
         preview.notes.push(match &branch.protection {
             Some(protection) => format!("{} stays: {}.", branch.name, why_kept(protection)),
-            None => format!("{} stays: it has commits that no other branch has.", branch.name),
+            None => match branch_sync::absorbed_text(branch) {
+                Some(how) => format!(
+                    "{} stays without force: its commits are only there, although the main branch has the same \
+                     changes ({how}).",
+                    branch.name
+                ),
+                None => format!("{} stays: it has commits that no other branch has.", branch.name),
+            },
         });
     }
     for remote in &gone.remotes {

@@ -19,8 +19,10 @@ use crate::{
     runner::Cancel,
 };
 
+mod absorbed;
 mod pull;
 
+pub use absorbed::Absorbed;
 pub use pull::{BranchPull, BranchPullOptions};
 
 /// Branches that hold a project together under these names, whether or not they are merged.
@@ -56,6 +58,9 @@ pub struct TidyBranch {
     pub time: i64,
     /// Everything in it is in the main branch.
     pub merged: bool,
+    /// Its commits are not in the main branch, but everything they change is, as of the last fetch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absorbed: Option<Absorbed>,
     /// The branch it tracked was deleted on the remote.
     pub upstream_gone: bool,
     /// Commits that no other branch or tag leads to; always 0 for merged branches.
@@ -79,6 +84,13 @@ pub struct RemoteCheck {
     pub remote: String,
     /// When it was last fetched from, in Unix seconds.
     pub checked: Option<i64>,
+}
+
+impl TidyBranch {
+    /// Whether nothing is missed when it goes: its commits stay reachable, or the main branch has the same changes.
+    pub fn is_safe(&self) -> bool {
+        self.kept || self.absorbed.is_some()
+    }
 }
 
 /// What `refs` does not tell about a local branch.
@@ -197,6 +209,14 @@ fn upstream_of<'a>(info: &RefInfo, find: impl Fn(&str) -> Option<&'a RefInfo>) -
     ["refs/remotes/", "refs/heads/", "refs/"]
         .iter()
         .find_map(|prefix| find(&format!("{prefix}{short}")))
+}
+
+/// The main branch and what it tracks. Merged on the remote counts as well when the local main branch is behind.
+fn main_refs<'a>(main: &str, refs: &'a [RefInfo]) -> Vec<&'a RefInfo> {
+    let find = |name: &str| refs.iter().find(|info| info.full_name == name);
+    let local = find(&format!("refs/heads/{main}"));
+    let upstream = local.and_then(|info| upstream_of(info, find));
+    local.into_iter().chain(upstream).collect()
 }
 
 /// Input for `rev-list`: what `tips` lead to and no ref outside of `gone` does.
@@ -378,34 +398,65 @@ impl Repository {
         found
     }
 
-    /// Lists branches that are merged or whose remote branch is gone. Reads only.
+    /// Lists branches that are merged, also as one commit or rebased, or whose remote branch is gone. Reads only.
     pub fn tidy_plan(&self) -> Result<TidyPlan> {
-        self.plan_tidying(|merged, gone| merged || gone)
+        self.tidy_plan_with(&Cancel::new())
+    }
+
+    /// Like `tidy_plan`, for a caller that may lose interest.
+    pub fn tidy_plan_with(&self, cancel: &Cancel) -> Result<TidyPlan> {
+        self.plan_tidying(false, cancel)
     }
 
     /// Lists branches whose remote branch is gone, as of the last fetch. Reads only.
     pub fn gone_plan(&self) -> Result<TidyPlan> {
-        self.plan_tidying(|_, gone| gone)
+        self.gone_plan_with(&Cancel::new())
     }
 
-    /// `wanted` chooses by whether a branch is merged and whether its upstream is gone.
-    fn plan_tidying(&self, wanted: impl Fn(bool, bool) -> bool) -> Result<TidyPlan> {
+    /// Like `gone_plan`, for a caller that may lose interest.
+    pub fn gone_plan_with(&self, cancel: &Cancel) -> Result<TidyPlan> {
+        self.plan_tidying(true, cancel)
+    }
+
+    fn plan_tidying(&self, only_gone: bool, cancel: &Cancel) -> Result<TidyPlan> {
         let refs = self.refs()?;
         let flow = self.flow_config()?;
         let main = self.main_branch_among(&refs, flow.as_ref())?;
-        let merged = match &main {
-            Some(main) => self.merged_into(main, &refs)?,
-            None => HashSet::new(),
-        };
+        let bases = main
+            .as_deref()
+            .map(|main| main_refs(main, &refs))
+            .unwrap_or_default();
+        let merged = self.merged_into(&bases)?;
         let guard = Guard {
             main: main.clone(),
             develop: flow.map(|flow| flow.develop),
             in_use: self.branches_in_use(),
         };
-        let listed: Vec<&RefInfo> = refs
+        let others: Vec<&RefInfo> = refs
             .iter()
             .filter(|info| info.kind == RefKind::LocalBranch && main.as_ref() != Some(&info.name))
-            .filter(|info| wanted(merged.contains(&info.full_name), info.upstream_gone))
+            .filter(|info| !only_gone || info.upstream_gone)
+            .collect();
+        let mut open: Vec<&RefInfo> = others
+            .iter()
+            .copied()
+            .filter(|info| !merged.contains(&info.full_name) && guard.protection(info).is_none())
+            .collect();
+        // Platforms delete the branch after merging it, so these are the most promising
+        open.sort_by_key(|info| (!info.upstream_gone, std::cmp::Reverse(info.time)));
+        let open: Vec<(&str, &Oid)> = open
+            .into_iter()
+            .map(|info| (info.full_name.as_str(), &info.target))
+            .collect();
+        let mains: Vec<Oid> = bases.iter().map(|info| info.target.clone()).collect();
+        let mut absorbed = self.absorbed(&open, &mains, cancel)?;
+        let listed: Vec<&RefInfo> = others
+            .into_iter()
+            .filter(|info| {
+                info.upstream_gone
+                    || merged.contains(&info.full_name)
+                    || absorbed.contains_key(&info.full_name)
+            })
             .collect();
         let open: Vec<(&RefInfo, bool)> = listed
             .iter()
@@ -436,6 +487,7 @@ impl Repository {
                         .unwrap_or_default(),
                     time: info.time,
                     merged: is_merged,
+                    absorbed: absorbed.remove(&info.full_name),
                     upstream_gone: info.upstream_gone,
                     lonely_commits: loss.lonely,
                     kept: loss.kept,
@@ -443,7 +495,8 @@ impl Repository {
                 }
             })
             .collect();
-        branches.sort_by(|a, b| b.merged.cmp(&a.merged).then(b.time.cmp(&a.time)));
+        let rank = |branch: &TidyBranch| (!branch.merged, branch.absorbed.is_none());
+        branches.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.time.cmp(&a.time)));
         let remotes = tracked
             .into_iter()
             .map(|remote| RemoteCheck {
@@ -458,17 +511,15 @@ impl Repository {
         })
     }
 
-    /// Full names of the local branches that `main` contains. Merged on the remote counts as well when the local main
-    /// branch is behind.
-    fn merged_into(&self, main: &str, refs: &[RefInfo]) -> Result<HashSet<String>> {
-        let main = format!("refs/heads/{main}");
-        let find = |name: &str| refs.iter().find(|info| info.full_name == name);
-        let upstream = find(&main).and_then(|info| upstream_of(info, find));
-        let bases = [Some(main.as_str()), upstream.map(|info| info.full_name.as_str())];
+    /// Full names of the local branches that these contain.
+    fn merged_into(&self, bases: &[&RefInfo]) -> Result<HashSet<String>> {
+        if bases.is_empty() {
+            return Ok(HashSet::new());
+        }
         let output = self
             .git()
             .args(["for-each-ref", "--format=%(refname)"])
-            .args(bases.into_iter().flatten().map(|base| format!("--merged={base}")))
+            .args(bases.iter().map(|base| format!("--merged={}", base.full_name)))
             .arg("refs/heads")
             .output()?;
         Ok(output.text().lines().map(str::to_owned).collect())

@@ -4,6 +4,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use gitxium_core::{
+    carry::waiting_on,
     model::{RefInfo, RefKind, Remote, Stash, Worktree},
     submodule::Submodule,
 };
@@ -51,6 +52,11 @@ impl Source {
             && same(&self.stashes, &other.stashes)
             && same(&self.worktrees, &other.worktrees)
             && same(&self.submodules, &other.submodules)
+    }
+
+    /// Whether changes were left on this branch when switching away from it.
+    pub fn has_waiting(&self, branch: &str) -> bool {
+        waiting_on(&self.stashes, branch).next().is_some()
     }
 
     /// Whether any names share a folder, listed right now or not. They are sorted, so those that do are neighbours.

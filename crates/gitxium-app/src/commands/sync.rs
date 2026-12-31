@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Also tells whether a run is already starting, so a double click starts only one.
-const PLANNING: &str = "app.sync.planning";
+pub(super) const PLANNING: &str = "app.sync.planning";
 
 /// Checks the remote, integrates what is new there and offers to upload what is new here.
 pub fn sync(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
@@ -57,7 +57,7 @@ fn begin(
 }
 
 /// Runs one operation; `None` when it failed, which has been reported then.
-async fn step<T: Send + 'static>(
+pub(super) async fn step<T: Send + 'static>(
     repo: &Entity<RepoState>,
     op: Op,
     cx: &mut AsyncApp,
@@ -186,6 +186,7 @@ async fn follow(
         .await?
     };
     let only_agreed = plan.state == SyncState::Ahead
+        && plan.rewritten.is_none()
         && plan.outgoing.count == 1
         && plan.outgoing.commits.first().map(|commit| &commit.id) == agreed.as_ref();
     cx.update(|cx| {
@@ -227,6 +228,11 @@ fn decide(repo: &Entity<RepoState>, plan: SyncPlan, upload_only: bool, cx: &mut 
                 move |name, _, cx| start(&asked, Some(name.to_owned()), upload_only, cx),
             );
         }),
+        SyncState::Ahead | SyncState::Diverged if plan.rewritten.is_some() => {
+            windows::present(repo, cx, move |window, cx| {
+                rewritten::ask_about_rewritten(&asked, plan, window, cx);
+            });
+        }
         SyncState::UpToDate => info(t!("app.sync.nothing", name = target), cx),
         SyncState::Behind if upload_only => {
             let count = plan.incoming.count;
@@ -261,18 +267,24 @@ fn integrate(repo: &Entity<RepoState>, plan: SyncPlan, mode: PullMode, cx: &mut 
     .detach();
 }
 
-fn present_upload(repo: &Entity<RepoState>, plan: SyncPlan, cx: &mut App) {
+pub(super) fn present_upload(repo: &Entity<RepoState>, plan: SyncPlan, cx: &mut App) {
     let asked = repo.clone();
     windows::present(repo, cx, move |window, cx| {
         confirm_upload(&asked, plan, window, cx)
     });
 }
 
-fn subjects(commits: &Commits) -> Vec<String> {
+pub(super) fn subjects(commits: &Commits) -> Vec<String> {
     listed(
         commits.commits.iter().map(|commit| commit.subject.clone()),
         commits.count,
     )
+}
+
+/// Merging or uploading what the remote branch no longer has undoes what someone did there on purpose.
+fn warn_of_return(plan: &SyncPlan) -> Option<String> {
+    let rewritten = plan.rewritten.as_ref()?;
+    Some(t!("branch_sync.rewritten.old_return", count = rewritten.replaced))
 }
 
 /// Says what goes where before anything is published.
@@ -294,10 +306,12 @@ fn confirm_upload(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window,
     } else {
         t!("app.sync.upload_effect")
     };
+    let mut effect = vec![effect];
+    effect.extend(warn_of_return(&plan));
     let mut versions = vec![t!("app.publish.commits", count = count)];
     versions.extend(subjects(&plan.outgoing));
     let mut facts = vec![
-        (t!("app.confirm.effect"), vec![effect]),
+        (t!("app.confirm.effect"), effect),
         (t!("app.sync.label_target"), push.urls.clone()),
         (t!("app.impact.label_versions"), versions),
     ];
@@ -396,7 +410,7 @@ fn sided(commits: &Commits) -> Vec<String> {
 }
 
 /// Both sides have commits the other lacks. Shows them, then lets the user choose; nothing rewrites history unasked.
-fn ask_how(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window, cx: &mut App) {
+pub(super) fn ask_how(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window, cx: &mut App) {
     let simple = settings(cx).simple;
     let target = plan.target.clone().unwrap_or_default();
     let mut effect = vec![t!("app.sync.merge_effect")];
@@ -404,6 +418,7 @@ fn ask_how(repo: &Entity<RepoState>, plan: SyncPlan, window: &mut Window, cx: &m
         effect.push(t!("app.sync.rebase_effect"));
     }
     effect.push(t!("app.sync.no_fast_forward"));
+    effect.extend(warn_of_return(&plan));
     let facts = vec![
         (t!("app.sync.label_there"), sided(&plan.incoming)),
         (t!("app.sync.label_here"), sided(&plan.outgoing)),

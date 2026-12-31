@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::{
     args::{Choose, Cli},
+    branch_sync,
     commands::{Outcome, Reply, change, change_with, directory, paged, patch_text, read_input, reply},
     history_steps::{self as steps, Chore, PartParams, StashStep},
     ops, output, patches, query, refs_steps,
@@ -266,6 +267,8 @@ pub enum StashMore {
     },
     /// Take one file out of a stash; the stash stays.
     TakeFile { stash: String, path: String },
+    /// Put back what `switch --leave` left on the current branch.
+    PutBack,
     /// Start a branch where the stash was made and bring its changes back there.
     Branch { stash: String, name: String },
 }
@@ -311,6 +314,7 @@ pub fn stash(cli: &Cli, repo: &Repository, command: &StashMore) -> Outcome {
             }
             .into())
         }),
+        StashMore::PutBack => change(cli, repo, "stash.pop", || branch_sync::put_back(repo)),
         StashMore::Branch { stash, name } => change(cli, repo, "stash.branch", || {
             Ok(StashStep::Branch {
                 id: find(repo, stash)?.id,

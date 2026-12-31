@@ -12,6 +12,7 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc};
 use gitxium_core::{
     GitError, Repository, Result,
+    carry::waiting_on,
     custom::Shared,
     flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
@@ -303,6 +304,12 @@ impl RepoState {
 
     pub fn status(&self) -> Option<&Status> {
         self.status.value.as_deref()
+    }
+
+    /// The latest changes that were left on the current branch when switching away from it.
+    pub fn waiting(&self) -> Option<&Stash> {
+        let branch = self.status()?.branch.as_deref()?;
+        waiting_on(self.stashes.value.as_ref()?, branch).next()
     }
 
     pub fn is_busy(&self) -> bool {

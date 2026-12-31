@@ -50,7 +50,7 @@ use super::{
     simple::{Include, SimpleChanges, TimelineView},
     sync_status,
     terminal::TerminalPanel,
-    toolbar,
+    toolbar, waiting,
 };
 use crate::{
     actions::{
@@ -1391,6 +1391,7 @@ impl Render for Workspace {
             .children(sequence::panel(&self.state, cx))
             .children(flow_banner::panel(&self.state, cx))
             .children(sync_status::banner(&self.state, cx))
+            .children(waiting::banner(&self.state, cx))
             .children(compare_bar.flatten())
             .child(self.render_with_terminal(body, cx))
             .child(toolbar::status_bar(&self.state, cx))

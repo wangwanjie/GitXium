@@ -975,7 +975,7 @@ commands! {
     PREVIEW_REF = command("branch.preview", "app.command.preview", IconName::Eye, "preview branch tag",
         Run::Ref(|repo, info, _, cx| commands::preview_commit(repo, info.target.clone(), cx)))
         .reads().menu_only();
-    SWITCH = command("branch.switch", "app.branch.switch", IconName::GitBranch, "switch checkout branch",
+    SWITCH = command("branch.switch", "app.branch.switch", IconName::GitBranch, "switch checkout branch uncommitted changes overwritten",
         Run::Ref(commands::switch_to))
         .needs(&[Need::Branch, Need::NotHead, Need::FreeBranch, Need::Settled]);
     CHECKOUT_TAG = command("tag.checkout", "app.tag.checkout", IconName::Tag, "checkout tag",
@@ -1186,9 +1186,19 @@ commands! {
         Run::Repo(commands::prune_worktrees))
         .professional();
 
+    // ---- Changes on the way between branches, and a remote branch that was replaced ----
+    PUT_BACK = command("changes.put_back", "branch_sync.put_back.command", IconName::ArchiveRestore,
+        "stash pop restore switch branch waiting changes",
+        Run::Repo(commands::put_back))
+        .needs(&[Need::Waiting, Need::Settled]);
+    TAKE_NEW = command("repository.take_new", "branch_sync.rewritten.command", IconName::ArrowDownToLine,
+        "force push rewritten upstream diverged rebase onto fork point reset",
+        Run::Repo(commands::sync))
+        .needs(&[Need::Idle, Need::Settled, Need::OnBranch, Need::Rewritten]);
+
     // ---- Several branches and tags ----
     TIDY_BRANCHES = command("branch.tidy", "repo.tidy.command", IconName::GitBranch,
-        "delete merged branches cleanup prune gone",
+        "delete merged squash-merged rebase-merged branches cleanup prune gone",
         Run::Repo(commands::tidy_branches))
         .needs(&[Need::Commits]).professional();
     DELETE_GONE = command("branch.delete_gone", "repo.gone.command", IconName::Trash,

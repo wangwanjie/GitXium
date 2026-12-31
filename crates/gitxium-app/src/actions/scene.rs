@@ -108,6 +108,10 @@ pub enum Need {
     OneSide,
     /// The refs have something on a remote: branches there, or branches that track one.
     OnRemotes,
+    /// Changes were left on the current branch when switching away from it.
+    Waiting,
+    /// The branch on the remote was replaced, as far as is known here.
+    Rewritten,
     /// The refs are branches and tags here.
     Local,
     /// Just one branch or tag is chosen.
@@ -224,6 +228,15 @@ impl<'a> Scene<'a> {
                 let modules = self.repo.and_then(|repo| repo.submodules.value.as_ref());
                 require(modules.is_some_and(|modules| !modules.is_empty()), || {
                     t!("repo.reason.no_submodules")
+                })
+            }
+            Need::Waiting => require(self.repo.is_some_and(|repo| repo.waiting().is_some()), || {
+                t!("branch_sync.reason.nothing_waits")
+            }),
+            Need::Rewritten => {
+                let plan = self.repo.and_then(|repo| repo.sync.value.as_ref());
+                require(plan.is_some_and(|plan| plan.rewritten.is_some()), || {
+                    t!("branch_sync.reason.not_rewritten")
                 })
             }
             Need::ClosedTab => require(self.closed_tabs > 0, || t!("app.reason.no_closed_tab")),

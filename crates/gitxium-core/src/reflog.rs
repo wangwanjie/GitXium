@@ -112,6 +112,20 @@ impl Repository {
         Ok(log)
     }
 
+    /// Every commit a ref is known to have pointed to, newest first; empty when there is no record. Unlike `reflog`,
+    /// this starts no process where the record is a file.
+    pub(crate) fn past_ids(&self, name: &str) -> Vec<Oid> {
+        let log = if self.has_reftable() {
+            self.reflog_by_git(name)
+        } else {
+            self.reflog_file(name)
+        };
+        let entries = log.map(|log| log.entries).unwrap_or_default();
+        // The value before the oldest entry has no entry of its own any more
+        let oldest = entries.last().and_then(|entry| entry.before.clone());
+        entries.into_iter().map(|entry| entry.id).chain(oldest).collect()
+    }
+
     fn has_reftable(&self) -> bool {
         self.common_dir().join("reftable").is_dir()
     }

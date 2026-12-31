@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gitxium_core::{
     ErrorCode, GitError,
+    carry::{brought_to, left_on},
     model::ChangeKind,
     projects::{Advance, Skip},
 };
@@ -222,6 +223,20 @@ pub fn split_path(path: &str) -> (&str, &str) {
     match path.trim_end_matches('/').rfind('/') {
         Some(at) => path.split_at(at + 1),
         None => ("", path),
+    }
+}
+
+/// What a stash is about. Git puts the branch in front of what the user wrote; what GitXium wrote is translated.
+pub fn stash_title(message: &str) -> String {
+    if let Some(branch) = left_on(message) {
+        return t!("branch_sync.waiting.title", name = branch);
+    }
+    if let Some(branch) = brought_to(message) {
+        return t!("branch_sync.carry.title_brought", name = branch);
+    }
+    match message.split_once(": ") {
+        Some((prefix, rest)) if prefix.starts_with("On ") => rest.to_owned(),
+        _ => message.to_owned(),
     }
 }
 

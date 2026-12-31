@@ -336,7 +336,7 @@ impl Palette {
                         (remote.name.clone(), remote.fetch_url.clone(), IconName::Globe)
                     }
                     Object::Stash(stash) => (
-                        stash.message.clone(),
+                        format::stash_title(&stash.message),
                         format::relative(stash.time),
                         IconName::Archive,
                     ),

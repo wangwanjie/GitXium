@@ -348,6 +348,12 @@ pub enum Command {
         /// Check out a commit without a branch.
         #[arg(long)]
         detach: bool,
+        /// Bring uncommitted changes along that are in the way. They may conflict there.
+        #[arg(long, conflicts_with_all = ["detach", "leave"])]
+        bring: bool,
+        /// Leave uncommitted changes and new files on the current branch; `stash put-back` restores them there.
+        #[arg(long, conflicts_with = "detach")]
+        leave: bool,
     },
     /// Download from remotes.
     /// Without a name every remote is fetched.
@@ -755,6 +761,9 @@ pub enum BranchCommand {
         #[arg(long)]
         this_worktree_only: bool,
     },
+    /// After a force push by someone else: move the current branch to the new version of its remote branch and put the
+    /// commits made here on top, as of the last fetch; run `fetch` first.
+    TakeNew,
     /// Delete local branches whose upstream was deleted, as of the last fetch; run `fetch` first.
     /// Without names, all that lose no commits.
     DeleteGone {

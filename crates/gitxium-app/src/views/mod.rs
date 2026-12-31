@@ -66,4 +66,5 @@ pub mod sync_status;
 pub mod terminal;
 pub mod toolbar;
 pub mod updates;
+pub mod waiting;
 pub mod workspace;

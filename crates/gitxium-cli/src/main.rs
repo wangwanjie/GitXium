@@ -4,6 +4,7 @@ mod actions;
 mod approval;
 mod args;
 mod blocks;
+mod branch_sync;
 mod branches;
 mod capabilities;
 mod commands;

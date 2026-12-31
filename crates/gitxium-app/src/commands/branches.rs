@@ -4,7 +4,8 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use gitxium_core::{
     branches::{
-        BranchPull, BranchPullOptions, Deletion, Picked, Protection, RemoteRef, TidyBranch, TidyPlan,
+        Absorbed, BranchPull, BranchPullOptions, Deletion, Picked, Protection, RemoteRef, TidyBranch,
+        TidyPlan,
     },
     projects::Advance,
 };
@@ -57,9 +58,9 @@ fn offer_deletion(repo: &Entity<RepoState>, offer: Offer, cx: &mut App) {
         state.run(
             checking("repo.tidy.checking"),
             cx,
-            move |repo, _, _| match offer {
-                Offer::Done => repo.tidy_plan(),
-                Offer::Gone => repo.gone_plan(),
+            move |repo, cancel, _| match offer {
+                Offer::Done => repo.tidy_plan_with(cancel),
+                Offer::Gone => repo.gone_plan_with(cancel),
             },
         )
     });
@@ -144,18 +145,21 @@ fn choose_branches(
         .iter()
         .map(|branch| Check {
             label: branch.name.clone(),
-            detail: describe(branch, offer),
+            detail: describe(branch, &plan, offer),
             warning: warn(branch),
             // Only what loses nothing is ticked beforehand
-            checked: branch.kept && branch.protection.is_none(),
+            checked: branch.is_safe() && branch.protection.is_none(),
             blocked: branch.protection.as_ref().map(explain_protection),
         })
         .collect();
     let (title, mut parts, submit) = match offer {
         Offer::Done => {
             let main = plan.main.clone().unwrap_or_default();
-            let note = Part::Note(t!("repo.tidy.note", name = main));
-            (t!("repo.tidy.title"), vec![note], t!("app.common.delete"))
+            let mut notes = vec![Part::Note(t!("repo.tidy.note", name = main))];
+            if plan.branches.iter().any(|branch| branch.absorbed.is_some()) {
+                notes.push(Part::Note(t!("branch_sync.tidy.note", name = main)));
+            }
+            (t!("repo.tidy.title"), notes, t!("app.common.delete"))
         }
         Offer::Gone => {
             let again = repo.clone();
@@ -204,10 +208,17 @@ fn choose_branches(
     );
 }
 
-fn describe(branch: &TidyBranch, offer: Offer) -> String {
+fn describe(branch: &TidyBranch, plan: &TidyPlan, offer: Offer) -> String {
     let mut facts = vec![format::relative(branch.time)];
     if branch.merged {
         facts.push(t!("repo.tidy.merged"));
+    } else if let Some(absorbed) = &branch.absorbed {
+        // Its own commits go all the same. Said first, because the end of a long line is cut off
+        if branch.lonely_commits > 0 {
+            facts.push(t!("branch_sync.tidy.only_here", count = branch.lonely_commits));
+        }
+        let main = plan.main.as_deref().unwrap_or_default();
+        facts.push(explain_absorbed(absorbed, main));
     } else if offer == Offer::Gone {
         facts.push(t!("repo.tidy.not_merged"));
     }
@@ -219,8 +230,30 @@ fn describe(branch: &TidyBranch, offer: Offer) -> String {
     facts.join(" · ")
 }
 
+/// How the changes of a branch got into the main branch without its commits.
+fn explain_absorbed(absorbed: &Absorbed, main: &str) -> String {
+    let commit = format::short_id(absorbed.commit());
+    match absorbed {
+        Absorbed::Squashed { subject, .. } => t!(
+            "branch_sync.tidy.squashed",
+            name = main,
+            commit = commit,
+            subject = subject
+        ),
+        Absorbed::Rebased { commits, .. } => t!(
+            "branch_sync.tidy.rebased",
+            name = main,
+            commit = commit,
+            count = commits
+        ),
+    }
+}
+
 /// What deleting the branch would lose.
 fn warn(branch: &TidyBranch) -> Option<String> {
+    if branch.absorbed.is_some() {
+        return None;
+    }
     if branch.lonely_commits > 0 {
         return Some(t!("repo.refs.lonely", count = branch.lonely_commits));
     }

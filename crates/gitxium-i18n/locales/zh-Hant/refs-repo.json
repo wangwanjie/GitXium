@@ -29,7 +29,7 @@
   "action.worktree.unlock": "解鎖工作樹",
   "app.alias.branch_delete_gone": "遠端已刪除的分支 / 批次刪除本機分支",
   "app.alias.branch_pull_all": "更新所有分支 / 批次提取合併",
-  "app.alias.branch_tidy": "刪除舊分支 / 批次刪除分支",
+  "app.alias.branch_tidy": "刪除舊分支 / 批次刪除分支 / 壓縮合併後的分支",
   "app.alias.file_submodule_commits": "子儲存庫改了什麼",
   "app.alias.flow_abort": "放棄完成分支",
   "app.alias.flow_continue": "衝突解決後繼續",

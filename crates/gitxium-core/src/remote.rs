@@ -503,10 +503,10 @@ impl Repository {
         commit: &str,
         PullOptions { mode, autostash }: PullOptions,
     ) -> Result<()> {
-        match mode {
+        let overwrite = match mode {
             PullMode::Rebase => self.guard_ignored(commit)?,
             _ => self.guard_ignored_merge(commit)?,
-        }
+        };
         let git = self
             .git()
             .writes()
@@ -514,9 +514,9 @@ impl Repository {
             .env("GIT_SEQUENCE_EDITOR", ":");
         let stashes = if autostash { self.stashes()?.len() } else { 0 };
         let git = match mode {
-            PullMode::FastForward => git.args(["merge", "--ff-only", "--no-overwrite-ignore"]),
-            PullMode::Merge => git.args(["merge", "--no-edit", "--ff", "--no-overwrite-ignore"]),
-            PullMode::NoFastForward => git.args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore"]),
+            PullMode::FastForward => git.args(["merge", "--ff-only", overwrite]),
+            PullMode::Merge => git.args(["merge", "--no-edit", "--ff", overwrite]),
+            PullMode::NoFastForward => git.args(["merge", "--no-edit", "--no-ff", overwrite]),
             PullMode::Rebase => git.arg("rebase"),
         };
         let source = match mode {

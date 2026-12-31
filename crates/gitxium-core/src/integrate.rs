@@ -111,11 +111,11 @@ impl Repository {
     }
 
     pub(crate) fn merge_checked(&self, revision: &str, mode: MergeMode, recheck: Recheck) -> Result<()> {
-        self.guard_ignored_merge(&self.resolve(revision)?)?;
+        let overwrite = self.guard_ignored_merge(&self.resolve(revision)?)?;
         self.mutate("merge", short_ref(revision), |git| {
             self.refuse_ongoing()?;
             recheck()?;
-            let git = quiet(git).args(["merge", "--no-edit", "--no-overwrite-ignore"]);
+            let git = quiet(git).args(["merge", "--no-edit", overwrite]);
             // Explicit options, so `merge.ff` in the user's configuration cannot change the meaning
             let git = match mode {
                 MergeMode::Auto => git.arg("--ff"),
@@ -330,9 +330,13 @@ impl Repository {
                 .or_else(|_| self.resolve(&format!("{id}^1")))
                 .ok();
             match (kind, parent) {
-                (OngoingKind::Revert, Some(parent)) => self.guard_ignored_since(Some(&id), &parent)?,
+                (OngoingKind::Revert, Some(parent)) => {
+                    self.guard_ignored_since(Some(&id), &parent)?;
+                }
                 (OngoingKind::Revert, None) => {}
-                (_, parent) => self.guard_ignored_since(parent.as_deref(), &id)?,
+                (_, parent) => {
+                    self.guard_ignored_since(parent.as_deref(), &id)?;
+                }
             }
             ids.push(id);
         }
@@ -399,8 +403,8 @@ impl Repository {
             .line())
     }
 
-    /// Protects ignored files from a merge with the given commit.
-    pub(crate) fn guard_ignored_merge(&self, commit: &str) -> Result<()> {
+    /// Protects ignored files from a merge with the given commit. Returns what `guard_ignored` does.
+    pub(crate) fn guard_ignored_merge(&self, commit: &str) -> Result<&'static str> {
         let base = self.git().args(["merge-base", "HEAD", commit]).output()?;
         let base = Some(base.line()).filter(|id| base.code == 0 && !id.is_empty());
         self.guard_ignored_since(base.as_deref(), commit)

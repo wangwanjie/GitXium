@@ -39,10 +39,12 @@ impl Repository {
             self.require_worktree()?;
         }
         let start = start.filter(|start| !start.is_empty());
+        // Without a start point no file changes
+        let mut overwrite = "--no-overwrite-ignore";
         if let Some(start) = start {
             let target = self.resolve(start)?;
             if checkout {
-                self.guard_ignored(&target)?;
+                overwrite = self.guard_ignored(&target)?;
             }
         }
         let own = match start {
@@ -53,7 +55,7 @@ impl Repository {
             // The name of the start point is passed on, so starting from the remote branch of this name also tracks it
             let track: &[&str] = if own { &["--no-track"] } else { &[] };
             let git = if checkout {
-                git.args(["switch", "-q", "--no-overwrite-ignore"])
+                git.args(["switch", "-q", overwrite])
                     .args(track)
                     .args(["-c", name])
             } else {
@@ -165,7 +167,7 @@ impl Repository {
             Ok(output.code == 0)
         };
         let local = |name: &str| format!("refs/heads/{name}");
-        let mut args = vec!["switch".to_owned(), "-q".into(), "--no-overwrite-ignore".into()];
+        let mut args: Vec<String> = vec![];
         let remote = format!("refs/remotes/{name}");
         let target = if exists(&local(name))? {
             args.extend(["--no-guess".into(), name.to_owned()]);
@@ -206,9 +208,9 @@ impl Repository {
                 }
             }
         };
-        self.guard_ignored(&target)?;
+        let overwrite = self.guard_ignored(&target)?;
         self.mutate("switch", name, |git| {
-            git.args(&args).run()?;
+            git.args(["switch", "-q", overwrite]).args(&args).run()?;
             Ok(())
         })
     }
@@ -239,10 +241,9 @@ impl Repository {
     pub fn checkout_detached(&self, revision: &str) -> Result<()> {
         self.require_worktree()?;
         let target = self.resolve(revision)?;
-        self.guard_ignored(&target)?;
+        let overwrite = self.guard_ignored(&target)?;
         self.mutate("checkout.detached", revision, |git| {
-            git.args(["switch", "-q", "--no-overwrite-ignore", "--detach", &target])
-                .run()?;
+            git.args(["switch", "-q", overwrite, "--detach", &target]).run()?;
             Ok(())
         })
     }

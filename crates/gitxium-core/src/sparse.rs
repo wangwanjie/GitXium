@@ -147,7 +147,7 @@ impl Repository {
     /// Files somebody put where a missing one belongs would be overwritten or keep the folder from coming back.
     fn guard_unlisted(&self) -> Result<()> {
         match self.head_commit()? {
-            Some(head) => self.guard_ignored(&head),
+            Some(head) => self.guard_ignored(&head).map(|_| ()),
             None => Ok(()),
         }
     }

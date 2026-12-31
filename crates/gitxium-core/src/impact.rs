@@ -1337,11 +1337,15 @@ mod tests {
         let with_log = repo.git(&["rev-parse", "HEAD"]);
         repo.git(&["rm", "-q", "--cached", "sub.log"]);
         repo.git(&["commit", "-q", "-m", "no log"]);
-        let error = repo
-            .repo
-            .inspect(&Change::RestoreVersion { revision: with_log })
-            .unwrap_err();
+        let change = Change::RestoreVersion { revision: with_log };
+        repo.write("sub.log", "other");
+        let error = repo.repo.inspect(&change).unwrap_err();
         assert_eq!(error.code, ErrorCode::DirtyWorktree);
+        assert_eq!(repo.read("sub.log"), "other");
+        // Nothing is lost when it is the same as in the version
+        repo.write("sub.log", "mine");
+        run(&repo, &change);
+        assert_eq!(repo.read("sub.log"), "mine");
     }
 
     #[test]

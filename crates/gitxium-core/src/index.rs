@@ -592,16 +592,20 @@ impl Repository {
     }
 
     /// Git silently overwrites ignored files when the target version contains the same path. Snapshots leave ignored
-    /// files out, so this must be refused up front.
-    pub(crate) fn guard_ignored(&self, revision: &str) -> Result<()> {
+    /// files out, so this must be refused up front. Files that are the same in the target version lose nothing and pass.
+    ///
+    /// Returns the option for the `git merge` or `git switch` that follows. Git itself does not compare contents, so it
+    /// has to be allowed to overwrite when such equal files exist.
+    pub(crate) fn guard_ignored(&self, revision: &str) -> Result<&'static str> {
         self.guard_ignored_since(None, revision)
     }
 
     /// Like `guard_ignored`, for operations that only bring in the changes between `base` and `revision`. A file both
     /// have in common but we stopped tracking is not written, so it must not block a merge.
-    pub(crate) fn guard_ignored_since(&self, base: Option<&str>, revision: &str) -> Result<()> {
+    pub(crate) fn guard_ignored_since(&self, base: Option<&str>, revision: &str) -> Result<&'static str> {
+        const REFUSE: &str = "--no-overwrite-ignore";
         if self.is_bare() {
-            return Ok(());
+            return Ok(REFUSE);
         }
         let written: Option<HashSet<Raw>> = match base {
             Some(base) => {
@@ -615,7 +619,7 @@ impl Repository {
             None => None,
         };
         if written.as_ref().is_some_and(HashSet::is_empty) {
-            return Ok(());
+            return Ok(REFUSE);
         }
         let output = self
             .git()
@@ -631,6 +635,7 @@ impl Repository {
             .run()?;
         let mut existing = vec![];
         let mut ignored: Vec<Raw> = vec![];
+        let mut equal = HashSet::new();
         let mut blockers = Blockers::new(self.root());
         for path in nul_split(&output.stdout) {
             if written.as_ref().is_some_and(|written| !written.contains(&path)) {
@@ -679,10 +684,16 @@ impl Repository {
                     found.remove(&path);
                 }
             }
-            ignored.extend(existing.into_iter().filter(|path| found.contains(path)));
+            existing.retain(|path| found.contains(path));
+            equal = self.equal_files(revision, &existing)?;
+            ignored.extend(existing.into_iter().filter(|path| !equal.contains(path)));
         }
         if ignored.is_empty() {
-            return Ok(());
+            return Ok(if equal.is_empty() {
+                REFUSE
+            } else {
+                "--overwrite-ignore"
+            });
         }
         let ignored: Vec<String> = ignored.iter().take(5).map(Raw::text).collect();
         Err(GitError::new(
@@ -692,7 +703,80 @@ impl Repository {
                 ignored.join(", ")
             ),
         )
-        .with_hint("Move these files away first; they are not part of any version."))
+        .with_hint(
+            "The new version has files in the same places. Move yours away first; they are not part of any version. \
+             `git status` leaves ignored files out, `git status --ignored` shows them.",
+        ))
+    }
+
+    /// Which of these files or links are byte for byte the same in the given version.
+    fn equal_files(&self, revision: &str, paths: &[Raw]) -> Result<HashSet<Raw>> {
+        let mut equal = HashSet::new();
+        if paths.is_empty() {
+            return Ok(equal);
+        }
+        let wanted: HashSet<&Raw> = paths.iter().collect();
+        let listing = self.git().args(["ls-tree", "-r", "-z", revision]).run()?;
+        let mut files: Vec<(Raw, String)> = vec![];
+        for record in nul_split(&listing.stdout) {
+            // <mode> <type> <object>\t<path>
+            let Some(tab) = record.0.iter().position(|byte| *byte == b'\t') else {
+                continue;
+            };
+            let path = Raw::from(&record.0[tab + 1..]);
+            if !wanted.contains(&path) {
+                continue;
+            }
+            let info = String::from_utf8_lossy(&record.0[..tab]).into_owned();
+            let fields: Vec<&str> = info.split(' ').collect();
+            let [mode, "blob", object] = fields[..] else {
+                continue;
+            };
+            let full = path.under(self.root());
+            let Ok(metadata) = fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if metadata.is_symlink() != (mode == "120000") {
+                continue;
+            }
+            if metadata.is_symlink() {
+                let Ok(target) = fs::read_link(&full) else {
+                    continue;
+                };
+                let hash = self
+                    .git()
+                    .args(["hash-object", "--stdin"])
+                    .stdin(target.as_os_str().as_encoded_bytes())
+                    .run()?;
+                if hash.line() == object {
+                    equal.insert(path);
+                }
+            } else if metadata.is_file() && !path.0.contains(&b'\n') && !path.0.starts_with(b"\"") {
+                // The list below has one name per line, and a quote at the start has a meaning there
+                files.push((path, object.to_owned()));
+            }
+        }
+        if files.is_empty() {
+            return Ok(equal);
+        }
+        let mut names = vec![];
+        for (path, _) in &files {
+            names.extend_from_slice(&path.0);
+            names.push(b'\n');
+        }
+        let hashes = self
+            .git()
+            .args(["hash-object", "--no-filters", "--stdin-paths"])
+            .stdin(names)
+            .output()?;
+        // A file that cannot be read ends the list early, and whatever is missing counts as different
+        let hashes = hashes.text();
+        for ((path, object), hash) in files.into_iter().zip(hashes.lines()) {
+            if object == hash {
+                equal.insert(path);
+            }
+        }
+        Ok(equal)
     }
 }
 

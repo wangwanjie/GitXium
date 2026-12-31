@@ -1091,6 +1091,45 @@ fn checking_out_again_moves_forward_but_never_drops_commits() {
 }
 
 #[test]
+fn an_ignored_file_only_passes_when_every_version_on_the_way_has_it() {
+    let (t, head) = repo_with_pull();
+    let check_out = |branch: &str| {
+        t.repo
+            .check_out_pull(&wanted(&head, None, branch), None, &go(), &mut |_| {})
+    };
+    t.write(".git/info/exclude", "b.txt\n");
+    t.write("b.txt", "new\n");
+    check_out("fresh").unwrap();
+    t.git(&["switch", "-q", "main"]);
+    t.git(&["branch", "older", "main"]);
+    t.write("b.txt", "new\n");
+    check_out("older").unwrap();
+    assert_eq!(t.git(&["rev-parse", "HEAD"]), head);
+    // A branch on the way that has something else in this file
+    t.git(&["switch", "-q", "-c", "between", "main"]);
+    t.write("b.txt", "old\n");
+    t.git(&["add", "-f", "b.txt"]);
+    t.git(&["commit", "-qm", "Old text"]);
+    t.git(&["switch", "-q", "-c", "source"]);
+    let newer = t.commit("d.txt", "d\n", "Newer");
+    t.write("b.txt", "new\n");
+    t.git(&["add", "-f", "b.txt"]);
+    t.git(&["commit", "-qm", "New text"]);
+    assert_ne!(newer, head);
+    let last = t.git(&["rev-parse", "HEAD"]);
+    t.git(&["push", "-q", "-f", "origin", "source:refs/pull/3/head"]);
+    t.git(&["switch", "-q", "main"]);
+    t.write("b.txt", "new\n");
+    let error = t
+        .repo
+        .check_out_pull(&wanted(&last, None, "between"), None, &go(), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::DirtyWorktree);
+    assert_eq!(t.read("b.txt"), "new\n");
+    assert_eq!(t.git(&["branch", "--show-current"]), "main");
+}
+
+#[test]
 fn git_signs_in_without_showing_the_token() {
     // Speaks just enough HTTP to see what git sends
     let server = TestServer::start(|_| Answer::new(401, "").header("www-authenticate", "Basic realm=\"x\""));

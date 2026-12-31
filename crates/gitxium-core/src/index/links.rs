@@ -5,11 +5,14 @@ use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 use crate::{
     candidate::CommitScope,
+    commit::ResetMode,
     conflict::Resolution,
     error::ErrorCode,
     impact::Change,
     integrate::MergeMode,
     model::{DiffOptions, DiffSource, LineSelection},
+    remote::PullMode,
+    runner::Cancel,
     stash::StashOptions,
     testing::TestRepo,
 };
@@ -315,4 +318,96 @@ fn a_pipe_in_place_of_a_file_blocks_nothing_else() {
     repo.repo.unstage(&paths(&["other"])).unwrap();
     let error = repo.repo.discard(&paths(&["pipe"])).unwrap_err();
     assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+}
+
+const SKILL: &str = ".tools/skills/adapt";
+
+/// The upstream has a link and a file that exist here as well, but ignored. `target` and `text` are what is here.
+fn ignored_here(target: &str, text: &str) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("base", "base\n", "base");
+    repo.add_origin();
+    fs::create_dir_all(repo.path().join(".tools/skills")).unwrap();
+    symlink("../../shared/adapt", repo.path().join(SKILL)).unwrap();
+    repo.write("local.cfg", "same\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "theirs"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["branch", "theirs"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    fs::create_dir_all(repo.path().join(".tools/skills")).unwrap();
+    symlink(target, repo.path().join(SKILL)).unwrap();
+    repo.write("local.cfg", text);
+    fs::write(
+        repo.path().join(".git/info/exclude"),
+        format!("/{SKILL}\n/local.cfg\n"),
+    )
+    .unwrap();
+    assert_eq!(status(&repo), "");
+    repo
+}
+
+const PULLS: [PullMode; 4] = [
+    PullMode::FastForward,
+    PullMode::Merge,
+    PullMode::NoFastForward,
+    PullMode::Rebase,
+];
+
+#[test]
+fn ignored_files_equal_to_the_upstream_do_not_block() {
+    for mode in PULLS {
+        let repo = ignored_here("../../shared/adapt", "same\n");
+        repo.repo.pull(mode, &Cancel::new(), &mut |_| {}).unwrap();
+        assert_eq!(repo.git(&["ls-files", SKILL, "local.cfg"]).lines().count(), 2);
+        assert_eq!(status(&repo), "");
+        assert_eq!(
+            fs::read_link(repo.path().join(SKILL)).unwrap(),
+            PathBuf::from("../../shared/adapt")
+        );
+        assert_eq!(repo.read("local.cfg"), "same\n");
+    }
+    let others: [fn(&TestRepo); 5] = [
+        |repo| repo.repo.switch("theirs").unwrap(),
+        |repo| repo.repo.checkout_detached("theirs").unwrap(),
+        |repo| repo.repo.create_branch("new", Some("theirs"), true).unwrap(),
+        |repo| repo.repo.merge("theirs", MergeMode::FastForwardOnly).unwrap(),
+        |repo| repo.repo.reset("theirs", ResetMode::Hard).unwrap(),
+    ];
+    for operation in others {
+        let repo = ignored_here("../../shared/adapt", "same\n");
+        operation(&repo);
+        assert_eq!(status(&repo), "");
+        assert_eq!(repo.read("local.cfg"), "same\n");
+    }
+}
+
+#[test]
+fn ignored_files_that_differ_from_the_upstream_still_block() {
+    for mode in PULLS {
+        for (target, text, named, passed) in [
+            ("../../mine/adapt", "same\n", SKILL, "local.cfg"),
+            ("../../shared/adapt", "mine\n", "local.cfg", SKILL),
+        ] {
+            let repo = ignored_here(target, text);
+            let error = repo.repo.pull(mode, &Cancel::new(), &mut |_| {}).unwrap_err();
+            assert_eq!(error.code, ErrorCode::DirtyWorktree);
+            assert!(error.message.contains(named), "{}", error.message);
+            assert!(!error.message.contains(passed), "{}", error.message);
+            assert_eq!(
+                fs::read_link(repo.path().join(SKILL)).unwrap(),
+                PathBuf::from(target)
+            );
+            assert_eq!(repo.read("local.cfg"), text);
+        }
+    }
+}
+
+#[test]
+fn an_ignored_file_is_not_equal_to_a_link_with_the_same_text() {
+    let repo = ignored_here("../../shared/adapt", "same\n");
+    fs::remove_file(repo.path().join(SKILL)).unwrap();
+    repo.write(SKILL, "../../shared/adapt");
+    let error = repo.repo.guard_ignored("theirs").unwrap_err();
+    assert!(error.message.contains(SKILL), "{}", error.message);
 }

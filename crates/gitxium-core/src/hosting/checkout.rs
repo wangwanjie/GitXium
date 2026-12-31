@@ -122,7 +122,7 @@ impl Repository {
                 )
                 .with_hint("Load the pull request again, then check it out."));
             }
-            self.guard_ignored(&pull.head)?;
+            let overwrite = self.guard_ignored(&pull.head)?;
             let local = format!("refs/heads/{}", pull.branch);
             let exists = self
                 .git()
@@ -130,7 +130,6 @@ impl Repository {
                 .output()?
                 .code
                 == 0;
-            let switch = git.clone().args(["switch", "-q", "--no-overwrite-ignore"]);
             if exists {
                 let ancestor = self
                     .git()
@@ -146,8 +145,12 @@ impl Repository {
                     )
                     .with_hint("Choose another name for the local branch."));
                 }
-                switch.args(["--no-guess", &pull.branch]).run()?;
-                git.args(["merge", "-q", "--ff-only", "--no-overwrite-ignore", &pull.head])
+                // The branch may have an older version of an ignored file that is the same in the pull request
+                let older = self.guard_ignored(&local)?;
+                git.clone()
+                    .args(["switch", "-q", older, "--no-guess", &pull.branch])
+                    .run()?;
+                git.args(["merge", "-q", "--ff-only", overwrite, &pull.head])
                     .run()?;
                 return Ok(());
             }
@@ -162,7 +165,7 @@ impl Repository {
                 }
                 _ => ["--no-track".to_owned(), pull.head.clone()],
             };
-            switch
+            git.args(["switch", "-q", overwrite])
                 .arg(&start[0])
                 .args(["-c", &pull.branch, &start[1]])
                 .run()?;

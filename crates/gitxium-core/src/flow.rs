@@ -291,18 +291,10 @@ impl Repository {
             &config.develop
         };
         let start = format!("refs/heads/{base}");
-        self.guard_ignored(&self.resolve(&start)?)?;
+        let overwrite = self.guard_ignored(&self.resolve(&start)?)?;
         self.mutate("flow.start", &branch, |git| {
-            git.args([
-                "switch",
-                "-q",
-                "--no-overwrite-ignore",
-                "--no-track",
-                "-c",
-                &branch,
-                &start,
-            ])
-            .run()?;
+            git.args(["switch", "-q", overwrite, "--no-track", "-c", &branch, &start])
+                .run()?;
             // The `git-flow` program looks here
             self.git()
                 .writes()
@@ -707,10 +699,10 @@ impl Repository {
     }
 
     fn enter(&self, branch: &str) -> Result<()> {
-        self.guard_ignored(&self.tip_of(branch)?)?;
+        let overwrite = self.guard_ignored(&self.tip_of(branch)?)?;
         self.git()
             .writes()
-            .args(["switch", "-q", "--no-overwrite-ignore", "--no-guess", branch])
+            .args(["switch", "-q", overwrite, "--no-guess", branch])
             .run()?;
         Ok(())
     }
@@ -722,7 +714,7 @@ impl Repository {
         if self.current_branch()?.as_deref() != Some(target) {
             self.enter(target)?;
         }
-        self.guard_ignored_merge(commit)?;
+        let overwrite = self.guard_ignored_merge(commit)?;
         // Git writes the name it is given into the merge message, so the short one is better unless it means a tag
         let full = format!("refs/heads/{name}");
         let source = [name, &full]
@@ -730,7 +722,7 @@ impl Repository {
             .find(|name| self.resolve(name).is_ok_and(|id| id == commit))
             .unwrap_or(commit);
         quiet(self.git().writes())
-            .args(["merge", "--no-edit", "--no-ff", "--no-overwrite-ignore", source])
+            .args(["merge", "--no-edit", "--no-ff", overwrite, source])
             .run()?;
         // Settings such as `branch.<name>.mergeOptions` can stop it before the commit
         if !self.contains(&format!("refs/heads/{target}"), commit)? {

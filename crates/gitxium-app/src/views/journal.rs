@@ -24,13 +24,14 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems, uniform_list,
+    px, rems, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     common,
     find::{self, FindBar, FindEvent, Finder},
+    glide::Glide,
     handover::HandoverView,
     list::RowAnchor,
     period::{self, Period},
@@ -87,6 +88,7 @@ pub struct JournalView {
     repo: Entity<RepoState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     /// The entry a notice led to.
     marked: Option<String>,
     /// It still has to be scrolled to, because the list may not contain it yet.
@@ -144,6 +146,7 @@ impl JournalView {
             repo,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             marked: None,
             seek: false,
             anchor: RowAnchor::default(),
@@ -410,7 +413,8 @@ impl JournalView {
         let marked = self.marked.clone();
         let repo = self.repo.clone();
         let (view, anchor) = (cx.entity().downgrade(), self.anchor.clone());
-        uniform_list("journal", entries.len(), move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("journal", entries.len(), move |range, _, cx| {
             range
                 .map(|ix| {
                     let id = entries[ix].id.clone();
@@ -419,6 +423,10 @@ impl JournalView {
                     let is_marked = marked.as_ref() == Some(&id);
                     render_entry(&entries, ix, next_undo.as_deref(), marked.as_deref(), &repo, cx)
                         .when(is_marked, |this| this.child(anchor.mark()))
+                        .relative()
+                        .when(!is_marked, |this| {
+                            this.child(glide.row(SharedString::from(id.clone()).into()))
+                        })
                         .capture_any_mouse_down(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
                                 this.focus.focus(window, cx);
@@ -440,8 +448,8 @@ impl JournalView {
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 }
 
@@ -498,7 +506,6 @@ fn render_entry(
         .when(marked == Some(entry.id.as_str()), |this| {
             this.bg(common::selection(cx))
         })
-        .hover(|this| this.bg(theme.list_hover))
         .child(
             h_flex()
                 .size_8()

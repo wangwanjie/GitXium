@@ -197,6 +197,7 @@ fn show<F: Fix>(
         }
         let closing = shown.clone();
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(44.).to_pixels(window.rem_size()))
             .title(title.clone())
             .overlay_closable(false)

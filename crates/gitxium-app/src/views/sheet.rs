@@ -662,6 +662,7 @@ fn show(sheet: Sheet, submit: Option<Submit>, window: &mut Window, cx: &mut App)
             input.focus_handle(cx).focus(window, cx);
         }
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(34.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(form.clone())

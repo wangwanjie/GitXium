@@ -4,6 +4,7 @@ mod arranging;
 mod dragging;
 mod moving;
 mod notices;
+mod widths;
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ use gpui_kit::{
 };
 
 use dragging::DraggedTab;
+use widths::Widths;
 
 use crate::{
     actions::{
@@ -39,7 +41,7 @@ use crate::{
     closing::{self, What},
     commands, dialogs,
     icons::IconName,
-    links,
+    links, motion,
     session::{self, Place, TabSession, WindowSession},
     settings::{AppSettings, Appearance, settings},
     state::{RepoEvent, RepoState},
@@ -48,9 +50,11 @@ use crate::{
         common,
         home::{Home, HomeEvent, choose_folder, open_failure},
         luggage::{Luggage, TabView},
+        mark::{Look, Mark},
         menu_bar::MenuBar,
         palette::{self, Palette},
         shortcuts,
+        wash::{Wash, soft},
         workspace::{SelectionChanged, Workspace},
     },
     windows::{self, Show, Windows},
@@ -146,6 +150,12 @@ pub struct Shell {
     place: Place,
     tabs: Vec<Tab>,
     tab_scroll: ScrollHandle,
+    /// The fill of the tab in front.
+    tab_mark: Mark,
+    /// Tabs that are getting their width or have just left it.
+    widths: Widths,
+    /// Fades the content in when another tab comes to the front.
+    swap: motion::Swap<Option<PathBuf>>,
     /// `None` shows the home page.
     active: Option<usize>,
     home: Entity<Home>,
@@ -219,7 +229,8 @@ impl Shell {
             this.refresh_menus(window, cx);
             if window.is_window_active() {
                 // The user may come back from the settings of the system
-                crate::motion::apply(cx);
+                motion::apply(cx);
+                surface::follow_system(cx);
             }
             if window.is_window_active()
                 && let Some(workspace) = this.workspace()
@@ -252,6 +263,9 @@ impl Shell {
             place: session::place_of(window, cx),
             tabs,
             tab_scroll: ScrollHandle::new(),
+            tab_mark: Mark::default(),
+            widths: Widths::default(),
+            swap: motion::Swap::default(),
             active: None,
             home,
             menu_bar: (!cfg!(target_os = "macos")).then(|| Self::own_menu_bar(cx)),
@@ -279,6 +293,12 @@ impl Shell {
 
     pub fn home(&self) -> Entity<Home> {
         self.home.clone()
+    }
+
+    /// Where the fill of the tab in front was painted last.
+    #[cfg(test)]
+    pub fn tab_mark(&self) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.tab_mark.shown()
     }
 
     #[cfg(test)]
@@ -488,6 +508,7 @@ impl Shell {
                 view: start.view(&path, cx),
                 ..Tab::new(path)
             });
+            self.widths.open(&self.tabs[self.tabs.len() - 1].path);
             self.tabs.len() - 1
         });
         if !matches!(self.tabs[ix].content, Content::Ready(_)) {
@@ -700,6 +721,7 @@ impl Shell {
     /// Takes a tab out and shows its neighbour, or the home page after the last one.
     fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let tab = self.tabs.remove(ix);
+        self.widths.close(&tab.path, ix);
         let next = self.active.and_then(|active| {
             let active = if active > ix { active - 1 } else { active };
             Some(active.min(self.tabs.len().checked_sub(1)?))
@@ -880,7 +902,8 @@ impl Shell {
 
     // ---- Rendering ----
 
-    fn render_tab(&self, ix: usize, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab(&self, ix: usize, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let slot = self.widths.slot(&tab.path, ix, self.tabs.len(), window, cx);
         let theme = cx.theme();
         let active = self.active == Some(ix);
         let target = Target::outside(Object::Project(tab.path.clone()));
@@ -919,22 +942,28 @@ impl Shell {
             .h_7()
             .map(|this| {
                 if tab.pinned {
-                    this.max_w(rems(7.)).px_2()
+                    this.max_w(rems(7. * slot.open)).px_2()
                 } else {
-                    this.min_w(rems(4.)).max_w(rems(14.)).pl_3().pr_1()
+                    this.min_w(rems(4. * slot.open))
+                        .max_w(rems(14. * slot.open))
+                        .pl_3()
+                        .pr_1()
                 }
             })
+            .ml(slot.before)
+            .mr(slot.after)
+            .when(slot.open < 1., |this| this.overflow_hidden())
             .gap_1()
             .rounded(theme.radius)
             .text_sm()
             .map(|this| {
                 if active {
-                    this.bg(surface::raised_fill(cx)).shadow(surface::raised(cx))
+                    this.child(self.tab_mark.spot(tab_key(&tab.path)))
                 } else {
-                    this.text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.foreground.opacity(0.06)))
+                    this.text_color(theme.muted_foreground).child(self.tab_wash(cx))
                 }
             })
+            .child(self.widths.measure(&tab.path))
             .when(waiting, |this| {
                 this.child(
                     Icon::new(IconName::Info)
@@ -1031,6 +1060,12 @@ impl Shell {
         Some(button.into_any_element())
     }
 
+    /// The color below the pointer of a tab that is not in front.
+    fn tab_wash(&self, cx: &App) -> Wash {
+        let theme = cx.theme();
+        Wash::new(theme.foreground.opacity(0.06), theme.radius).held(theme.foreground.opacity(0.1))
+    }
+
     /// The way back to the repositories. Always in the same place, however many tabs there are.
     fn render_home_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -1043,6 +1078,7 @@ impl Shell {
             .role(gpui_kit::Role::Tab)
             .aria_label(label.clone())
             .aria_selected(is_active)
+            .relative()
             .flex_none()
             .h_7()
             .px_2p5()
@@ -1051,15 +1087,13 @@ impl Shell {
             .text_sm()
             .map(|this| {
                 if is_active {
-                    this.bg(surface::raised_fill(cx))
-                        .shadow(surface::raised(cx))
+                    this.child(self.tab_mark.spot("home"))
                         .text_color(theme.primary)
                         .font_medium()
                 } else {
-                    this.text_color(theme.muted_foreground).hover(|this| {
-                        this.bg(theme.foreground.opacity(0.06))
-                            .text_color(theme.foreground)
-                    })
+                    this.text_color(theme.muted_foreground)
+                        .child(self.tab_wash(cx))
+                        .hover(|this| this.text_color(theme.foreground))
                 }
             })
             .child(Icon::new(IconName::House).small().flex_none())
@@ -1076,12 +1110,12 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tabs: Vec<_> = self
             .tabs
             .iter()
             .enumerate()
-            .map(|(ix, tab)| self.render_tab(ix, tab, cx))
+            .map(|(ix, tab)| self.render_tab(ix, tab, window, cx))
             .collect();
         let simple = settings(cx).simple;
         let id = self.window;
@@ -1095,10 +1129,17 @@ impl Shell {
             .border_b_0()
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
                     .when(takes_first, |this| this.bg(target))
+                    .child(self.tab_mark.layer(Look {
+                        fill: surface::raised_fill(cx),
+                        border: None,
+                        shadows: surface::raised(cx),
+                        radius: cx.theme().radius,
+                    }))
                     .children(self.menu_bar.clone())
                     .child(self.render_home_tab(cx))
                     .child(
@@ -1123,10 +1164,11 @@ impl Shell {
                             .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .children(self.render_tab_list(cx))
-                            .child(
+                            .child(soft(
                                 common::icon_button("new-tab", IconName::Plus, t!("app.nav.home"))
                                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
-                            ),
+                                true,
+                            )),
                     ),
             )
             .child(
@@ -1135,11 +1177,12 @@ impl Shell {
                     .px_2()
                     .gap_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
+                    .child(soft(
                         common::icon_button("palette", IconName::Search, t!("app.command.palette"))
                             .on_click(|_, window, cx| actions::perform(&registry::PALETTE, None, window, cx)),
-                    )
-                    .child(
+                        true,
+                    ))
+                    .child(soft(
                         Button::new("mode")
                             .small()
                             .ghost()
@@ -1153,13 +1196,15 @@ impl Shell {
                             .on_click(|_, window, cx| {
                                 actions::perform(&registry::TOGGLE_MODE, None, window, cx)
                             }),
-                    )
-                    .child(
+                        true,
+                    ))
+                    .child(soft(
                         common::icon_button("settings", IconName::Settings, t!("app.command.settings"))
                             .on_click(|_, window, cx| {
                                 actions::perform(&registry::SETTINGS, None, window, cx)
                             }),
-                    ),
+                        true,
+                    )),
             )
     }
 
@@ -1187,6 +1232,11 @@ impl Shell {
     }
 }
 
+/// Tells a tab from the others and from the home page.
+fn tab_key(path: &Path) -> SharedString {
+    format!("tab:{}", path.display()).into()
+}
+
 /// Opens the worktree a path belongs to, with what identifies it.
 fn open_worktree(path: &Path) -> Result<(Repository, PathBuf), GitError> {
     let repo = Repository::open(path)?;
@@ -1201,6 +1251,12 @@ fn is_repository_root(path: &Path) -> bool {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_content(window, cx);
+        let front = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .map(|tab| tab.path.clone());
+        let opacity = self.swap.sample(front, window, cx);
+        self.widths.tidy(self.tabs.len());
         let root = v_flex()
             .id("shell")
             .test_support()
@@ -1218,7 +1274,7 @@ impl Render for Shell {
         let root = dragging::attach(&cx.entity(), root);
         // The home page takes folders by itself, to list them. Anywhere else they are opened
         root.on_drop(cx.listener(Self::open_dropped))
-            .child(self.render_title_bar(cx))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(self.render_title_bar(window, cx))
+            .child(div().flex_1().min_h_0().opacity(opacity).child(content))
     }
 }

@@ -33,6 +33,7 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffPaneEvent},
+    glide::Glide,
     merge_window,
 };
 use crate::{
@@ -65,6 +66,7 @@ pub struct PairView {
     diff: Entity<DiffPane>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: [Subscription; 2],
 }
 
@@ -158,6 +160,7 @@ impl PairView {
             diff,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -454,20 +457,20 @@ impl PairView {
 
     fn render_file(&self, ix: usize, file: &FileChange, cx: &mut Context<Self>) -> AnyElement {
         let active = self.selected == Some(ix);
-        let hover = cx.theme().list_hover;
         h_flex()
             .id(SharedString::from(format!("pair-file:{}", file.path)))
             .test_support()
             .role(gpui_kit::Role::ListItem)
             .aria_label(file.path.clone())
             .aria_selected(active)
+            .relative()
             .h(rems(ROW_HEIGHT))
             .w_full()
             .px_3()
             .gap_2()
             .text_sm()
             .when(active, |this| this.bg(common::selection(cx)))
-            .when(!active, |this| this.hover(|this| this.bg(hover)))
+            .when(!active, |this| this.child(self.glide.row(ix.into())))
             .child(common::change_badge(file.kind, cx))
             .child(common::path_label(&file.path, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -548,7 +551,11 @@ impl PairView {
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
-                                    .child(list.size_full().track_scroll(&self.scroll))
+                                    .child(self.glide.behind(
+                                        list.size_full().track_scroll(&self.scroll),
+                                        px(0.),
+                                        cx,
+                                    ))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             ),
                     ),

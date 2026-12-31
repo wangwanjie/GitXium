@@ -14,10 +14,10 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems, uniform_list,
+    px, rems, uniform_list,
 };
 
-use super::common;
+use super::{common, glide::Glide};
 use crate::{
     actions::keymap::list_end,
     format,
@@ -53,6 +53,7 @@ pub struct BlameView {
     /// The file on disk may have changed. Read again when it is drawn, which never happens for one kept for going back.
     outdated: bool,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     focus: FocusHandle,
 }
 
@@ -84,6 +85,7 @@ impl BlameView {
             content: Load::default(),
             outdated: false,
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             focus: cx.focus_handle(),
         };
         this.load(cx);
@@ -167,35 +169,34 @@ impl BlameView {
         let widest = content.widest;
         let marked = self.line;
         let mark = common::selection(cx);
+        let glide = self.glide.clone();
+        let list = uniform_list("blame", content.lines.len(), move |range, _, cx| {
+            range
+                .map(|ix| {
+                    let line = &content.lines[ix];
+                    // Repeating the same commit on every line would only add noise
+                    let first = ix == 0 || content.lines[ix - 1].commit != line.commit;
+                    let owner = owner.clone();
+                    render_line(line, first, &owner, &glide, cx)
+                        .when(marked == Some(line.line), |this| this.bg(mark))
+                        .when(!is_uncommitted(line), |this| {
+                            let id = line.commit.clone();
+                            this.on_click(move |_, _, cx| {
+                                let _ =
+                                    owner.update(cx, |_, cx| cx.emit(BlameEvent::SelectCommit(id.clone())));
+                            })
+                        })
+                })
+                .collect::<Vec<_>>()
+        })
+        .size_full()
+        .with_width_from_item(Some(widest))
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&self.scroll);
         div()
             .relative()
             .size_full()
-            .child(
-                uniform_list("blame", content.lines.len(), move |range, _, cx| {
-                    range
-                        .map(|ix| {
-                            let line = &content.lines[ix];
-                            // Repeating the same commit on every line would only add noise
-                            let first = ix == 0 || content.lines[ix - 1].commit != line.commit;
-                            let owner = owner.clone();
-                            render_line(line, first, &owner, cx)
-                                .when(marked == Some(line.line), |this| this.bg(mark))
-                                .when(!is_uncommitted(line), |this| {
-                                    let id = line.commit.clone();
-                                    this.on_click(move |_, _, cx| {
-                                        let _ = owner.update(cx, |_, cx| {
-                                            cx.emit(BlameEvent::SelectCommit(id.clone()))
-                                        });
-                                    })
-                                })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .size_full()
-                .with_width_from_item(Some(widest))
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .track_scroll(&self.scroll),
-            )
+            .child(self.glide.behind(list, px(0.), cx))
             .child(Scrollbar::vertical(&self.scroll))
             .into_any_element()
     }
@@ -239,6 +240,7 @@ fn render_line(
     line: &BlameLine,
     first: bool,
     owner: &WeakEntity<BlameView>,
+    glide: &Glide,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
@@ -262,7 +264,8 @@ fn render_line(
         .when(first && line.line > 1, |this| {
             this.border_t_1().border_color(theme.border.opacity(0.6))
         })
-        .hover(|this| this.bg(theme.list_hover))
+        .relative()
+        .child(glide.row((line.line as usize).into()))
         .child(
             h_flex()
                 .w(rems(17.))

@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, App, AppContext as _, IntoElement as _, Window};
 
 use super::{
     Section, SettingsForm,
-    parts::{Card, Choice, Group, Row, button, cards, segments, select, switch},
+    parts::{Card, Choice, Group, Row, button, cards, segments, select, slider, switch},
     programs::{code_themes, sizes},
     terminal::terminal,
 };
@@ -43,6 +43,7 @@ pub fn copy(section: Section, from: &Settings, to: &mut Settings) {
             new.text_size = old.text_size;
             new.motion = old.motion;
             new.frosted = old.frosted;
+            new.transparency = old.transparency;
             new.exact_time = old.exact_time;
         }
         Section::Code => {
@@ -356,6 +357,14 @@ fn appearance(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
             t!("desktop.settings.frosted_hint"),
             desktop.frosted,
             |settings, frosted| settings.desktop.frosted = frosted,
+        ));
+        theme.push(slider(
+            "setting-transparency",
+            t!("desktop.settings.transparency"),
+            t!("desktop.settings.transparency_hint"),
+            &form.transparency,
+            surface::is_frosted(cx),
+            cx,
         ));
     }
     theme.push(button(

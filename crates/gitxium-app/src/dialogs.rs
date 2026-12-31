@@ -254,6 +254,7 @@ pub fn prompt(
             input.focus_handle(cx).focus(window, cx);
         }
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(30.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(form.clone())
@@ -275,6 +276,7 @@ pub fn choose(
     let on_choose = Rc::new(on_choose);
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(30.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(
@@ -327,6 +329,7 @@ pub fn ask(
     window.open_alert_dialog(cx, move |alert, window, _| {
         let on_ok = on_ok.clone();
         alert
+            .entrance(crate::motion::DIALOG)
             .confirm()
             .width(rems(28.).to_pixels(window.rem_size()))
             .title(title.clone())
@@ -369,6 +372,7 @@ pub fn confirm(
     window.open_alert_dialog(cx, move |alert, window, cx| {
         let on_confirm = on_confirm.clone();
         alert
+            .entrance(crate::motion::DIALOG)
             .confirm()
             .width(rems(30.).to_pixels(window.rem_size()))
             .title(title.clone())
@@ -413,6 +417,7 @@ pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
         let copied = details.clone();
         let asked = error.clone();
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

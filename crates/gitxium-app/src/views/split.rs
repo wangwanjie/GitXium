@@ -86,6 +86,7 @@ pub fn open(repo: &Entity<RepoState>, plan: SplitPlan, window: &mut Window, cx: 
         }
         let closing = shown.clone();
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(70.).to_pixels(window.rem_size()))
             .title(t!("app.split.title"))
             // A click beside the dialog must not throw the division away
@@ -110,6 +111,7 @@ pub fn show_blocked(title: String, plan: &EditPlan, window: &mut Window, cx: &mu
     let reasons: Vec<String> = plan.blockers.iter().map(describe_blocker).collect();
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(34.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

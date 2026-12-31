@@ -66,6 +66,7 @@ mod many_branches;
 mod menus;
 mod merge_window;
 mod merging;
+mod motion;
 mod navigation;
 mod objects;
 mod past;

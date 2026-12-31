@@ -124,6 +124,7 @@ pub fn open(
             first.focus(window, cx);
         }
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(form.clone())

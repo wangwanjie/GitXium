@@ -24,12 +24,13 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
 use super::{
     common,
     diff_pane::{DiffPane, DiffTarget, Elsewhere, TakePart},
+    glide::Glide,
     journal::{actor_icon, actor_name, as_planned},
     period::{self, Period},
 };
@@ -70,6 +71,9 @@ pub struct HandoverView {
     files: HashSet<FileKey>,
     open: Option<FileKey>,
     diff: Entity<DiffPane>,
+    task_glide: Glide,
+    /// By `Part`, as both lists are on screen at once.
+    file_glides: [Glide; 2],
 }
 
 impl HandoverView {
@@ -84,6 +88,8 @@ impl HandoverView {
         let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).readonly());
         Self {
             repo,
+            task_glide: Glide::default(),
+            file_glides: Default::default(),
             active: false,
             tasks: Load::default(),
             period: Period::Any,
@@ -396,6 +402,7 @@ impl HandoverView {
                     .role(gpui_kit::Role::ListItem)
                     .aria_label(title.clone())
                     .aria_selected(selected)
+                    .relative()
                     .px_3()
                     .py_2()
                     .gap_1()
@@ -403,7 +410,9 @@ impl HandoverView {
                     .border_color(theme.border.opacity(0.6))
                     .cursor_pointer()
                     .when(selected, |this| this.bg(common::selection(cx)))
-                    .hover(|this| this.bg(theme.list_hover))
+                    .when(!selected, |this| {
+                        this.child(self.task_glide.row(title.clone().into()))
+                    })
                     .child(div().text_sm().font_medium().truncate().child(title))
                     .child(
                         v_flex()
@@ -455,22 +464,27 @@ impl HandoverView {
             )
             .child(h_flex().flex_none().px_2().pb_2().child(period))
             .child(
-                v_flex()
-                    .id("task-list")
-                    .role(gpui_kit::Role::List)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .children(rows)
-                    .when(hidden > 0, |this| {
-                        this.child(
-                            quiet(t!("app.handover.older_tasks", count = hidden), cx)
-                                .id("tasks-older")
-                                .test_support()
-                                .px_3()
-                                .py_2(),
-                        )
-                    }),
+                div().flex_1().min_h_0().child(
+                    self.task_glide.behind(
+                        v_flex()
+                            .id("task-list")
+                            .role(gpui_kit::Role::List)
+                            .size_full()
+                            .overflow_y_scrollbar()
+                            .children(rows)
+                            .when(hidden > 0, |this| {
+                                this.child(
+                                    quiet(t!("app.handover.older_tasks", count = hidden), cx)
+                                        .id("tasks-older")
+                                        .test_support()
+                                        .px_3()
+                                        .py_2(),
+                                )
+                            }),
+                        px(0.),
+                        cx,
+                    ),
+                ),
             )
             .into_any_element()
     }
@@ -756,14 +770,19 @@ impl HandoverView {
                     .test_support()
                     .role(gpui_kit::Role::ListItem)
                     .aria_label(key.1.clone())
+                    .relative()
                     .py_1()
                     .gap_2()
                     .text_sm()
                     .cursor_pointer()
-                    .when(self.open.as_ref() == Some(&key), |this| {
-                        this.bg(common::selection(cx))
+                    .map(|this| {
+                        if self.open.as_ref() == Some(&key) {
+                            this.bg(common::selection(cx))
+                        } else {
+                            let key = SharedString::from(format!("{name}:{}", key.1));
+                            this.child(self.file_glides[part as usize].row(key.into()))
+                        }
                     })
-                    .hover(|this| this.bg(cx.theme().list_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.show_file(opened.0, opened.1.clone(), cx);
                     }))
@@ -794,7 +813,14 @@ impl HandoverView {
         let chosen = self.chosen(task, part);
         Some(
             section(title, hint, cx)
-                .children(rows)
+                .child(
+                    v_flex()
+                        .relative()
+                        .child(
+                            self.file_glides[part as usize].layer(cx.theme().list_hover, cx.theme().radius),
+                        )
+                        .children(rows),
+                )
                 .children(rest(files.len(), files.len().min(SHOWN), cx))
                 .when(takes && !chosen.is_empty(), |this| {
                     this.child(

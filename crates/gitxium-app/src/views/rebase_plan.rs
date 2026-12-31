@@ -101,6 +101,7 @@ pub fn open(repo: &Entity<RepoState>, plan: RebasePlan, window: &mut Window, cx:
         }
         let closing = shown.clone();
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(62.).to_pixels(window.rem_size()))
             .title(t!("app.rewrite.title"))
             // A click beside the dialog must not throw the arrangement away
@@ -982,6 +983,7 @@ pub(super) fn show_rewritten(title: String, result: &Rewritten, window: &mut Win
                 }))
         };
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(46.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

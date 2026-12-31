@@ -21,7 +21,7 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{common, journal, sync_status};
+use super::{common, journal, sync_status, wash::soft};
 use crate::{
     actions::{
         perform, plain_item,
@@ -218,22 +218,25 @@ pub fn toolbar(
         .child(h_flex().flex_1().min_w_0().justify_center().children(center))
         .child(terminal_button(repo, cx))
         .when(!simple, |this| {
-            this.child(
+            this.child(soft(
                 common::icon_button("stash", IconName::Archive, t!("app.command.stash"))
                     .disabled(!has_changes)
                     .on_click(|_, window, cx| perform(&registry::STASH, None, window, cx)),
-            )
+                has_changes,
+            ))
         })
-        .child(
+        .child(soft(
             common::icon_button("undo", IconName::Undo2, undo_label)
                 .disabled(!can_undo)
                 .on_click(|_, window, cx| perform(&registry::UNDO, None, window, cx)),
-        )
-        .child(
+            can_undo,
+        ))
+        .child(soft(
             common::icon_button("redo", IconName::Redo2, t!("app.common.redo"))
                 .disabled(!can_redo)
                 .on_click(|_, window, cx| perform(&registry::REDO, None, window, cx)),
-        )
+            can_redo,
+        ))
 }
 
 /// Explains an unfinished merge, rebase and so on, and how to get out of it.

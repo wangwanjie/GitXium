@@ -95,6 +95,7 @@ pub fn open(
     window.defer(cx, move |window, cx| first.focus_handle(cx).focus(window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(34.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(form.clone())

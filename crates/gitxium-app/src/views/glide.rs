@@ -8,10 +8,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
-    App, Bounds, ElementId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseMoveEvent, Pixels, Styled as _,
-    Window,
+    App, Bounds, Div, ElementId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseMoveEvent,
+    ParentElement as _, Pixels, Styled as _, Window,
     base::motion::{Transition, TransitionState},
-    canvas, fill, point, px,
+    canvas,
+    component::ActiveTheme as _,
+    div, fill, point, px,
 };
 
 use crate::motion;
@@ -113,6 +115,15 @@ impl Glide {
         .size_full()
     }
 
+    /// The highlight behind a list that fills its place, in the color of the theme.
+    pub fn behind(&self, list: impl IntoElement, radius: Pixels, cx: &App) -> Div {
+        div()
+            .relative()
+            .size_full()
+            .child(self.layer(cx.theme().list_hover, radius))
+            .child(list.into_any_element())
+    }
+
     /// Where the highlight is going, for tests.
     #[cfg(test)]
     pub fn target(&self) -> Option<ElementId> {
@@ -197,7 +208,7 @@ fn fade() -> Transition {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Context, Modifiers, ParentElement as _, Render, TestAppContext, div};
+    use gpui_kit::{Context, Modifiers, Render, TestAppContext};
 
     use super::*;
 

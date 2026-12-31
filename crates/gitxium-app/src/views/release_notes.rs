@@ -86,6 +86,7 @@ pub fn open(
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(44.).to_pixels(window.rem_size()))
             .title(t!("recap.release.title"))
             .child(view.clone())

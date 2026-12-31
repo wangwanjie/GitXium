@@ -264,7 +264,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .px_2()
-                    .child(surface::sheet(cx).child(panel)),
+                    .child(surface::solid_sheet(cx).child(panel)),
             )
             .child(toolbar::status_bar(&self.state, cx))
             .into_any_element()
@@ -294,7 +294,7 @@ impl Workspace {
                             .size_full()
                             .px_2()
                             .pt_2()
-                            .child(surface::sheet(cx).child(panel.clone())),
+                            .child(surface::solid_sheet(cx).child(panel.clone())),
                     ),
             );
         place.child(split).into_any_element()

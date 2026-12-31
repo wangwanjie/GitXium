@@ -411,7 +411,7 @@ impl CompareView {
         };
         let (repo, from, to) = (self.repo.clone(), from.clone(), to.clone());
         let label = t!("recap.release.title");
-        let button = common::icon_button("compare-notes", IconName::ScrollText, label);
+        let button = common::icon_button("compare-release-notes", IconName::ScrollText, label);
         Some(button.on_click(move |_, window, cx| {
             release_notes::open(&repo, Some(from.clone()), Some(to.clone()), window, cx);
         }))

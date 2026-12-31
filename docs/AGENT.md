@@ -128,6 +128,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `get_line_history` | 某几行或某个函数被哪些提交改过，带那一段补丁 | `path`、`start_line` 与 `end_line` 或 `function`、`revision`、`skip`、`limit`（最多 50） |
 | `find_containing_refs` | 哪些分支和标签包含某个提交 | `revision`、`cursor` |
 | `get_reflog` | HEAD 或分支到过哪里，找回没有分支指向的提交 | `name`、`cursor` |
+| `get_missing_commits` | 一个分支里有、另一个分支没有的提交，例如 `release` 上的修复没有回到 `main` | `source`、`target`（默认 HEAD）、`cursor` |
 | `list_merged_branches` | 已合并或上游已删除的本地分支，以及必须保留的原因；`absorbed` 表示改动已由压缩合并（`squashed`）或变基合并（`rebased`）进入主分支，并给出那边的提交，`lonely_commits` 仍如实列出只在该分支上的提交数 | `cursor` |
 | `check_changes` | 提交前检查暂存内容：密钥（只显示遮盖后的片段）、冲突标记、大文件、构建产物 | `whitespace`、`todos`、`cursor` |
 | `get_annotations` | 用户在差异上写的批注 | `cursor` |
@@ -303,6 +304,27 @@ gitxium release-notes --from v1.0 --authors --ids
 - 推送因文件过大或含有密钥被拒绝（GitHub 的 GH001、GH013，GitLab 和 Gitee 的同类提示）时，`error.hint` 会建议这样处理。
 - 新提交不运行钩子，也不签名。
 
+### 合并时会漏掉的内容
+
+合并过的分支被还原之后再次合并，Git 不会带回被还原的内容，也不会报冲突。`integrate_changes` 的预演（以及 `merge`、`rebase` 的 `--dry-run`）会检查这种情况：
+
+- `preview.taken_back.reverts` 逐项列出 `revert`（起作用的还原提交）、`took_back`（被它还原的提交或合并）、`is_merge`、`commits`（会漏掉的提交，最多 20 个）和 `commit_count`。没有这种情况时不出现 `taken_back`。
+- 要带回这些内容，先用 `replay_commits` 的 `revert` 还原 `revert` 指出的那个提交，再合并。是否带回由用户决定，还原往往是有意的。变基时起作用的还原在对方分支上，先在那个分支上处理，或改用合并。
+- 只认提交说明里的「This reverts commit <编号>」，并核对编号确实是它之前的提交、还原本身没有再被还原、内容没有以别的方式回来。只查最近 20000 个提交，没查完时 `incomplete` 为 `true`。
+
+`get_missing_commits` 的 `state`：
+
+| 值 | 含义 |
+| --- | --- |
+| `missing` | 对方没有 |
+| `same_change` | 对方有改动相同、编号不同的提交，按 `git patch-id` 判断 |
+| `taken_back` | 曾在对方分支里，后来被 `related` 还原 |
+| `reverted`、`reverts` | 在自己的分支上已被 `related` 还原，或还原了 `related`，两者相抵 |
+
+`is_missing` 对前后两种「不在」（`missing`、`taken_back`）为 `true`。合并提交不列出，只给数量 `merges_not_listed`；最多列 500 个，`total` 是全部数量。两边独有的提交合计超过 5000 个时不识别拣选过的提交，`copies_not_recognized` 为 `true`。`missing` 的提交用 `replay_commits` 拣选到当前分支。
+
+`get_conflict` 另有两项：`remembered` 为 `true` 表示磁盘上的内容是 Git 按以前的解决办法填好的，仍要核对后再用 `resolve_conflict` 确认；`generated_by` 是锁文件的重新生成命令，这类文件应整个采用一侧，再由用户运行该命令，不要逐行合并。
+
 ### 重试与核对
 
 给每个改动一个新的 `request_id`（1–128 个字符）。连接断开、没收到回复时，用同样的参数和同一个 `request_id` 再调用一次：
@@ -419,6 +441,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `lines <路径> (-L 起,止 \| --function 名称) [--revision V] [-n N]` | 几行或一个函数的历史，跨越改名；不给版本时行号以磁盘上的文件为准 |
 | `contains [版本]` | 包含此提交的分支和标签 |
 | `reflog [HEAD \| 完整引用名] [-n N]` | 引用去过哪里 |
+| `missing <分支> [--in 分支]` | 前一个分支里有、后一个分支（默认当前分支）没有的提交 |
 | `archive <版本> <文件> [--folder 名称]` | 把一个版本存成 `.zip`、`.tar.gz` 或 `.tar`，只能写到仓库以外 |
 | `show [版本] [-p \| --limit N --cursor C]` | 一个提交 |
 | `diff [路径…] [--staged \| --worktree \| --commit V \| --range A..B] [--stat [--limit N]] [-U N] [-w] [--max-lines N] [--cursor C]` | 改动 |
@@ -441,7 +464,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `branch take-new` | 远端分支被改写（强制推送）后，把当前分支移到新版本，自己的提交接在上面；以上次获取为准，先运行 `fetch`，`--dry-run` 列出哪些提交是自己的 |
 | `switch <名称> [--detach \| --bring \| --leave]` | 切换；未提交的改动挡路时，`--bring` 一起带过去，`--leave` 留在原分支 |
 | `fetch [远端] [--no-prune] [--tags \| --no-tags]`、`pull [--merge \| --no-ff \| --rebase] [--autostash]`、`push [远端] [分支] [--force] [--tags \| --tags-only \| --tag 名称]` | 同步 |
-| `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件（需要 Git 2.38，变基需要 2.40） |
+| `merge <版本> [--ff-only \| --no-ff \| --squash] \| --continue \| --abort` | 合并；`--dry-run` 的 `conflicts` 列出预计冲突的文件，`taken_back` 列出因还原而会漏掉的提交（需要 Git 2.38，变基需要 2.40） |
 | `rebase <目标> [--autostash] [--keep-merges] \| --continue \| --skip \| --abort` | 变基 |
 | `stash [list \| push \| apply \| pop \| drop]` | 贮藏 |
 | `worktree [list \| overview \| add <目录> <分支> [-b] [--start V] [--detach] [--carry 名称…] \| remove <目录> [--force] \| carry [上级目录] \| move <从> <到> \| lock <目录> [--reason 文字] \| unlock \| detach \| repair [目录…] \| prune]` | 工作树 |

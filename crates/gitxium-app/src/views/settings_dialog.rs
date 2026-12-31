@@ -6,6 +6,7 @@ mod pages;
 mod parts;
 mod preview;
 mod programs;
+mod repository;
 mod terminal;
 
 use gitxium_i18n::t;
@@ -28,7 +29,10 @@ use gpui_kit::{
 };
 
 pub use self::pages::first_choices;
-use self::{git::GitSettings, parts::Group, preview::Preview, programs::Installed, terminal::Shells};
+use self::{
+    git::GitSettings, parts::Group, preview::Preview, programs::Installed, repository::RepositorySettings,
+    terminal::Shells,
+};
 use crate::{
     actions::keymap::list_end,
     icons::IconName,
@@ -133,6 +137,7 @@ struct SettingsForm {
     installed: Entity<Installed>,
     shells: Entity<Shells>,
     git: Entity<GitSettings>,
+    repository: Entity<RepositorySettings>,
     preview: Entity<Preview>,
     scroll: ScrollHandle,
     /// The entries of the list, in the order of `Section::ALL`.
@@ -172,16 +177,19 @@ impl SettingsForm {
         let installed = cx.new(Installed::new);
         let shells = cx.new(Shells::new);
         let git = cx.new(GitSettings::new);
+        let repository = cx.new(|cx| RepositorySettings::new(window, cx));
         // The installed programs and what Git says arrive later
         cx.observe(&installed, |_, _, cx| cx.notify()).detach();
         cx.observe(&shells, |_, _, cx| cx.notify()).detach();
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
+        cx.observe(&repository, |_, _, cx| cx.notify()).detach();
         Self {
             section,
             query,
             installed,
             shells,
             git,
+            repository,
             preview: cx.new(Preview::new),
             scroll: ScrollHandle::new(),
             entries: Section::ALL.map(|_| cx.focus_handle()),

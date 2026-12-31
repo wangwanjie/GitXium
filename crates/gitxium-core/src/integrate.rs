@@ -104,6 +104,34 @@ fn quiet(git: Git) -> Git {
     git.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":")
 }
 
+fn run_merge(git: Git, revision: &str, mode: MergeMode, overwrite: &str) -> Result<()> {
+    let git = quiet(git).args(["merge", "--no-edit", overwrite]);
+    // Explicit options, so `merge.ff` in the user's configuration cannot change the meaning
+    let git = match mode {
+        MergeMode::Auto => git.arg("--ff"),
+        MergeMode::FastForwardOnly => git.arg("--ff-only"),
+        MergeMode::NoFastForward => git.arg("--no-ff"),
+        MergeMode::Squash => git.args(["--ff", "--squash"]),
+    };
+    git.arg(revision).run().map_err(explain_fast_forward)?;
+    Ok(())
+}
+
+/// `base` replaces `onto` as the place where the commits go.
+fn run_rebase(git: Git, onto: &str, base: Option<&str>, options: RebaseOptions) -> Result<()> {
+    let flags = [
+        (options.autostash, "--autostash"),
+        (options.keep_merges, "--rebase-merges"),
+    ];
+    quiet(git)
+        .arg("rebase")
+        .args(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag))
+        .args(base.into_iter().flat_map(|base| ["--onto", base]))
+        .arg(onto)
+        .run()?;
+    Ok(())
+}
+
 impl Repository {
     /// Merges into the current branch.
     pub fn merge(&self, revision: &str, mode: MergeMode) -> Result<()> {
@@ -115,16 +143,38 @@ impl Repository {
         self.mutate("merge", short_ref(revision), |git| {
             self.refuse_ongoing()?;
             recheck()?;
-            let git = quiet(git).args(["merge", "--no-edit", overwrite]);
-            // Explicit options, so `merge.ff` in the user's configuration cannot change the meaning
-            let git = match mode {
-                MergeMode::Auto => git.arg("--ff"),
-                MergeMode::FastForwardOnly => git.arg("--ff-only"),
-                MergeMode::NoFastForward => git.arg("--no-ff"),
-                MergeMode::Squash => git.args(["--ff", "--squash"]),
-            };
-            git.arg(revision).run().map_err(explain_fast_forward)?;
-            Ok(())
+            run_merge(git, revision, mode, overwrite)
+        })
+    }
+
+    /// Takes back the given reverts and then merges, as one step. When the first part stops at a conflict, that has to
+    /// be finished before the merge can be asked for again.
+    pub(crate) fn restore_and_merge(
+        &self,
+        reverts: &[Oid],
+        revision: &str,
+        mode: MergeMode,
+        recheck: Recheck,
+    ) -> Result<()> {
+        let overwrite = self.guard_ignored_merge(&self.resolve(revision)?)?;
+        for revert in reverts {
+            self.guard_ignored_since(Some(revert), &self.resolve(&format!("{revert}^1"))?)?;
+        }
+        self.mutate("merge.restore", short_ref(revision), |git| {
+            self.refuse_ongoing()?;
+            recheck()?;
+            let head = self.resolve("HEAD")?;
+            let done = self
+                .run_replay(&git, OngoingKind::Revert, 1, reverts)
+                .and_then(|()| run_merge(git.clone(), revision, mode, overwrite));
+            if done.is_err()
+                && !self.ongoing_blocks()
+                && self.git().args(["ls-files", "-u"]).run()?.stdout.is_empty()
+            {
+                // Refused for another reason than a conflict: half of it alone was never asked for. Local changes stay
+                git.args(["reset", "-q", "--keep", &head]).run()?;
+            }
+            done
         })
     }
 
@@ -142,16 +192,26 @@ impl Repository {
         self.mutate("rebase", short_ref(onto), |git| {
             self.refuse_ongoing()?;
             recheck()?;
-            let flags = [
-                (options.autostash, "--autostash"),
-                (options.keep_merges, "--rebase-merges"),
-            ];
-            quiet(git)
-                .arg("rebase")
-                .args(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag))
-                .arg(onto)
-                .run()?;
-            Ok(())
+            run_rebase(git, onto, None, options)
+        })
+    }
+
+    /// Like `rebase_checked`, with commits in between that take back the given reverts.
+    pub(crate) fn restore_and_rebase(
+        &self,
+        reverts: &[Oid],
+        onto: &str,
+        options: RebaseOptions,
+        recheck: Recheck,
+    ) -> Result<()> {
+        self.guard_ignored(&self.resolve(onto)?)?;
+        self.mutate("rebase.restore", short_ref(onto), |git| {
+            self.refuse_ongoing()?;
+            recheck()?;
+            // Made beside the worktree, so a conflict here is found before anything changes
+            let base = self.with_restored(&self.resolve(onto)?, reverts)?;
+            self.guard_ignored(&base)?;
+            run_rebase(git, onto, Some(&base), options)
         })
     }
 
@@ -347,20 +407,24 @@ impl Repository {
         self.mutate(kind.label(), &target, |git| {
             self.refuse_ongoing()?;
             recheck()?;
-            let result = quiet(git.clone())
-                .args(kind.replay_command())
-                // Git ignores mainline 1 for commits with a single parent
-                .args(["-m", &mainline.to_string()])
-                .args(&ids)
-                .run();
-            if result.is_err() && self.git_dir().join("sequencer").exists() && self.stopped_at()?.is_none() {
-                // Git gave up before it started a commit, for example because an untracked file is in the way. Its own
-                // `--continue` would leave that commit out without a word, so nothing is left half done
-                quiet(git).args([kind.command(), "--abort"]).run()?;
-            }
-            result?;
-            Ok(())
+            self.run_replay(&git, kind, mainline, &ids)
         })
+    }
+
+    fn run_replay(&self, git: &Git, kind: OngoingKind, mainline: usize, ids: &[Oid]) -> Result<()> {
+        let result = quiet(git.clone())
+            .args(kind.replay_command())
+            // Git ignores mainline 1 for commits with a single parent
+            .args(["-m", &mainline.to_string()])
+            .args(ids)
+            .run();
+        if result.is_err() && self.git_dir().join("sequencer").exists() && self.stopped_at()?.is_none() {
+            // Git gave up before it started a commit, for example because an untracked file is in the way. Its own
+            // `--continue` would leave that commit out without a word, so nothing is left half done
+            quiet(git.clone()).args([kind.command(), "--abort"]).run()?;
+        }
+        result?;
+        Ok(())
     }
 
     /// The commit a cherry-pick or revert is working on.
@@ -421,6 +485,7 @@ impl Repository {
                         .with_hint("Resolve every conflicted file, then continue."),
                 );
             }
+            self.learn_resolutions();
             let git = quiet(git);
             if matches!(kind, OngoingKind::CherryPick | OngoingKind::Revert)
                 && let Some(next) = self.unstarted_replay()?

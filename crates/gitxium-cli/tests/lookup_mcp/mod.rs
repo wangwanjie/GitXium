@@ -57,6 +57,20 @@ fn the_past_of_lines_and_refs() {
         (&json!("HEAD"), &json!(3))
     );
     client.fails("get_reflog", json!({ "name": "../config" }), "invalid_argument");
+
+    let missing = client.ok(
+        "get_missing_commits",
+        json!({ "source": "HEAD", "target": "HEAD~1" }),
+    );
+    assert_eq!(
+        (&missing["missing"], &missing["commits"]["total"]),
+        (&json!(1), &json!(1))
+    );
+    client.fails(
+        "get_missing_commits",
+        json!({ "source": "--all" }),
+        "invalid_argument",
+    );
 }
 
 #[test]

@@ -25,7 +25,7 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
-    list,
+    list, missing,
     preview::{Items, PreviewFile, PreviewList},
     release_notes,
 };
@@ -481,6 +481,21 @@ impl CompareView {
                     .child(self.render_end("compare-to", &self.to, commits.1.as_ref(), cx))
                     .child(div().flex_1())
                     .children(self.render_notes_button())
+                    .when(
+                        missing::can_compare(&self.from, &self.to) && !one_history,
+                        |this| {
+                            this.child(
+                                Button::new("compare-missing")
+                                    .small()
+                                    .ghost()
+                                    .label(t!("merge_traps.missing.compare"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let (from, to) = this.ends();
+                                        missing::open(&this.repo, to, from, window, cx);
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         common::icon_button("compare-swap", IconName::Replace, t!("app.compare.swap"))
                             .label(t!("app.compare.swap"))

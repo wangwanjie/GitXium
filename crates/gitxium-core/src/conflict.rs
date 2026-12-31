@@ -1,6 +1,8 @@
 //! Reading and resolving conflicts.
 
 mod details;
+mod lock_file;
+mod memory;
 mod origin;
 mod reopen;
 #[cfg(test)]
@@ -23,6 +25,7 @@ use crate::{
 };
 
 pub use details::*;
+pub use lock_file::{LockFile, lock_file};
 pub use origin::{ConflictCause, ConflictOrigin, ConflictSource};
 pub use sides::{ConflictSide, ConflictSides};
 pub(crate) use text::leftover;

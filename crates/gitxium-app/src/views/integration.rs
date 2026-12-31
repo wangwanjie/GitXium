@@ -6,6 +6,7 @@ use gitxium_core::{
     integration::{IntegrationPlan, RebaseOptions, Strategy, StrategyBlocker},
     prediction::Prediction,
     runner::Cancel,
+    taken_back::TakenBackSearch,
 };
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -28,6 +29,7 @@ use gpui_kit::{
 use super::{
     prediction,
     rebase_plan::{target_name, warning},
+    taken_back,
 };
 use crate::{
     commands, format,
@@ -45,6 +47,10 @@ pub struct IntegrationView {
     options: RebaseOptions,
     /// What was found out about conflicts so far. `None` stands for a question that is being worked on.
     predictions: HashMap<Question, Option<Prediction>>,
+    /// What would be left out because it was reverted before; by whether this is about a rebase.
+    taken_back: HashMap<bool, Option<TakenBackSearch>>,
+    /// Brings that back first.
+    restore: bool,
     /// Stops the work when nobody waits for it any more.
     cancel: Cancel,
     dialog: Option<DialogId>,
@@ -75,10 +81,15 @@ pub fn open(repo: &Entity<RepoState>, plan: IntegrationPlan, window: &mut Window
         strategy: Strategy::Merge,
         options: RebaseOptions::default(),
         predictions: HashMap::new(),
+        taken_back: HashMap::new(),
+        restore: false,
         cancel: Cancel::new(),
         dialog: None,
     });
-    view.update(cx, |view, cx| view.predict(cx));
+    view.update(cx, |view, cx| {
+        view.predict(cx);
+        view.look_for_reverts(cx);
+    });
     let shown = view.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
@@ -144,8 +155,65 @@ impl IntegrationView {
         .detach();
     }
 
+    /// Finds out in the background what would silently be left out. Also when there is nothing to merge: that is when
+    /// people wonder where their changes are.
+    fn look_for_reverts(&mut self, cx: &mut Context<Self>) {
+        let (strategy, rebase) = (self.strategy, self.strategy == Strategy::Rebase);
+        if self.taken_back.contains_key(&rebase) {
+            return;
+        }
+        self.taken_back.insert(rebase, None);
+        let (repo, plan) = (self.repo.read(cx).repo.clone(), self.plan.clone());
+        let cancel = self.cancel.clone();
+        let work = cx.background_spawn(async move { repo.taken_back_for(&plan, strategy, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(search) => {
+                        this.taken_back.insert(rebase, Some(search));
+                    }
+                    // Only a warning: without it the operation is as possible as before
+                    Err(_) => {
+                        this.taken_back.remove(&rebase);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the present choice would leave out, if anything.
+    fn left_out(&self) -> Option<&TakenBackSearch> {
+        let search = self
+            .taken_back
+            .get(&(self.strategy == Strategy::Rebase))?
+            .as_ref();
+        search.filter(|search| !search.found.is_empty())
+    }
+
+    /// Nothing is left to merge, but changes can be brought back.
+    fn restores_only(&self) -> bool {
+        self.blocker(self.strategy) == Some(StrategyBlocker::UpToDate) && self.left_out().is_some()
+    }
+
+    fn restores(&self) -> bool {
+        self.restore && self.left_out().is_some()
+    }
+
     /// Says on the button what will happen.
     fn apply_label(&self, source: &str, name: &str) -> String {
+        if let Some(search) = self.left_out().filter(|_| self.restores_only()) {
+            return t!("merge_traps.taken.apply_only", count = search.commit_count());
+        }
+        if self.restores() {
+            return match self.strategy {
+                Strategy::Rebase => t!("merge_traps.taken.apply_rebase", source = source),
+                Strategy::Squash => t!("merge_traps.taken.apply_squash", source = source),
+                _ => t!("merge_traps.taken.apply_merge", source = source),
+            };
+        }
         let prediction = self
             .question()
             .and_then(|question| self.predictions.get(&question));
@@ -173,22 +241,35 @@ impl IntegrationView {
 
     fn execute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (strategy, options) = (self.strategy, self.options);
-        if self.blocker(strategy).is_some() {
+        let only = self.restores_only();
+        if self.blocker(strategy).is_some() && !only {
             return;
         }
+        let reverts = self
+            .left_out()
+            .filter(|_| only || self.restores())
+            .map(TakenBackSearch::reverts)
+            .unwrap_or_default();
         // A second click while the dialog fades out must not start it again
         let Some(id) = self.dialog.take() else {
             return;
         };
         window.close_dialog_by_id(id, cx);
         let plan = self.plan.clone();
-        let name = if strategy == Strategy::Rebase {
-            "rebase"
-        } else {
-            "merge"
+        if only {
+            commands::run(&self.repo.clone(), Op::new("revert"), cx, move |repo| {
+                repo.restore_taken_back(&plan, &reverts)
+            });
+            return;
+        }
+        let name = match (strategy, reverts.is_empty()) {
+            (Strategy::Rebase, true) => "rebase",
+            (Strategy::Rebase, false) => "rebase.restore",
+            (_, true) => "merge",
+            (_, false) => "merge.restore",
         };
         commands::run_keeping_stash(&self.repo.clone(), Op::new(name), cx, move |repo| {
-            repo.integrate_with(&plan, strategy, options)
+            repo.integrate_restoring(&plan, strategy, options, &reverts)
         });
     }
 
@@ -253,10 +334,23 @@ impl Render for IntegrationView {
                 warnings.push(t!("app.integrate.rebase_merges", count = plan.own_merges));
             }
         }
-        warnings.extend(blocker.map(Self::explain));
+        let only = self.restores_only();
+        if only {
+            warnings.push(t!("merge_traps.taken.up_to_date", source = source));
+        } else {
+            warnings.extend(blocker.map(Self::explain));
+        }
+        let rebase_onto = (self.strategy == Strategy::Rebase).then_some(source.as_str());
+        let search = self
+            .taken_back
+            .get(&rebase_onto.is_some())
+            .and_then(Option::as_ref);
+        let taken_back = search.and_then(|search| taken_back::render(search, rebase_onto, cx));
+        let offers_restore = blocker.is_none() && self.left_out().is_some();
         let prediction = self
             .question()
-            .filter(|_| blocker.is_none())
+            // It would be about the merge without the changes that are brought back
+            .filter(|_| blocker.is_none() && !self.restores())
             .and_then(|question| self.predictions.get(&question))
             .map(|prediction| prediction::render(prediction.as_ref(), cx));
         let label = self.apply_label(&source, &name);
@@ -318,6 +412,7 @@ impl Render for IntegrationView {
                         if let Some(strategy) = offered.get(*ix) {
                             this.strategy = *strategy;
                             this.predict(cx);
+                            this.look_for_reverts(cx);
                             cx.notify();
                         }
                     })),
@@ -342,6 +437,24 @@ impl Render for IntegrationView {
                         })),
                 )
             })
+            .children(taken_back)
+            .when(offers_restore, |this| {
+                this.child(
+                    Checkbox::new("restore-taken-back")
+                        .label(t!("merge_traps.taken.restore"))
+                        .checked(self.restore)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.restore = *checked;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(t!("merge_traps.taken.restore_hint")),
+                )
+            })
             .children(prediction)
             .children(warnings.into_iter().map(|text| warning(text, cx)))
             .child(
@@ -362,7 +475,7 @@ impl Render for IntegrationView {
                         Button::new("integrate-apply")
                             .primary()
                             .label(label)
-                            .disabled(blocker.is_some())
+                            .disabled(blocker.is_some() && !only)
                             .on_click(cx.listener(|this, _, window, cx| this.execute(window, cx))),
                     ),
             )

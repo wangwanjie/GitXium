@@ -1248,7 +1248,12 @@ fn ref_menu(
         // It cannot be merged into itself, so this asks which one to bring in
         menu.item(asking_item(&registry::INTEGRATE, repo, cx))
     } else {
-        add(menu, &target, &[&registry::INTEGRATE], cx)
+        add(
+            menu,
+            &target,
+            &[&registry::INTEGRATE, &registry::MISSING_COMMITS],
+            cx,
+        )
     };
     let menu = add(menu, &target, &[&registry::REF_BRANCH], cx).separator();
     let menu = add(menu, &target, look, cx);

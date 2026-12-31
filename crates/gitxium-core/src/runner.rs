@@ -156,11 +156,12 @@ impl Git {
         // Print paths verbatim without octal escapes; disable paging and color so output is easy to parse
         command.args(["-c", "core.quotePath=false", "-c", "color.ui=false", "--no-pager"]);
         // The user's settings must not widen what was asked for: colors that hide text from the checks, tags that travel
-        // along with a push, or other branches that move with a rebase
+        // along with a push, other branches that move with a rebase, or remembered resolutions nobody has looked at
         for setting in [
             "color.diff=false",
             "push.followTags=false",
             "rebase.updateRefs=false",
+            "rerere.autoUpdate=false",
         ] {
             command.args(["-c", setting]);
         }

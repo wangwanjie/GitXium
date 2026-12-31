@@ -35,7 +35,7 @@ use crate::{
     execute::{self, Call, Failure, Gate},
     explain, files, flows, handover, history, history_steps, hosting,
     mcp::edits::steps_of,
-    modules,
+    missing, modules,
     ops::{self, Operation},
     output,
     page::{self, LIST_LIMIT},
@@ -504,6 +504,7 @@ pub fn run(cli: &Cli) -> Outcome {
                 max_lines: None,
             },
         )?),
+        Command::Missing { source, target } => missing::run(&repo, source, target),
         Command::RestoreFile { path, from, staged } => change(cli, &repo, "restore_file", || {
             compare::restore(&repo, from, path, *staged)
         }),

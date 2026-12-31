@@ -25,6 +25,7 @@ fn base(ttl: u64) -> Value {
             "task_notes": true,
             "blocks_and_lines": true,
             "compare_versions": true,
+            "missing_commits": true,
             "rewrite_commits": true,
             "projects": true,
             "recap": true,

@@ -132,6 +132,9 @@ impl Repository {
         self.refuse_ongoing()?;
         self.still(plan)?;
         let overwrite = self.guard_ignored(theirs)?;
+        if rewritten.own.count > 0 {
+            self.guard_replayed(&rewritten.fork, "HEAD")?;
+        }
         let expected = (plan.branch.clone(), plan.head.clone(), theirs.clone());
         let source = format!("refs/remotes/{target}");
         let known = self.only_if(None, move |repo| {

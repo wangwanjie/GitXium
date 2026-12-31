@@ -96,6 +96,17 @@ fn prepare(repo: &Repository, call: &Call, operation: &Operation, cancel: &Cance
     }
     let mut state = local.clone();
     let mut add = |name: &str, value: String| state.0.insert(name.to_owned(), value);
+    if repo.sets_local_files_aside() {
+        let kept: Vec<String> = repo.local_files()?.into_iter().map(|file| file.path).collect();
+        if !kept.is_empty() {
+            preview.notes.push(format!(
+                "Changes kept on this computer only are put aside while it runs and go back afterwards: {}",
+                kept.join(", ")
+            ));
+        }
+        // Agreeing to the operation alone is not agreeing to this
+        add("local_files_aside", digest(kept.join("\0")));
+    }
     // Covers choices made from the state, such as what a commit takes along
     add("operation", digest(format!("{operation:?}")));
     let restores = goes_back || matches!(operation, Operation::RestoreFile { .. } | Operation::Step(_));

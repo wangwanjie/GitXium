@@ -12,13 +12,14 @@ mod text;
 mod tool;
 mod words;
 
-use std::fs;
+use std::{collections::HashMap, fs};
 
 use crate::{
     error::{ErrorCode, GitError, Result},
+    fingerprint::digest,
     index::{clean_paths, summary},
     integrate::OngoingKind,
-    journal::Raw,
+    journal::{IndexEntry, Raw, index_entries, nul_joined},
     model::{ConflictFile, ConflictPart},
     repo::Repository,
     runner::Git,
@@ -104,8 +105,12 @@ impl Repository {
 
     /// Identifies what resolving would replace: the three sides in the index and the file in the worktree.
     pub fn conflict_version(&self, path: &str) -> Result<String> {
+        self.version_with(path, self.stages(path)?)
+    }
+
+    fn version_with(&self, path: &str, stages: Stages) -> Result<String> {
         let mut data = Vec::new();
-        for stage in self.stages(path)? {
+        for stage in stages {
             let line = stage.map_or_else(
                 || "-\n".to_owned(),
                 |stage| format!("{} {}\n", stage.mode, stage.oid),
@@ -125,12 +130,25 @@ impl Repository {
             Some(_) => data.extend_from_slice(b"folder"),
             None => data.extend_from_slice(b"absent"),
         }
-        Ok(self
-            .git()
-            .args(["hash-object", "--stdin"])
-            .stdin(data)
-            .run()?
-            .line())
+        Ok(digest(data))
+    }
+
+    /// The sides of all conflicted files, read in one go.
+    fn all_stages(&self) -> Result<HashMap<Raw, Stages>> {
+        let mut all: HashMap<Raw, Stages> = HashMap::new();
+        for IndexEntry {
+            stage,
+            mode,
+            oid,
+            path,
+            ..
+        } in index_entries(self)?
+        {
+            if let Some(ix) = usize::from(stage).checked_sub(1).filter(|ix| *ix < 3) {
+                all.entry(path).or_default()[ix] = Some(Stage { mode, oid });
+            }
+        }
+        Ok(all)
     }
 
     fn stages(&self, path: &str) -> Result<Stages> {
@@ -333,18 +351,76 @@ impl Repository {
         if paths.is_empty() {
             return Ok(());
         }
+        clean_paths(&files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>())?;
         self.mutate("conflict.resolve", &summary(&paths), |_| {
+            let mut stages = self.all_stages()?;
             for (path, expected) in files {
-                if self.conflict_version(path)? != *expected {
+                let known = stages.get(&Raw::from(path.as_str())).cloned();
+                if known
+                    .map(|stages| self.version_with(path, stages))
+                    .transpose()?
+                    .as_ref()
+                    != Some(expected)
+                {
                     return Err(GitError::stale(format!("the conflicted file {path}")));
                 }
                 self.refuse_displaced(&Raw::from(path.as_str()))?;
             }
-            for (path, _) in files {
-                self.settle(self.git().writes(), path, resolution)?;
-            }
-            Ok(())
+            let side = if *resolution == Resolution::Ours { 1 } else { 2 };
+            let chosen: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    (
+                        path,
+                        stages.remove(path).and_then(|mut stages| stages[side].take()),
+                    )
+                })
+                .collect();
+            self.take_sides(&chosen)
         })
+    }
+
+    /// Settles many files at once, so that the index is written once and not for each of them.
+    fn take_sides(&self, chosen: &[(&Raw, Option<Stage>)]) -> Result<()> {
+        let id_length = self.empty_tree()?.len();
+        let mut input = vec![];
+        let mut written = vec![];
+        let mut gone = vec![];
+        for (path, side) in chosen {
+            let info = match side {
+                Some(Stage { mode, oid }) => {
+                    if mode != "160000" {
+                        written.push((*path).clone());
+                    }
+                    format!("{mode} {oid} 0")
+                }
+                None => {
+                    gone.push(path.text());
+                    // Mode 0 removes an entry, and any object is fine for that
+                    format!("0 {}", "0".repeat(id_length))
+                }
+            };
+            input.extend(info.bytes());
+            input.push(b'\t');
+            input.extend(&path.0);
+            input.push(0);
+        }
+        self.git()
+            .writes()
+            .args(["update-index", "--add", "-z", "--index-info"])
+            .stdin(input)
+            .run()?;
+        for path in &gone {
+            self.delete_file(path)?;
+        }
+        if !written.is_empty() {
+            self.git()
+                .writes()
+                .args(["checkout-index", "-f", "-u", "-z", "--stdin"])
+                .stdin(nul_joined(&written))
+                .run()?;
+        }
+        Ok(())
     }
 
     fn settle(&self, git: Git, path: &str, resolution: &Resolution) -> Result<()> {

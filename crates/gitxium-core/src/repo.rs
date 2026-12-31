@@ -274,12 +274,13 @@ impl Repository {
             return Err(GitError::invalid("a preview cannot be changed"));
         }
         let _guard = self.exclusive();
+        // Longest here, where nobody else is kept waiting; `begin` looks again
+        wait_for_index(&self.git_dir().join("index.lock"));
         let named = self
             .precondition
             .as_ref()
             .and_then(|known| known.target.as_deref());
         let entry = crate::journal::begin(self, action, named.unwrap_or(target))?;
-        wait_for_index(&self.git_dir().join("index.lock"));
         let result = crate::local_files::around(self, action, self.local_files_aside.as_deref(), || {
             run(self.git().writes())
         });
@@ -301,7 +302,7 @@ impl Repository {
 
 /// Lets another program finish with the index first, such as an IDE that looks at the status after a build. Git does
 /// not wait by itself, it fails at once. A lock that stays, or that a crash left behind, is for Git to report.
-fn wait_for_index(lock: &Path) {
+pub(crate) fn wait_for_index(lock: &Path) {
     let start = Instant::now();
     while start.elapsed() < INDEX_PATIENCE {
         let age = std::fs::metadata(lock).and_then(|lock| lock.modified());
@@ -345,6 +346,29 @@ mod tests {
             test.repo.switch("side").unwrap();
         });
         assert_eq!(test.git(&["branch", "--show-current"]), "side");
+    }
+
+    #[test]
+    fn undo_keeps_what_the_other_program_did_while_it_held_the_index() {
+        let test = TestRepo::new();
+        test.commit("a", "one\n", "one");
+        test.write("b", "mine\n");
+        let lock = test.repo.git_dir().join("index.lock");
+        fs::write(&lock, "").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                // Moves the branch without the index, as a commit does right before it lets go of the lock
+                let tree = test.git(&["rev-parse", "HEAD^{tree}"]);
+                let commit = test.git(&["commit-tree", "-p", "HEAD", "-m", "terminal", &tree]);
+                test.git(&["update-ref", "HEAD", &commit]);
+                fs::remove_file(&lock).unwrap();
+            });
+            test.repo.stage(&["b".into()]).unwrap();
+        });
+        test.repo.undo().unwrap();
+        assert_eq!(test.git(&["log", "-1", "--format=%s"]), "terminal");
+        assert_eq!(test.git(&["status", "--porcelain"]), "?? b");
     }
 
     #[test]

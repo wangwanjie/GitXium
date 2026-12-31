@@ -44,6 +44,12 @@ impl Desk {
             .env("GIT_WORK_TREE", self.files())
             .env("GIT_INDEX_FILE", self.dir.path().join("index"))
             .args(["-c", "core.splitIndex=false"])
+            // Checking files out would run `post-checkout`, and looking at a conflict must not run anything
+            .arg("-c")
+            .arg(format!(
+                "core.hooksPath={}",
+                self.dir.path().join("no-hooks").display()
+            ))
     }
 
     /// With an empty list of its own, but the same memory.
@@ -331,6 +337,25 @@ mod tests {
         resolve(&repo, "mine\n");
         repo.repo.continue_ongoing().unwrap();
         assert!(!repo.path().join(".git/rr-cache").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn looking_at_a_remembered_conflict_runs_no_hook() {
+        let repo = diverged();
+        repo.repo.remember_conflicts(true).unwrap();
+        merge(&repo);
+        resolve(&repo, "mine\n");
+        repo.repo.continue_ongoing().unwrap();
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        merge(&repo);
+        let mark = repo.sibling("hook-ran");
+        crate::testing::write_script(
+            &repo.path().join(".git/hooks/post-checkout"),
+            &format!("touch '{}'", mark.display()),
+        );
+        assert!(remembered(&repo));
+        assert!(!mark.exists());
     }
 
     #[test]

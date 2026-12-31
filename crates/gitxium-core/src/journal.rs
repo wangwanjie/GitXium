@@ -46,7 +46,7 @@ pub(crate) use self::{
 use crate::{
     error::{ErrorCode, GitError, Result},
     model::{Actor, JournalEntry, Oid},
-    repo::Repository,
+    repo::{Repository, wait_for_index},
 };
 
 const REFS: &str = "refs/gitxium/snapshots";
@@ -356,6 +356,9 @@ fn next_id(records: &[Record]) -> String {
 /// Records the state before an operation. Called by `Repository::mutate`.
 pub(crate) fn begin(repo: &Repository, action: &str, target: &str) -> Result<Pending> {
     let lock = lock(repo)?;
+    // Before the snapshot: what the other program does until it lets go is not part of this operation, and undoing this
+    // one must not take it back
+    wait_for_index(&repo.git_dir().join("index.lock"));
     let mut records = read(repo)?;
     if records.len() >= LIMIT {
         prune(repo, &records, KEPT_WHEN_FULL, true)?;

@@ -170,12 +170,21 @@ impl Repository {
             .run()?
             .line();
         let mut seen = HashSet::new();
+        let parents_of: HashMap<Oid, Vec<Oid>> = self
+            .raw_commits(&ids)?
+            .into_iter()
+            .map(|commit| (commit.id, commit.parents))
+            .collect();
         for (id, Standing { by, kept, .. }) in candidates {
+            let parents = parents_of.get(&id).cloned().unwrap_or_default();
+            // Most reverts have nothing to do with the other side, and the checks below take a process each
+            if parents.len() < 2 && foreign.contains(&id) && !equal.contains(&id) {
+                continue;
+            }
             // A message can claim anything, for example after it was copied to another branch
             if strange.contains(&id) || !self.is_ancestor(&id, &by.id)? || self.is_revert_of_change(&id)? {
                 continue;
             }
-            let parents = self.parents(&id)?;
             let is_merge = parents.len() > 1;
             let lost = if is_merge {
                 let kept = kept

@@ -7,7 +7,7 @@ use crate::{
     error::{GitError, Result},
     ignore::{IgnoreKind, ignore_rule},
     index::{LITERAL, clean_paths, remove_file},
-    journal::{Raw, nul_split, unsaveable},
+    journal::{Raw, index_entries, nul_split, unsaveable},
     model::Oid,
     rebuild::{Built, Entry, Obstacle, Rebuild, answer, texts, unpack},
     repo::Repository,
@@ -388,6 +388,17 @@ impl Repository {
         let delete = !plan.request.keep_file && !self.is_bare();
         if delete {
             self.refuse_unsaveable(&indexed)?;
+            let concerned: HashSet<&Raw> = indexed.iter().collect();
+            // Its folder is a repository of its own, which no snapshot has
+            if let Some(module) = index_entries(self)?
+                .iter()
+                .find(|entry| entry.mode == "160000" && concerned.contains(&entry.path))
+            {
+                return Err(
+                    GitError::invalid(format!("{} is a submodule", module.path.text()))
+                        .with_hint("Keep the folder on this computer, or remove the submodule first."),
+                );
+            }
         }
         let old = plan.basis.head.as_str();
         let pack = self.pack_from(&prepared.rebuild.view, &prepared.head, &[old])?;

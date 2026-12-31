@@ -445,3 +445,30 @@ fn the_sync_button_passes_through_too() {
     assert_eq!(repo.read("cfg"), LOCAL.replace("last=1", "last=2"));
     assert_eq!(listed(&repo), kept(LocalState::Kept));
 }
+
+#[test]
+fn content_that_cannot_be_hidden_goes_on_waiting() {
+    let repo = kept_and_changed(&BASE.replace("last=1", "last=2"));
+    let aside = repo.repo.setting_local_files_aside(&[]);
+    let held = repo.repo.git_dir().join("index.lock");
+    // As left by a program that crashed, so that nobody waits for it
+    let result = around(&aside, "merge", Some(&[]), || {
+        repo.git(&["merge", "-q", "side"]);
+        let lock = fs::File::create(&held)?;
+        lock.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))?;
+        Ok(())
+    });
+    result.unwrap();
+    assert_eq!(repo.read("cfg"), BASE.replace("last=1", "last=2"));
+    fs::remove_file(&held).unwrap();
+    assert!(
+        repo.repo.status().unwrap().unstaged.is_empty(),
+        "nothing a commit could take"
+    );
+    assert!(listed(&repo)[0].1.is_waiting());
+
+    // The next operation brings it back
+    repo.repo.create_branch("later", None, false).unwrap();
+    assert_eq!(repo.read("cfg"), LOCAL.replace("last=1", "last=2"));
+    assert_eq!(listed(&repo), kept(LocalState::Kept));
+}

@@ -554,3 +554,110 @@ fn linked_worktrees_have_their_own() {
     linked.undo().unwrap();
     assert_eq!(state(&linked), Some(SubmoduleState::NotInitialized));
 }
+
+#[test]
+fn a_tag_does_not_make_a_commit_look_pushed() {
+    let (repo, _library) = project();
+    repo.write("libs/a b/lib.txt", "mine");
+    commit_inside(&repo, PATH, "mine");
+    repo.git(&["-C", PATH, "tag", "wip"]);
+    assert_eq!(repo.repo.inspect_submodule_removal(PATH).unwrap().unpushed, 1);
+    let error = repo.repo.remove_submodule(PATH, true, false).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+}
+
+/// A project whose submodule has another one inside, in `deep`.
+fn nested() -> (TestRepo, [TestRepo; 2]) {
+    let (deep, library, repo) = (library(), TestRepo::new(), TestRepo::new());
+    library.commit("lib.txt", "1", "first");
+    add(&library, &new(address(&deep), "deep")).unwrap();
+    library.git(&["commit", "-qm", "add deep"]);
+    repo.commit("a", "a", "one");
+    add(&repo, &new(address(&library), PATH)).unwrap();
+    repo.git(&["commit", "-qm", "add library"]);
+    (repo, [deep, library])
+}
+
+#[test]
+fn commits_of_a_nested_submodule_count_without_its_files() {
+    let (repo, _others) = nested();
+    repo.write("libs/a b/deep/lib.txt", "mine");
+    commit_inside(&repo, "libs/a b/deep", "mine");
+    let unpushed = || repo.repo.inspect_submodule_removal(PATH).unwrap().unpushed;
+    assert_eq!(unpushed(), 1, "counted once");
+    repo.git(&["-C", PATH, "submodule", "--quiet", "deinit", "--force", "deep"]);
+    assert_eq!(unpushed(), 1);
+    let error = repo.repo.remove_submodule(PATH, true, false).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ConfirmationRequired);
+}
+
+#[test]
+fn changes_in_a_nested_submodule_are_saved_before_its_files_go() {
+    let (repo, _others) = nested();
+    repo.write("libs/a b/deep/lib.txt", "mine");
+    repo.repo.remove_submodule(PATH, false, true).unwrap();
+    repo.repo.undo().unwrap();
+    let inner = repo
+        .repo
+        .submodule_at(PATH)
+        .unwrap()
+        .submodule_at("deep")
+        .unwrap();
+    let saved = inner.journal(1).unwrap().remove(0);
+    assert_eq!(saved.action, "checkpoint");
+    inner.restore_snapshot(&saved.id).unwrap();
+    assert_eq!(repo.read("libs/a b/deep/lib.txt"), "mine");
+}
+
+#[test]
+fn work_that_came_after_the_look_is_not_removed() {
+    let (repo, _library) = project();
+    let seen = repo.repo.inspect_submodule_removal(PATH).unwrap();
+    repo.write("libs/a b/lib.txt", "mine");
+    commit_inside(&repo, PATH, "mine");
+    let error = repo.repo.remove_inspected_submodule(&seen, true).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StalePlan);
+    assert_eq!(repo.read("libs/a b/lib.txt"), "mine");
+    let seen = repo.repo.inspect_submodule_removal(PATH).unwrap();
+    repo.repo.remove_inspected_submodule(&seen, true).unwrap();
+    assert!(!repo.path().join("libs").exists());
+}
+
+#[test]
+fn tokens_do_not_get_into_the_shared_list() {
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    for url in [
+        format!("https://{token}@example.com/a.git"),
+        "https://me:secret@example.com/a.git".into(),
+    ] {
+        let error = check_shared_url(&url).unwrap_err();
+        assert!(!format!("{error:?}").contains(token), "{error:?}");
+    }
+    for url in [
+        "https://someone@bitbucket.org/a/b.git",
+        "ssh://git@example.com/a.git",
+        "git@example.com:a.git",
+    ] {
+        check_shared_url(url).unwrap();
+    }
+}
+
+#[test]
+fn files_that_turn_up_while_the_remote_is_asked_stay() {
+    let (library, repo) = (library(), TestRepo::new());
+    repo.commit("a", "a", "one");
+    let file = repo.path().join("libs/lib/mine.txt");
+    let late = file.clone();
+    // Runs after the address was looked at, and before the download
+    let racing = repo.repo.only_if(None, move |_| {
+        fs::create_dir_all(late.parent().unwrap())?;
+        fs::write(&late, "mine")?;
+        Ok(())
+    });
+    let wanted = new(address(&library), "libs/lib");
+    let error = racing
+        .add_submodule(&wanted, &Cancel::new(), &mut quiet)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::AlreadyExists);
+    assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+}

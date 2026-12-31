@@ -594,19 +594,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_the_program_gets_stuck_on_hides_no_other_key() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let ssh = at(dir.path());
         let first = ssh.generate("a_first", "", "").unwrap();
         let last = ssh.generate("z_last", "", "").unwrap();
         fs::write(ssh.dir.join("stuck.pub"), &first.public).unwrap();
         let keygen = dir.path().join("fake-keygen");
-        fs::write(
+        crate::testing::write_script(
             &keygen,
-            "#!/bin/sh\ncase \"$3\" in */stuck.pub) exec sleep 60;; esac\nexec ssh-keygen \"$@\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&keygen, fs::Permissions::from_mode(0o755)).unwrap();
+            "case \"$3\" in */stuck.pub) exec sleep 60;; esac\nexec ssh-keygen \"$@\"",
+        );
         let ssh = Ssh { keygen, ..ssh };
         let started = std::time::Instant::now();
         assert_eq!(ssh.keys_within(Duration::from_secs(3)).unwrap(), [first, last]);
@@ -639,20 +636,17 @@ mod tests {
 
     #[cfg(unix)]
     fn answering(dir: &Path, script: &str) -> Ssh {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake-ssh");
-        fs::write(
+        crate::testing::write_script(
             &path,
-            format!(
-                "#!/bin/sh\nprintf '%s ' \"$@\" > {0}/args\nprintf '%s ' \"$@\" >> {0}/all\n\
+            &format!(
+                "printf '%s ' \"$@\" > {0}/args\nprintf '%s ' \"$@\" >> {0}/all\n\
 for arg; do case \"${{previous}}\" in -E) log=\"${{arg}}\";; esac; case \"${{arg}}\" in \
 UserKnownHostsFile=*) known=$(printf %s \"${{arg#*=}}\" | tr -d '\"');; esac; previous=\"${{arg}}\"; done\n\
-exec 3>&2; [ -z \"${{log}}\" ] || exec 2>>\"${{log}}\"\n{script}\n",
+exec 3>&2; [ -z \"${{log}}\" ] || exec 2>>\"${{log}}\"\n{script}",
                 dir.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Ssh { ssh: path, ..at(dir) }
     }
 

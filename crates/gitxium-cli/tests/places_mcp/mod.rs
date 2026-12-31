@@ -122,8 +122,23 @@ fn local_files_are_kept_apart_and_put_aside() {
     let merge = json!({ "action": "merge", "revision": "side" });
     let error = client.fails("integrate_changes", merge.clone(), "local_files_in_the_way");
     assert!(error["hint"].as_str().unwrap().contains("set_local_aside"));
+    // A plan names what happens to them, and one that does not cannot be used for it
+    let mut dry = merge.clone();
+    dry["dry_run"] = json!(true);
+    let without = client.ok("integrate_changes", dry.clone());
+    dry["set_local_aside"] = json!(true);
+    let with = client.ok("integrate_changes", dry);
+    let notes = |reply: &Value| reply["preview"]["notes"].to_string();
+    assert!(!notes(&without).contains("cfg"), "{without}");
+    assert!(
+        notes(&with).contains("put aside") && notes(&with).contains("cfg"),
+        "{with}"
+    );
     let mut again = merge;
     again["set_local_aside"] = json!(true);
+    again["plan_id"] = without["plan_id"].clone();
+    client.fails("integrate_changes", again.clone(), "stale_plan");
+    again["plan_id"] = with["plan_id"].clone();
     let done = client.ok("integrate_changes", again);
     assert_eq!(done["local_files"][0]["state"], "kept");
     assert_eq!(t.read("cfg"), "url=mine\n\n\n\n\nlast=2\n");

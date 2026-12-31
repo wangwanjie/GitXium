@@ -11,6 +11,26 @@ use std::{
 
 use crate::{ai::KeyStore, error::Result, repo::Repository, runner::Git};
 
+/// Writes an executable shell script. A child does the writing: were the file open for writing in this process, another
+/// test starting a program at that moment would pass the handle on, and running the script fails with "text file busy".
+#[cfg(unix)]
+pub fn write_script(path: &Path, body: &str) {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).expect("create dir");
+    }
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .arg(body)
+        .status()
+        .expect("run sh");
+    assert!(status.success(), "write {}", path.display());
+}
+
 /// Stands in for the system keychain.
 #[derive(Default)]
 pub struct MemoryKeys(Mutex<HashMap<String, String>>);

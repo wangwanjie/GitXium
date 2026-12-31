@@ -504,7 +504,10 @@ impl Repository {
         PullOptions { mode, autostash }: PullOptions,
     ) -> Result<()> {
         let overwrite = match mode {
-            PullMode::Rebase => self.guard_ignored(commit)?,
+            PullMode::Rebase => {
+                self.guard_replayed(commit, "HEAD")?;
+                self.guard_ignored(commit)?
+            }
             _ => self.guard_ignored_merge(commit)?,
         };
         let git = self

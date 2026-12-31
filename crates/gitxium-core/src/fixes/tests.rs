@@ -833,3 +833,26 @@ fn a_refused_push_names_the_file() {
     let error = refuse_with("no pushes on Fridays");
     assert!(!names_files(&error) && repo.repo.refused_files(&error).unwrap().is_empty());
 }
+
+#[test]
+fn a_submodule_is_not_deleted_along_with_its_entry() {
+    let (library, repo) = (TestRepo::new(), ahead());
+    library.commit("lib", "1", "lib");
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        "--",
+        &library.path().to_string_lossy(),
+        "sub",
+    ]);
+    repo.git(&["commit", "-qm", "with sub"]);
+    let before = state(&repo);
+    let plan = repo.repo.removal_plan(&without("sub", false, false)).unwrap();
+    let error = repo.repo.remove_from_commits(&plan).unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::InvalidArgument);
+    assert_eq!(state(&repo), before);
+    assert_eq!(repo.read("sub/lib"), "1");
+}

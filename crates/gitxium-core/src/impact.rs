@@ -4,9 +4,9 @@
 //! fails with `StalePlan` as soon as the result would no longer be what was shown.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     slice,
 };
 
@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     commit::ResetMode,
+    content::Entry,
     error::{ErrorCode, GitError, Result},
     index::{FROM_STDIN, LITERAL, clean_paths, covers, summary},
     integrate::OngoingKind,
-    journal::{Blockers, Raw, blocker, nul_joined, nul_split, stamp},
+    journal::{Blockers, IndexEntry, Raw, blocker, index_entries, nul_joined, nul_split, stamp},
     model::{JournalEntry, Oid},
     publish::PushCommit,
     repo::Repository,
@@ -551,28 +552,106 @@ impl Repository {
         blocker(self.root(), path)
     }
 
-    /// The version, and mode and object of one file in it.
-    fn recorded(&self, revision: &str, path: &str) -> Result<(Oid, Raw, String, Oid)> {
-        let target = self.resolve(revision)?;
-        let raw = clean_paths(&[path.to_owned()])?.remove(0);
-        let entry = self
-            .tree_entry(&target, path)?
-            .filter(|entry| !entry.is_submodule());
-        let entry = entry.ok_or_else(|| {
-            GitError::new(ErrorCode::NotFound, format!("that version has no file {path}"))
-                .with_hint("The file may have had another name then.")
-        })?;
-        Ok((target, raw, entry.mode, entry.oid))
+    /// The entries that some paths have in a version, by path. Folders have none.
+    fn entries_at(&self, commit: &str, paths: &[String]) -> Result<HashMap<Raw, Entry>> {
+        let mut entries = HashMap::new();
+        // Windows allows only about 32,000 characters in a command line
+        for some in paths.chunks(50) {
+            let output = self
+                .git()
+                .args([LITERAL, "ls-tree", "-z", "--full-tree", commit, "--"])
+                .args(some.iter().map(|path| path.trim_end_matches('/')))
+                .run()?;
+            for record in nul_split(&output.stdout) {
+                // <mode> <type> <object>\t<path>
+                let Some(tab) = record.0.iter().position(|byte| *byte == b'\t') else {
+                    continue;
+                };
+                let info = String::from_utf8_lossy(&record.0[..tab]).into_owned();
+                let fields: Vec<&str> = info.split(' ').collect();
+                if let [mode, kind, oid] = fields[..]
+                    && kind != "tree"
+                {
+                    let (mode, oid) = (mode.to_owned(), oid.to_owned());
+                    entries.insert(Raw::from(&record.0[tab + 1..]), Entry { mode, oid });
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Each file with its entry in a version, in the given order. Fails when the version lacks one of them.
+    fn recorded(&self, commit: &str, paths: &[String]) -> Result<Vec<(Raw, Entry)>> {
+        let mut entries = self.entries_at(commit, paths)?;
+        let found = clean_paths(paths)?.into_iter().zip(paths).map(|(raw, path)| {
+            let entry = entries.remove(&raw).filter(|entry| !entry.is_submodule());
+            let entry = entry.ok_or_else(|| {
+                GitError::new(ErrorCode::NotFound, format!("that version has no file {path}"))
+                    .with_hint("The file may have had another name then.")
+            })?;
+            Ok((raw, entry))
+        });
+        found.collect()
+    }
+
+    /// The objects Git would store for these files, compared with what is expected. Line endings are converted first,
+    /// so that they do not count as a difference.
+    fn unchanged<'a>(&self, files: &[(&'a Raw, &Oid)]) -> Result<HashSet<&'a Raw>> {
+        // The list has one name per line, and a quote at the start has a meaning there
+        let (listed, odd): (Vec<_>, Vec<_>) = files
+            .iter()
+            .partition(|(path, _)| !path.0.contains(&b'\n') && !path.0.starts_with(b"\""));
+        let mut same = HashSet::new();
+        if !listed.is_empty() {
+            let mut input = vec![];
+            for (path, _) in &listed {
+                input.extend(&path.0);
+                input.push(b'\n');
+            }
+            let output = self
+                .git()
+                .args(["hash-object", "--stdin-paths"])
+                .stdin(input)
+                .output()?;
+            // One that cannot be read ends the list, and the rest counts as changed
+            for ((path, object), found) in listed.iter().zip(output.text().lines()) {
+                if *object == found {
+                    same.insert(*path);
+                }
+            }
+        }
+        for (path, object) in odd {
+            let output = self.git().args(["hash-object", "--", &path.text()]).output()?;
+            if output.code == 0 && output.line() == *object {
+                same.insert(path);
+            }
+        }
+        Ok(same)
     }
 
     fn survey_staging(&self, change: &Change, revision: &str, paths: &[String]) -> Result<Survey> {
         let head = self.head_commit()?;
         let mut impact = Impact::new(change);
         let mut affected = vec![];
-        let mut target = self.resolve(revision)?;
-        for path in paths {
-            let (version, raw, mode, object) = self.recorded(revision, path)?;
-            let staged = self.index_stages(path)?;
+        let target = self.resolve(revision)?;
+        let recorded = self.recorded(&target, paths)?;
+        let committed = match &head {
+            Some(head) => self.entries_at(head, paths)?,
+            None => HashMap::new(),
+        };
+        let mut index: BTreeMap<Raw, Vec<(u8, Entry)>> = BTreeMap::new();
+        for IndexEntry {
+            stage,
+            mode,
+            oid,
+            path,
+            ..
+        } in index_entries(self)?
+        {
+            index.entry(path).or_default().push((stage, Entry { mode, oid }));
+        }
+        for (path, (raw, wanted)) in paths.iter().zip(recorded) {
+            let staged = index.get(&raw).map(Vec::as_slice).unwrap_or_default();
             if staged.iter().any(|(stage, _)| *stage != 0) {
                 return Err(
                     GitError::new(ErrorCode::Conflict, format!("{path} has conflicts"))
@@ -580,10 +659,14 @@ impl Repository {
                 );
             }
             // Entries below the path, or one that has the name of a parent folder, would be dropped from the index
-            let listed = self.git().args([LITERAL, "ls-files", "-z", "--", path]).run()?;
-            let mut blocked = nul_split(&listed.stdout).any(|entry| entry != raw);
-            for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str) {
-                blocked |= !folder.is_empty() && !self.index_stages(folder)?.is_empty();
+            let below = Raw([&raw.0[..], b"/"].concat());
+            let mut blocked = index
+                .range(below.clone()..)
+                .next()
+                .is_some_and(|(path, _)| path.0.starts_with(&below.0));
+            let slashes = raw.0.iter().enumerate().filter(|(_, byte)| **byte == b'/');
+            for (end, _) in slashes {
+                blocked |= index.contains_key(&Raw(raw.0[..end].to_vec()));
             }
             if blocked {
                 return Err(GitError::new(
@@ -592,23 +675,15 @@ impl Repository {
                 )
                 .with_hint("Unstage or rename the other one first."));
             }
-            let now = staged.into_iter().next().map(|(_, entry)| entry);
-            if now
-                .as_ref()
-                .is_none_or(|entry| entry.oid != object || entry.mode != mode)
-            {
+            let now = staged.first().map(|(_, entry)| entry);
+            if now != Some(&wanted) {
                 impact.counts.staged += 1;
                 // Work that was staged and never committed would be gone
-                if let Some(entry) = &now {
-                    let committed = match &head {
-                        Some(head) => self.tree_entry(head, path)?,
-                        None => None,
-                    };
-                    impact.counts.uncommitted += usize::from(committed.as_ref() != Some(entry));
+                if now.is_some() {
+                    impact.counts.uncommitted += usize::from(committed.get(&raw) != now);
                 }
             }
             affected.push(raw);
-            target = version;
         }
         impact.target = summary(&affected);
         self.finish_survey(impact, affected, target)
@@ -620,14 +695,14 @@ impl Repository {
     }
 
     fn survey_files(&self, change: &Change, revision: &str, paths: &[String]) -> Result<Survey> {
-        let mut target = self.resolve(revision)?;
+        let target = self.resolve(revision)?;
+        let recorded = self.recorded(&target, paths)?;
         let tracked: HashSet<Raw> = self.listed(&["-c"])?.into_iter().collect();
         let uncommitted = self.uncommitted()?;
         let mut affected = vec![];
         let mut files = vec![];
-        for path in paths {
-            let (version, raw, mode, object) = self.recorded(revision, path)?;
-            let tracked = tracked.contains(&raw);
+        let mut found = vec![];
+        for (path, (raw, _)) in paths.iter().zip(&recorded) {
             let present = self.file_metadata(path)?;
             if present.as_ref().is_some_and(fs::Metadata::is_dir) {
                 return Err(
@@ -635,32 +710,51 @@ impl Repository {
                         .with_hint("Rename the folder first."),
                 );
             }
-            if let Some(parent) = self.file_in_the_way(&raw) {
+            if let Some(parent) = self.file_in_the_way(raw) {
                 return Err(GitError::new(
                     ErrorCode::AlreadyExists,
                     format!("{} is in the way: a folder is needed there", parent.text()),
                 )
                 .with_hint("Rename that file first."));
             }
-            let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
-            if present.is_some() && ignored && !tracked {
+            found.push(present);
+        }
+        let names: Vec<&Raw> = recorded.iter().map(|(raw, _)| raw).collect();
+        let untracked: Vec<&Raw> = names
+            .iter()
+            .zip(&found)
+            .filter(|(raw, present)| present.is_some() && !tracked.contains(**raw))
+            .map(|(raw, _)| *raw)
+            .collect();
+        let ignored: HashSet<Raw> = if untracked.is_empty() {
+            HashSet::new()
+        } else {
+            let output = self
+                .git()
+                .args(["check-ignore", "-z", "--stdin"])
+                .stdin(nul_joined(untracked))
+                .output()?;
+            nul_split(&output.stdout).collect()
+        };
+        let comparable: Vec<(&Raw, &Oid)> = recorded
+            .iter()
+            .zip(&found)
+            .filter(|((_, entry), present)| {
+                entry.mode != "120000" && present.as_ref().is_some_and(fs::Metadata::is_file)
+            })
+            .map(|((raw, entry), _)| (raw, &entry.oid))
+            .collect();
+        let unchanged = self.unchanged(&comparable)?;
+        for ((path, raw), present) in paths.iter().zip(names).zip(&found) {
+            let tracked = tracked.contains(raw);
+            if ignored.contains(raw) {
                 return Err(GitError::new(
                     ErrorCode::DirtyWorktree,
                     format!("an ignored file would be overwritten: {path}"),
                 )
                 .with_hint("Move this file away first; it is not part of any version."));
             }
-            let same = present.as_ref().is_some_and(|metadata| {
-                // Compared the way git stores it, so line ending conversion does not count as a difference
-                metadata.is_file()
-                    && mode != "120000"
-                    && self
-                        .git()
-                        .args(["hash-object", "--", path])
-                        .output()
-                        .is_ok_and(|output| output.code == 0 && output.line() == object)
-            });
-            if !same {
+            if !unchanged.contains(raw) {
                 let untracked = present.is_some() && !tracked;
                 files.push(FileImpact {
                     path: path.clone(),
@@ -669,12 +763,11 @@ impl Repository {
                     } else {
                         FileEffect::Added
                     },
-                    uncommitted: untracked || (present.is_some() && uncommitted.contains(&raw)),
+                    uncommitted: untracked || (present.is_some() && uncommitted.contains(raw)),
                     untracked,
                 });
             }
-            affected.push(raw);
-            target = version;
+            affected.push(raw.clone());
         }
         self.refuse_unsaveable(&affected)?;
         let mut impact = Impact::new(change);

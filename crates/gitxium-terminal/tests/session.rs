@@ -283,8 +283,16 @@ fn news_come_once_until_they_are_read() {
     shell.run("i=0; while [ $i -lt 2000 ]; do echo $i; i=$((i+1)); done; echo finished > mark");
     let mark = shell._folder.path().join("mark");
     wait("the loop", || mark.exists());
-    let changes = shell.events.try_iter().filter(|event| *event == Event::Changed);
-    assert_eq!(changes.count(), 1);
+    // On a busy computer the output is read later than the file appears
+    let mut changes = 0;
+    let mut news = || {
+        let new = shell.events.try_iter().filter(|event| *event == Event::Changed);
+        changes += new.count();
+        changes
+    };
+    wait("the news", || news() > 0);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(news(), 1);
 }
 
 #[test]

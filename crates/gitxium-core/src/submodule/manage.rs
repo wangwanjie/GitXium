@@ -20,11 +20,14 @@ use crate::{
     remote::{Progress, check_url, run_network},
     repo::Repository,
     runner::{Cancel, Git},
+    worktree::canonical,
 };
 
 const LIST: &str = ".gitmodules";
 /// Ignored files and folders a removal names.
 const MAX_IGNORED: usize = 20;
+/// A login in an address that is this long is an access token rather than a name.
+const TOKEN_LENGTH: usize = 20;
 /// Different names tried for a new submodule before giving up.
 const MAX_NAMES: usize = 100;
 
@@ -216,10 +219,15 @@ fn check_shared_url(url: &str) -> Result<()> {
     let login = url
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next()?.rsplit_once('@'));
-    if login.is_some_and(|(login, _)| login.contains(':')) {
+    let is_web = url.starts_with("http://") || url.starts_with("https://");
+    if login.is_some_and(|(login, _)| login.contains(':') || is_web && login.len() >= TOKEN_LENGTH) {
         return Err(
-            GitError::invalid(format!("the address contains a password: {}", redact(url))).with_hint(
-                "It would be saved in .gitmodules, which is part of every commit. Leave the password out; Git asks for it or takes it from its credential helper.",
+            GitError::invalid(format!(
+                "the address contains a password or token: {}",
+                redact(url)
+            ))
+            .with_hint(
+                "It would be saved in .gitmodules, which is part of every commit. Leave it out; Git asks for it or takes it from its credential helper.",
             ),
         );
     }
@@ -585,6 +593,8 @@ impl Repository {
         let had_folder = full.exists();
         let list = self.root().join(LIST);
         self.mutate("submodule.add", path, |git| {
+            // Asking the remote took a while. Whatever turned up in the folder since must not be cleaned up below.
+            self.check_free_place(path, &self.listed_submodules()?)?;
             let git = || transport(git.clone());
             // Git wants to see the file as long as the last commit has it, even when its removal is staged
             let starts_over = !list.exists() && self.index_entry(LIST)?.is_none();
@@ -778,17 +788,31 @@ impl Repository {
             downloaded: self.module_folder(&module.name).is_some(),
             ..SubmoduleRemoval::default()
         };
-        match (self.submodule_at(&module.path), self.module_folder(&module.name)) {
-            (Some(inner), _) => inner.count_own_work("", &mut removal)?,
-            // Its files are gone already, but not what was committed there
-            (None, Some(folder)) => count_own_commits(&|| Git::at(&folder), &mut removal)?,
-            (None, None) => {}
+        let mut counted = vec![];
+        if let Some(inner) = self.submodule_at(&module.path) {
+            inner.count_own_work("", &mut removal, &mut counted)?;
+        }
+        // Where the files are gone already, what was committed there is not
+        if let Some(folder) = self.module_folder(&module.name) {
+            let mut stores = vec![];
+            find_stores(&folder, &mut stores)?;
+            for store in stores {
+                if !counted.contains(&canonical(&store)) {
+                    count_own_commits(&|| Git::at(&store), &mut removal)?;
+                }
+            }
         }
         Ok(removal)
     }
 
     /// Adds up what only this repository and the submodules inside it have. `within` is its path in the outermost one.
-    fn count_own_work(&self, within: &str, removal: &mut SubmoduleRemoval) -> Result<()> {
+    /// The repositories looked at are added to `counted`.
+    fn count_own_work(
+        &self,
+        within: &str,
+        removal: &mut SubmoduleRemoval,
+        counted: &mut Vec<PathBuf>,
+    ) -> Result<()> {
         let status = self
             .git()
             .args([
@@ -813,21 +837,34 @@ impl Repository {
             }
         }
         count_own_commits(&|| self.git(), removal)?;
+        counted.push(canonical(self.git_dir()));
         for module in self.listed_submodules()? {
             if let Some(inner) = self.submodule_at(&module.path) {
-                inner.count_own_work(&format!("{within}{}/", module.path), removal)?;
+                inner.count_own_work(&format!("{within}{}/", module.path), removal, counted)?;
             }
         }
         Ok(())
     }
 
-    /// Saves uncommitted changes in the journal of the submodule, for as long as its repository is kept.
+    /// Saves uncommitted changes in the journals of the submodule and of those inside it, for as long as their
+    /// repositories are kept.
     fn save_folder(&self, removal: &SubmoduleRemoval) -> Result<()> {
         if removal.changed > 0
             && let Some(inner) = self.submodule_at(&removal.path)
-            && inner.git_dir().starts_with(self.git_dir())
         {
-            inner.checkpoint("submodule.remove")?;
+            inner.save_changes(&canonical(self.git_dir()))?;
+        }
+        Ok(())
+    }
+
+    fn save_changes(&self, kept: &Path) -> Result<()> {
+        if canonical(self.git_dir()).starts_with(kept) {
+            self.checkpoint("submodule.remove")?;
+        }
+        for module in self.listed_submodules()? {
+            if let Some(inner) = self.submodule_at(&module.path) {
+                inner.save_changes(kept)?;
+            }
         }
         Ok(())
     }
@@ -836,11 +873,31 @@ impl Repository {
     /// its folder. The repository below the Git directory stays, so that undo needs no download, unless `purge` is set.
     /// `discard` agrees to lose what `inspect_submodule_removal` counts.
     pub fn remove_submodule(&self, path: &str, purge: bool, discard: bool) -> Result<()> {
+        self.remove_submodule_if(path, purge, |removal| removal.check(purge, discard))
+    }
+
+    /// Like `remove_submodule`, for somebody who agreed to lose what `seen` counts, but nothing that came later.
+    pub fn remove_inspected_submodule(&self, seen: &SubmoduleRemoval, purge: bool) -> Result<()> {
+        self.remove_submodule_if(&seen.path, purge, |removal| {
+            let own = |removal: &SubmoduleRemoval| (removal.changed, removal.unpushed, removal.stashes);
+            if own(removal) == own(seen) {
+                return Ok(());
+            }
+            Err(GitError::stale("the content of the submodule"))
+        })
+    }
+
+    fn remove_submodule_if(
+        &self,
+        path: &str,
+        purge: bool,
+        agreed: impl Fn(&SubmoduleRemoval) -> Result<()>,
+    ) -> Result<()> {
         self.known_submodule(path)?;
         self.mutate("submodule.remove", path.trim_end_matches('/'), |git| {
             let removal = self.inspect_submodule_removal(path)?;
             let path = removal.path.as_str();
-            removal.check(purge, discard)?;
+            agreed(&removal)?;
             if self.has_loose_list()? {
                 return Err(GitError::new(
                     ErrorCode::DirtyWorktree,
@@ -908,30 +965,50 @@ impl Repository {
     }
 }
 
-/// Counts commits and stashes that no remote has.
-fn count_own_commits(git: &dyn Fn() -> Git, removal: &mut SubmoduleRemoval) -> Result<()> {
-    let count = |tips: &[&str], walks: &[&str]| -> Result<usize> {
-        let mut output = git().args(["rev-list", "--count"]).args(walks).args(tips);
-        if walks.is_empty() {
-            output = output.args(["--not", "--remotes", "--tags"]);
+/// Finds the repository in a folder below `modules`, and those of the submodules inside it. One that was taken out of
+/// its worktree still has its commits here.
+fn find_stores(folder: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+    if folder.join("HEAD").is_file() {
+        found.push(folder.to_owned());
+        let inside = folder.join("modules");
+        if inside.is_dir() {
+            find_stores(&inside, found)?;
         }
-        let output = output.arg("--").output()?;
-        // No commit or no stash yet
-        Ok(if output.code == 0 {
-            output.line().parse().unwrap_or(0)
-        } else {
-            0
-        })
+        return Ok(());
+    }
+    // A name such as `libs/name` lies in folders of its own
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            find_stores(&entry.path(), found)?;
+        }
+    }
+    Ok(())
+}
+
+/// Counts commits and stashes that no remote has. A tag alone proves nothing, as it may never have been pushed.
+fn count_own_commits(git: &dyn Fn() -> Git, removal: &mut SubmoduleRemoval) -> Result<()> {
+    let exists = |name: &str| -> Result<bool> {
+        let found = git().args(["rev-parse", "-q", "--verify", name]).output()?;
+        Ok(found.code == 0)
     };
-    let head = git()
-        .args(["rev-parse", "-q", "--verify", "HEAD^{commit}"])
-        .output()?;
+    // Any other failure is an error: "none" would allow deleting them
+    let count = |arguments: &[&str]| -> Result<usize> {
+        let output = git().args(["rev-list", "--count"]).args(arguments).run()?;
+        output
+            .line()
+            .parse()
+            .map_err(|_| GitError::invalid("git did not tell the number of commits"))
+    };
     let mut tips = vec!["--branches"];
-    if head.code == 0 {
+    if exists("HEAD^{commit}")? {
         tips.push("HEAD");
     }
-    removal.unpushed += count(&tips, &[])?;
-    removal.stashes += count(&["refs/stash"], &["--walk-reflogs"])?;
+    tips.extend(["--not", "--remotes", "--"]);
+    removal.unpushed += count(&tips)?;
+    if exists("refs/stash")? {
+        removal.stashes += count(&["--walk-reflogs", "refs/stash", "--"])?;
+    }
     Ok(())
 }
 

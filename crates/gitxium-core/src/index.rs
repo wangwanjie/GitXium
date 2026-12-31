@@ -695,18 +695,50 @@ impl Repository {
                 "--overwrite-ignore"
             });
         }
-        let ignored: Vec<String> = ignored.iter().take(5).map(Raw::text).collect();
-        Err(GitError::new(
-            ErrorCode::DirtyWorktree,
-            format!(
-                "ignored files or other repositories would be overwritten: {}",
-                ignored.join(", ")
-            ),
-        )
-        .with_hint(
-            "The new version has files in the same places. Move yours away first; they are not part of any version. \
-             `git status` leaves ignored files out, `git status --ignored` shows them.",
-        ))
+        Err(refuse_overwriting(&ignored))
+    }
+
+    /// Refuses a rebase of the commits in `base..tip` when one of them writes an ignored file that is on disk. Neither
+    /// end needs to have it: Git writes it while it applies one commit and deletes it with a later one.
+    pub(crate) fn guard_replayed(&self, base: &str, tip: &str) -> Result<()> {
+        if self.is_bare() {
+            return Ok(());
+        }
+        let output = self
+            .git()
+            .args(["log", "--format=", "--name-only", "-z", "--no-renames"])
+            .args(["--no-ext-diff", "--no-show-signature", "--diff-filter=d"])
+            .args([&format!("{base}..{tip}"), "--"])
+            .run()?;
+        let mut blockers = Blockers::new(self.root());
+        let written: HashSet<Raw> = nul_split(&output.stdout).collect();
+        let mut present: Vec<Raw> = written
+            .into_iter()
+            .filter_map(|path| {
+                // A file where a folder is needed gets replaced as well
+                if let Some(above) = blockers.of(&path) {
+                    return Some(above);
+                }
+                let entry = fs::symlink_metadata(path.under(self.root())).ok()?;
+                (!entry.is_dir()).then_some(path)
+            })
+            .collect();
+        present.sort();
+        present.dedup();
+        if present.is_empty() {
+            return Ok(());
+        }
+        // Leaves out tracked files, which snapshots have
+        let output = self
+            .git()
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(nul_joined(&present))
+            .output()?;
+        let ignored: Vec<Raw> = nul_split(&output.stdout).collect();
+        if ignored.is_empty() {
+            return Ok(());
+        }
+        Err(refuse_overwriting(&ignored))
     }
 
     /// Which of these files or links are byte for byte the same in the given version.
@@ -1079,6 +1111,21 @@ fn splice(base: &[u8], diff: &FileDiff, selected: &Selected, side: Side, on_disk
 
 #[cfg(all(test, unix))]
 mod links;
+
+fn refuse_overwriting(ignored: &[Raw]) -> GitError {
+    let ignored: Vec<String> = ignored.iter().take(5).map(Raw::text).collect();
+    GitError::new(
+        ErrorCode::DirtyWorktree,
+        format!(
+            "ignored files or other repositories would be overwritten: {}",
+            ignored.join(", ")
+        ),
+    )
+    .with_hint(
+        "The new version has files in the same places. Move yours away first; they are not part of any version. \
+         `git status` leaves ignored files out, `git status --ignored` shows them.",
+    )
+}
 
 #[cfg(test)]
 mod tests {

@@ -239,6 +239,7 @@ impl Repository {
         // Refused before anything is recorded
         recheck()?;
         self.guard_ignored(&plan.head)?;
+        self.guard_replayed(&plan.source_head, &plan.head)?;
         self.mutate("switch.rebase", branch, |git| {
             recheck()?;
             git.env("GIT_EDITOR", ":")
@@ -331,6 +332,41 @@ mod tests {
         repo.git(&["switch", "-q", "main"]);
         repo.commit("m", "m", "main");
         repo
+    }
+
+    /// `topic` is like in `diverged`, but had the ignored file `env` for the time of one commit. It is on disk as well.
+    fn with_a_passing_file() -> TestRepo {
+        let repo = TestRepo::new();
+        repo.commit(".gitignore", "env\n", "one");
+        repo.git(&["switch", "-qc", "topic"]);
+        repo.write("env", "committed");
+        repo.git(&["add", "-f", "env"]);
+        repo.git(&["commit", "-qm", "by mistake"]);
+        repo.git(&["rm", "-q", "--cached", "env"]);
+        repo.git(&["commit", "-qm", "taken out"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("m", "m", "main");
+        repo.write("env", "secret");
+        repo
+    }
+
+    #[test]
+    fn a_rebase_does_not_run_over_an_ignored_file_on_its_way() {
+        let refused = |repo: &TestRepo, result: Result<()>| {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, ErrorCode::DirtyWorktree, "{error:?}");
+            assert!(error.message.contains("env"), "{error:?}");
+            assert_eq!(repo.read("env"), "secret");
+            assert!(repo.repo.status().unwrap().ongoing.is_none());
+        };
+        let repo = with_a_passing_file();
+        let plan = repo.repo.switch_rebase_plan("topic").unwrap();
+        refused(&repo, repo.repo.switch_and_rebase(&plan, false));
+        repo.git(&["switch", "-q", "topic"]);
+        refused(&repo, repo.repo.rebase("main"));
+        // Nothing is lost when it is not there
+        std::fs::remove_file(repo.path().join("env")).unwrap();
+        repo.repo.rebase("main").unwrap();
     }
 
     #[test]

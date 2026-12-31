@@ -529,14 +529,12 @@ mod tests {
     /// A program that writes down the arguments it got.
     #[cfg(unix)]
     fn recorder(folder: &Path) -> (Tool, PathBuf) {
-        use std::os::unix::fs::PermissionsExt as _;
         let (script, out) = (folder.join("record"), folder.join("args"));
         let text = format!(
-            "#!/bin/sh\n{{ pwd -P; for a in \"$@\"; do printf '[%s]\\n' \"$a\"; done; }} > '{0}.new'\nmv '{0}.new' '{0}'\n",
+            "{{ pwd -P; for a in \"$@\"; do printf '[%s]\\n' \"$a\"; done; }} > '{0}.new'\nmv '{0}.new' '{0}'",
             out.display()
         );
-        std::fs::write(&script, text).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testing::write_script(&script, &text);
         let tool = Tool {
             name: "Recorder".into(),
             program: script.display().to_string(),

@@ -1,6 +1,6 @@
 //! The JSON envelope, exit codes and plain-text rendering.
 
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use gitxium_core::{
     ErrorCode, GitError,
@@ -171,6 +171,18 @@ pub fn one_line(text: &str) -> String {
     text.chars().filter(|letter| !letter.is_control()).collect()
 }
 
+/// Several lines of text without anything that a terminal takes as a command.
+pub fn printable(text: &str) -> Cow<'_, str> {
+    let is_command = |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t');
+    if !text.contains(is_command) {
+        return text.into();
+    }
+    text.chars()
+        .filter(|letter| !is_command(*letter))
+        .collect::<String>()
+        .into()
+}
+
 pub fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
@@ -214,5 +226,9 @@ mod tests {
     #[test]
     fn others_cannot_send_commands_to_the_terminal() {
         assert_eq!(one_line("evil\r\u{1b}[2K ok\nnext"), "evil[2K oknext");
+        assert_eq!(
+            printable("evil\r\u{1b}[2K ok\n\tnext \u{9b}1m界\u{7}"),
+            "evil[2K ok\n\tnext 1m界"
+        );
     }
 }

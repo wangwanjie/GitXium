@@ -29,7 +29,7 @@ use crate::{
     index::{FROM_STDIN, LITERAL, clean_paths, summary},
     journal::{IndexEntry, Raw, blocker, index_entries, nul_joined, nul_split},
     model::{DiffOptions, DiffSource, FileDiff, Oid},
-    repo::Repository,
+    repo::{Repository, wait_for_index},
 };
 
 /// How a file that is kept on this computer only stands.
@@ -307,30 +307,56 @@ fn settle(repo: &Repository) -> Result<()> {
     }
     let entries = entries_by_path(repo)?;
     let states = states_of(repo, &store.saved, &entries)?;
-    let mut kept = vec![];
     let mut done = vec![];
     let mut left = vec![];
+    let mut returning = vec![];
     for (saved, state) in store.saved.drain(..).zip(states) {
-        let finished = match state {
-            Waiting::Settled => true,
-            Waiting::Returns => put_back(repo, &saved, &entries, &mut kept, &mut store.overlaps).is_ok(),
-            Waiting::Waits(_) => false,
-        };
-        if finished {
+        match state {
+            Waiting::Settled => done.push(saved),
+            Waiting::Returns => match plan_return(repo, &saved, &entries) {
+                Ok(way) => returning.push((saved, way)),
+                Err(_) => left.push(saved),
+            },
+            Waiting::Waits(_) => left.push(saved),
+        }
+    }
+    let hidden: Vec<Raw> = returning
+        .iter()
+        .filter(|(_, way)| way.stays_apart())
+        .map(|(saved, _)| saved.path.clone())
+        .collect();
+    let flag = |option: &str, paths: &[Raw]| {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        // An editor that saw the operation change files may be looking at the index right now
+        wait_for_index(&repo.git_dir().join("index.lock"));
+        repo.git()
+            .writes()
+            .args(["update-index", option, "-z", "--stdin"])
+            .stdin(nul_joined(paths))
+            .run()
+            .map(drop)
+    };
+    // Before the content is back. Without the flag it would be an ordinary change that the next commit takes along, so
+    // it rather goes on waiting.
+    flag("--skip-worktree", &hidden)?;
+    let mut failed = vec![];
+    for (saved, way) in returning {
+        let stays_apart = way.stays_apart();
+        if put_back(repo, &saved, way, &mut store.overlaps).is_ok() {
             done.push(saved);
         } else {
+            if stays_apart {
+                failed.push(saved.path.clone());
+            }
             left.push(saved);
         }
     }
     store.saved = left;
-    if !kept.is_empty() {
-        repo.git()
-            .writes()
-            .args(["update-index", "--skip-worktree", "-z", "--stdin"])
-            .stdin(nul_joined(&kept))
-            .run()?;
-    }
+    let unflagged = flag("--no-skip-worktree", &failed);
     store.write(repo)?;
+    unflagged?;
     // Only once nothing refers to them any more
     for saved in done {
         let _ = fs::remove_file(saved.content(repo));
@@ -413,49 +439,71 @@ fn states_of(repo: &Repository, saved: &[Saved], entries: &Entries) -> Result<Ve
         .collect())
 }
 
-/// Writes the content back, together with what is new in the file.
-fn put_back(
-    repo: &Repository,
-    saved: &Saved,
-    entries: &Entries,
-    kept: &mut Vec<Raw>,
-    overlaps: &mut Vec<Overlap>,
-) -> Result<()> {
+/// How content that was put aside gets back to its file.
+enum Way {
+    /// The new version contains the local change, so nothing is left to be kept.
+    Arrived,
+    /// Git does not know the file any more, so there is nothing to hide from it.
+    Unknown,
+    Unchanged,
+    /// Together with what is new in the file.
+    Merged(Vec<u8>),
+    Overlaps(Overlap),
+}
+
+impl Way {
+    /// Whether Git has to be told to leave the file alone.
+    fn stays_apart(&self) -> bool {
+        !matches!(self, Self::Arrived | Self::Unknown)
+    }
+}
+
+/// Changes nothing.
+fn plan_return(repo: &Repository, saved: &Saved, entries: &Entries) -> Result<Way> {
     let full = saved.path.under(repo.root());
     if blocker(repo.root(), &saved.path).is_some() {
         return Err(GitError::invalid("the folder of the file is a link"));
     }
     let content = saved.content(repo);
     let Place::Present(entry) = place(entries, &saved.path) else {
-        disk::copy(&content, &full)?;
-        return Ok(());
+        return Ok(Way::Unknown);
     };
-    overlaps.retain(|overlap| overlap.path != saved.path);
-    if entry.oid != saved.base {
-        let merged = repo
-            .git()
-            .args(["merge-file", "-p", "-q"])
-            .args([&content, &saved.base(repo), &full])
-            .output()?;
-        // The number of conflicts, or 255 for files that are not text
-        if merged.code == 0 {
-            if fs::read(&full)? == merged.stdout {
-                // The new version contains the local change, so nothing is left to be kept
-                return Ok(());
-            }
-            disk::copy(&content, &full)?;
-            disk::replace(&full, &merged.stdout)?;
-            kept.push(saved.path.clone());
-            return Ok(());
-        }
-        overlaps.push(Overlap {
+    if entry.oid == saved.base {
+        return Ok(Way::Unchanged);
+    }
+    let merged = repo
+        .git()
+        .args(["merge-file", "-p", "-q"])
+        .args([&content, &saved.base(repo), &full])
+        .output()?;
+    // The number of conflicts, or 255 for files that are not text
+    if merged.code != 0 {
+        return Ok(Way::Overlaps(Overlap {
             path: saved.path.clone(),
             theirs: entry.oid.clone(),
             content: digest(fs::read(&content)?),
-        });
+        }));
     }
-    disk::copy(&content, &full)?;
-    kept.push(saved.path.clone());
+    if fs::read(&full)? == merged.stdout {
+        return Ok(Way::Arrived);
+    }
+    Ok(Way::Merged(merged.stdout))
+}
+
+fn put_back(repo: &Repository, saved: &Saved, way: Way, overlaps: &mut Vec<Overlap>) -> Result<()> {
+    if way.stays_apart() || matches!(way, Way::Arrived) {
+        overlaps.retain(|overlap| overlap.path != saved.path);
+    }
+    if matches!(way, Way::Arrived) {
+        return Ok(());
+    }
+    let full = saved.path.under(repo.root());
+    disk::copy(&saved.content(repo), &full)?;
+    match way {
+        Way::Merged(text) => disk::replace(&full, &text)?,
+        Way::Overlaps(overlap) => overlaps.push(overlap),
+        Way::Arrived | Way::Unknown | Way::Unchanged => {}
+    }
     Ok(())
 }
 

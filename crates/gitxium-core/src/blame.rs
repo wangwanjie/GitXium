@@ -7,6 +7,7 @@ use crate::{
     error::{ErrorCode, Result},
     model::BlameLine,
     repo::Repository,
+    runner::Cancel,
 };
 
 #[derive(Default)]
@@ -20,10 +21,16 @@ struct Origin {
 impl Repository {
     /// When `revision` is empty, includes uncommitted worktree lines; their commit ID is all zeros.
     pub fn blame(&self, path: &str, revision: Option<&str>) -> Result<Vec<BlameLine>> {
+        self.blame_until(path, revision, &Cancel::new())
+    }
+
+    /// The same for somebody who may lose interest: a long history takes seconds.
+    pub fn blame_until(&self, path: &str, revision: Option<&str>, cancel: &Cancel) -> Result<Vec<BlameLine>> {
         check_path(path)?;
         let mut git = self
             .git()
-            .args(["blame", "--porcelain", "--no-textconv", "--encoding=UTF-8"]);
+            .args(["blame", "--porcelain", "--no-textconv", "--encoding=UTF-8"])
+            .cancel(cancel);
         if let Some(revision) = revision.filter(|revision| !revision.is_empty()) {
             git = git.arg(self.resolve(revision)?);
         }
@@ -173,6 +180,16 @@ mod tests {
         assert_eq!(lines[3].previous, Some((two, "new".to_owned())));
         let before = repo.repo.blame(old, Some(&one)).unwrap();
         assert_eq!(before[1].text, "b");
+    }
+
+    #[test]
+    fn stops_when_nobody_waits_for_it() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a\n", "one");
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let error = repo.repo.blame_until("a", None, &cancel).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
     }
 
     #[test]

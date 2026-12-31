@@ -188,7 +188,9 @@ impl Repository {
     }
 
     pub(crate) fn rebase_checked(&self, onto: &str, options: RebaseOptions, recheck: Recheck) -> Result<()> {
-        self.guard_ignored(&self.resolve(onto)?)?;
+        let onto_id = self.resolve(onto)?;
+        self.guard_ignored(&onto_id)?;
+        self.guard_replayed(&onto_id, "HEAD")?;
         self.mutate("rebase", short_ref(onto), |git| {
             self.refuse_ongoing()?;
             recheck()?;
@@ -204,7 +206,9 @@ impl Repository {
         options: RebaseOptions,
         recheck: Recheck,
     ) -> Result<()> {
-        self.guard_ignored(&self.resolve(onto)?)?;
+        let onto_id = self.resolve(onto)?;
+        self.guard_ignored(&onto_id)?;
+        self.guard_replayed(&onto_id, "HEAD")?;
         self.mutate("rebase.restore", short_ref(onto), |git| {
             self.refuse_ongoing()?;
             recheck()?;
@@ -231,6 +235,7 @@ impl Repository {
     ) -> Result<()> {
         let base_id = self.resolve(base)?;
         self.guard_ignored(&base_id)?;
+        self.guard_replayed(&base_id, "HEAD")?;
         let steps = self.check_steps(&base_id, steps)?;
         self.mutate("rebase.interactive", base, |git| {
             self.refuse_ongoing()?;

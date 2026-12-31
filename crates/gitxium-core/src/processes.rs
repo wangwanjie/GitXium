@@ -306,11 +306,85 @@ fn many_branches_take_as_few_processes_as_one() {
     }
     repo.fetch(None, &Cancel::new(), quiet).unwrap();
     let mut picked = vec![];
-    count(10, &mut || {
+    // Git before 2.48 does not note the default branch of a remote while fetching, so its name takes one more
+    count(11, &mut || {
         let plan = repo.gone_plan().unwrap();
         assert_eq!(plan.branches.len(), names.len());
         assert!(plan.branches.iter().all(|branch| branch.lonely_commits == 1));
         picked = plan.branches.iter().map(Picked::from).collect::<Vec<_>>();
     });
     count(14, &mut || repo.delete_refs(&picked).unwrap());
+}
+
+/// Restoring, staging and settling many files must not start processes for each of them.
+#[test]
+fn many_files_take_as_few_processes_as_two() {
+    let count = |files: usize| {
+        let test = TestRepo::new();
+        let names: Vec<String> = (0..files).map(|ix| format!("dir/{ix}")).collect();
+        let write = |text: &str| {
+            for name in &names {
+                test.write(name, format!("{text}\n"));
+            }
+            test.git(&["add", "-A"]);
+            test.git(&["commit", "-qm", text]);
+        };
+        write("base");
+        test.git(&["switch", "-qc", "side"]);
+        write("theirs");
+        test.git(&["switch", "-q", "main"]);
+        write("ours");
+        let repo = &test.repo;
+        let ((), restoring) = trace::during(repo.root(), || {
+            for change in [
+                Change::RestoreFiles {
+                    revision: "side".into(),
+                    paths: names.clone(),
+                },
+                Change::StageFiles {
+                    revision: "side".into(),
+                    paths: names.clone(),
+                },
+            ] {
+                let impact = repo.inspect(&change).unwrap();
+                repo.carry_out(&change, &impact.state).unwrap();
+            }
+        });
+        test.git(&["reset", "-q", "--hard"]);
+        assert!(repo.merge("side", crate::integrate::MergeMode::Auto).is_err());
+        let files: Vec<(String, String)> = names
+            .iter()
+            .map(|name| (name.clone(), repo.conflict_version(name).unwrap()))
+            .collect();
+        let ((), settling) = trace::during(repo.root(), || {
+            repo.resolve_conflicts(&files, &crate::conflict::Resolution::Theirs)
+                .unwrap();
+        });
+        assert!(repo.status().unwrap().conflicts.is_empty());
+        assert_eq!(test.read("dir/0"), "theirs\n");
+        (restoring.len(), settling.len())
+    };
+    assert_eq!(count(2), count(30));
+}
+
+#[test]
+fn reverts_that_do_not_concern_the_other_side_cost_nothing() {
+    let count = |reverts: usize| {
+        let test = TestRepo::new();
+        test.commit("base", "base", "base");
+        test.git(&["branch", "topic"]);
+        for ix in 0..reverts {
+            test.commit("own", &ix.to_string(), "own");
+            test.git(&["revert", "--no-edit", "HEAD"]);
+        }
+        let search = || {
+            test.repo
+                .taken_back("main", "topic", false, &Cancel::new())
+                .unwrap()
+        };
+        let (found, commands) = trace::during(test.repo.root(), search);
+        assert!(found.found.is_empty());
+        commands.len()
+    };
+    assert_eq!(count(1), count(12));
 }

@@ -168,13 +168,7 @@ impl Repository {
             let target = path
                 .split('/')
                 .fold(folder.to_owned(), |all, part| all.join(part));
-            if fs::symlink_metadata(&target).is_ok() {
-                return Err(GitError::new(
-                    ErrorCode::AlreadyExists,
-                    format!("{} exists already", target.display()),
-                )
-                .with_hint("Choose an empty folder."));
-            }
+            refuse_existing(&target)?;
             targets.push((path, target));
         }
         // Checked before any folder is made
@@ -189,6 +183,8 @@ impl Repository {
                 fs::create_dir(above)?;
                 made.push(above.to_owned());
             }
+            // Two names that differ only in case are the same file on most disks of macOS and Windows
+            refuse_existing(target)?;
             self.export_file(&commit, path, target, cancel)?;
             written.push(target);
             Ok(())
@@ -243,6 +239,17 @@ pub(crate) fn part_file(folder: &Path) -> Result<(PathBuf, File)> {
             file => return Ok((path, file?)),
         }
     }
+}
+
+fn refuse_existing(target: &Path) -> Result<()> {
+    if fs::symlink_metadata(target).is_err() {
+        return Ok(());
+    }
+    Err(GitError::new(
+        ErrorCode::AlreadyExists,
+        format!("{} exists already", target.display()),
+    )
+    .with_hint("Choose an empty folder."))
 }
 
 #[cfg(test)]
@@ -302,6 +309,37 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(outside.path().join("docs/a")).unwrap(), "mine");
         assert!(!outside.path().join("c").exists());
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_do_not_replace_each_other() {
+        let repo = TestRepo::new();
+        repo.commit("one", "1\n", "one");
+        let mut entries = String::new();
+        // Both names in one version, whatever this disk can hold
+        for (name, text) in [("Read", "upper\n"), ("read", "lower\n")] {
+            repo.write("source", text);
+            let id = repo.git(&["hash-object", "-w", "source"]);
+            entries += &format!("100644 blob {id}\t{name}\n");
+        }
+        let tree = crate::runner::Git::at(repo.path())
+            .args(["mktree"])
+            .stdin(entries)
+            .run()
+            .unwrap()
+            .line()
+            .to_owned();
+        let version = repo.git(&["commit-tree", "-m", "both", &tree]);
+        let outside = tempfile::tempdir().unwrap();
+        let paths = ["Read".to_owned(), "read".to_owned()];
+        let result = repo
+            .repo
+            .export_files(&version, &paths, outside.path(), &Cancel::new());
+        let written = fs::read_dir(outside.path()).unwrap().count();
+        match result {
+            Ok(()) => assert_eq!(written, 2, "this disk tells them apart"),
+            Err(error) => assert_eq!((error.code, written), (ErrorCode::AlreadyExists, 0)),
+        }
     }
 
     #[test]

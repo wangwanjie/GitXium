@@ -42,7 +42,10 @@ mod rewriting;
 mod step;
 mod trees;
 
-use std::{io::Write, process::ExitCode};
+use std::{
+    io::{IsTerminal, Write},
+    process::ExitCode,
+};
 
 use clap::{Parser, error::ErrorKind};
 use gitxium_core::GitError;
@@ -50,7 +53,13 @@ use gitxium_core::GitError;
 use crate::{args::Cli, execute::Failure};
 
 /// A closed pipe, such as `gitxium log | head`, is a normal way to stop reading.
-fn emit(stream: &mut dyn Write, text: &str) {
+fn emit(stream: &mut (impl Write + IsTerminal), text: &str) {
+    // Subjects and file names come from others. Pipes and files get every byte, so that a patch stays a patch.
+    let text = if stream.is_terminal() {
+        output::printable(text)
+    } else {
+        text.into()
+    };
     let _ = stream.write_all(text.as_bytes());
     let _ = stream.flush();
 }

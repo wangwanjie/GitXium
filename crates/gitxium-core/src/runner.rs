@@ -701,14 +701,12 @@ mod tests {
     /// one in PATH, and the runner looks the program up only once.
     #[cfg(unix)]
     fn with_unreliable_git(name: &str) {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("git");
         let real = git_program().to_string_lossy();
         // The first call that contains the text in `fail` prints as many bytes as `after` says, then fails
         let text = format!(
-            r#"#!/bin/sh
+            r#"
 here="{here}"
 real="{real}"
 if [ -f "${{here}}/fail" ]; then
@@ -733,8 +731,7 @@ exec "${{real}}" "$@"
                 which(&real)
             },
         );
-        std::fs::write(&script, text).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testing::write_script(&script, &text);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path = std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&path));
         let output = Command::new(std::env::current_exe().unwrap())

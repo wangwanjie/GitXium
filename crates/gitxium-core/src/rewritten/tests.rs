@@ -245,3 +245,18 @@ fn looking_costs_no_process_unless_there_is_a_reason() {
     let commands = count(&repo);
     assert!(commands.len() <= 15, "{}", commands.join("\n"));
 }
+
+#[test]
+fn an_ignored_file_that_own_commits_had_for_a_while_stays() {
+    let repo = replaced(&[(".gitignore", "env\n")]);
+    repo.write("env", "committed");
+    repo.git(&["add", "-f", "env"]);
+    repo.git(&["commit", "-qm", "by mistake"]);
+    repo.git(&["rm", "-q", "--cached", "env"]);
+    repo.git(&["commit", "-qm", "taken out"]);
+    repo.write("env", "secret");
+    let plan = repo.repo.sync_plan(None).unwrap();
+    let error = repo.repo.sync_take_new(&plan).unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::DirtyWorktree);
+    assert_eq!(repo.read("env"), "secret");
+}

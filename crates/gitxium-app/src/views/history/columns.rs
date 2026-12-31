@@ -25,7 +25,7 @@ use crate::{
     settings::{settings, update_settings},
     state::{
         HistoryScope,
-        history_layout::{Boundary, Column, ColumnLayout, DetailPlace, GAP, HistoryLayout, fit},
+        history_layout::{Boundary, Column, ColumnLayout, DetailPlace, GAP, HistoryLayout, fit, shrink},
     },
 };
 
@@ -234,7 +234,20 @@ impl HistoryView {
                 known.width = graph::width_for(self.shape.lanes);
             }
         }
-        fit(&mut columns, self.shape.room(window));
+        let room = self.shape.room(window);
+        if self.shape.dragged.is_some() && cx.has_active_drag() {
+            // A column that came or went would move the boundary away from the pointer
+            let on_screen = |known: &ColumnLayout| {
+                self.shape
+                    .columns
+                    .iter()
+                    .any(|shown| shown.column == known.column)
+            };
+            columns.retain(on_screen);
+            shrink(&mut columns, room);
+        } else {
+            fit(&mut columns, room);
+        }
         self.shape.columns = columns;
     }
 

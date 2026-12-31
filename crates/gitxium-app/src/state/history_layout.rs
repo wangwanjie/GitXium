@@ -46,6 +46,8 @@ pub const MAX_WIDTH: f32 = 30.;
 pub const GAP: f32 = 0.5;
 /// What the message keeps while other columns can still give way.
 const MESSAGE_WIDTH: f32 = 12.;
+/// With less than this for the message, whole columns stay away.
+pub const LEAST_MESSAGE: f32 = 8.;
 /// What the graph keeps where even the author has given way.
 const NARROW_GRAPH: f32 = 3.;
 
@@ -217,9 +219,26 @@ impl HistoryLayout {
     }
 }
 
-/// The widths columns really have in a list with this much room. The message takes what is left. In a narrow list the
-/// author gives way first, then the graph, and only then the message.
-pub fn fit(columns: &mut [ColumnLayout], room: f32) {
+/// The columns there is room for in a list this wide, with the widths they really have. The message takes what is left.
+/// In a narrow list the author gives way first, then the graph. Where that is not enough, whole columns stay away until
+/// the list is wider: the message is what tells one commit from another, and the details have everything else.
+pub fn fit(columns: &mut Vec<ColumnLayout>, room: f32) {
+    for next in [Some(Column::Id), Some(Column::Author), Some(Column::Date), None] {
+        let mut tried = columns.clone();
+        shrink(&mut tried, room);
+        let gone = columns.iter().position(|known| Some(known.column) == next);
+        if message_width(&tried, room) >= LEAST_MESSAGE || next.is_none() {
+            *columns = tried;
+            return;
+        }
+        if let Some(ix) = gone {
+            columns.remove(ix);
+        }
+    }
+}
+
+/// Narrows columns without taking any away.
+pub fn shrink(columns: &mut [ColumnLayout], room: f32) {
     let mut missing = MESSAGE_WIDTH - message_width(columns, room);
     for (column, least) in [(Column::Author, MIN_WIDTH), (Column::Graph, NARROW_GRAPH)] {
         if let Some(known) = columns.iter_mut().find(|known| known.column == column) {
@@ -380,7 +399,7 @@ mod tests {
                 known.width = 2.4;
             }
         }
-        fit(&mut columns, room);
+        shrink(&mut columns, room);
         let message = message_width(&columns, room);
         let mut x = 0.;
         let mut edges = vec![];
@@ -427,7 +446,7 @@ mod tests {
                             known.width = 2.4;
                         }
                     }
-                    fit(&mut shown, room);
+                    shrink(&mut shown, room);
                     for ix in 1..shown.len() {
                         let boundary = Boundary::before(shown[ix].column, &shown, room).expect("inside");
                         for distance in [-0.7, 0.7] {
@@ -477,14 +496,39 @@ mod tests {
         let widths = |columns: &[ColumnLayout]| columns.iter().map(|known| known.width).collect::<Vec<_>>();
         fit(&mut columns, 60.);
         assert_eq!(widths(&columns), [10., MIN_WIDTH, 7., 5.8]);
-        fit(&mut columns, 30.);
+        shrink(&mut columns, 30.);
         assert_eq!(columns[2].width, MIN_WIDTH);
         assert!(
             (message_width(&columns, 30.) - MESSAGE_WIDTH).abs() < 0.01 || columns[0].width == NARROW_GRAPH
         );
         // Nothing is left to give
-        fit(&mut columns, 10.);
+        shrink(&mut columns, 10.);
         assert_eq!((columns[0].width, columns[2].width), (NARROW_GRAPH, MIN_WIDTH));
+    }
+
+    #[test]
+    fn columns_stay_away_where_the_message_would_not_fit() {
+        use Column::{Author, Date, Graph, Id, Subject};
+        let mut layout = HistoryLayout::default();
+        layout.toggle(Id);
+        layout.resize(Graph, 3.);
+        let fitted = |room: f32| {
+            let mut columns = layout.shown();
+            fit(&mut columns, room);
+            columns
+        };
+        let names = |room: f32| -> Vec<Column> { fitted(room).iter().map(|known| known.column).collect() };
+        assert_eq!(names(60.), [Graph, Subject, Author, Date, Id]);
+        assert_eq!(names(24.), [Graph, Subject, Author, Date]);
+        assert_eq!(names(19.), [Graph, Subject, Date]);
+        assert_eq!(names(13.), [Graph, Subject]);
+        for room in 12..80 {
+            let columns = fitted(room as f32);
+            let left = message_width(&columns, room as f32);
+            assert!(left >= LEAST_MESSAGE, "{left} in {room}");
+        }
+        // Nothing more can go, however little there is
+        assert_eq!(names(2.), [Graph, Subject]);
     }
 
     #[test]

@@ -34,7 +34,12 @@ impl Ui {
                 .iter()
                 .map(|known| known.column)
                 .collect();
-            shown.retain(|column| *column != Column::Graph || window.try_find(id("column:graph")).is_some());
+            // The graph is not always there, and in a narrow list others stay away
+            shown.retain(|column| {
+                window
+                    .try_find(id(format!("column:{}", names(*column).0)))
+                    .is_some()
+            });
             shown
         })
     }
@@ -254,7 +259,7 @@ async fn columns_stay_together_in_a_narrow_window(cx: &mut TestAppContext) {
         ui.act(cx, |_, _| {});
         ui.check_columns(cx, &last, &format!("{width} wide"));
         let message = ui.heading(cx, Column::Subject).size.width;
-        assert!(message > px(60.), "{message:?} for the message at {width}");
+        assert!(message > px(120.), "{message:?} for the message at {width}");
         // What is stored does not change, so everything comes back with the room
         let stored = ui.act(cx, |_, cx| settings(cx).history.shown());
         assert_eq!((stored[0].width, stored[2].width), (12., 14.));
@@ -276,6 +281,42 @@ async fn columns_stay_together_in_a_narrow_window(cx: &mut TestAppContext) {
             });
         });
     }
+}
+
+#[gpui_kit::test]
+async fn the_message_stays_readable_next_to_the_details(cx: &mut TestAppContext) {
+    use crate::state::history_layout::DetailPlace;
+    let (repo, last) = woven();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.history(cx, &last).await;
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| {
+            settings.history.detail = DetailPlace::Right;
+            settings.detail_width = 700.;
+        });
+    });
+    ui.settle(cx).await;
+    let all = ui.on_screen(cx);
+    assert!(all.contains(&Column::Author) && all.contains(&Column::Date));
+    cx.simulate_window_resize(ui.handle, gpui_kit::size(px(880.), px(560.)));
+    // Once the details have slid in
+    ui.wait(cx, |window, _| {
+        window.find("history-header").bounds().size.width < px(400.)
+    })
+    .await;
+    ui.act(cx, |_, _| {});
+    ui.check_columns(cx, &last, "880 wide with details on the right");
+    let message = ui.heading(cx, Column::Subject).size.width;
+    let shown = ui.on_screen(cx);
+    assert!(message > px(120.), "{message:?} beside {shown:?}");
+    assert!(!shown.contains(&Column::Author), "{shown:?}");
+    // Everything is back with the room, as nothing was stored
+    cx.simulate_window_resize(ui.handle, gpui_kit::size(px(1536.), px(1000.)));
+    ui.wait(cx, |window, _| {
+        window.try_find("column:author").is_some() && window.try_find("column:date").is_some()
+    })
+    .await;
+    assert_eq!(ui.on_screen(cx), all);
 }
 
 #[gpui_kit::test]

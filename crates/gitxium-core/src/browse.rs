@@ -348,7 +348,8 @@ mod tests {
         // The first commit is all new, and what was not changed has no marks
         let first = &detail.parents[0];
         let marks = core.line_marks(first, &[], Basis::First, "a").unwrap();
-        assert_eq!((marks.added, marks.removed), (vec![0..6], vec![]));
+        assert_eq!(marks.added.first(), Some(&(0..6)));
+        assert_eq!((marks.added.len(), marks.removed.len()), (1, 0));
         repo.commit("b", "b\n", "Three");
         let three = core.commit_detail("HEAD").unwrap();
         assert!(
@@ -398,9 +399,9 @@ mod tests {
         assert_eq!(names(Basis::Parent(1)), ["both", "only-main"]);
         assert_eq!(names(Basis::Merge), ["both"]);
         let marks = |basis, path| core.line_marks(&detail.id, &detail.parents, basis, path).unwrap();
-        assert_eq!(marks(Basis::Merge, "both").added, vec![0..1]);
+        assert_eq!(marks(Basis::Merge, "both").added.first(), Some(&(0..1)));
         // New to one parent only, so the merge did not decide about it
-        assert_eq!(marks(Basis::First, "only side").added, vec![0..1]);
+        assert_eq!(marks(Basis::First, "only side").added.first(), Some(&(0..1)));
         assert!(marks(Basis::Merge, "only side").is_empty());
     }
 

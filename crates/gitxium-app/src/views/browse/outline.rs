@@ -64,11 +64,18 @@ pub struct Shape {
     pub toggled: HashSet<String>,
     /// In lower case. Whatever matches is shown, wherever it is.
     pub filter: String,
+    /// Among the changed files only those that were changed in this way.
+    pub kind: Option<ChangeKind>,
 }
 
 impl Shape {
+    /// Only some files are wanted, which are shown wherever they are.
+    pub fn narrows(&self) -> bool {
+        !self.filter.is_empty() || (self.only_changed && self.kind.is_some())
+    }
+
     pub fn is_open(&self, folder: &str) -> bool {
-        !self.filter.is_empty() || self.toggled.contains(folder) != self.only_changed
+        self.narrows() || self.toggled.contains(folder) != self.only_changed
     }
 
     pub fn set_open(&mut self, folder: &str, open: bool) {
@@ -162,14 +169,18 @@ impl Outline {
             });
             if open {
                 self.collect(inner, &path, depth + 1, shape, rows);
-                if !shape.filter.is_empty() && rows.len() == at + 1 {
+                if shape.narrows() && rows.len() == at + 1 {
                     rows.pop();
                 }
             }
         }
         rows.extend(folder.files.iter().filter_map(|ix| {
             let file = &self.files[*ix];
-            let is_shown = (file.change.is_some() || !shape.only_changed)
+            let is_wanted = match (&file.change, shape.kind) {
+                (Some(change), Some(kind)) => change.kind == kind,
+                (change, _) => change.is_some(),
+            };
+            let is_shown = (is_wanted || !shape.only_changed)
                 && (shape.filter.is_empty() || file.path.to_lowercase().contains(&shape.filter));
             is_shown.then_some(Row::File { ix: *ix, depth })
         }));
@@ -208,6 +219,35 @@ impl Outline {
         let mut all = vec![];
         collect(&self.root, "", &mut all);
         all
+    }
+
+    /// How many files were changed in which way, in a fixed order.
+    pub fn kinds(&self) -> Vec<(ChangeKind, usize)> {
+        let order = [
+            ChangeKind::Modified,
+            ChangeKind::Added,
+            ChangeKind::Deleted,
+            ChangeKind::Renamed,
+            ChangeKind::Copied,
+            ChangeKind::TypeChanged,
+        ];
+        let changes = || self.files.iter().filter_map(|file| file.change.as_ref());
+        order
+            .into_iter()
+            .map(|kind| (kind, changes().filter(|change| change.kind == kind).count()))
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
+
+    /// Added and removed lines of all changes.
+    pub fn lines(&self) -> (u32, u32) {
+        let changes = self.files.iter().filter_map(|file| file.change.as_ref());
+        changes.fold((0, 0), |(added, removed), change| {
+            (
+                added + change.additions.unwrap_or(0),
+                removed + change.deletions.unwrap_or(0),
+            )
+        })
     }
 
     /// The changed files in a folder.
@@ -314,6 +354,30 @@ mod tests {
         assert!(shape.toggled.is_empty());
         assert_eq!(outline.changes_in("src/a").len(), 2);
         assert!(outline.changes_in("src-old").is_empty());
+    }
+
+    #[test]
+    fn changes_are_counted_and_narrowed_down_by_kind() {
+        let outline = outline();
+        assert_eq!(
+            outline.kinds(),
+            [(ChangeKind::Modified, 1), (ChangeKind::Deleted, 1)]
+        );
+        assert_eq!(outline.lines(), (2, 0));
+        let mut shape = Shape {
+            only_changed: true,
+            kind: Some(ChangeKind::Deleted),
+            ..Shape::default()
+        };
+        assert_eq!(
+            shown(&outline, &shape),
+            ["0 src/ 2", "1 src/a/ 2", "2 src/a/gone.rs"]
+        );
+        shape.kind = Some(ChangeKind::Added);
+        assert!(shown(&outline, &shape).is_empty());
+        // Among all files it does not count
+        shape.only_changed = false;
+        assert_eq!(shown(&outline, &shape).len(), 3);
     }
 
     #[test]

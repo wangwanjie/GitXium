@@ -36,5 +36,6 @@
   "browse.story.commits": "Commits: {count}",
   "browse.title": "Browse version",
   "browse.unchanged": "No files changed",
-  "browse.unfold": "Expand all"
+  "browse.unfold": "Expand all",
+  "browse.words": "Occurrences: {count}"
 }

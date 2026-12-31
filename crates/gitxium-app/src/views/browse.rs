@@ -514,7 +514,7 @@ impl BrowseView {
 
     fn toggle(&mut self, folder: &str, cx: &mut Context<Self>) {
         // With a filter everything is open, because it shows where the matches are
-        if self.shape.filter.is_empty() {
+        if !self.shape.narrows() {
             self.set_open(folder, !self.shape.is_open(folder), cx);
         }
     }
@@ -582,6 +582,7 @@ impl BrowseView {
             return;
         }
         self.shape.only_changed = only;
+        self.shape.kind = None;
         // Each list keeps the folders that were opened or closed in it
         std::mem::swap(&mut self.shape.toggled, &mut self.other_toggled);
         update_settings(cx, |settings| settings.browse.only_changed = only);
@@ -896,6 +897,33 @@ impl BrowseView {
             )
         });
         let open = self.any_open();
+        let kinds = self.outline.kinds();
+        let chips = (only && kinds.len() > 1).then(|| {
+            h_flex()
+                .flex_none()
+                .flex_wrap()
+                .px_2()
+                .pb_2()
+                .gap_1()
+                .children(kinds.into_iter().map(|(kind, count)| {
+                    let chosen = self.shape.kind == Some(kind);
+                    Button::new(SharedString::from(format!(
+                        "browse-kind:{}",
+                        format::change_letter(kind)
+                    )))
+                    .xsmall()
+                    .child(common::change_badge(kind, cx))
+                    .child(count.to_string())
+                    .accessibility_label(format!("{} {count}", format::change_name(kind)))
+                    .tooltip(format::change_name(kind))
+                    .selected(chosen)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shape.kind = (!chosen).then_some(kind);
+                        this.arrange(cx);
+                    }))
+                }))
+        });
+        let (added, removed) = self.outline.lines();
         let footer = match self.outline.changed {
             0 => t!("browse.unchanged"),
             count => t!("browse.changed_count", count = count),
@@ -923,7 +951,7 @@ impl BrowseView {
                                 t!("browse.unfold")
                             },
                         )
-                        .disabled(!self.shape.filter.is_empty())
+                        .disabled(self.shape.narrows())
                         .on_click(cx.listener(|this, _, _, cx| this.fold_all(cx))),
                     ),
             )
@@ -937,6 +965,7 @@ impl BrowseView {
                         .aria_label(t!("browse.filter")),
                 ),
             )
+            .children(chips)
             .child(self.render_list(cx))
             .child(
                 h_flex()
@@ -950,14 +979,15 @@ impl BrowseView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(Icon::new(IconName::GitCommitHorizontal).xsmall())
-                    .child(footer),
+                    .child(footer)
+                    .child(common::counts(added, removed, cx)),
             )
             .into_any_element()
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.rows.is_empty() {
-            let title = if !self.shape.filter.is_empty() {
+            let title = if self.shape.narrows() {
                 t!("app.compare.no_match")
             } else if self.shape.only_changed {
                 t!("browse.unchanged")
@@ -1215,7 +1245,25 @@ impl BrowseView {
                 )
             })
             .child(div().flex_1())
-            .when(changed, |this| {
+            .children(
+                self.code
+                    .read(cx)
+                    .same_words()
+                    .filter(|_| !compares)
+                    .map(|count| {
+                        div()
+                            .id("browse-words")
+                            .test_support()
+                            .role(gpui_kit::Role::Status)
+                            .aria_label(t!("browse.words", count = count))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("browse.words", count = count))
+                    }),
+            )
+            // A diff has buttons of its own for this
+            .when(changed && !compares, |this| {
                 this.child(
                     common::icon_button(
                         "browse-previous",
@@ -1385,7 +1433,7 @@ fn folder_menu(menu: PopupMenu, view: &Entity<BrowseView>, path: &str, cx: &App)
     } else {
         t!("browse.open_folder")
     };
-    let check = if this.shape.filter.is_empty() {
+    let check = if !this.shape.narrows() {
         Ok(())
     } else {
         Err(t!("browse.filtered"))

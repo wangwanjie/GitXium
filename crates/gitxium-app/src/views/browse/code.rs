@@ -10,7 +10,7 @@ use std::{
 
 use gitxium_core::{
     ErrorCode, Repository,
-    browse::{Basis, LineMarks, Story, landmarks, stories},
+    browse::{Basis, Landmark, LineMarks, Story, landmarks, stories},
     content::{Body, ContentSource, FileContent},
     model::{BlameLine, Oid},
     runner::Cancel,
@@ -23,7 +23,10 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, TextAlign, TextRun, Window, canvas,
     component::{
         ActiveTheme as _,
-        input::{Editor, EditorState, LineDecoration, LineDecorationProvider, RopeExt as _},
+        input::{
+            Editor, EditorState, LineDecoration, LineDecorationProvider, RangeDecoration,
+            RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+        },
     },
     div, fill, point,
     prelude::FluentBuilder as _,
@@ -49,6 +52,11 @@ const BLAME_WIDTH: f32 = 17.;
 const MAP_WIDTH: f32 = 84.;
 /// The height of a line in the small picture, unless the text is short of it.
 const MAP_LINE: f32 = 2.;
+/// Functions and types around the first line that stay in sight.
+const SCOPES: usize = 3;
+/// Longer texts are not searched for the word at the cursor, which happens with every click.
+const WORD_LIMIT: usize = 512 << 10;
+const MOST_WORDS: usize = 2_000;
 /// Columns that fit into the small picture.
 const MAP_COLUMNS: f32 = 110.;
 
@@ -80,10 +88,12 @@ type Extent = (u16, u16);
 struct Text {
     text: SharedString,
     extents: Vec<Extent>,
+    landmarks: Vec<Landmark>,
 }
 
 impl Text {
-    fn new(text: String) -> Self {
+    fn new(path: &str, text: String) -> Self {
+        let landmarks = landmarks(path, &text);
         let extents = text
             .lines()
             .map(|line| {
@@ -99,6 +109,7 @@ impl Text {
         Self {
             text: text.into(),
             extents,
+            landmarks,
         }
     }
 }
@@ -148,6 +159,9 @@ pub struct CodeView {
     at_change: Option<usize>,
     /// Gone to once the marks are known.
     begin_at_change: bool,
+    /// Where else the word at the cursor is.
+    words: Option<RangeDecorationCollection>,
+    word: Option<(Range<usize>, usize)>,
     strip: Rc<Cell<Bounds<Pixels>>>,
     map: Rc<Cell<Bounds<Pixels>>>,
     _watch: Option<Subscription>,
@@ -174,6 +188,8 @@ impl CodeView {
             cancel: Cancel::new(),
             at_change: None,
             begin_at_change: false,
+            words: None,
+            word: None,
             strip: Rc::default(),
             map: Rc::default(),
             _watch: None,
@@ -284,7 +300,17 @@ impl CodeView {
             editor.set_spacer_provider(Some(Rc::new(Blank(pads))), cx);
             editor
         });
-        self._watch = Some(cx.observe(&editor, |_, _, cx| cx.notify()));
+        self.words = Some(editor.update(cx, |editor, cx| {
+            editor.create_range_decorations_collection(vec![], cx)
+        }));
+        self.word = None;
+        self._watch = Some(cx.observe_in(&editor, window, |this, editor, window, cx| {
+            // Before somebody clicks into the text no word is meant
+            if editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                this.follow_word(cx);
+            }
+            cx.notify();
+        }));
         self.editor = Some(editor);
         self.load_marks(cx);
         self.load_blame(cx);
@@ -341,7 +367,7 @@ impl CodeView {
             let result = cx
                 .background_spawn(async move {
                     let blame = repo.blame(&request.path, Some(&request.commit))?;
-                    let stories = stories(landmarks(&request.path, &text.text), &blame);
+                    let stories = stories(text.landmarks.clone(), &blame);
                     Ok((Arc::new(blame), stories))
                 })
                 .await;
@@ -397,6 +423,52 @@ impl CodeView {
 
     fn visible_in(&self, cx: &App) -> Option<Range<usize>> {
         self.editor.as_ref()?.read(cx).visible_row_range()
+    }
+
+    /// Marks the word at the cursor wherever it occurs.
+    fn follow_word(&mut self, cx: &mut Context<Self>) {
+        let (Some(Some(text)), Some(editor), Some(words)) = (&self.text.value, &self.editor, &self.words)
+        else {
+            return;
+        };
+        let at = editor.read(cx).selected_range();
+        let word = (text.text.len() <= WORD_LIMIT)
+            .then(|| word_at(&text.text, at.start))
+            .flatten()
+            .filter(|word| at.end <= word.end);
+        if word == self.word.as_ref().map(|(range, _)| range.clone()) {
+            return;
+        }
+        let places = word.as_ref().map_or_else(Vec::new, |word| {
+            let name = &text.text[word.clone()];
+            let whole =
+                |start: &usize| word_at(&text.text, *start).is_some_and(|found| found.len() == name.len());
+            text.text
+                .match_indices(name)
+                .map(|(start, _)| start)
+                .filter(whole)
+                .take(MOST_WORDS)
+                .collect()
+        });
+        let length = word.as_ref().map_or(0, Range::len);
+        self.word = word.map(|word| (word, places.len()));
+        // One that stands alone has nothing to lead to
+        let shown = if places.len() > 1 { places } else { vec![] };
+        let color = cx.theme().foreground.opacity(0.12);
+        let marks = shown.into_iter().map(|start| {
+            RangeDecoration::new(start..start + length)
+                .with_style(RangeDecorationStyle::Fill)
+                .with_color(color)
+        });
+        words.clone().set(marks.collect(), cx);
+    }
+
+    /// How often the word at the cursor occurs, if it does more than once.
+    pub fn same_words(&self) -> Option<usize> {
+        self.word
+            .as_ref()
+            .map(|(_, count)| *count)
+            .filter(|count| *count > 1)
     }
 
     // ---- Changes ----
@@ -501,6 +573,13 @@ impl CodeView {
                 let at = |line| editor.text().line_start_offset(line);
                 editor.set_selected_range(at(lines.start)..at(lines.end), cx);
             });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn put_cursor(&self, at: usize, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
         }
     }
 
@@ -659,6 +738,84 @@ impl CodeView {
                 }
             }
         }
+    }
+
+    /// The functions and types that began above the first line on screen, so that one knows where one is.
+    fn scopes(&self, cx: &App) -> Vec<Landmark> {
+        let (Some(Some(text)), Some(visible)) = (&self.text.value, self.visible_in(cx)) else {
+            return vec![];
+        };
+        let around = text
+            .landmarks
+            .iter()
+            .filter(|mark| mark.line < visible.start && visible.start + 1 < mark.end);
+        let mut around: Vec<Landmark> = around.cloned().collect();
+        // The innermost ones say most
+        let first = around.len().saturating_sub(SCOPES);
+        around.drain(..first);
+        around
+    }
+
+    fn render_scopes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let scopes = self.scopes(cx);
+        let Some(Some(text)) = &self.text.value else {
+            return None;
+        };
+        let editor = self.editor.as_ref()?.read(cx);
+        let height = editor.line_height()?;
+        let gutter = editor.text_origin_offset().unwrap_or_default();
+        let theme = cx.theme();
+        let rows: Vec<AnyElement> = scopes
+            .iter()
+            .filter_map(|scope| {
+                let line = scope.line;
+                let name = text.text.lines().nth(line)?.replace('\t', "    ");
+                Some(
+                    div()
+                        .id(("browse-scope", line))
+                        .test_support()
+                        .aria_label(SharedString::from(name.trim().to_owned()))
+                        .flex()
+                        .items_center()
+                        .h(height)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.list_hover))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(gutter)
+                                .px_2()
+                                .text_color(theme.muted_foreground)
+                                .child((line + 1).to_string()),
+                        )
+                        .child(div().whitespace_nowrap().child(name))
+                        .on_click(cx.listener(move |this, _, _, cx| this.scroll_to(line, cx)))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .id("browse-scopes")
+                .test_support()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .overflow_hidden()
+                .occlude()
+                .bg(theme.background)
+                .border_b_1()
+                .border_color(theme.border)
+                .when(theme.shadow, |this| this.shadow_sm())
+                .font_family(theme.mono_font_family.clone())
+                .text_size(theme.mono_font_size)
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     fn extent(&self, line: usize) -> Option<Extent> {
@@ -855,12 +1012,23 @@ impl CodeView {
                         .top_0()
                         .left_0()
                         .size_full(),
-                    ),
+                    )
+                    .children(self.render_scopes(cx)),
             )
             .when(self.extras.marks, |this| this.child(self.render_strip(cx)))
             .when(self.extras.map, |this| this.child(self.render_map(cx)))
             .into_any_element()
     }
+}
+
+/// The name around an offset. Numbers and single letters are everywhere, so they are none.
+fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let is_part = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+    let bytes = text.as_bytes();
+    let at = at.min(bytes.len());
+    let start = at - bytes[..at].iter().rev().take_while(|byte| is_part(byte)).count();
+    let end = at + bytes[at..].iter().take_while(|byte| is_part(byte)).count();
+    (end - start > 1 && !bytes[start].is_ascii_digit()).then_some(start..end)
 }
 
 /// Blank rows above a line and at it.
@@ -914,7 +1082,7 @@ fn read(repo: &Repository, request: &Request, cancel: &Cancel) -> gitxium_core::
             body: Body::Text { text, .. },
             truncated: false,
             ..
-        }) if !text.is_empty() => Ok(Some(Arc::new(Text::new(text)))),
+        }) if !text.is_empty() => Ok(Some(Arc::new(Text::new(&request.path, text)))),
         Ok(_) => Ok(None),
         Err(error) if error.code == ErrorCode::Cancelled => Err(error),
         // The pane for everything else explains it
@@ -956,9 +1124,24 @@ mod tests {
 
     #[test]
     fn lines_are_measured_for_the_small_picture() {
-        let text = Text::new("fn a() {\n\tone\n\n    two  \n}".into());
+        let text = Text::new("a.rs", "fn a() {\n\tone\n\n    two  \n}".into());
         assert_eq!(text.extents, [(0, 8), (4, 7), (0, 0), (4, 7), (0, 1)]);
-        assert_eq!(Text::new("长".repeat(1000)).extents.len(), 1);
+        assert_eq!(Text::new("a", "长".repeat(1000)).extents.len(), 1);
+    }
+
+    #[test]
+    fn a_word_is_a_whole_name() {
+        let text = "let one_two = 12 + x;";
+        assert_eq!(word_at(text, 6), Some(4..11));
+        // At either end as well, as a cursor stands between letters
+        assert_eq!(word_at(text, 4), Some(4..11));
+        assert_eq!(word_at(text, 11), Some(4..11));
+        assert_eq!(
+            [word_at(text, 15), word_at(text, 19), word_at(text, 12)],
+            [None, None, None]
+        );
+        assert_eq!(word_at("名字 a", 3), Some(0..6));
+        assert_eq!(word_at("", 5), None);
     }
 
     #[test]

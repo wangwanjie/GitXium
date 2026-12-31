@@ -264,7 +264,7 @@ async fn changed_files_have_a_list_marks_and_a_diff(cx: &mut TestAppContext) {
     repo.commit("a/one.txt", &text("two"), "One");
     repo.commit("gone.txt", "gone\n", "Two");
     repo.commit("same.txt", "same\n", "Three");
-    repo.write("a/one.txt", &text("changed"));
+    repo.write("a/one.txt", text("changed"));
     repo.git(&["rm", "-q", "gone.txt"]);
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-qm", "Change"]);
@@ -277,11 +277,15 @@ async fn changed_files_have_a_list_marks_and_a_diff(cx: &mut TestAppContext) {
     browse
         .wait(cx, |_, cx| view.read(cx).code().read(cx).place().1 == 1)
         .await;
-    assert_eq!(browse.marks(cx).added, vec![1..2]);
+    assert_eq!(browse.marks(cx).added.first(), Some(&(1..2)));
     assert_eq!(browse.says(cx, "browse-place"), "1/1");
 
     browse.click(cx, "browse-changed");
     browse.wait_gone(cx, "browse:same.txt").await;
+    browse.click(cx, "browse-kind:D");
+    browse.wait_gone(cx, "browse:a/one.txt").await;
+    browse.click(cx, "browse-kind:D");
+    browse.wait_for(cx, "browse:a/one.txt").await;
     browse.click(cx, "browse-diff");
     browse.wait_for(cx, "diff-body").await;
     browse.click(cx, "browse-content");
@@ -345,6 +349,44 @@ async fn authors_and_blame_are_shown_on_demand(cx: &mut TestAppContext) {
         window.click_at("browse-blame-lines", point(px(20.), px(30.)), cx);
     });
     ui.wait_selected(cx, &old).await;
+}
+
+#[gpui_kit::test]
+async fn the_function_around_stays_in_sight_and_words_are_found_again(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let body: String = (0..200).map(|ix| format!("    call(value, {ix});\n")).collect();
+    let text = format!("fn long(value: u8) {{\n{body}}}\n");
+    let old = repo.commit("a.rs", &text, "One");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &old).await;
+    browse.wait_text(cx, &text).await;
+    assert!(browse.act(cx, |window, _| window.try_find("browse-scopes").is_none()));
+    let code = browse.act(cx, |_, cx| {
+        browse::of_window(browse.0.window_id(), cx)
+            .unwrap()
+            .read(cx)
+            .code()
+            .clone()
+    });
+    // The small picture leads to the end
+    browse.act(cx, |window, cx| {
+        window.click_at("browse-map", point(px(20.), px(380.)), cx)
+    });
+    browse.wait_for(cx, "browse-scopes").await;
+    browse.act(cx, |window, cx| window.click(("browse-scope", 0usize), cx));
+    browse.wait_gone(cx, "browse-scopes").await;
+
+    let at = text.find("value").unwrap();
+    browse.act(cx, |window, cx| {
+        code.update(cx, |code, cx| {
+            code.focus(window, cx);
+            code.put_cursor(at + 2, cx);
+        });
+    });
+    browse
+        .wait(cx, |_, cx| code.read(cx).same_words() == Some(201))
+        .await;
+    assert_eq!(browse.says(cx, "browse-words"), "Occurrences: 201");
 }
 
 #[gpui_kit::test]

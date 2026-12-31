@@ -138,7 +138,7 @@ impl Revisions {
                             words.iter().all(|word| name.contains(word))
                         });
                         entries.extend(found.take(MOST).map(|info| Entry {
-                            icon: icon.clone(),
+                            icon,
                             name: info.name.clone(),
                             about: format::short_id(&info.target).to_owned(),
                             id: info.target.clone(),
@@ -231,11 +231,7 @@ impl Revisions {
                         .rounded(theme.radius)
                         .when(active, |this| this.bg(common::selection(cx)))
                         .when(!active, |this| this.child(glide.row(ix.into())))
-                        .child(
-                            Icon::new(entry.icon.clone())
-                                .small()
-                                .text_color(theme.muted_foreground),
-                        )
+                        .child(Icon::new(entry.icon).small().text_color(theme.muted_foreground))
                         .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
                         .child(
                             div()

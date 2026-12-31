@@ -36,5 +36,6 @@
   "browse.story.commits": "コミット {count} 件",
   "browse.title": "バージョンを閲覧",
   "browse.unchanged": "変更されたファイルはありません",
-  "browse.unfold": "すべて展開"
+  "browse.unfold": "すべて展開",
+  "browse.words": "同じ名前 {count} か所"
 }

@@ -36,5 +36,6 @@
   "browse.story.commits": "{count} 次提交",
   "browse.title": "浏览版本",
   "browse.unchanged": "没有文件更改",
-  "browse.unfold": "全部展开"
+  "browse.unfold": "全部展开",
+  "browse.words": "{count} 处同名"
 }

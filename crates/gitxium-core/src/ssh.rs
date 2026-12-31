@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 
 use crate::{
@@ -19,6 +20,8 @@ use crate::{
 };
 
 const GENERATE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Reading a fingerprint touches one small file and no network.
+const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_TIMEOUT: Duration = Duration::from_secs(25);
 /// A public key is one line; anything longer is something else.
 const MAX_PUBLIC: u64 = 64 << 10;
@@ -88,6 +91,11 @@ impl Ssh {
 
     /// Every key pair in the folder, by name.
     pub fn keys(&self) -> Result<Vec<SshKey>> {
+        self.keys_within(DESCRIBE_TIMEOUT)
+    }
+
+    /// `timeout` is for each file, so that one the program gets stuck on does not hide the others.
+    fn keys_within(&self, timeout: Duration) -> Result<Vec<SshKey>> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -102,8 +110,12 @@ impl Ssh {
             if !small || path.extension().is_none_or(|extension| extension != "pub") {
                 continue;
             }
-            if let Some(key) = self.describe(&path)? {
-                keys.push(key);
+            match self.describe(&path, timeout) {
+                Ok(Some(key)) => keys.push(key),
+                Ok(None) => {}
+                // `run` reports a timeout this way
+                Err(error) if error.code == ErrorCode::Network => {}
+                Err(error) => return Err(error),
             }
         }
         keys.sort_by(|a, b| a.name.cmp(&b.name));
@@ -111,16 +123,17 @@ impl Ssh {
     }
 
     /// `None` when the file is no public key.
-    fn describe(&self, path: &Path) -> Result<Option<SshKey>> {
+    fn describe(&self, path: &Path, timeout: Duration) -> Result<Option<SshKey>> {
         let Ok(text) = fs::read_to_string(path) else {
             return Ok(None);
         };
-        let Some(public) = text.lines().find(|line| !line.trim().is_empty()) else {
+        // The OpenSSH that comes with Windows never exits when the file is no public key, so it is not even asked
+        let Some(public) = public_line(&text) else {
             return Ok(None);
         };
         let mut command = Command::new(&self.keygen);
         command.arg("-l").arg("-f").arg(path);
-        let (known, out, _) = self.run(command, GENERATE_TIMEOUT, &Cancel::new())?;
+        let (known, out, _) = self.run(command, timeout, &Cancel::new())?;
         // `256 SHA256:… comment with spaces (ED25519)`
         let Some((bits, rest)) = out.trim().split_once(' ').filter(|_| known) else {
             return Ok(None);
@@ -142,7 +155,7 @@ impl Ssh {
             },
             fingerprint: fingerprint.to_owned(),
             comment: comment.unwrap_or_default().to_owned(),
-            public: public.trim().to_owned(),
+            public: public.to_owned(),
             private_missing: !private.exists(),
         }))
     }
@@ -226,7 +239,7 @@ impl Ssh {
             let _ = fs::remove_file(&target);
             return Err(error);
         }
-        self.describe(&public)?
+        self.describe(&public, DESCRIBE_TIMEOUT)?
             .ok_or_else(|| GitError::new(ErrorCode::CommandFailed, "the new key cannot be read"))
     }
 
@@ -397,6 +410,23 @@ impl Ssh {
     }
 }
 
+/// The line `type base64 comment` of a public key file. `None` when the first line that counts is anything else, or
+/// when the type does not match the one inside the data.
+fn public_line(text: &str) -> Option<&str> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let mut words = line.split_whitespace();
+    let (kind, data) = (words.next()?, words.next()?);
+    let data = STANDARD.decode(data).ok()?;
+    // The data starts with the type once more, after its length in four bytes; the key itself follows
+    let (length, rest) = data.split_first_chunk::<4>()?;
+    let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+    let (inner, key) = rest.split_at_checked(length)?;
+    (inner == kind.as_bytes() && !key.is_empty()).then_some(line)
+}
+
 /// The `SHA256:…` in `ssh-ed25519 SHA256:…` or `256 SHA256:… host (ED25519)`.
 fn fingerprint(key: &str) -> Option<&str> {
     key.split_whitespace().find(|word| word.starts_with("SHA256:"))
@@ -511,6 +541,80 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn damaged_files_are_skipped_without_asking_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = at(dir.path());
+        let good = ssh.generate("good", "me at work", "").unwrap();
+        let data = good.public.split(' ').nth(1).unwrap();
+        let only_type = STANDARD.encode(b"\0\0\0\x0bssh-ed25519");
+        let too_long = STANDARD.encode(b"\xff\xff\xff\xffssh-ed25519");
+        let damaged = [
+            String::new(),
+            "\n \n".to_owned(),
+            "# only a remark\n".to_owned(),
+            "x".to_owned(),
+            "ssh-ed25519".to_owned(),
+            "ssh-ed25519 not*base64 me".to_owned(),
+            "ssh-ed25519 AAAA me".to_owned(),
+            format!("ssh-ed25519 {only_type} me"),
+            format!("ssh-ed25519 {too_long} me"),
+            format!("ssh-rsa {data} me"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n".to_owned(),
+        ];
+        for text in &damaged {
+            assert_eq!(public_line(text), None, "{text:?}");
+        }
+        // Remarks, blank lines, Windows line ends and a missing comment are all fine
+        assert_eq!(
+            public_line(&format!("# work\r\n\r\n{}\r\n", good.public)),
+            Some(good.public.as_str())
+        );
+        let bare = format!("ssh-ed25519 {data}");
+        assert_eq!(public_line(&bare), Some(bare.as_str()));
+
+        fs::remove_file(&good.public_file).unwrap();
+        for (index, text) in damaged.iter().enumerate() {
+            fs::write(ssh.dir.join(format!("damaged{index}.pub")), text).unwrap();
+        }
+        fs::write(ssh.dir.join("binary.pub"), [0xff, 0xfe, 0x00]).unwrap();
+        // Starting this program would be an error
+        let without_program = Ssh {
+            keygen: dir.path().join("nope"),
+            ..ssh.clone()
+        };
+        assert!(without_program.keys().unwrap().is_empty());
+        fs::write(&good.public_file, &good.public).unwrap();
+        assert_eq!(ssh.keys().unwrap(), [good]);
+        assert_eq!(without_program.keys().unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_program_gets_stuck_on_hides_no_other_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = at(dir.path());
+        let first = ssh.generate("a_first", "", "").unwrap();
+        let last = ssh.generate("z_last", "", "").unwrap();
+        fs::write(ssh.dir.join("stuck.pub"), &first.public).unwrap();
+        let keygen = dir.path().join("fake-keygen");
+        fs::write(
+            &keygen,
+            "#!/bin/sh\ncase \"$3\" in */stuck.pub) exec sleep 60;; esac\nexec ssh-keygen \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&keygen, fs::Permissions::from_mode(0o755)).unwrap();
+        let ssh = Ssh { keygen, ..ssh };
+        let started = std::time::Instant::now();
+        assert_eq!(ssh.keys_within(Duration::from_secs(3)).unwrap(), [first, last]);
+        assert!(
+            started.elapsed() >= Duration::from_secs(3),
+            "the program was not stuck"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[cfg(unix)]

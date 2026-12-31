@@ -216,6 +216,8 @@ impl HistoryView {
                 .separator()
                 .item(item(&registry::SQUASH, &target, cx))
                 .item(item(&registry::DROP_COMMIT, &target, cx))
+                .item(item(&registry::MOVE_COMMITS, &target, cx))
+                .item(item(&registry::CORRECT_AUTHOR, &target, cx))
                 .separator()
                 .item(item(&registry::COPY_COMMIT, &target, cx))
                 .item(item(&registry::EXPORT_COMMIT, &target, cx))

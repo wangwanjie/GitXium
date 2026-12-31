@@ -2,8 +2,6 @@
 
 use gitxium_core::{Repository, message::FixupTarget};
 
-use gpui_kit::StatefulInteractiveElement as _;
-
 use super::*;
 
 /// Entries per group; more would only hide the ones that matter.

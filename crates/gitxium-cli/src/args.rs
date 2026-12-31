@@ -14,6 +14,7 @@ use crate::{
     conflicts::Take,
     explain::{AnnotationCommand, ExplainCommand},
     files::{FileArgs, FilesArgs},
+    fixes_cli::FixCommand,
     flows::{BisectCommand, FlowCommand},
     handover,
     hosting::{AccountCommand, IssueCommand, PrCommand, SshCommand, WebTarget},
@@ -21,7 +22,6 @@ use crate::{
     plan,
     policy::Level,
     projects::{CloneArgs, GroupCommand, Listing, ProjectCommand},
-    fixes_cli::FixCommand,
     refs_cli::{RefsCommand, StashMore},
 };
 

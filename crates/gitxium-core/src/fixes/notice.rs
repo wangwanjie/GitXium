@@ -59,7 +59,10 @@ impl Repository {
             if !committed && !action.starts_with("gitxium: commit") {
                 continue;
             }
-            if [email, author].iter().any(|used| used.eq_ignore_ascii_case(&now.email)) {
+            if [email, author]
+                .iter()
+                .any(|used| used.eq_ignore_ascii_case(&now.email))
+            {
                 return Ok(None);
             }
             if !committed {
@@ -86,11 +89,7 @@ impl Repository {
         let usual = people.into_iter().max_by_key(|(_, count)| *count);
         Ok(usual
             .filter(|(_, count)| *count >= HABIT)
-            .map(|(usual, commits)| IdentityNotice {
-                now,
-                usual,
-                commits,
-            }))
+            .map(|(usual, commits)| IdentityNotice { now, usual, commits }))
     }
 
     /// Never mentions this address in this repository again. A note of GitXium's own, which no commit contains.

@@ -20,7 +20,7 @@ pub use self::{
     file::{RemovalPlan, RemovalRequest, UnpushedFile},
     moving::{MovableCommit, MovePlan, MoveRequest, MoveTarget},
     notice::IdentityNotice,
-    refusal::{RefusalKind, RefusedFile, names_files},
+    refusal::{RefusalKind, RefusedFile, names_files, refused_paths},
 };
 use crate::{
     error::{ErrorCode, GitError, Result},

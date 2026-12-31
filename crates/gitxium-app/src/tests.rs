@@ -51,6 +51,7 @@ mod diffs;
 mod ends;
 mod find_branch;
 mod first_use;
+mod fixes;
 mod guide;
 mod handover;
 mod home;

@@ -259,6 +259,7 @@ pub fn commit_menu(
         &registry::CHERRY_PICK,
         &registry::REVERT,
         &registry::INTEGRATE_COMMIT,
+        &registry::MOVE_COMMITS,
     ]
     .into_iter()
     .fold(menu, |menu, command| menu.item(item(command, &target, cx)));
@@ -272,6 +273,7 @@ pub fn commit_menu(
                 &registry::SPLIT_COMMIT,
                 &registry::DROP_COMMIT,
                 &registry::AMEND_INTO,
+                &registry::CORRECT_AUTHOR,
             ]
             .into_iter()
             .fold(menu, |menu, command| menu.item(item(command, &rewrite, cx)))

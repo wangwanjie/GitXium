@@ -52,11 +52,14 @@ fn patterns() -> Option<&'static Patterns> {
     PATTERNS
         .get_or_init(|| {
             Some(Patterns {
-                github: Regex::new(r"\bFile (.+) is ([\d.,]+ ?[KMGT]i?B); this exceeds .*file size limit").ok()?,
+                github: Regex::new(r"\bFile (.+) is ([\d.,]+ ?[KMGT]i?B); this exceeds .*file size limit")
+                    .ok()?,
                 gitlab: Regex::new(r#"\bFile "(.+)" is larger than the allowed size"#).ok()?,
                 listed: Regex::new(&format!(r"^\s*-\s*{ID}\s*\(([\d.,]+ ?[KMGT]?i?B)\)")).ok()?,
-                gitee: Regex::new(&format!(r"\bFile:? \[?{ID}\]?,? (?:size )?([\d.,]+ ?[KMGT]i?B),? exceeds"))
-                    .ok()?,
+                gitee: Regex::new(&format!(
+                    r"\bFile:? \[?{ID}\]?,? (?:size )?([\d.,]+ ?[KMGT]i?B),? exceeds"
+                ))
+                .ok()?,
                 secret: Regex::new(r"^\s*path: (.+?):\d+\s*$").ok()?,
             })
         })
@@ -73,7 +76,8 @@ fn parse(message: &str) -> Vec<(Name, Option<String>, RefusalKind)> {
     let mut found: Vec<(Name, Option<String>, RefusalKind)> = vec![];
     for line in message.lines() {
         let line = line.trim_start().strip_prefix("remote:").unwrap_or(line);
-        let text = |captures: &regex::Captures<'_>, ix: usize| captures.get(ix).map(|part| part.as_str().to_owned());
+        let text =
+            |captures: &regex::Captures<'_>, ix: usize| captures.get(ix).map(|part| part.as_str().to_owned());
         let named = if let Some(captures) = patterns.github.captures(line) {
             text(&captures, 1).map(|path| (Name::Path(path), text(&captures, 2), RefusalKind::TooLarge))
         } else if let Some(captures) = patterns.gitlab.captures(line) {
@@ -100,6 +104,17 @@ fn parse(message: &str) -> Vec<(Name, Option<String>, RefusalKind)> {
 /// Whether a server refused a push because of certain files. Cheap, for deciding whether to ask `refused_files`.
 pub fn names_files(error: &GitError) -> bool {
     !parse(&error.message).is_empty()
+}
+
+/// The files as far as the message has their names. Some servers only tell the ID of the content.
+pub fn refused_paths(error: &GitError) -> Vec<String> {
+    parse(&error.message)
+        .into_iter()
+        .filter_map(|(name, ..)| match name {
+            Name::Path(path) => Some(path),
+            Name::Object(_) => None,
+        })
+        .collect()
 }
 
 impl Repository {

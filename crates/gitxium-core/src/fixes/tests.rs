@@ -69,7 +69,10 @@ fn commits_move_to_a_new_branch_with_all_unfinished_work() {
         let repo = ahead();
         make_dirty(&repo);
         let (before, tip) = (state(&repo), at(&repo, "HEAD"));
-        let plan = repo.repo.move_plan(&to_new("topic", &["HEAD~1", "HEAD"], switch)).unwrap();
+        let plan = repo
+            .repo
+            .move_plan(&to_new("topic", &["HEAD~1", "HEAD"], switch))
+            .unwrap();
         assert_eq!(plan.blockers, []);
         assert_eq!(names(&plan.commits), ["two", "three"]);
         assert_eq!((plan.published(), plan.along(), plan.copies()), (0, 0, false));
@@ -102,7 +105,10 @@ fn without_a_choice_everything_unpushed_moves() {
         .iter()
         .map(|commit| (commit.title.subject.as_str(), commit.published))
         .collect();
-    assert_eq!(list, [("three", false), ("two", false), ("one", false), ("base", true)]);
+    assert_eq!(
+        list,
+        [("three", false), ("two", false), ("one", false), ("base", true)]
+    );
     // Where nothing ever was pushed, only the latest one is certain
     let local = TestRepo::new();
     local.commit("a", "a", "a");
@@ -124,7 +130,10 @@ fn an_existing_branch_gets_copies() {
         make_dirty(&repo);
         let before = state(&repo);
         let date = repo.git(&["log", "-1", "--format=%an %ad", "main"]);
-        let plan = repo.repo.move_plan(&to_existing("topic", &["HEAD~1", "HEAD"], switch)).unwrap();
+        let plan = repo
+            .repo
+            .move_plan(&to_existing("topic", &["HEAD~1", "HEAD"], switch))
+            .unwrap();
         assert_eq!((plan.blockers.len(), plan.present.len()), (0, 0), "{plan:?}");
         repo.repo.move_commits(&plan, false).unwrap();
         assert_eq!(subjects(&repo, "topic"), ["base", "other", "two", "three"]);
@@ -150,7 +159,10 @@ fn what_the_other_branch_has_already_is_not_copied_again() {
     let plan = repo.repo.move_plan(&to_existing("topic", &[], false)).unwrap();
     assert_eq!(names(&plan.present), ["one", "two", "three"]);
     repo.repo.move_commits(&plan, false).unwrap();
-    assert_eq!((at(&repo, "topic"), subjects(&repo, "main")), (topic, vec!["base".to_owned()]));
+    assert_eq!(
+        (at(&repo, "topic"), subjects(&repo, "main")),
+        (topic, vec!["base".to_owned()])
+    );
     repo.repo.undo().unwrap();
     // The same change under another ID
     repo.git(&["switch", "-qc", "picked", "main~3"]);
@@ -274,7 +286,10 @@ fn an_unknown_file_where_the_other_branch_has_one_is_kept() {
 fn what_cannot_be_moved_is_explained() {
     let repo = ahead();
     let blockers = |request: &MoveRequest| repo.repo.move_plan(request).unwrap().blockers;
-    assert_eq!(blockers(&to_existing("main", &[], false)), [FixBlocker::SameBranch]);
+    assert_eq!(
+        blockers(&to_existing("main", &[], false)),
+        [FixBlocker::SameBranch]
+    );
     let code = |request: &MoveRequest| repo.repo.move_plan(request).unwrap_err().code;
     repo.git(&["branch", "taken"]);
     assert_eq!(code(&to_new("taken", &[], false)), ErrorCode::AlreadyExists);
@@ -288,10 +303,16 @@ fn what_cannot_be_moved_is_explained() {
         [FixBlocker::TargetElsewhere(_)]
     ));
     repo.git(&["switch", "-q", "--detach"]);
-    assert_eq!(blockers(&to_new("topic", &["HEAD"], false)), [FixBlocker::Detached]);
+    assert_eq!(
+        blockers(&to_new("topic", &["HEAD"], false)),
+        [FixBlocker::Detached]
+    );
     repo.git(&["switch", "-q", "main"]);
     repo.git(&["push", "-q", "origin", "main"]);
-    assert_eq!(blockers(&to_new("topic", &[], false)), [FixBlocker::NothingUnpushed]);
+    assert_eq!(
+        blockers(&to_new("topic", &[], false)),
+        [FixBlocker::NothingUnpushed]
+    );
 }
 
 #[test]
@@ -351,7 +372,10 @@ fn the_author_changes_and_nothing_else() {
             .all(|line| line == "王 小明 <Me@Work.example> 王 小明 <Me@Work.example>"),
         "{people}"
     );
-    assert_eq!(repo.git(&["log", "-1", "--format=%ae", "origin/main"]), "test@example.com");
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%ae", "origin/main"]),
+        "test@example.com"
+    );
     assert_eq!(repo.git(&["rev-list", "--count", "--merges", "main"]), "1");
     assert_eq!(uncommitted(&repo), before[..3]);
     repo.git(&["fsck", "--strict"]);
@@ -390,14 +414,28 @@ fn only_the_chosen_commits_and_people_change() {
         ..by(AuthorScope::Unpushed, me.clone())
     };
     let plan = repo.repo.author_plan(&request).unwrap();
-    assert_eq!((plan.commits.len(), plan.changed(), plan.authors().len()), (4, 2, 3));
+    assert_eq!(
+        (plan.commits.len(), plan.changed(), plan.authors().len()),
+        (4, 2, 3)
+    );
+    let foreign: Vec<bool> = plan.commits.iter().map(|commit| commit.foreign).collect();
+    assert_eq!(foreign, [false, false, false, true]);
     repo.repo.correct_author(&plan).unwrap();
-    assert_eq!(authors().lines().last().unwrap(), "c@example.com/test@example.com");
+    assert_eq!(
+        authors().lines().last().unwrap(),
+        "c@example.com/test@example.com"
+    );
     // Whoever committed for somebody else stays who committed
-    let plan = repo.repo.author_plan(&by(AuthorScope::Unpushed, me.clone())).unwrap();
+    let plan = repo
+        .repo
+        .author_plan(&by(AuthorScope::Unpushed, me.clone()))
+        .unwrap();
     assert_eq!(plan.changed(), 1);
     repo.repo.correct_author(&plan).unwrap();
-    assert_eq!(authors().lines().last().unwrap(), "me@example.com/test@example.com");
+    assert_eq!(
+        authors().lines().last().unwrap(),
+        "me@example.com/test@example.com"
+    );
     let plan = repo.repo.author_plan(&by(AuthorScope::Unpushed, me)).unwrap();
     assert_eq!(plan.blockers, [FixBlocker::NothingToChange]);
 }
@@ -414,11 +452,17 @@ fn an_author_in_another_encoding_is_understood() {
     repo.git(&["config", "--unset", "i18n.commitEncoding"]);
     assert_eq!(subjects(&repo, "main~1..main"), ["提交"]);
     for (name, encoding) in [("Plain", "GBK"), ("名字", "")] {
-        let request = by(AuthorScope::Commits(vec!["HEAD".into()]), person(name, "a@b.example"));
+        let request = by(
+            AuthorScope::Commits(vec!["HEAD".into()]),
+            person(name, "a@b.example"),
+        );
         let plan = repo.repo.author_plan(&request).unwrap();
         repo.repo.correct_author(&plan).unwrap();
         assert_eq!(subjects(&repo, "main~1..main"), ["提交"]);
-        assert_eq!(repo.git(&["log", "-1", "--format=%an|%e"]), format!("{name}|{encoding}"));
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%an|%e"]),
+            format!("{name}|{encoding}")
+        );
     }
 }
 
@@ -468,7 +512,10 @@ fn another_identity_than_usual_is_noticed_once() {
     assert_eq!(repo.repo.identity_notice().unwrap(), None);
     use_identity(&repo, "private@example.com");
     let notice = repo.repo.identity_notice().unwrap().unwrap();
-    assert_eq!((notice.usual.email.as_str(), notice.commits), ("test@example.com", 3));
+    assert_eq!(
+        (notice.usual.email.as_str(), notice.commits),
+        ("test@example.com", 3)
+    );
     assert_eq!(notice.now.email, "private@example.com");
     repo.repo.accept_identity("Private@example.com").unwrap();
     assert_eq!(repo.repo.identity_notice().unwrap(), None);
@@ -547,7 +594,10 @@ fn a_file_leaves_every_unpushed_commit() {
         let repo = leaked();
         make_dirty(&repo);
         let before = state(&repo);
-        let plan = repo.repo.removal_plan(&without("config/密钥", keep, ignore)).unwrap();
+        let plan = repo
+            .repo
+            .removal_plan(&without("config/密钥", keep, ignore))
+            .unwrap();
         assert_eq!(plan.blockers, []);
         assert_eq!(names(&plan.commits), ["one", "key only"]);
         assert_eq!(names(&plan.dropped), ["key only"]);
@@ -591,7 +641,10 @@ fn the_same_content_elsewhere_is_pointed_out() {
     let repo = leaked();
     repo.commit("backup/key", "secret 1", "backup");
     repo.git(&["branch", "copy"]);
-    let plan = repo.repo.removal_plan(&without("config/密钥", true, false)).unwrap();
+    let plan = repo
+        .repo
+        .removal_plan(&without("config/密钥", true, false))
+        .unwrap();
     assert_eq!(plan.still_in, ["backup/key"]);
     assert_eq!(plan.kept_by, ["copy"]);
 }
@@ -670,11 +723,19 @@ fn a_merge_of_newer_published_versions_keeps_the_newer_one() {
 #[test]
 fn what_cannot_be_taken_out_is_explained() {
     let repo = leaked();
-    let blockers = |path: &str| repo.repo.removal_plan(&without(path, true, false)).unwrap().blockers;
+    let blockers = |path: &str| {
+        repo.repo
+            .removal_plan(&without(path, true, false))
+            .unwrap()
+            .blockers
+    };
     assert_eq!(blockers("base"), [FixBlocker::NotInUnpushed]);
     assert_eq!(blockers("no such file"), [FixBlocker::NotInUnpushed]);
     for path in ["", ".", "../x", "/etc/passwd"] {
-        assert!(repo.repo.removal_plan(&without(path, true, false)).is_err(), "{path}");
+        assert!(
+            repo.repo.removal_plan(&without(path, true, false)).is_err(),
+            "{path}"
+        );
     }
     let only = TestRepo::new();
     only.commit("key", "secret", "key");
@@ -745,7 +806,11 @@ fn a_refused_push_names_the_file() {
     };
     let hook = repo.sibling("origin.git").join("hooks/pre-receive");
     let refuse_with = |text: &str| {
-        std::fs::write(&hook, format!("#!/bin/sh\ncat >&2 <<'EOF'\n{text}\nEOF\nexit 1\n")).unwrap();
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ncat >&2 <<'EOF'\n{text}\nEOF\nexit 1\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         let push = repo.repo.push(
             &crate::remote::PushOptions::default(),

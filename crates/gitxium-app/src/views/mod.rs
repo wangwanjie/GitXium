@@ -20,6 +20,7 @@ pub mod diff_lines;
 pub mod diff_pane;
 pub mod explain;
 pub mod find;
+pub mod fixes;
 pub mod flow_banner;
 pub mod graph;
 pub mod guide;

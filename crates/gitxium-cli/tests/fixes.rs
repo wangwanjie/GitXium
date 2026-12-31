@@ -16,14 +16,25 @@ fn seeded() -> TestRepo {
 }
 
 fn subjects(t: &TestRepo, branch: &str) -> String {
-    t.git(&["log", "--reverse", "--format=%s", branch]).replace('\n', ",")
+    t.git(&["log", "--reverse", "--format=%s", branch])
+        .replace('\n', ",")
 }
 
 #[test]
 fn commits_are_moved() {
     let t = seeded();
     let dir = t.path();
-    let preview = ok(dir, &["move-commits", "topic", "HEAD", "--create", "--switch", "--dry-run"]);
+    let preview = ok(
+        dir,
+        &[
+            "move-commits",
+            "topic",
+            "HEAD",
+            "--create",
+            "--switch",
+            "--dry-run",
+        ],
+    );
     assert_eq!(preview["preview"]["commits"].as_array().unwrap().len(), 1);
     ok(dir, &["move-commits", "topic", "HEAD", "--create", "--switch"]);
     assert_eq!(subjects(&t, "main"), "first,second");
@@ -49,7 +60,10 @@ fn an_author_is_corrected() {
     ok(dir, &["fix-author", "HEAD"]);
     let emails = || t.git(&["log", "--format=%ae"]).replace('\n', ",");
     assert_eq!(emails(), "me@work.example,test@example.com,test@example.com");
-    ok(dir, &["fix-author", "--name", "Other", "--email", "o@example.com"]);
+    ok(
+        dir,
+        &["fix-author", "--name", "Other", "--email", "o@example.com"],
+    );
     assert_eq!(emails(), "o@example.com,o@example.com,test@example.com");
 }
 
@@ -59,7 +73,10 @@ fn a_file_is_taken_out() {
     let dir = t.path();
     let output = run(dir, &["take-out", "--list"]);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.lines().next().unwrap().contains(".env  (unwanted)"), "{text}");
+    assert!(
+        text.lines().next().unwrap().contains(".env  (unwanted)"),
+        "{text}"
+    );
     let preview = ok(dir, &["take-out", ".env", "--dry-run"]);
     assert!(preview.to_string().contains("must be revoked"), "{preview}");
     ok(dir, &["take-out", ".env", "--delete", "--ignore"]);

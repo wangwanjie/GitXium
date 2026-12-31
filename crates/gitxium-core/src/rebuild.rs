@@ -580,13 +580,20 @@ impl Rebuild {
     /// `author` replaces who wrote it, and who committed it where that was the same person.
     pub fn relabel(&mut self, id: &str, author: Option<&Author>) -> Result<()> {
         let commit = self.commit(id)?.clone();
-        let parents: Vec<Oid> = commit.parents.iter().filter_map(|parent| self.now(parent)).collect();
+        let parents: Vec<Oid> = commit
+            .parents
+            .iter()
+            .filter_map(|parent| self.now(parent))
+            .collect();
         if author.is_none() && parents == commit.parents {
             return Ok(());
         }
         self.refuse_cut(id)?;
-        let (mut wrote, mut committed, mut message) =
-            (commit.author.clone(), commit.committer.clone(), commit.message.clone());
+        let (mut wrote, mut committed, mut message) = (
+            commit.author.clone(),
+            commit.committer.clone(),
+            commit.message.clone(),
+        );
         // One commit has only one encoding, and a name is UTF-8
         let recoded = commit.encoding() && author.is_some_and(|author| !author.name.is_ascii());
         if recoded {

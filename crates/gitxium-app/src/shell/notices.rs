@@ -1,15 +1,17 @@
 //! Notifications about finished operations and about changes made by others.
 
-use gitxium_core::{ErrorCode, model::JournalEntry};
+use gitxium_core::{ErrorCode, GitError, fixes, model::JournalEntry};
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, Window,
     component::{
         Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         notification::Notification,
+        v_flex,
     },
+    prelude::FluentBuilder as _,
 };
 
 use super::Shell;
@@ -57,10 +59,14 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
         } else {
             format!("{}\n{}", format::error_title(&error), format::error_hint(&error))
         };
+        let (repo, refusal) = (source.state, error.clone());
         window.push_notification(
             Notification::error(message)
                 .title(title)
                 .autohide(false)
+                .when(fixes::names_files(&error), |notice| {
+                    notice.content(move |notice, _, cx| offer_removal(notice, &repo, &refusal, cx))
+                })
                 .action(move |_, _, _| {
                     let error = error.clone();
                     Button::new("error-details")
@@ -121,6 +127,37 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
         notice
     };
     window.push_notification(notice, cx);
+}
+
+/// Names the file a server refused, with the way to take it out of the commits.
+fn offer_removal(
+    _: &Notification,
+    repo: &Entity<RepoState>,
+    error: &GitError,
+    cx: &mut Context<Notification>,
+) -> AnyElement {
+    let named = fixes::refused_paths(error);
+    let text = if named.is_empty() {
+        t!("fixes.refused.unnamed")
+    } else {
+        t!("fixes.refused.named", files = named.join(", "))
+    };
+    let (repo, error) = (repo.clone(), error.clone());
+    v_flex()
+        .gap_2()
+        .child(text)
+        .child(
+            h_flex().child(
+                Button::new("take-out-refused")
+                    .small()
+                    .label(t!("fixes.file.command"))
+                    .on_click(cx.listener(move |notice, _, window, cx| {
+                        notice.dismiss(window, cx);
+                        commands::take_out_refused(&repo, error.clone(), window, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
 }
 
 /// A link from a notice to the journal entry, where the step and everything around it can be taken back.

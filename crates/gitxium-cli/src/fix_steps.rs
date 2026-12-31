@@ -69,9 +69,7 @@ pub fn correct_author(
             .with_hint("Pass both, or set the identity of this repository first.")
     };
     let author = Author {
-        name: name
-            .or(info.name.map(|value| value.value))
-            .ok_or_else(missing)?,
+        name: name.or(info.name.map(|value| value.value)).ok_or_else(missing)?,
         email: email
             .or(info.email.map(|value| value.value))
             .ok_or_else(missing)?,
@@ -201,9 +199,10 @@ fn preview_removal(plan: &RemovalPlan, preview: &mut Preview) {
         ));
     }
     if !plan.still_in.is_empty() {
-        preview
-            .notes
-            .push(format!("The same content is also in {}.", plan.still_in.join(", ")));
+        preview.notes.push(format!(
+            "The same content is also in {}.",
+            plan.still_in.join(", ")
+        ));
     }
     if plan.tracked {
         preview.notes.push(
@@ -303,7 +302,11 @@ impl Step for Correction {
             Self::Author(plan) => {
                 let changed = plan.commits.iter().filter(|commit| commit.changes);
                 preview.commits = listed(changed.map(|commit| commit.title.clone()));
-                preview.summary = format!("make {} the author of {} commit(s)", self.target(), plan.changed());
+                preview.summary = format!(
+                    "make {} the author of {} commit(s)",
+                    self.target(),
+                    plan.changed()
+                );
                 let authors = plan.authors();
                 let authors: Vec<String> = authors
                     .iter()
@@ -347,7 +350,9 @@ impl Step for Correction {
     fn next_step(&self) -> Option<&'static str> {
         match self {
             Self::Move(_) => Some("Look at both branches before pushing."),
-            Self::Author(_) => Some("If the setting itself was wrong, correct the identity of the repository, too."),
+            Self::Author(_) => {
+                Some("If the setting itself was wrong, correct the identity of the repository, too.")
+            }
             Self::RemoveFile(_) => {
                 Some("If a secret was in the file and was ever pushed, tell the user to revoke it.")
             }

@@ -119,7 +119,9 @@ impl Repository {
                 .text();
             Ok(output.lines().map(str::to_owned).collect())
         };
-        let own: HashSet<Oid> = read(&self.published_as(branch.as_deref())?)?.into_iter().collect();
+        let own: HashSet<Oid> = read(&self.published_as(branch.as_deref())?)?
+            .into_iter()
+            .collect();
         let titles = self.titles(&read(&[])?)?;
         Ok(titles
             .into_iter()
@@ -209,10 +211,7 @@ impl Repository {
         let name = request.target.name();
         self.check_ref_name("refs/heads/", name)?;
         let full = format!("refs/heads/{name}");
-        let found = self
-            .git()
-            .args(["rev-parse", "--verify", "-q", &full])
-            .output()?;
+        let found = self.git().args(["rev-parse", "--verify", "-q", &full]).output()?;
         let target = (found.code == 0).then(|| found.line());
         match (&request.target, &target) {
             // Also right after `git init`, when the current branch exists in name only
@@ -274,7 +273,9 @@ impl Repository {
             }
         } else {
             let commits = request.commits.iter();
-            commits.map(|commit| self.resolve(commit)).collect::<Result<_>>()?
+            commits
+                .map(|commit| self.resolve(commit))
+                .collect::<Result<_>>()?
         };
         let oldest = chosen
             .iter()
@@ -314,7 +315,12 @@ impl Repository {
             basis.blockers.push(FixBlocker::NotIncluded);
         }
         if !request.commits.is_empty() {
-            basis.along = basis.commits.len() - chosen.iter().collect::<HashSet<_>>().len().min(basis.commits.len());
+            basis.along = basis.commits.len()
+                - chosen
+                    .iter()
+                    .collect::<HashSet<_>>()
+                    .len()
+                    .min(basis.commits.len());
         }
         if !published_as.is_empty() {
             let own = self
@@ -323,7 +329,8 @@ impl Repository {
                 .args(&published_as)
                 .run()?
                 .line();
-            basis.published = basis.commits.len() - own.parse::<usize>().unwrap_or(0).min(basis.commits.len());
+            basis.published =
+                basis.commits.len() - own.parse::<usize>().unwrap_or(0).min(basis.commits.len());
         }
         Ok(basis)
     }
@@ -476,7 +483,11 @@ impl Repository {
             };
             bring(head, after)?;
             let mut steps = format!("update refs/heads/{branch} {base} {head}\n");
-            let known = plan.basis.target.clone().unwrap_or_else(|| "0".repeat(head.len()));
+            let known = plan
+                .basis
+                .target
+                .clone()
+                .unwrap_or_else(|| "0".repeat(head.len()));
             if known != *tip {
                 steps.push_str(&format!("update refs/heads/{name} {tip} {known}\n"));
             }

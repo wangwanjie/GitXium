@@ -710,6 +710,7 @@ fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
             &registry::RESTORE_FILE_BEFORE,
             &registry::RESTORE_FILE_INDEX,
             &registry::EXPORT_FILE,
+            &registry::TAKE_OUT_FILE,
         ],
         &[&registry::FILE_HISTORY, &registry::LINE_HISTORY, &registry::BLAME],
         &[

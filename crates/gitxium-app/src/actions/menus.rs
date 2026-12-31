@@ -266,6 +266,10 @@ const REPOSITORY: &[Node] = &[
     C(&all::FORCE_PUSH),
     Separator,
     C(&all::IDENTITY),
+    Node::Group(
+        Title::Plain("fixes.menu"),
+        &[C(&all::FIX_BRANCH), C(&all::FIX_AUTHOR), C(&all::FIX_FILE)],
+    ),
     C(&all::EXPLAIN_CHANGES),
     C(&all::WEB_PROJECT),
     Separator,
@@ -366,6 +370,9 @@ const BRANCH: &[Node] = &[
             C(&all::FIXUP),
             C(&all::DROP_COMMIT),
             Separator,
+            C(&all::MOVE_COMMITS),
+            C(&all::CORRECT_AUTHOR),
+            Separator,
             C(&all::RESTORE_VERSION),
             Node::Group(
                 Title::Plain("app.history.reset"),
@@ -422,6 +429,7 @@ const CHANGES: &[Node] = &[
             C(&all::RESTORE_FILE_BEFORE),
             C(&all::RESTORE_FILE_INDEX),
             C(&all::EXPORT_FILE),
+            C(&all::TAKE_OUT_FILE),
         ],
     ),
     Separator,

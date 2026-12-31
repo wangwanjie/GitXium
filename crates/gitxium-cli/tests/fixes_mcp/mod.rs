@@ -30,7 +30,10 @@ fn commits_move_to_the_branch_they_were_meant_for() {
     t.git(&["push", "-q", "origin", "main"]);
     let published = json!({ "branch": "topic", "create": true, "commits": ["HEAD"] });
     let error = client.fails("move_commits", published.clone(), "confirmation_required");
-    assert!(error["preview"].to_string().contains("pushed by force"), "{error}");
+    assert!(
+        error["preview"].to_string().contains("pushed by force"),
+        "{error}"
+    );
     let mut guarded = Client::start(t.path(), &["--protect-branch", "topic"]);
     guarded.fails("move_commits", published.clone(), "not_permitted");
     let mut confirmed = published;
@@ -63,5 +66,9 @@ fn an_author_is_corrected_and_a_file_taken_out() {
     assert_eq!(client.ok("correct_author", person.clone())["corrected"], 1);
     assert_eq!(t.git(&["log", "-1", "--format=%an <%ae>"]), "Me <me@example.com>");
     client.fails("correct_author", person, "nothing_to_commit");
-    client.fails("correct_author", json!({ "commits": ["HEAD~1"] }), "invalid_argument");
+    client.fails(
+        "correct_author",
+        json!({ "commits": ["HEAD~1"] }),
+        "invalid_argument",
+    );
 }

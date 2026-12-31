@@ -131,7 +131,10 @@ impl Repository {
         }
         // Without any version they were only deleted
         found.retain(|_, (_, versions)| !versions.is_empty());
-        let versions: HashSet<Oid> = found.values().flat_map(|(_, versions)| versions.clone()).collect();
+        let versions: HashSet<Oid> = found
+            .values()
+            .flat_map(|(_, versions)| versions.clone())
+            .collect();
         let sizes = self.object_sizes(&versions)?;
         let mut files: Vec<UnpushedFile> = found
             .into_iter()
@@ -209,7 +212,11 @@ impl Repository {
             plan.rewritten += 1;
             plan.signed += usize::from(commit.is_signed());
         }
-        plan.largest = self.object_sizes(&prepared.removed)?.into_values().max().unwrap_or(0);
+        plan.largest = self
+            .object_sizes(&prepared.removed)?
+            .into_values()
+            .max()
+            .unwrap_or(0);
         plan.still_in = prepared
             .rebuild
             .view

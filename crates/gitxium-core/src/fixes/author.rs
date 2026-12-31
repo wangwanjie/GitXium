@@ -33,6 +33,8 @@ pub struct AuthoredCommit {
     pub title: CommitTitle,
     /// Who it is by now.
     pub author: Author,
+    /// Someone else committed it, as with a patch or a commit that was taken over.
+    pub foreign: bool,
     /// Whether that will change.
     pub changes: bool,
 }
@@ -116,7 +118,8 @@ impl Repository {
                     }
                 }
                 if own.len() < wanted.len() {
-                    plan.blockers.push(FixBlocker::Published(wanted.len() - own.len()));
+                    plan.blockers
+                        .push(FixBlocker::Published(wanted.len() - own.len()));
                 }
                 own
             }
@@ -128,12 +131,13 @@ impl Repository {
             return Ok(plan);
         }
         let from: Vec<String> = request.from.iter().map(|email| email.to_lowercase()).collect();
-        for (title, now) in self.titles(&ids)?.into_iter().zip(self.authors_of(&ids)?) {
+        for (title, (now, foreign)) in self.titles(&ids)?.into_iter().zip(self.authors_of(&ids)?) {
             let meant = from.is_empty() || from.contains(&now.email.to_lowercase());
             plan.commits.push(AuthoredCommit {
                 changes: meant && now != author,
                 title,
                 author: now,
+                foreign,
             });
         }
         let changed = plan.changed_ids();
@@ -156,21 +160,25 @@ impl Repository {
         Ok(plan)
     }
 
-    /// Names as people read them, whatever the encoding of a commit.
-    fn authors_of(&self, ids: &[Oid]) -> Result<Vec<Author>> {
+    /// Names as people read them, whatever the encoding of a commit, and whether someone else committed it.
+    fn authors_of(&self, ids: &[Oid]) -> Result<Vec<(Author, bool)>> {
         let output = self
             .git()
             .args(["log", "--no-walk=unsorted", "-z", "--no-show-signature"])
-            .args(["--encoding=UTF-8", "--format=%an%n%ae", "--stdin"])
+            .args(["--encoding=UTF-8", "--format=%an%n%ae%n%ce", "--stdin"])
             .stdin(ids.join("\n"))
             .run()?
             .text();
-        let authors: Vec<Author> = output
+        let authors: Vec<(Author, bool)> = output
             .split('\0')
-            .filter_map(|record| record.split_once('\n'))
-            .map(|(name, email)| Author {
-                name: name.to_owned(),
-                email: email.trim_end().to_owned(),
+            .filter_map(|record| {
+                let mut fields = record.lines();
+                let (name, email, committer) = (fields.next()?, fields.next()?, fields.next()?);
+                let author = Author {
+                    name: name.to_owned(),
+                    email: email.to_owned(),
+                };
+                Some((author, !email.eq_ignore_ascii_case(committer)))
             })
             .collect();
         if authors.len() != ids.len() {

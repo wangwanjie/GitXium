@@ -14,6 +14,7 @@ use gitxium_core::{
     ai::DraftInput,
     candidate::{CandidateId, CommitScope, Committed, StagedLines},
     commit::CommitOptions,
+    fixes::IdentityNotice,
     identity::IdentityInfo,
     runner::Cancel,
     safety::{Finding, FindingKind},
@@ -22,7 +23,8 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
@@ -132,6 +134,8 @@ pub struct CommitBox {
     reading_help: Option<Task<()>>,
     /// Who the commit will be made as; `None` until it is read.
     author: Option<IdentityInfo>,
+    /// That is someone else than usual here.
+    unusual: Option<IdentityNotice>,
     /// What the last commit from here achieved, shown until the next message is begun.
     saved: Option<usize>,
     _subscriptions: Vec<Subscription>,
@@ -193,7 +197,9 @@ impl CommitBox {
                 RepoEvent::Status => this.compare_with_index(cx),
                 RepoEvent::Refs => this.read_help(cx),
                 RepoEvent::Finished(done) => match done.op.name {
-                    "identity.set" | "identity.clear" | "signing.set" => this.read_author(cx),
+                    "identity.set" | "identity.clear" | "signing.set" | "commit" | "commit.author" => {
+                        this.read_author(cx);
+                    }
                     "undo" | "redo" => {
                         this.saved = None;
                         this.read_author(cx);
@@ -225,6 +231,7 @@ impl CommitBox {
             shown_message: None,
             reading_help: None,
             author: None,
+            unusual: None,
             saved: None,
             _subscriptions: subscriptions,
         };
@@ -235,11 +242,16 @@ impl CommitBox {
 
     fn read_author(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx).repo.clone();
-        let author = cx.background_spawn(async move { repo.identity_info() });
+        // The notice is a courtesy, so a failure to read the past is no reason to say anything
+        let author =
+            cx.background_spawn(
+                async move { (repo.identity_info().ok(), repo.identity_notice().ok().flatten()) },
+            );
         cx.spawn(async move |this, cx| {
-            let author = author.await.ok();
+            let (author, unusual) = author.await;
             let _ = this.update(cx, |this, cx| {
                 this.author = author;
+                this.unusual = unusual;
                 cx.notify();
             });
         })
@@ -619,6 +631,46 @@ impl CommitBox {
                                 .on_click(move |_, window, cx| commands::sync(&repo, window, cx)),
                         )
                     }),
+            );
+        Some(panel.into_any_element())
+    }
+
+    /// Mentions that commits here used to be made under another address. Quiet, and for good once it is dismissed.
+    fn render_unusual(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.unusual.as_ref()?;
+        let text = t!(
+            "fixes.notice.text",
+            now = notice.now.email,
+            usual = notice.usual.email
+        );
+        let repo = self.repo.clone();
+        let email = notice.now.email.clone();
+        let panel = h_flex()
+            .id("unusual-author")
+            .test_support()
+            .aria_label(text.clone())
+            .gap_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                Button::new("unusual-change")
+                    .xsmall()
+                    .link()
+                    .label(t!("fixes.notice.change"))
+                    .on_click(move |_, window, cx| commands::ask_identity(&repo, |_, _| {}, window, cx)),
+            )
+            .child(
+                common::icon_button("unusual-dismiss", IconName::Close, t!("fixes.notice.dismiss"))
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.unusual = None;
+                        cx.notify();
+                        let (repo, email) = (this.repo.read(cx).repo.clone(), email.clone());
+                        // At worst it is mentioned once more
+                        cx.background_spawn(async move { drop(repo.accept_identity(&email)) })
+                            .detach();
+                    })),
             );
         Some(panel.into_any_element())
     }
@@ -1070,6 +1122,7 @@ impl Render for CommitBox {
                         })),
                 )
             })
+            .children(self.render_unusual(cx))
             .children(self.render_author())
             .children(hints.into_iter().map(|hint| {
                 div()

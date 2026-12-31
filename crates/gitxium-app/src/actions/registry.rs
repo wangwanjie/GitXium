@@ -932,6 +932,17 @@ commands! {
             commands::rework(repo, Wish::Drop, object.commits().to_vec(), window, cx);
         }))
         .wants(Kind::Commit).many("rework.drop_many").needs(&[Need::Settled]).advanced();
+    // Of the selected commits. `FIX_…` are the same without a selection
+    MOVE_COMMITS = command("commit.move", "fixes.move.command", IconName::GitBranch, "move commits wrong branch",
+        Run::Object(|repo, object, window, cx| {
+            commands::move_commits(repo, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("fixes.move.command").needs(&[Need::Settled, Need::OnBranch]).menu_only();
+    CORRECT_AUTHOR = command("commit.author", "fixes.author.command", IconName::User, "author committer email",
+        Run::Object(|repo, object, window, cx| {
+            commands::correct_author(repo, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("fixes.author.command").needs(&[Need::Settled]).menu_only();
     RESET_SOFT = command("commit.reset_soft", "app.history.reset_soft", IconName::Undo2, "reset soft",
         Run::Commit(|repo, id, window, cx| commands::reset(repo, id, ResetMode::Soft, window, cx)))
         .advanced();
@@ -945,6 +956,20 @@ commands! {
         "restore version checkout files",
         Run::Commit(commands::restore_version))
         .needs(&[Need::Settled]);
+
+    // ---- Mistakes in commits that were not pushed yet ----
+    FIX_BRANCH = command("fix.move_commits", "fixes.move.command", IconName::GitBranch,
+        "move commits wrong branch cherry-pick reset",
+        Run::Repo(|repo, window, cx| commands::move_commits(repo, vec![], window, cx)))
+        .needs(&[Need::Settled, Need::OnBranch, Need::Commits]);
+    FIX_AUTHOR = command("fix.author", "fixes.author.command", IconName::User,
+        "author committer email reset-author filter-branch",
+        Run::Repo(|repo, window, cx| commands::correct_author(repo, vec![], window, cx)))
+        .needs(&[Need::Settled, Need::Commits]);
+    FIX_FILE = command("fix.take_out_file", "fixes.file.command", IconName::Trash,
+        "secret password key large file filter-repo bfg GH001 remove from history",
+        Run::Repo(|repo, window, cx| commands::take_out_file(repo, None, window, cx)))
+        .needs(&[Need::Settled, Need::Commits]);
 
     // ---- One branch, remote branch or tag ----
     PREVIEW_REF = command("branch.preview", "app.command.preview", IconName::Eye, "preview branch tag",
@@ -1454,6 +1479,12 @@ commands! {
             with_files(object, |files| commands::restore_staged(repo, files, window, cx));
         }))
         .wants(Kind::Files).needs(&[Need::InVersion]).advanced();
+    TAKE_OUT_FILE = command("file.take_out", "fixes.file.command", IconName::Trash, "secret large file remove history",
+        Run::Object(|repo, object, window, cx| with_files(object, |files| {
+            let path = files.single().map(|file| file.path.clone());
+            commands::take_out_file(repo, path, window, cx);
+        })))
+        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion, Need::Settled]).menu_only();
     OPEN_VERSION = command("file.open_version", "app.file.open_version", IconName::ExternalLink,
         "open old version historic file editor",
         Run::Object(|repo, object, window, cx| {

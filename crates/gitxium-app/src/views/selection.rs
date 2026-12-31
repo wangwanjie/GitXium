@@ -39,6 +39,19 @@ impl<R: Row> Selection<R> {
         self.chosen.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.chosen.len()
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &R::Id> {
+        self.chosen.iter()
+    }
+
+    /// Where a range starts.
+    pub fn anchor(&self) -> Option<&R> {
+        self.anchor.as_ref()
+    }
+
     pub fn cursor(&self) -> Option<&R> {
         self.cursor.as_ref()
     }
@@ -57,6 +70,19 @@ impl<R: Row> Selection<R> {
         }
         self.anchor = Some(row.clone());
         self.cursor = Some(row);
+    }
+
+    /// Adds several rows at once, or takes them out again if all of them were selected.
+    pub fn toggle_all(&mut self, rows: &[R]) {
+        if rows.iter().all(|row| self.chosen.contains(row.id())) {
+            for row in rows {
+                self.chosen.remove(row.id());
+            }
+        } else {
+            self.chosen.extend(rows.iter().map(|row| row.id().clone()));
+        }
+        self.anchor = rows.first().cloned();
+        self.cursor = rows.last().cloned();
     }
 
     /// Selects everything from where the range starts to this row.

@@ -114,5 +114,10 @@
   "past.files.restore_effect": "Only these files change. What is staged stays.",
   "past.files.restore_title": "Restore {count} files from this version?",
   "past.files.stage_effect": "Only the staged content of these files changes. The files in the folder stay.",
-  "past.files.stage_title": "Replace the staged content of {count} files?"
+  "past.files.stage_title": "Replace the staged content of {count} files?",
+  "past.tree.flat": "List",
+  "past.tree.fold": "Collapse all folders",
+  "past.tree.title": "Changed files",
+  "past.tree.tree": "Tree",
+  "past.tree.unfold": "Expand all folders"
 }

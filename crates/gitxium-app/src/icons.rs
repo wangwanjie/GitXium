@@ -42,6 +42,8 @@ gpui_kit::assets::icon_assets!(
         Maximize2,
         Minimize2,
         Link,
+        List,
+        ListTree,
         LocateFixed,
         Lock,
         Pencil,

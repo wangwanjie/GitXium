@@ -6,23 +6,28 @@ use std::{cell::Cell, rc::Rc};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, Empty, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     base::motion::{Transition, TransitionState},
     canvas,
-    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, tooltip::Tooltip, v_flex},
+    component::{h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, rems,
+    px,
 };
 
-use super::{super::common, HistoryView};
+use super::{
+    super::{
+        common, edge,
+        segments::{Segment, Segments, segments},
+    },
+    HistoryView,
+};
 use crate::{
     icons::IconName,
     motion,
     settings::{settings, update_settings},
     state::history_layout::DetailPlace,
-    surface,
 };
 
 /// What is left of the list however large the details are.
@@ -36,10 +41,6 @@ const INFO_WIDTH: f32 = 180.;
 const INFO_HEIGHT: f32 = 110.;
 const DIFF_WIDTH: f32 = 220.;
 const DIFF_HEIGHT: f32 = 100.;
-/// How much of an edge can be grabbed.
-const GRIP: Pixels = px(9.);
-/// One segment of the switch, in rems.
-const SEGMENT: f32 = 1.7;
 
 /// From left to right in the switch.
 const PLACES: [DetailPlace; 3] = [DetailPlace::Below, DetailPlace::Right, DetailPlace::Hidden];
@@ -197,10 +198,7 @@ impl HistoryView {
     pub(super) fn render_places(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let place = settings(cx).history.detail;
         let chosen = PLACES.iter().position(|known| *known == place).unwrap_or(0);
-        let slide = Transition::new(motion::SLIDE);
-        let mark = self.panes.chosen.sample(chosen as f32, slide, window, cx).value;
-        let theme = cx.theme();
-        let segments = PLACES.map(|known| {
+        let all = PLACES.map(|known| {
             let (id, icon, label) = match known {
                 DetailPlace::Below => (
                     "detail-below",
@@ -214,62 +212,18 @@ impl HistoryView {
                     t!("app.columns.close_detail"),
                 ),
             };
-            let label = SharedString::from(label);
-            let is_chosen = known == place;
-            h_flex()
-                .id(id)
-                .test_support()
-                .role(gpui_kit::Role::RadioButton)
-                .aria_label(label.clone())
-                .aria_selected(is_chosen)
-                .tab_index(0)
-                .relative()
-                .w(rems(SEGMENT))
-                .h_full()
-                .justify_center()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .focus_visible(|this| this.border_color(theme.ring))
-                .text_color(if is_chosen {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .hover(|this| this.text_color(theme.foreground))
-                .child(Icon::new(icon).small())
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                .on_click(move |_, _, cx| {
-                    update_settings(cx, |settings| settings.history.detail = known);
-                })
+            Segment { id, icon, label }
         });
-        h_flex()
-            .id("detail-place")
-            .role(gpui_kit::Role::RadioGroup)
-            .aria_label(t!("app.columns.detail"))
-            .flex_none()
-            .h(rems(1.7))
-            .p(px(2.))
-            .rounded(theme.radius)
-            .bg(theme.foreground.opacity(0.06))
-            .child(
-                h_flex()
-                    .relative()
-                    .h_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(rems(mark * SEGMENT))
-                            .w(rems(SEGMENT))
-                            .h_full()
-                            .rounded(theme.radius)
-                            .bg(surface::raised_fill(cx))
-                            .when(theme.shadow, |this| this.shadow_xs()),
-                    )
-                    .children(segments),
-            )
-            .into_any_element()
+        let places = Segments {
+            id: "detail-place",
+            label: t!("app.columns.detail"),
+            all: all.into(),
+            chosen,
+        };
+        let choose = |ix: usize, cx: &mut App| {
+            update_settings(cx, |settings| settings.history.detail = PLACES[ix]);
+        };
+        segments(places, &self.panes.chosen, choose, window, cx)
     }
 
     /// Follows the choice in the settings. The page is not drawn again before this ran.
@@ -323,7 +277,8 @@ impl HistoryView {
         let mut content = (below + right > 0.).then(|| self.render_aside(cx));
         let mut drawer = |edge: Edge, place: DetailPlace, progress: f32, cx: &mut Context<Self>| {
             (progress > 0.).then(|| {
-                let size = self.size_of(edge, cx);
+                // The settings file may ask for less than can be seen
+                let size = fit(self.size_of(edge, cx), 0., edge.limits());
                 let fitted = fit(size, self.panes.page.along(edge), edge.limits());
                 let content = content.take_if(|_| self.panes.content == place);
                 drawer(edge.is_upright(), size, fitted, progress, content)
@@ -427,34 +382,7 @@ impl HistoryView {
 
     /// The line in front of what `edge` separates, with the space to grab it.
     fn render_edge(&self, edge: Edge, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, lit) = (theme.border, theme.drag_border);
-        let line = div().bg(border).group_hover(edge.name(), |this| this.bg(lit));
-        h_flex()
-            .id(edge.name())
-            .test_support()
-            .group(edge.name())
-            .absolute()
-            .justify_center()
-            // Not what is below: the edge lies on the last row of the list
-            .occlude()
-            .map(|this| {
-                if edge.is_upright() {
-                    this.top_0()
-                        .left(-GRIP / 2.)
-                        .h_full()
-                        .w(GRIP)
-                        .cursor_col_resize()
-                        .child(line.w(px(1.)).h_full())
-                } else {
-                    this.left_0()
-                        .top(-GRIP / 2.)
-                        .w_full()
-                        .h(GRIP)
-                        .cursor_row_resize()
-                        .child(line.h(px(1.)).w_full())
-                }
-            })
+        edge::edge(edge.name(), edge.is_upright(), cx)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

@@ -10,7 +10,7 @@ use crate::state::history_layout::Column;
 
 const NAMES: [(Column, &str, &str); 5] = [
     (Column::Graph, "graph", "commit-graph"),
-    (Column::Subject, "subject", "commit-message"),
+    (Column::Subject, "subject", "commit-description"),
     (Column::Author, "author", "commit-author"),
     (Column::Date, "date", "commit-time"),
     (Column::Id, "id", "commit-sha"),

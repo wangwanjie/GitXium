@@ -159,6 +159,8 @@ pub struct CodeView {
     at_change: Option<usize>,
     /// Gone to once the marks are known.
     begin_at_change: bool,
+    /// Scrolled to once the text is laid out, before which nobody knows where its lines are.
+    waiting: Option<usize>,
     /// Where else the word at the cursor is.
     words: Option<RangeDecorationCollection>,
     word: Option<(Range<usize>, usize)>,
@@ -188,6 +190,7 @@ impl CodeView {
             cancel: Cancel::new(),
             at_change: None,
             begin_at_change: false,
+            waiting: None,
             words: None,
             word: None,
             strip: Rc::default(),
@@ -221,6 +224,7 @@ impl CodeView {
         self.editor = None;
         self._watch = None;
         self.at_change = None;
+        self.waiting = None;
         self.begin_at_change = true;
         self.other.update(cx, |other, cx| other.show(None, cx));
         self.load(window, cx);
@@ -421,7 +425,7 @@ impl CodeView {
         });
     }
 
-    fn visible_in(&self, cx: &App) -> Option<Range<usize>> {
+    pub fn visible_in(&self, cx: &App) -> Option<Range<usize>> {
         self.editor.as_ref()?.read(cx).visible_row_range()
     }
 
@@ -516,18 +520,15 @@ impl CodeView {
             return;
         };
         let row = line + rows_above(&self.pads.borrow(), line);
-        editor.update(cx, |editor, cx| match editor.line_height() {
-            Some(height) => {
-                let above = 6;
-                let y = -f64::from(f32::from(height)) * row.saturating_sub(above) as f64;
-                editor.set_scroll_y_f64(y, cx);
-            }
-            // Before the first layout only the cursor can lead there
-            None => {
-                let start = editor.text().line_start_offset(line);
-                editor.set_selected_range(start..start, cx);
-            }
-        });
+        let Some(height) = editor.read(cx).line_height() else {
+            self.waiting = Some(line);
+            cx.notify();
+            return;
+        };
+        self.waiting = None;
+        let above = 6;
+        let y = -f64::from(f32::from(height)) * row.saturating_sub(above) as f64;
+        editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y, cx));
         cx.notify();
     }
 
@@ -1091,7 +1092,15 @@ fn read(repo: &Repository, request: &Request, cancel: &Cancel) -> gitxium_core::
 }
 
 impl Render for CodeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(line) = self.waiting {
+            // The text is laid out with this frame
+            cx.on_next_frame(window, move |this, _, cx| {
+                if this.waiting == Some(line) {
+                    this.scroll_to(line, cx);
+                }
+            });
+        }
         let body = match (&self.text.value, self.editor.clone()) {
             (Some(Some(_)), Some(editor)) => div()
                 .relative()

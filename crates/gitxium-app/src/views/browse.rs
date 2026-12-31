@@ -793,6 +793,8 @@ impl BrowseView {
         TitleBar::new()
             .on_close_window(|_, window, _| window.remove_window())
             .h_12()
+            .bg(gpui_kit::transparent_black())
+            .border_b_0()
             .child(
                 h_flex()
                     .w_full()

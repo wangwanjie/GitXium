@@ -390,6 +390,34 @@ async fn the_function_around_stays_in_sight_and_words_are_found_again(cx: &mut T
 }
 
 #[gpui_kit::test]
+async fn begins_where_something_changed(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let text = |line: usize, new: &str| -> String {
+        (0..300)
+            .map(|ix| {
+                if ix == line {
+                    format!("{new}\n")
+                } else {
+                    format!("line {ix}\n")
+                }
+            })
+            .collect()
+    };
+    repo.commit("a.txt", &text(200, "old"), "One");
+    let two = repo.commit("a.txt", &text(200, "new"), "Two");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &two).await;
+    let view = browse.view(cx);
+    // In the upper part, with some lines above it to tell what it belongs to
+    browse
+        .wait(cx, |_, cx| {
+            let shown = view.read(cx).code().read(cx).visible_in(cx);
+            shown.is_some_and(|lines| (190..=196).contains(&lines.start))
+        })
+        .await;
+}
+
+#[gpui_kit::test]
 async fn the_same_version_has_one_window_and_another_can_be_chosen(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     repo.commit("a", "first\n", "One");

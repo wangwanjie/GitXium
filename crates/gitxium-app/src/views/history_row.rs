@@ -304,7 +304,7 @@ fn render_subject(
                 }),
         );
     fitted(h_flex(), known)
-        .id("commit-message")
+        .id("commit-description")
         .test_support()
         .h_full()
         .overflow_hidden()

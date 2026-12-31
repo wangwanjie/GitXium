@@ -45,7 +45,11 @@ impl Ui {
         self.wait_for(cx, "popup-menu").await;
         let entry = entry.to_owned();
         self.act(cx, |window, cx| {
-            let item = window.find_all_by_label(&entry).pop();
+            // Something on the page behind may have the same name
+            let menu = gpui_kit::ElementId::from("popup-menu");
+            let mut found = window.find_all_by_label(&entry);
+            found.retain(|item| item.path().contains(&menu));
+            let item = found.pop();
             let item = item.unwrap_or_else(|| panic!("no menu entry {entry:?}"));
             let item = item.path().last().unwrap().clone();
             window.within("popup-menu").click(item, cx);

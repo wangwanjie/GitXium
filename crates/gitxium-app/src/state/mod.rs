@@ -9,6 +9,7 @@ pub mod language;
 pub mod load;
 pub mod marks;
 pub mod merging;
+pub mod oddities;
 pub mod patch;
 pub mod rebase_draft;
 pub mod ref_index;
@@ -21,6 +22,7 @@ pub mod split_draft;
 pub use file_draft::FileDraft;
 pub use history::{CommitList, HistoryRow};
 pub use load::Load;
+pub use oddities::Retry;
 pub use ref_index::RefIndex;
 #[cfg(test)]
 pub use repo::TEST_WATCHERS;

@@ -201,6 +201,49 @@ fn lfs_is_described_with_and_without_the_program() {
 }
 
 #[test]
+fn changes_stay_on_this_computer() {
+    let t = seeded();
+    t.git(&["checkout", "-qb", "side"]);
+    t.commit("a.txt", "two\n", "second");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("a.txt", "mine\n");
+    let status = || t.git(&["status", "--porcelain"]);
+    planned(t.path(), &["local", "keep", "a.txt"], status);
+    assert_eq!(status(), "");
+    assert_eq!(ok(t.path(), &["local"])["local_files"][0]["state"], "kept");
+    fails(t.path(), &["merge", "side"], "local_files_in_the_way", 26);
+    let done = ok(t.path(), &["merge", "side", "--set-local-aside"]);
+    assert_eq!(done["local_files"][0]["state"], "overlaps");
+    assert_eq!(t.read("a.txt"), "mine\n");
+    ok(t.path(), &["undo"]);
+    assert_eq!(
+        ok(t.path(), &["local", "list"])["local_files"][0]["state"],
+        "kept"
+    );
+    ok(t.path(), &["local", "track", "a.txt"]);
+    assert_eq!(status(), " M a.txt");
+    fails(t.path(), &["local", "track", "a.txt"], "not_found", 4);
+    fails(t.path(), &["local", "keep", "../x"], "invalid_argument", 2);
+}
+
+#[test]
+fn files_that_should_not_be_tracked_leave_the_next_version() {
+    let t = seeded();
+    t.commit(".env", "A=1\n", "secrets");
+    let found = ok(t.path(), &["untrack"]);
+    assert_eq!(found["should_not_be_tracked"][0]["path"], ".env");
+    let status = || t.git(&["status", "--porcelain"]);
+    let dry = ok(t.path(), &["untrack", ".env", "--dry-run"]);
+    let notes = dry["preview"]["notes"].to_string();
+    assert!(notes.contains("loses their copy") && notes.contains("have to be changed"));
+    let done = planned(t.path(), &["untrack", ".env"], status);
+    assert_eq!(done["rules"], serde_json::json!(["/.env"]));
+    assert!(t.path().join(".env").exists());
+    assert_eq!(status(), "D  .env\nA  .gitignore");
+    fails(t.path(), &["untrack", "none"], "not_found", 4);
+}
+
+#[test]
 fn only_some_folders_are_checked_out() {
     let t = seeded();
     t.commit("apps/web/x", "x", "x");

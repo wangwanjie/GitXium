@@ -20,6 +20,7 @@ mod handover;
 mod history;
 mod history_steps;
 mod hosting;
+mod local;
 mod mcp;
 mod merging;
 mod missing;

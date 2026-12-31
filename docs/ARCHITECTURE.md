@@ -36,6 +36,11 @@ gitxium-app (GPUI)      gitxium-cli (命令行 + MCP)
 **D3c 其他工作树的分支在那里移动**：操作记录按工作树分开，快照只含本工作树的文件。`branches::pull` 因此先把本工作树的改动记成一条，
 再逐个打开签出了其他分支的工作树，在干净时连同文件更新，各记一条、各自撤销。从这里直接移动那些分支会让那边的文件与分支不符。
 
+**D3d 只留在本机的改动**：用 `skip-worktree` 标记。快照记录的是磁盘上的字节，所以内容和标记都能撤销。`Repository::mutate` 在每次操作外包了一层 `local_files::around`：
+Git 因这类文件拒绝时改报 `local_files_in_the_way`；用 `setting_local_files_aside` 得到的句柄会先把内容复制到 `<git-dir>/gitxium/local`、还原索引版本、执行操作，再用 `git merge-file` 合入新内容并放回，全程只有一条操作记录。
+放不回去的内容（冲突、当前版本没有该文件、另有改动）留在那里并列为等待，每次操作结束后重试。这部分不在当时的快照里，但在执行前的那一份里。
+稀疏检出占用同一个标记，Git 会自动清除已存在文件的标记，因此两者不能同时使用。
+
 **D4 CLI、MCP、界面共用 core**：任何能力先进 core，再由三个入口暴露。
 
 **D5 风险分级**：`Safe`（只读或新增）、`Caution`（改写本地，可撤销）、`Danger`（影响远端或无法完全撤销）。
@@ -138,6 +143,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | recap | 工作回顾（`gather` 逐个仓库读取自己的提交，`Recap::assemble` 合并去重）、时间段（`recap::period`）、版本说明与上一个标签（`recap::release`）、排成 Markdown 或纯文本（`recap::text`，文案由调用方经 `Labels` 提供） | recap 会话 |
 | projects / tools / custom / link | 多仓库概览与只快进更新、外部程序、自定义操作、`gitxium://` 链接 | desktop 会话 |
 | sourcetree | 读取 SourceTree 的书签和账号清单（macOS 的归档 plist、Windows 的 XML 与 JSON）；文件按不可信处理，限制大小、深度和数量；从不读取、保存或显示令牌，也不打开它的凭据文件 | home 会话 |
+| local_files / untrack / phantom / lock | 只留在本机的改动、停止跟踪、只有换行符或权限不同的改动、残留的锁（按进程、所在目录和时间判断，看不清就说明，不替用户决定） | local-files 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
 | hosting | 托管平台：识别与网页地址（`address`、`web_only`）、自托管服务器的识别（`detect`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
@@ -158,6 +164,7 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
 - `RepoState::load` 读到与原来相同的内容时保留原来的 `Arc`，视图用指针判断有没有变化，没变就不重算。
 - `state/ref_index`：引用按完整名排序，用 `find`、`contains`、`of_kind` 查，不要遍历全部引用。
 - `views/sidebar/listing`：侧栏的行在后台生成；新的请求替换旧任务，过期的结果不会显示。
+- `state/oddities`：看不出差别的改动在状态读完后另行检查，行数一增一减相等的文件才看内容，数量和大小有上限；没有可疑文件时不启动进程。
 - 历史从哪些提交开始（`RepoState::tips`）没有变化时不重读。大块的旧数据用 `state::discard` 在后台释放。
 - `foreground`（仅 `driver` 功能）：记录界面线程被占用的时间，用法见 [PERFORMANCE.md](PERFORMANCE.md)。
 

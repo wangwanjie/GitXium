@@ -34,12 +34,13 @@ use self::{
     state::{Captured, Snapshot, State},
 };
 pub(crate) use self::{
+    files::index_entries,
     inspect::{next_undo_action, traces},
     outline::{Outline, stamp},
     raw::{Blockers, Raw, blocker, nul_joined, nul_split},
     retention::{clean, plan as plan_cleaning, usage},
     shadow::{copy_index, unsaveable},
-    state::read_objects,
+    state::{IndexEntry, read_objects},
     steps::{Activity, activity},
 };
 use crate::{

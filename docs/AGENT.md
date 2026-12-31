@@ -147,6 +147,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `list_submodules` | 子模块状态，或某个子模块两个版本之间的提交 | `path`、`staged` |
 | `get_lfs` | LFS 规则、文件、缺失内容；`locks` 向服务器查询锁 | `locks`、`cursor` |
 | `get_storage` | 稀疏检出范围、可选文件夹、历史是否完整、对象库大小 | `within` |
+| `list_local_files` | 改动只留在本机的文件（因此不出现在状态和差异里），以及不该跟踪却在跟踪的文件。磁盘内容与版本不同、状态却是干净的，先看这里 | |
 | `get_flow` | Git Flow 设置和等待继续的完成操作 | |
 | `get_bisect` | 二分查找的判定、当前待测版本、剩余步数和结果 | |
 | `list_custom_actions` | 仓库共享的自定义操作，只能看，不能运行 | |
@@ -188,6 +189,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `manage_submodules` | 初始化、更新、同步地址 | `action`（init / update / sync）、`paths` | |
 | `manage_lfs` | 管理规则、下载内容、锁定和解锁 | `action`（track / untrack / pull / lock / unlock）、`patterns`、`lockable`、`paths`、`path`、`force` | 强制解开别人的锁 |
 | `manage_storage` | 稀疏检出、补全历史、整理对象库 | `action`（set_sparse / disable_sparse / unshallow / collect_garbage / repack / commit_graph / pack_refs）、`folders`、`remote` | |
+| `manage_local_files` | 把已跟踪文件的改动只留在本机、重新跟踪、放回等待中的内容，或停止跟踪（文件留在本机，别人拉取后会失去自己的那份） | `action`（keep / track / put_back / stop_tracking）、`paths`、`no_ignore` | |
 | `manage_flow` | Git Flow 的设置、开始、完成、继续、中止；从不推送 | `action`、`names`、`kind`、`name`、`branch`、`message`、`keep_branch` | |
 | `manage_bisect` | 二分查找引入问题的提交 | `action`（start / mark / undo_mark / end）、`good`、`bad`、`verdict`、`commit`、`path`、`force` | |
 | `archive_version` | 把某个版本存成新的 .zip / .tar.gz / .tar，只能写在仓库外、允许的目录内，从不覆盖 | `revision`、`file`、`folder` | |
@@ -492,6 +494,8 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `submodule [list \| init \| update \| sync [路径…] \| commits <路径> [--staged]]` | 子模块 |
 | `lfs [track [--lockable] \| untrack \| pull \| locks \| lock \| unlock [--force]]` | Git LFS；解开别人的锁要 `--yes` |
 | `sparse [show [--within 目录] \| set <目录…> \| disable]`、`unshallow [远端]`、`maintenance [gc \| repack \| commit-graph \| pack-refs]` | 检出范围、补全历史、仓库维护 |
+| `local [list \| keep <路径…> \| track <路径…> \| put-back <路径…>]` | 改动只留在本机的文件 |
+| `untrack [路径…] [--no-ignore]` | 停止跟踪，文件留在本机，并补上 `.gitignore` 规则；不给路径时列出不该跟踪的文件 |
 | `flow [status \| init \| start <种类> <名称> \| finish [分支] [-m] [--keep-branch] \| continue \| abort]` | Git Flow |
 | `bisect [status \| start <好> [坏] \| good \| bad \| skip [--commit V] [--path 目录] \| undo-mark \| end [--force]]` | 二分查找 |
 | `action [list \| run <编号> --fingerprint F [--commit V \| --branch B \| --file P…]]` | 仓库共享的自定义操作；运行要 `--yes` |
@@ -522,6 +526,23 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 
 `--yes` 确认危险操作。`--allow-secrets` 只在命令行提供，用于确认是误报的情况；Agent 不应自行添加。
 
+### 只留在本机的改动
+
+用户可以把已跟踪文件（例如数据库地址）的改动只留在本机。它们用 Git 的 `skip-worktree` 标记，不出现在状态、差异和提交里。
+
+新版本也改了这样的文件时，拉取、合并、变基、切换等操作返回 `local_files_in_the_way`，`message` 写明文件，什么都没有改变。确认要继续时，用同样的参数再执行一次，并加上 `set_local_aside: true`（命令行为 `--set-local-aside`）：本机内容先存到一边，操作完成后放回，并合入文件里的新内容。返回的 `local_files` 列出每个文件的状态：
+
+| `state` | 含义 |
+| --- | --- |
+| `kept`、`deleted` | 正常；改动或删除只在本机 |
+| `overlaps` | 新版本改了相同的行。磁盘上仍是本机内容，需要用户对照差异处理；处理后修改过文件，或再次 `keep`，状态即恢复 |
+| `waiting_for_conflict` | 文件有冲突，解决并暂存后自动放回 |
+| `waiting_for_file` | 当前版本没有这个文件；切换到有它的版本时自动放回 |
+| `waiting_for_changes` | 文件另有改动；`put_back` 会替换现在的内容，可以撤销 |
+
+等待放回的内容存在 `<git-dir>/gitxium/local`，撤销那次操作同样能取回。稀疏检出使用相同的标记，开启期间不能使用此功能。
+不要自行把改动藏到本机：用户在别处看不到它们。
+
 ### JSON 与退出码
 
 `--json` 时标准输出只有一个 JSON 对象，进度等其他信息走标准错误：
@@ -547,6 +568,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | 10 | `auth_failed` | 21 | `stale_plan` |
 | 22 | `outcome_unknown` | 23 | `not_permitted` |
 | 24 | `git_too_old` | 25 | `no_worktree`（裸仓库没有工作区） |
+| 26 | `local_files_in_the_way`（见「只留在本机的改动」） | | |
 
 界面语言跟随系统，可用 `GITXIUM_LANG`（`zh-Hans`、`zh-Hant`、`en`、`ja`）指定；JSON 内容不受影响。
 

@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use super::state::{IndexEntry, NAMESPACES, Stashed};
-use crate::{journal::Raw, model::Oid, repo::Repository};
+use super::state::{IndexEntry, NAMESPACES, Stashed, parse_entries};
+use crate::{error::Result, journal::Raw, model::Oid, repo::Repository};
 
 /// Opening many small files takes longer than one process.
 const MANY_REFS: usize = 1000;
@@ -117,6 +117,27 @@ pub(super) fn parse_index(data: &[u8], hash: usize) -> Option<Index> {
             .checked_add(usize::try_from(number(at + 4)?).ok()?)?;
     }
     (at == end).then_some(Index { entries, intents })
+}
+
+/// What the user's index holds, read without a process where its format allows.
+pub(crate) fn index_entries(repo: &Repository) -> Result<Vec<IndexEntry>> {
+    let data = match fs::read(repo.git_dir().join("index")) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error.into()),
+    };
+    // A wrong guess about the length of the IDs does not add up, and git is asked
+    let config = fs::read_to_string(repo.common_dir().join("config")).unwrap_or_default();
+    let hash = if config.to_ascii_lowercase().contains("sha256") {
+        32
+    } else {
+        20
+    };
+    if let Some(index) = parse_index(&data, hash) {
+        return Ok(index.entries);
+    }
+    let listed = repo.git().args(["ls-files", "-z", "-s", "-v"]).run()?;
+    Ok(parse_entries(&listed.stdout))
 }
 
 fn hex(bytes: &[u8]) -> String {

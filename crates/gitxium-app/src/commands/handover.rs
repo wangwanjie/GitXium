@@ -215,8 +215,8 @@ pub fn new_task(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
                     let base = base.id.clone();
                     run(&repo, Op::new("worktree.add"), cx, move |repo| {
                         repo.add_task_worktree(&path, &name, &base)?;
-                        match text {
-                            Some(text) => repo.reply_to_task(&name, None, &text).map(drop),
+                        match &text {
+                            Some(text) => repo.reply_to_task(&name, None, text).map(drop),
                             None => Ok(()),
                         }
                     });

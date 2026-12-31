@@ -18,6 +18,7 @@ use crate::{
     flows::{BisectCommand, FlowCommand},
     handover,
     hosting::{AccountCommand, IssueCommand, PrCommand, SshCommand, WebTarget},
+    local::LocalCommand,
     modules::{LfsCommand, SparseCommand, SubmoduleCommand, Task},
     plan,
     policy::Level,
@@ -51,6 +52,9 @@ pub struct Cli {
     /// Your own ID for this change. Repeating it returns the first result instead of doing the work again.
     #[arg(long, global = true, value_name = "ID")]
     pub request_id: Option<String>,
+    /// When changes kept on this computer only are in the way: put them aside, and back afterwards.
+    #[arg(long, global = true)]
+    pub set_local_aside: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -461,6 +465,19 @@ pub enum Command {
     Lfs {
         #[command(subcommand)]
         command: Option<LfsCommand>,
+    },
+    /// Changes to tracked files that stay on this computer, such as a database address.
+    Local {
+        #[command(subcommand)]
+        command: Option<LocalCommand>,
+    },
+    /// Take files such as node_modules or .env out of the next version and keep them on this computer. Lists what
+    /// should not be tracked when no path is given.
+    Untrack {
+        paths: Vec<String>,
+        /// Do not add rules to .gitignore.
+        #[arg(long)]
+        no_ignore: bool,
     },
     /// Show or choose the folders that are checked out.
     Sparse {

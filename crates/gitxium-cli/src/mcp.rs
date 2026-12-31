@@ -281,6 +281,10 @@ pub struct Follow {
     /// Your own ID for this change, new for every change. After a lost connection repeat the same call with it: the
     /// first result comes back and nothing is done twice.
     request_id: Option<String>,
+    /// After a local_files_in_the_way error: put changes that are kept on this computer only aside, and back
+    /// afterwards. The reply lists them; `overlaps` means that the user has to look at the file.
+    #[serde(default)]
+    set_local_aside: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -740,11 +744,16 @@ struct Ask {
     gate: Gate,
     plan: Option<String>,
     request: Option<String>,
+    aside: bool,
 }
 
 /// Everything in the arguments that decides what happens. Where and how to run it is handled separately.
 fn ask(tool: &'static str, params: &impl Serialize, gate: Gate) -> GitResult<Ask> {
     let mut params = to_value(params)?;
+    let aside = params
+        .as_object_mut()
+        .and_then(|fields| fields.remove("set_local_aside"))
+        .is_some_and(|value| value == true);
     let mut take = |name: &str| {
         params
             .as_object_mut()
@@ -761,6 +770,7 @@ fn ask(tool: &'static str, params: &impl Serialize, gate: Gate) -> GitResult<Ask
         gate,
         plan,
         request,
+        aside,
     })
 }
 
@@ -838,6 +848,11 @@ impl Server {
         let result = self
             .run(context, repository, move |scope, repo, cancel| {
                 let ask = ask?;
+                let repo = if ask.aside {
+                    repo.setting_local_files_aside(&[])
+                } else {
+                    repo
+                };
                 let approve = |operation: &Operation, preview: &ops::Preview, plan: &crate::plan::Plan| {
                     asking.approve(operation, preview, plan)
                 };
@@ -854,6 +869,9 @@ impl Server {
                 let build = || build(scope, &repo, cancel);
                 let mut data = execute::execute(&repo, &call, build, cancel, &mut |_| {})?;
                 extend(&repo, cancel, &mut data)?;
+                if ask.aside {
+                    data["local_files"] = json!(repo.local_files()?);
+                }
                 Ok(data)
             })
             .await;

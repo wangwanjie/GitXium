@@ -15,6 +15,7 @@ mod identity;
 mod ignore;
 mod lfs;
 mod library;
+mod local_files;
 mod maintenance;
 mod merge_traps;
 mod merging;
@@ -68,6 +69,7 @@ pub use identity::*;
 pub use ignore::*;
 pub use lfs::*;
 pub use library::*;
+pub use local_files::*;
 pub use maintenance::*;
 pub use merge_traps::*;
 pub use merging::*;
@@ -89,16 +91,15 @@ pub use tools::*;
 pub use transfer::*;
 pub use worktrees::*;
 
-/// Runs work whose result only matters as success or failure.
+/// Runs work whose result only matters as success or failure. It may be asked to do it again, when something was in the
+/// way the first time.
 pub fn run(
     repo: &Entity<RepoState>,
     op: Op,
     cx: &mut App,
-    work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+    work: impl Fn(&Repository) -> Result<()> + Send + Sync + 'static,
 ) {
-    repo.update(cx, |state, cx| {
-        state.run(op, cx, |repo, _, _| work(repo)).detach()
-    });
+    run_repeatable(repo, op, cx, move |repo, _, _| work(repo));
 }
 
 /// Waits for a preview, then shows it where its repository is by then. `None` has been reported already.
@@ -123,14 +124,12 @@ fn run_network(
     repo: &Entity<RepoState>,
     name: &'static str,
     cx: &mut App,
-    work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<()> + Send + 'static,
+    work: impl Fn(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<()> + Send + Sync + 'static,
 ) {
-    repo.update(cx, |state, cx| {
-        // A second click while syncing must not queue another round trip
-        if !state.is_busy() {
-            state.run(Op::network(name), cx, work).detach();
-        }
-    });
+    // A second click while syncing must not queue another round trip
+    if !repo.read(cx).is_busy() {
+        run_repeatable(repo, Op::network(name), cx, work);
+    }
 }
 
 // ---- Synchronization ----

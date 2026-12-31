@@ -61,6 +61,7 @@ mod keys;
 mod large;
 mod layout;
 mod lines;
+mod local_files;
 mod many_branches;
 mod menus;
 mod merge_traps;

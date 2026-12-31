@@ -78,6 +78,13 @@ fn escape(text: &str) -> String {
     escaped
 }
 
+pub(crate) fn check_rule(rule: &str) -> Result<()> {
+    if rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']) {
+        return Err(GitError::invalid(format!("not a rule: {rule:?}")));
+    }
+    Ok(())
+}
+
 impl Repository {
     /// Works out what a rule would hide. Reads only.
     pub fn preview_ignore(&self, path: &str, kind: IgnoreKind) -> Result<IgnorePreview> {
@@ -154,13 +161,11 @@ impl Repository {
 
     /// Adds the previewed rule to `.gitignore` at the top of the repository. The files themselves are not touched.
     pub fn add_ignore_rule(&self, rule: &str) -> Result<()> {
-        if rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']) {
-            return Err(GitError::invalid(format!("not a rule: {rule:?}")));
-        }
+        check_rule(rule)?;
         self.mutate("ignore.add", rule, |_| self.write_ignore_rule(rule))
     }
 
-    /// The part of `add_ignore_rule` for operations that are recorded as something else. Called inside `mutate`.
+    /// Called inside `mutate`, with a rule that was checked.
     pub(crate) fn write_ignore_rule(&self, rule: &str) -> Result<()> {
         let path = self.root().join(FILE);
         let mut text = match fs::symlink_metadata(&path) {

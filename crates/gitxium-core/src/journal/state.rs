@@ -160,7 +160,7 @@ impl Captured {
 
 /// One line of `git ls-files -s -v`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct IndexEntry {
+pub(crate) struct IndexEntry {
     pub flag: u8,
     pub mode: String,
     pub oid: Oid,

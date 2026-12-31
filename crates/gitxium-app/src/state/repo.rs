@@ -17,7 +17,9 @@ use gitxium_core::{
     flow::{FlowConfig, PendingFinish},
     graph::GraphBuilder,
     history::HistoryQuery,
+    local_files::LocalFile,
     model::{Actor, JournalEntry, Remote, Stash, Status, Worktree},
+    phantom::Phantoms,
     remote::Progress,
     runner::Cancel,
     sequence::SequenceProgress,
@@ -29,7 +31,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CommitList, ConflictDraft, FileDraft, HistoryScope, Load, RefIndex, ScopeRefs, discard,
+    CommitList, ConflictDraft, FileDraft, HistoryScope, Load, RefIndex, Retry, ScopeRefs, discard,
     history::{Ancestry, HistoryChunk, layout},
 };
 use crate::{
@@ -105,6 +107,10 @@ pub struct Completion {
     pub error: Option<GitError>,
     /// The journal entry this operation left, so a notice can lead to it.
     pub entry: Option<String>,
+    /// Set for a failure that can be tried again as it was.
+    pub retry: Option<Retry>,
+    /// Local files had to make way, so some may need a look now.
+    pub set_aside: bool,
 }
 
 /// The windows of a finished test are never closed, and Linux allows 128 watchers per user. Each test drops its own.
@@ -150,6 +156,10 @@ type Ask = Rc<dyn Fn(&App) -> bool>;
 pub struct RepoState {
     pub repo: Repository,
     pub status: Load<Arc<Status>>,
+    /// Files whose changes are kept on this computer only.
+    pub local_files: Load<Arc<Vec<LocalFile>>>,
+    /// Changes of `status` without a visible difference.
+    pub phantoms: Load<Arc<Phantoms>>,
     pub refs: Load<Arc<RefIndex>>,
     pub remotes: Load<Arc<Vec<Remote>>>,
     pub stashes: Load<Arc<Vec<Stash>>>,
@@ -175,6 +185,8 @@ pub struct RepoState {
     /// Texts written for a hosting platform and not sent yet, by what they are about.
     pub hosting_drafts: HashMap<String, String>,
     pub running: Vec<Running>,
+    /// The operation before which local files make way, and which ones.
+    pub(super) set_aside_for: Option<(&'static str, Vec<String>)>,
     pub widths: Widths,
     pub terminals: Entity<Terminals>,
     /// Custom actions that the repository brings along.
@@ -214,6 +226,8 @@ impl RepoState {
             terminals,
             shared_actions: Load::default(),
             status: Load::default(),
+            local_files: Load::default(),
+            phantoms: Load::default(),
             refs: Load::default(),
             remotes: Load::default(),
             stashes: Load::default(),
@@ -231,6 +245,7 @@ impl RepoState {
             annotations: Vec::new(),
             hosting_drafts: HashMap::new(),
             running: Vec::new(),
+            set_aside_for: None,
             widths: Widths::default(),
             unsaved_plan: None,
             history_needed: 0,
@@ -345,6 +360,8 @@ impl RepoState {
                         op: Op::quiet(WATCHING),
                         error: Some(error),
                         entry: None,
+                        retry: None,
+                        set_aside: false,
                     }));
                 }
             });
@@ -382,6 +399,12 @@ impl RepoState {
     pub fn refresh(&mut self, change: RepoChange, cx: &mut Context<Self>) {
         if change.files || change.refs {
             self.load_status(cx);
+            self.load(
+                |this| &mut this.local_files,
+                |repo| repo.local_files().map(Arc::new),
+                |_, _| {},
+                cx,
+            );
             self.load(
                 |this| &mut this.submodules,
                 |repo| repo.submodules().map(Arc::new),
@@ -515,6 +538,7 @@ impl RepoState {
                 cx.emit(RepoEvent::Status);
                 this.reload_history_if_moved(cx);
                 this.load_sequence(cx);
+                this.load_phantoms(cx);
                 this.remember(cx);
             },
             cx,
@@ -754,6 +778,17 @@ impl RepoState {
         cx: &mut Context<Self>,
         work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<T> + Send + 'static,
     ) -> Task<Option<T>> {
+        self.run_or_retry(op, None, cx, work)
+    }
+
+    /// Like `run`; a report of a failure then offers `retry` where that helps.
+    pub fn run_or_retry<T: Send + 'static>(
+        &mut self,
+        op: Op,
+        retry: Option<Retry>,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Repository, &Cancel, &mut (dyn FnMut(Progress) + Send)) -> Result<T> + Send + 'static,
+    ) -> Task<Option<T>> {
         let id = self.next_op;
         self.next_op += 1;
         let cancel = Cancel::new();
@@ -768,7 +803,9 @@ impl RepoState {
         if op.long {
             Self::follow_progress(id, progress.clone(), cx);
         }
-        let (repo, quiet) = (self.repo.clone(), op.quiet);
+        let quiet = op.quiet;
+        let repo = self.repo_for(&op);
+        let set_aside = repo.sets_local_files_aside();
         let work = cx.background_spawn(async move {
             let newest = || repo.journal(1).ok()?.pop().map(|entry| entry.id);
             let before = if quiet { None } else { newest() };
@@ -805,7 +842,14 @@ impl RepoState {
                     journal: true,
                 };
                 this.refresh(change, cx);
-                cx.emit(RepoEvent::Finished(Completion { op, error, entry }));
+                let retry = retry.filter(|_| error.is_some());
+                cx.emit(RepoEvent::Finished(Completion {
+                    op,
+                    error,
+                    entry,
+                    retry,
+                    set_aside,
+                }));
                 cx.notify();
             });
             let _ = sender.send(result.ok());

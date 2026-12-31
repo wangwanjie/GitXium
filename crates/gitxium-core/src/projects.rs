@@ -149,7 +149,7 @@ impl Skip {
         match error.code {
             ErrorCode::NoUpstream => Some(Self::NoUpstream),
             ErrorCode::NonFastForward => Some(Self::Diverged),
-            ErrorCode::DirtyWorktree => Some(Self::ChangesInTheWay),
+            ErrorCode::DirtyWorktree | ErrorCode::LocalFilesInTheWay => Some(Self::ChangesInTheWay),
             _ => None,
         }
     }

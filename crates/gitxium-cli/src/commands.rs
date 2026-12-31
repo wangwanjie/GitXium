@@ -33,7 +33,7 @@ use crate::{
     args::{BranchCommand, Cli, Command, HandoverCommand, Paths, ResolveWith, StashCommand, WorktreeCommand},
     blocks, branch_sync, branches, capabilities, compare, conflicts,
     execute::{self, Call, Failure, Gate},
-    explain, files, flows, handover, history, history_steps, hosting,
+    explain, files, flows, handover, history, history_steps, hosting, local,
     mcp::edits::steps_of,
     missing, modules,
     ops::{self, Operation},
@@ -126,7 +126,11 @@ pub fn change_with(
             text: output::preview_text(&preview),
         });
     }
-    let data = execute::execute(repo, &call, build, &Cancel::new(), &mut on_progress)?;
+    let mut data = execute::execute(repo, &call, build, &Cancel::new(), &mut on_progress)?;
+    if cli.set_local_aside {
+        // Tells which of them need a look
+        data["local_files"] = json!(repo.local_files()?);
+    }
     let text = done_text(action, &data);
     Ok(Reply { data, text })
 }
@@ -231,7 +235,10 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::Init { folder, listing } => return projects::run_init(cli, folder.as_deref(), listing),
         _ => {}
     }
-    let repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
+    let mut repo = Repository::open(directory(cli))?.with_actor(Actor::Cli);
+    if cli.set_local_aside {
+        repo = repo.setting_local_files_aside(&[]);
+    }
     match &cli.command {
         Command::Status(paging) if paging.wanted() => paged(query::status_page(
             &repo,
@@ -733,6 +740,8 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::Submodules => modules::submodule(cli, &repo, None),
         Command::Submodule { command } => modules::submodule(cli, &repo, command.as_ref()),
         Command::Lfs { command } => modules::lfs(cli, &repo, command.as_ref()),
+        Command::Local { command } => local::local(cli, &repo, command.as_ref()),
+        Command::Untrack { paths, no_ignore } => local::untrack(cli, &repo, paths, *no_ignore),
         Command::Sparse { command } => modules::sparse(cli, &repo, command.as_ref()),
         Command::Unshallow { remote } => change(cli, &repo, "fetch.unshallow", || {
             modules::unshallow(&repo, remote.clone())

@@ -209,6 +209,8 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "manage_lfs",
         "get_storage",
         "manage_storage",
+        "list_local_files",
+        "manage_local_files",
         "get_flow",
         "manage_flow",
         "get_bisect",

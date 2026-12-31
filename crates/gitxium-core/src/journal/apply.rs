@@ -806,11 +806,17 @@ fn apply_index(repo: &Repository, plan: &Plan) -> Result<()> {
     for (option, wanted) in [("--assume-unchanged", 'a'), ("--skip-worktree", 's')] {
         let (on, off): (Vec<_>, Vec<_>) = plan.flags.iter().partition(|(_, flags)| flags.contains(wanted));
         for (option, paths) in [(option.to_owned(), on), (option.replacen("--", "--no-", 1), off)] {
-            // Paths leaving the index have no flags to change
+            // Paths leaving the index have no flags to change, and conflicted ones cannot have any
+            let has_none = |path: &Raw| {
+                matches!(
+                    plan.index.get(path),
+                    Some(None | Some(IndexValue::Special(Special::Unmerged(_))))
+                )
+            };
             let paths: Vec<&Raw> = paths
                 .into_iter()
                 .map(|(path, _)| path)
-                .filter(|path| !matches!(plan.index.get(path), Some(None)))
+                .filter(|path| !has_none(path))
                 .collect();
             if !paths.is_empty() {
                 git()

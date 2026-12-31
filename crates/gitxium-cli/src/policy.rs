@@ -52,6 +52,7 @@ pub const WRITE_TOOLS: &[&str] = &[
     "correct_author",
     "remove_file_from_commits",
     "ignore_files",
+    "manage_local_files",
     "export_patch",
     "apply_patch",
     "export_file",

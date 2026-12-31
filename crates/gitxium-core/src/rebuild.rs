@@ -10,12 +10,14 @@ use std::{
 };
 
 use crate::{
+    commit::Author,
     error::{ErrorCode, GitError, Result},
     index::LITERAL,
     journal::{Raw, nul_joined, nul_split},
     model::Oid,
     repo::Repository,
     rewrite::CommitTitle,
+    runner::Git,
 };
 
 /// Why commits cannot be rewritten in the wanted way. Found before anything changes.
@@ -148,6 +150,7 @@ pub(crate) struct RawCommit {
     pub tree: Oid,
     pub parents: Vec<Oid>,
     author: Vec<u8>,
+    committer: Vec<u8>,
     /// Name and complete text of the headers besides tree, parents, author and committer.
     extra: Vec<(Vec<u8>, Vec<u8>)>,
     message: Vec<u8>,
@@ -176,6 +179,7 @@ impl RawCommit {
             tree: String::new(),
             parents: vec![],
             author: vec![],
+            committer: vec![],
             extra: vec![],
             message: message.to_vec(),
         };
@@ -190,7 +194,7 @@ impl RawCommit {
                 b"tree" => commit.tree = value(&text),
                 b"parent" => commit.parents.push(value(&text)),
                 b"author" => commit.author = text,
-                b"committer" => {}
+                b"committer" => commit.committer = text,
                 _ => commit.extra.push((name, text)),
             }
         }
@@ -296,6 +300,20 @@ impl Repository {
         self.adopt_with(name, view, (old, new), same_files, recheck)
     }
 
+    /// What `view` has made for the commit `new`, to be unpacked in the repository; `None` when nothing is missing there.
+    pub(crate) fn pack_from(&self, view: &Repository, new: &str, known: &[&str]) -> Result<Option<Vec<u8>>> {
+        if self.git().args(["cat-file", "-e", new]).output()?.code == 0 {
+            return Ok(None);
+        }
+        let without: String = known.iter().map(|commit| format!("^{commit}\n")).collect();
+        let pack = view
+            .git()
+            .args(["pack-objects", "--revs", "--stdout", "-q"])
+            .stdin(format!("{new}\n{without}"))
+            .run()?;
+        Ok(Some(pack.stdout))
+    }
+
     /// With `branch_only`, the index already is what the new version contains.
     pub(crate) fn adopt_with(
         &self,
@@ -305,21 +323,9 @@ impl Repository {
         branch_only: bool,
         recheck: impl Fn(&Repository) -> Result<()> + Send + Sync + 'static,
     ) -> Result<()> {
-        let known = self.git().args(["cat-file", "-e", new]).output()?.code == 0;
-        let pack = if known {
-            None
-        } else {
-            let pack = view
-                .git()
-                .args(["pack-objects", "--revs", "--stdout", "-q"])
-                .stdin(format!("{new}\n^{old}\n"))
-                .run()?;
-            Some(pack.stdout)
-        };
+        let pack = self.pack_from(view, new, &[old])?;
         self.only_if(None, recheck).mutate(action, target, |git| {
-            if let Some(pack) = pack {
-                git.clone().args(["unpack-objects", "-q"]).stdin(pack).run()?;
-            }
+            unpack(&git, pack)?;
             if branch_only {
                 // Refused by git if the branch is not at `old` any more
                 git.args([
@@ -339,6 +345,35 @@ impl Repository {
             Ok(())
         })
     }
+}
+
+/// Brings in what `pack_from` collected. Called inside `mutate`.
+pub(crate) fn unpack(git: &Git, pack: Option<Vec<u8>>) -> Result<()> {
+    if let Some(pack) = pack {
+        git.clone().args(["unpack-objects", "-q"]).stdin(pack).run()?;
+    }
+    Ok(())
+}
+
+/// A line such as `author Name <email> 1700000000 +0100` for another person at the same time.
+fn signed_by(line: &[u8], person: &Author) -> Result<Vec<u8>> {
+    let role = line.split(|byte| *byte == b' ').next().unwrap_or_default();
+    let time = line
+        .iter()
+        .rposition(|byte| *byte == b'>')
+        .map(|end| &line[end + 1..])
+        .ok_or_else(|| GitError::invalid("a commit has no usable author"))?;
+    let mut new = role.to_vec();
+    new.extend(format!(" {} <{}>", person.name, person.email).bytes());
+    new.extend(time);
+    Ok(new)
+}
+
+/// The address in such a line.
+fn email_in(line: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(line);
+    let (_, rest) = text.split_once('<')?;
+    Some(rest.split_once('>')?.0.trim().to_lowercase())
 }
 
 /// The contents in the output of `cat-file --batch`.
@@ -476,13 +511,7 @@ impl Rebuild {
         if complete && message.is_none() && commit.tree == tree && commit.parents == parents {
             return Ok(commit.id);
         }
-        if self.cut.contains(old) {
-            return Err(GitError::invalid(format!(
-                "the history before {} is missing in this shallow clone",
-                &old[..10]
-            ))
-            .with_hint("Fetch the complete history first."));
-        }
+        self.refuse_cut(old)?;
         let mut data = format!("tree {tree}\n").into_bytes();
         for parent in parents {
             data.extend(format!("parent {parent}\n").bytes());
@@ -520,6 +549,21 @@ impl Rebuild {
             }
             None => data.extend(&commit.message),
         }
+        self.store(data, tree)
+    }
+
+    fn refuse_cut(&self, old: &str) -> Result<()> {
+        if !self.cut.contains(old) {
+            return Ok(());
+        }
+        Err(GitError::invalid(format!(
+            "the history before {} is missing in this shallow clone",
+            &old[..10]
+        ))
+        .with_hint("Fetch the complete history first."))
+    }
+
+    fn store(&mut self, data: Vec<u8>, tree: &str) -> Result<Oid> {
         let id = self
             .view
             .git()
@@ -530,6 +574,64 @@ impl Rebuild {
             .line();
         self.trees.insert(id.clone(), tree.to_owned());
         Ok(id)
+    }
+
+    /// Puts an old commit on the new version of its parents and leaves everything else as it is, both dates included.
+    /// `author` replaces who wrote it, and who committed it where that was the same person.
+    pub fn relabel(&mut self, id: &str, author: Option<&Author>) -> Result<()> {
+        let commit = self.commit(id)?.clone();
+        let parents: Vec<Oid> = commit.parents.iter().filter_map(|parent| self.now(parent)).collect();
+        if author.is_none() && parents == commit.parents {
+            return Ok(());
+        }
+        self.refuse_cut(id)?;
+        let (mut wrote, mut committed, mut message) =
+            (commit.author.clone(), commit.committer.clone(), commit.message.clone());
+        // One commit has only one encoding, and a name is UTF-8
+        let recoded = commit.encoding() && author.is_some_and(|author| !author.name.is_ascii());
+        if recoded {
+            let read = |format: &str| -> Result<Vec<u8>> {
+                Ok(self
+                    .view
+                    .git()
+                    .args(["log", "-1", "--no-show-signature", "--encoding=UTF-8"])
+                    .args(["--date=raw", &format!("--format={format}"), id])
+                    .run()?
+                    .stdout)
+            };
+            committed = read("committer %cn <%ce> %cd")?;
+            message = read("%B")?;
+            // Git ends its output with a line break of its own
+            message.pop();
+        }
+        if let Some(author) = author {
+            let before = email_in(&wrote);
+            wrote = signed_by(&wrote, author)?;
+            if before.is_some() && email_in(&committed) == before {
+                committed = signed_by(&committed, author)?;
+            }
+        }
+        let mut data = format!("tree {}\n", commit.tree).into_bytes();
+        for parent in &parents {
+            data.extend(format!("parent {parent}\n").bytes());
+        }
+        data.extend(wrote);
+        data.extend(committed);
+        for (name, text) in &commit.extra {
+            let keep = match name.as_slice() {
+                b"encoding" => !recoded,
+                b"mergetag" => commit.parents == parents,
+                name => !name.starts_with(b"gpgsig"),
+            };
+            if keep {
+                data.extend(text);
+            }
+        }
+        data.push(b'\n');
+        data.extend(message);
+        let new = self.store(data, &commit.tree)?;
+        self.becomes(id, Some(new));
+        Ok(())
     }
 
     /// Repeats the change of a commit on another tree and returns the new tree.
@@ -900,7 +1002,7 @@ impl Rebuild {
     }
 
     /// For the scratch index, which always holds complete trees.
-    fn index_git(&self) -> crate::runner::Git {
+    fn index_git(&self) -> Git {
         self.view.git().writes().args([
             "-c",
             "core.sparseCheckout=false",

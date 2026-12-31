@@ -342,7 +342,7 @@ impl Repository {
     }
 
     /// The given commits and everything on the way from them to `head`, oldest first.
-    fn descendants(&self, wanted: &HashSet<Oid>, head: &str) -> Result<Vec<Node>> {
+    pub(crate) fn descendants(&self, wanted: &HashSet<Oid>, head: &str) -> Result<Vec<Node>> {
         let oldest = self
             .git()
             .args(["merge-base", "--octopus"])
@@ -515,9 +515,9 @@ impl Repository {
 }
 
 /// A commit with its parents.
-struct Node {
-    id: Oid,
-    parents: Vec<Oid>,
+pub(crate) struct Node {
+    pub id: Oid,
+    pub parents: Vec<Oid>,
 }
 
 /// Why these commits, oldest first, are not one uninterrupted stretch.

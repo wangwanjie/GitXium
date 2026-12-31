@@ -327,6 +327,11 @@ impl Repository {
                         "The remote already has a tag with this name that points elsewhere. Use another name."
                             .into(),
                     );
+                } else if crate::fixes::names_files(&error) {
+                    error.hint = Some(
+                        "The remote does not accept a file. Take it out of the commits that were not pushed yet, then push again."
+                            .into(),
+                    );
                 } else if !settled {
                     error.hint = Some(
                         "The remote may have received it before the connection ended. Fetch and compare before pushing again."

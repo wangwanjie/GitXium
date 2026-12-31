@@ -342,6 +342,14 @@ pub fn file_note(root: &std::path::Path, path: &str) -> Option<FindingKind> {
     (file.is_file() && file.len() > LARGE_FILE).then_some(FindingKind::LargeFile)
 }
 
+/// Like `file_note`, for a file of a commit.
+pub(crate) fn name_note(path: &str, size: u64) -> Option<FindingKind> {
+    if unwanted(path).is_some() {
+        return Some(FindingKind::Unwanted);
+    }
+    (size > LARGE_FILE).then_some(FindingKind::LargeFile)
+}
+
 /// A file with staged changes.
 #[derive(Clone)]
 struct Staged {

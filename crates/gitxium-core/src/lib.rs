@@ -26,6 +26,7 @@ pub mod edit_commit;
 pub mod encoding;
 pub mod error;
 pub mod fingerprint;
+pub mod fixes;
 pub mod flow;
 pub mod graph;
 pub mod handover;

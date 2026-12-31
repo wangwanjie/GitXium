@@ -157,36 +157,39 @@ impl Repository {
         if rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']) {
             return Err(GitError::invalid(format!("not a rule: {rule:?}")));
         }
-        self.mutate("ignore.add", rule, |_| {
-            let path = self.root().join(FILE);
-            let mut text = match fs::symlink_metadata(&path) {
-                // Writing through a link would change a file somewhere else
-                Ok(entry) if !entry.is_file() => {
-                    return Err(GitError::invalid(".gitignore is not a regular file"));
-                }
-                Ok(_) => fs::read(&path)?,
-                Err(error) if error.kind() == ErrorKind::NotFound => vec![],
-                Err(error) => return Err(error.into()),
-            };
-            if text
-                .split(|byte| *byte == b'\n')
-                .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == rule.as_bytes())
-            {
-                return Ok(());
+        self.mutate("ignore.add", rule, |_| self.write_ignore_rule(rule))
+    }
+
+    /// The part of `add_ignore_rule` for operations that are recorded as something else. Called inside `mutate`.
+    pub(crate) fn write_ignore_rule(&self, rule: &str) -> Result<()> {
+        let path = self.root().join(FILE);
+        let mut text = match fs::symlink_metadata(&path) {
+            // Writing through a link would change a file somewhere else
+            Ok(entry) if !entry.is_file() => {
+                return Err(GitError::invalid(".gitignore is not a regular file"));
             }
-            let line_end: &[u8] = if text.windows(2).any(|pair| pair == b"\r\n") {
-                b"\r\n"
-            } else {
-                b"\n"
-            };
-            if !text.is_empty() && !text.ends_with(b"\n") {
-                text.extend_from_slice(line_end);
-            }
-            text.extend_from_slice(rule.as_bytes());
+            Ok(_) => fs::read(&path)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => vec![],
+            Err(error) => return Err(error.into()),
+        };
+        if text
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == rule.as_bytes())
+        {
+            return Ok(());
+        }
+        let line_end: &[u8] = if text.windows(2).any(|pair| pair == b"\r\n") {
+            b"\r\n"
+        } else {
+            b"\n"
+        };
+        if !text.is_empty() && !text.ends_with(b"\n") {
             text.extend_from_slice(line_end);
-            fs::write(&path, text)?;
-            Ok(())
-        })
+        }
+        text.extend_from_slice(rule.as_bytes());
+        text.extend_from_slice(line_end);
+        fs::write(&path, text)?;
+        Ok(())
     }
 
     /// Lists what is left out and the rule responsible, at most `limit` entries. The flag tells whether there are more.

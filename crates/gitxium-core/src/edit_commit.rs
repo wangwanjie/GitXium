@@ -448,7 +448,7 @@ impl Repository {
     }
 
     /// Other local branches, tags and folders without a branch that have the commit in their history.
-    fn other_holders(&self, commit: &str, branch: Option<&str>) -> Result<Vec<String>> {
+    pub(crate) fn other_holders(&self, commit: &str, branch: Option<&str>) -> Result<Vec<String>> {
         let own = branch.map(|branch| format!("refs/heads/{branch}"));
         let output = self
             .git()

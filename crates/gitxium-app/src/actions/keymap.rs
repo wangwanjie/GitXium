@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use super::{
-    APP_CONTEXT, Activate, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious,
+    APP_CONTEXT, Activate, AltAlone, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectFirst,
+    SelectLast, SelectNext, SelectPrevious,
     registry::{self, Command},
     schemes::Scheme,
 };
@@ -387,7 +387,7 @@ pub fn apply(cx: &mut App) -> bool {
     bindings.extend(bind("menu", Box::new(ShowContextMenu), None, cx));
     if !cfg!(target_os = "macos") {
         // Pressed and released on its own, as in every other window there
-        bindings.extend(bind("alt", registry::MENU_BAR.action(), app, cx));
+        bindings.extend(bind("alt", Box::new(AltAlone), app, cx));
         // The component library only knows Ctrl+Y there
         bindings.extend(bind("ctrl-shift-z", Box::new(input::Redo), Some("Input"), cx));
     }

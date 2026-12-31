@@ -112,7 +112,7 @@ fn open(what: What, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let (handle, _) = opening.await?;
-        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        cx.update(|cx| handle.update(cx, |_, window, cx| windows::activate(window, cx)))
     })
     .detach_and_log_err(cx);
 }

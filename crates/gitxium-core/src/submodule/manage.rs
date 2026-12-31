@@ -244,7 +244,12 @@ fn check_followed(branch: &str) -> Result<()> {
 
 /// Resolves an address such as `../lib.git` the way Git does: from the address of the repository around it.
 fn resolve_address(base: &str, url: &str) -> String {
-    let mut base = base.trim_end_matches('/').to_owned();
+    // A folder of Windows, such as `C:\team\app`. Everywhere else a backslash is a letter like any other.
+    let is_windows_path = base.starts_with(r"\\") || base.get(1..3) == Some(r":\");
+    let is_separator = |letter: char| letter == '/' || letter == ':' || is_windows_path && letter == '\\';
+    let mut base = base
+        .trim_end_matches(|letter| letter != ':' && is_separator(letter))
+        .to_owned();
     let mut rest = url;
     let mut separator = '/';
     loop {
@@ -252,7 +257,7 @@ fn resolve_address(base: &str, url: &str) -> String {
             rest = next;
         } else if let Some(next) = rest.strip_prefix("../") {
             rest = next;
-            let Some(at) = base.rfind(['/', ':']) else {
+            let Some(at) = base.rfind(is_separator) else {
                 break;
             };
             separator = if base[at..].starts_with(':') { ':' } else { '/' };

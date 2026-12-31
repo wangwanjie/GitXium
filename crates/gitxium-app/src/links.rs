@@ -52,7 +52,7 @@ pub fn follow_all(links: Vec<String>, cx: &mut App) {
     }
     cx.activate(true);
     in_front(cx, move |_, window, cx| {
-        window.activate_window();
+        windows::activate(window, cx);
         for text in links {
             follow(&text, window, cx);
         }

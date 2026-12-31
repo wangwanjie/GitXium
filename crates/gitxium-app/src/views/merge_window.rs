@@ -121,7 +121,7 @@ fn open_window(
     });
     cx.spawn(async move |cx| {
         let (handle, _) = opening.await?;
-        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))?;
+        cx.update(|cx| handle.update(cx, |_, window, cx| windows::activate(window, cx)))?;
         Ok(handle)
     })
 }
@@ -149,7 +149,10 @@ pub fn open_conflict(state: &Entity<RepoState>, path: String, begun: Begun, cx: 
         Some(None) => return,
         Some(Some(window)) => {
             // Fails once it was closed
-            if window.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            if window
+                .update(cx, |_, window, cx| windows::activate(window, cx))
+                .is_ok()
+            {
                 return;
             }
         }

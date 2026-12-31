@@ -486,7 +486,7 @@ impl Shell {
         let path = repo.root().to_path_buf();
         if let Some((id, tab)) = windows::elsewhere(&key, &path, self.window, cx) {
             windows::later(id, cx, move |shell, window, cx| {
-                window.activate_window();
+                windows::activate(window, cx);
                 shell.ask_for_terminal(&tab, start.terminal(), window, cx);
                 shell.show_key(&tab, window, cx);
             });
@@ -1276,6 +1276,11 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .key_context(APP_CONTEXT)
             .capture_key_up(|_, _, cx| actions::keymap::released(cx))
+            .on_action(cx.listener(|this, _: &actions::AltAlone, window, cx| {
+                if !windows::takes_alt(cx) {
+                    this.open_menu_bar(window, cx);
+                }
+            }))
             .bg(surface::base(cx))
             .text_color(cx.theme().foreground);
         let root = actions::attach(root);

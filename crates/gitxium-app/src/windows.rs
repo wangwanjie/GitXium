@@ -4,6 +4,7 @@
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -294,10 +295,29 @@ pub fn later(
     });
 }
 
+/// Set while Windows may still report the Alt key that `activate` caused.
+#[derive(Default)]
+struct Activated(Option<Instant>);
+
+impl Global for Activated {}
+
+/// Brings a window to the front. Windows only allows that after some input, so GPUI presses and releases Alt there,
+/// which reads like the user reaching for the menu bar.
+pub fn activate(window: &Window, cx: &mut App) {
+    cx.default_global::<Activated>().0 = Some(Instant::now());
+    window.activate_window();
+}
+
+/// Whether Alt was pressed by `activate` and not by the user. Counts for one press only.
+pub fn takes_alt(cx: &mut App) -> bool {
+    let activated = cx.default_global::<Activated>().0.take();
+    activated.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+}
+
 /// Brings a window to the front, and in it the tab of a worktree.
 pub fn bring_forward(id: WindowId, key: Option<PathBuf>, cx: &mut App) {
     later(id, cx, move |shell, window, cx| {
-        window.activate_window();
+        activate(window, cx);
         if let Some(key) = key {
             shell.show_key(&key, window, cx);
         }
@@ -454,7 +474,7 @@ pub fn restore(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
         if let Some(front) = front {
             cx.update(|cx| {
                 later(front.window_id(), cx, move |shell, window, cx| {
-                    window.activate_window();
+                    activate(window, cx);
                     shortcuts::explain_changes(window, cx);
                     shell.check_git(window, cx);
                     // Whoever comes for a certain project is not kept from it
@@ -481,7 +501,7 @@ pub fn open_requested(folders: Vec<PathBuf>, cx: &mut App) -> Task<()> {
     };
     later(front, cx, move |shell, window, cx| {
         if folders.is_empty() || !window.has_active_dialog(cx) {
-            window.activate_window();
+            activate(window, cx);
             shell.open_all(folders, window, cx);
         } else {
             // Whatever is said about these folders must not cover the question that is open there
@@ -620,7 +640,7 @@ fn hand_over(key: &Path, from: WindowId, to: WindowId, at: Option<usize>, cx: &m
         let _ = handle.update(cx, |_, window, cx| {
             if let Some(parcel) = parcel.take() {
                 shell.update(cx, |shell, cx| shell.accept(parcel, at, window, cx));
-                window.activate_window();
+                activate(window, cx);
             }
         });
         parcel.is_none()

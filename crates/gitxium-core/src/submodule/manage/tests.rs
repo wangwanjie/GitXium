@@ -215,6 +215,9 @@ fn relative_addresses_start_at_the_remote() {
         ("git@host:app.git", "../lib.git", "git@host:lib.git"),
         ("git@host:team/app.git", "../lib.git/", "git@host:team/lib.git"),
         ("/srv/app", "./lib", "/srv/app/lib"),
+        (r"C:\team\app.git", "../lib.git", r"C:\team/lib.git"),
+        (r"\\nas\team\app\", "../../x/lib", r"\\nas/x/lib"),
+        (r"/srv/odd\name", "../lib", "/srv/lib"),
     ] {
         assert_eq!(resolve_address(base, url), full, "{base} {url}");
     }

@@ -170,7 +170,7 @@ fn ask(what: What, cx: &mut App) {
     if let Some((id, _)) = open.filter(|(_, open)| !open.read(cx).answered) {
         // It may be in a window behind this one, and then nothing would seem to happen
         if let Some(handle) = handle_of(id, cx) {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            let _ = handle.update(cx, |_, window, cx| crate::windows::activate(window, cx));
         }
         return;
     }
@@ -190,7 +190,7 @@ fn ask(what: What, cx: &mut App) {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
+        crate::windows::activate(window, cx);
         let view = cx.new(|cx| Closing::new(what, window, cx));
         cx.default_global::<Asking>().0 = Some((window.window_handle().window_id(), view.downgrade()));
         let (keep, shown) = (view.read(cx).keep.clone(), view.clone());

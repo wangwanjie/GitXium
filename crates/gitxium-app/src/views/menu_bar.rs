@@ -14,7 +14,7 @@ use gpui_kit::{
     },
     deferred, div,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 
 use crate::{
@@ -76,8 +76,10 @@ impl MenuBar {
         }
         let (title, entries) = menus.swap_remove(ix);
         let before = self.before.clone();
+        // One that has to scroll in a low window would take all the width it may have
+        let widest = rems(24.).to_pixels(window.rem_size());
         let popup = PopupMenu::build(window, cx, |menu, window, cx| {
-            let menu = menu.accessibility_label(title);
+            let menu = menu.accessibility_label(title).max_w(widest);
             let menu = match &before {
                 Some(focus) => menu.action_context(focus.clone()),
                 None => menu,

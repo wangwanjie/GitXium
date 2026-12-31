@@ -202,6 +202,29 @@ async fn the_window_menu_works_with_the_keyboard_alone(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+async fn coming_to_the_front_does_not_open_the_window_menu(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.act(cx, |_, cx| {
+        ui.shell.update(cx, |shell, cx| shell.use_own_menu_bar(cx));
+    });
+    let alt = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::actions::AltAlone), cx)
+        });
+        cx.run_until_parked();
+    };
+    ui.act(cx, |window, cx| crate::windows::activate(window, cx));
+    alt(cx);
+    assert!(!ui.shows(cx, "popup-menu"));
+    // The next one is the user's
+    alt(cx);
+    ui.wait_for(cx, "popup-menu").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "popup-menu").await;
+}
+
+#[gpui_kit::test]
 async fn the_window_menu_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, false).await;

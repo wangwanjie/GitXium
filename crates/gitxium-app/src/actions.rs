@@ -84,6 +84,7 @@ gpui_kit::actions!(
         UnstageSelected,
         Activate,
         Dismiss,
+        AltAlone,
         Sync,
         Fetch,
         Pull,

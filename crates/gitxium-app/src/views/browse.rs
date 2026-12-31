@@ -161,7 +161,7 @@ fn open(repo: &Entity<RepoState>, version: Version, cx: &mut App) {
         };
         if is_same {
             cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
+                let _ = window.update(cx, |_, window, cx| crate::windows::activate(window, cx));
             });
             return;
         }
@@ -180,7 +180,7 @@ fn open(repo: &Entity<RepoState>, version: Version, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let (handle, _) = opening.await?;
-        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        cx.update(|cx| handle.update(cx, |_, window, cx| crate::windows::activate(window, cx)))
     })
     .detach_and_log_err(cx);
 }

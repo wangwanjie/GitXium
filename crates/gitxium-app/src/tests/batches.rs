@@ -30,6 +30,10 @@ async fn several_files_of_a_commit_are_restored_and_exported(cx: &mut TestAppCon
     // With a single file, so that the files on show can be told apart from those of the old commit
     repo.commit("top.txt", "top\n", "Top");
     let ui = Ui::repo(cx, &repo, false).await;
+    // Listed by path, without folders
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| settings.history.tree = false);
+    });
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &old).await;
     ui.click(cx, &old);

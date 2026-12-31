@@ -114,5 +114,10 @@
   "past.files.restore_effect": "只改變這些檔案，暫存區不變。",
   "past.files.restore_title": "從這個版本還原 {count} 個檔案？",
   "past.files.stage_effect": "只改變這些檔案的暫存內容，工作目錄裡的檔案不變。",
-  "past.files.stage_title": "取代 {count} 個檔案的暫存內容？"
+  "past.files.stage_title": "取代 {count} 個檔案的暫存內容？",
+  "past.tree.flat": "平鋪",
+  "past.tree.fold": "全部摺疊",
+  "past.tree.title": "更改的檔案",
+  "past.tree.tree": "樹狀",
+  "past.tree.unfold": "全部展開"
 }

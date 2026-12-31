@@ -114,5 +114,10 @@
   "past.files.restore_effect": "変わるのはこれらのファイルだけです。ステージの内容はそのままです。",
   "past.files.restore_title": "このバージョンから {count} 個のファイルを戻しますか？",
   "past.files.stage_effect": "変わるのはこれらのファイルのステージ内容だけです。フォルダー内のファイルはそのままです。",
-  "past.files.stage_title": "{count} 個のファイルのステージ内容を置き換えますか？"
+  "past.files.stage_title": "{count} 個のファイルのステージ内容を置き換えますか？",
+  "past.tree.flat": "一覧",
+  "past.tree.fold": "すべて折りたたむ",
+  "past.tree.title": "変更されたファイル",
+  "past.tree.tree": "ツリー",
+  "past.tree.unfold": "すべて展開"
 }

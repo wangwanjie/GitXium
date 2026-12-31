@@ -114,5 +114,10 @@
   "past.files.restore_effect": "只改变这些文件，暂存区不变。",
   "past.files.restore_title": "从这个版本恢复 {count} 个文件？",
   "past.files.stage_effect": "只改变这些文件的暂存内容，工作目录里的文件不变。",
-  "past.files.stage_title": "替换 {count} 个文件的暂存内容？"
+  "past.files.stage_title": "替换 {count} 个文件的暂存内容？",
+  "past.tree.flat": "平铺",
+  "past.tree.fold": "全部折叠",
+  "past.tree.title": "更改的文件",
+  "past.tree.tree": "树形",
+  "past.tree.unfold": "全部展开"
 }

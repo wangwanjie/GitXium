@@ -68,6 +68,10 @@ pub struct HistoryLayout {
     pub info_width: f32,
     /// Of message and files where the diff is below them, in pixels.
     pub info_height: f32,
+    /// How much of message and files the message takes; `None` fits it to its text.
+    pub message_share: Option<f32>,
+    /// The files of a commit as a tree of folders instead of a plain list.
+    pub tree: bool,
 }
 
 impl Default for HistoryLayout {
@@ -85,6 +89,8 @@ impl Default for HistoryLayout {
             detail_height: 380.,
             info_width: 380.,
             info_height: 340.,
+            message_share: None,
+            tree: true,
         }
     }
 }

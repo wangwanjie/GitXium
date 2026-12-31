@@ -12,17 +12,17 @@ impl Ui {
         });
     }
 
-    fn area(&self, cx: &mut TestAppContext, name: &str) -> Bounds<gpui_kit::Pixels> {
+    pub(super) fn area(&self, cx: &mut TestAppContext, name: &str) -> Bounds<gpui_kit::Pixels> {
         let name = id(name.to_owned());
         self.act(cx, |window, _| window.find(name).bounds())
     }
 
     /// Commit and path of the diff on screen.
-    fn on_show(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
+    pub(super) fn on_show(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
         self.act(cx, |_, cx| shown(self, cx))
     }
 
-    async fn wait_diff(&self, cx: &mut TestAppContext, commit: &str, path: &str) {
+    pub(super) async fn wait_diff(&self, cx: &mut TestAppContext, commit: &str, path: &str) {
         let wanted = Some((commit.to_owned(), path.to_owned()));
         self.wait(cx, |_, cx| shown(self, cx) == wanted).await;
     }
@@ -38,7 +38,7 @@ impl Ui {
         })
     }
 
-    fn press_all(&self, cx: &mut TestAppContext, keys: &[&str]) {
+    pub(super) fn press_all(&self, cx: &mut TestAppContext, keys: &[&str]) {
         for key in keys {
             self.press(cx, key);
         }
@@ -70,7 +70,7 @@ fn varied() -> (TestRepo, [String; 3]) {
     (repo, [three, nothing, one])
 }
 
-async fn open(cx: &mut TestAppContext, repo: &TestRepo, motion: Motion) -> Ui {
+pub(super) async fn open(cx: &mut TestAppContext, repo: &TestRepo, motion: Motion) -> Ui {
     let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
         settings.simple = false;
         settings.desktop.motion = motion;

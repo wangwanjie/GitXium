@@ -43,6 +43,7 @@ mod batches;
 mod branch_sync;
 mod browse;
 mod closing;
+mod commit_files;
 mod commits;
 mod compare;
 mod conflicts;

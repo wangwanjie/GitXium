@@ -2,6 +2,7 @@
 //! or were left behind by one that crashed or was killed. This finds out which, and removes the latter.
 
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -18,6 +19,9 @@ use crate::{
 
 /// Programs that write the index themselves, without a Git process, hold the lock for a moment only.
 const SETTLED: Duration = Duration::from_secs(10);
+
+/// By how much the start of a process and the time of a file may be off.
+const EXACT: Duration = Duration::from_secs(5);
 
 /// Commands of Git that never take a lock which others run into. GitXium and editors keep some of them running.
 const HARMLESS: [&str; 12] = [
@@ -67,6 +71,8 @@ struct Running {
     command: String,
     /// The folder it works in, where the system tells.
     folder: Option<PathBuf>,
+    /// How long it has been running, where the folder is not known.
+    age: Option<Duration>,
 }
 
 /// The lock file an error names, for example `Unable to create '/x/.git/index.lock': File exists.`
@@ -184,24 +190,29 @@ fn verdict(running: Option<Vec<Running>>, folders: &[PathBuf], age: Duration) ->
     let Some(running) = running else {
         return (LockState::Unclear, vec![]);
     };
-    let me = std::process::id();
+    let ours = descendants(std::process::id(), &running);
+    let folders: Vec<(&PathBuf, String)> = folders
+        .iter()
+        .map(|folder| (folder, comparable(&folder.to_string_lossy())))
+        .collect();
     let mut here = vec![];
     let mut elsewhere = vec![];
     for process in running {
         // Ours only read: writers wait for the lock that is held right now
-        if process.parent == me || is_harmless(&process.command) {
+        if ours.contains(&process.pid) || is_harmless(&process.command) {
             continue;
         }
-        let named = folders
-            .iter()
-            .any(|folder| process.command.contains(&*folder.to_string_lossy()));
+        let command = comparable(&process.command);
+        let named = folders.iter().any(|(_, name)| command.contains(name.as_str()));
         match &process.folder {
             _ if named => here.push(process.command),
-            Some(folder) if folders.iter().any(|known| folder.starts_with(known)) => {
+            Some(folder) if folders.iter().any(|(known, _)| folder.starts_with(known)) => {
                 here.push(process.command);
             }
             // It works for another repository
             Some(_) => {}
+            // Whoever holds the lock was there before it. The rest is for times that are not exact
+            None if process.age.is_some_and(|running| running + EXACT < age) => {}
             None => elsewhere.push(process.command),
         }
     }
@@ -213,6 +224,32 @@ fn verdict(running: Option<Vec<Running>>, folders: &[PathBuf], age: Duration) ->
         (LockState::Unclear, elsewhere)
     } else {
         (LockState::LeftOver, vec![])
+    }
+}
+
+/// The Git processes `me` has started, also through another one: on Windows, `git.exe` only starts the real one. A shell
+/// in between ends the chain, since the user decides what runs in there.
+fn descendants(me: u32, running: &[Running]) -> HashSet<u32> {
+    let mut found = HashSet::from([me]);
+    loop {
+        let before = found.len();
+        for process in running {
+            if found.contains(&process.parent) {
+                found.insert(process.pid);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Windows takes both slashes and does not tell upper from lower case.
+fn comparable(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_owned()
     }
 }
 
@@ -297,6 +334,17 @@ fn running() -> Option<Vec<Running>> {
             process.folder = folders.get(&process.pid).cloned();
         }
     }
+    // One that has ended since it was listed has no folder, and holds nothing any more
+    let lost: Vec<String> = found
+        .iter()
+        .filter(|process| process.folder.is_none())
+        .map(|process| process.pid.to_string())
+        .collect();
+    if !lost.is_empty() {
+        let text = ask("ps", &["-o", "pid=", "-p", &lost.join(",")])?;
+        let alive: Vec<u32> = text.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        found.retain(|process| process.folder.is_some() || alive.contains(&process.pid));
+    }
     Some(found)
 }
 
@@ -327,6 +375,7 @@ fn parse_ps(text: &str) -> Vec<Running> {
                 parent: parent.parse().ok()?,
                 command: command.to_owned(),
                 folder: None,
+                age: None,
             })
         })
         .collect()
@@ -374,12 +423,13 @@ fn unescaped(text: &str) -> String {
     String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// Windows does not tell the folder of another process, only its command.
+/// Windows does not tell the folder of another process, only its command and when it began.
 #[cfg(windows)]
 fn running() -> Option<Vec<Running>> {
     const SCRIPT: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;\
         Get-CimInstance Win32_Process -Filter \"Name='git.exe'\" | \
-        ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }; 'done'";
+        ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) \
+        $([int]((Get-Date) - $_.CreationDate).TotalSeconds) $($_.CommandLine)\" }; 'done'";
     let text = ask(
         "powershell",
         &["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
@@ -395,10 +445,11 @@ fn running() -> Option<Vec<Running>> {
         return None;
     }
     let parse = |line: &&str| {
-        let mut fields = line.splitn(3, ' ');
+        let mut fields = line.splitn(4, ' ');
         Some(Running {
             pid: fields.next()?.parse().ok()?,
             parent: fields.next()?.parse().ok()?,
+            age: fields.next()?.parse().ok().map(Duration::from_secs),
             command: fields.next().unwrap_or_default().to_owned(),
             folder: None,
         })
@@ -417,6 +468,7 @@ mod tests {
             parent: 1,
             command: command.into(),
             folder: folder.map(PathBuf::from),
+            age: None,
         }
     }
 
@@ -441,7 +493,15 @@ mod tests {
         let other = process("git commit", Some("/work/application"));
         assert_eq!(judged(vec![other], 60), LockState::LeftOver);
         let nowhere = process("git commit", None);
-        assert_eq!(judged(vec![nowhere], 60), LockState::Unclear);
+        assert_eq!(judged(vec![nowhere.clone()], 60), LockState::Unclear);
+        // One that began after the lock was made cannot have made it
+        let running = |seconds| Running {
+            age: Some(Duration::from_secs(seconds)),
+            ..nowhere.clone()
+        };
+        assert_eq!(judged(vec![running(20)], 60), LockState::LeftOver);
+        assert_eq!(judged(vec![running(58)], 60), LockState::Unclear);
+        assert_eq!(judged(vec![running(90)], 60), LockState::Unclear);
         assert_eq!(verdict(None, &[], Duration::from_secs(60)).0, LockState::Unclear);
     }
 
@@ -461,6 +521,28 @@ mod tests {
         for command in ["git rebase main", "git -c a=b commit -m log", "git"] {
             assert!(!is_harmless(command), "{command}");
         }
+    }
+
+    #[test]
+    fn own_processes_are_told_apart_through_a_wrapper() {
+        let me = std::process::id();
+        let git = |pid, parent| Running {
+            pid,
+            parent,
+            ..process("git status", Some("/work/app"))
+        };
+        // Listed in any order
+        assert_eq!(judged(vec![git(3, 2), git(2, me)], 60), LockState::LeftOver);
+        assert_eq!(judged(vec![git(3, 9), git(2, me)], 60), LockState::InUse);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_recognized_however_it_is_written() {
+        let named = process("git -C \"c:/Work/App\" commit", None);
+        let folders = [PathBuf::from("C:\\work\\app")];
+        let state = verdict(Some(vec![named]), &folders, Duration::from_secs(60)).0;
+        assert_eq!(state, LockState::InUse);
     }
 
     #[cfg(unix)]
@@ -491,6 +573,12 @@ mod tests {
         repo.write("a", "2");
         let error = repo.repo.stage(&["a".into()]).unwrap_err();
         assert_eq!(error.code, ErrorCode::Locked);
+        let touch = |time: SystemTime| {
+            let file = fs::File::options().write(true).open(&lock).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        // On a slow machine the lines above take longer than a lock counts as fresh
+        touch(SystemTime::now() + Duration::from_secs(600));
         let fresh = repo.repo.lock_file(Some(&error)).unwrap().unwrap();
         assert_eq!(fresh.state, LockState::Fresh);
         assert_eq!(
@@ -499,20 +587,14 @@ mod tests {
         );
         assert!(lock.exists());
 
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        let file = fs::File::options().write(true).open(&lock).unwrap();
-        file.set_modified(old).unwrap();
-        drop(file);
+        touch(SystemTime::now() - Duration::from_secs(3600));
         // It is another one now, or so it looks
         assert_eq!(
             repo.repo.remove_lock(&fresh, false).unwrap_err().code,
             ErrorCode::Locked
         );
         let seen = repo.repo.lock_file(Some(&error)).unwrap().unwrap();
-        // Windows cannot tell where the processes of other tests are
-        if cfg!(unix) {
-            assert_eq!(seen.state, LockState::LeftOver, "{seen:?}");
-        }
+        assert_eq!(seen.state, LockState::LeftOver, "{seen:?}");
         assert!(seen.age >= 3600);
         repo.repo.remove_lock(&seen, true).unwrap();
         assert!(!lock.exists());
@@ -553,6 +635,70 @@ mod tests {
         assert_eq!(state, Some(LockState::InUse));
         assert_eq!(refused.code, ErrorCode::Locked);
         assert!(lock.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_tells_about_a_lock() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1", "one");
+        let lock = repo.path().join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        let file = fs::File::options().write(true).open(&lock).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        // A program that has the file open needs no further proof
+        assert_eq!(
+            repo.repo.lock_file(None).unwrap().unwrap().state,
+            LockState::InUse
+        );
+        drop(file);
+        // Below another program, so that it does not belong to this process
+        let start = |options: &[&str]| {
+            Command::new("cmd")
+                .args(["/c", "git"])
+                .args(options)
+                .args(["hash-object", "--stdin"])
+                .current_dir(repo.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let made = |seconds: u64| {
+            let file = fs::File::options().write(true).open(&lock).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+            drop(file);
+            repo.repo.lock_file(None).unwrap().unwrap()
+        };
+        let mut shell = start(&[]);
+        std::thread::sleep(Duration::from_secs(40));
+        let unclear = made(15);
+        assert!(
+            unclear
+                .commands
+                .iter()
+                .any(|command| command.contains("hash-object"))
+        );
+        assert_eq!(unclear.state, LockState::Unclear);
+        assert!(repo.repo.remove_lock(&unclear, false).is_err() && lock.exists());
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
+
+        let root = repo.path().to_string_lossy().into_owned();
+        let mut shell = start(&["-C", &root]);
+        std::thread::sleep(Duration::from_secs(5));
+        let used = made(3600);
+        assert_eq!(used.state, LockState::InUse, "{used:?}");
+        assert!(repo.repo.remove_lock(&used, true).is_err() && lock.exists());
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
+        // Processes of other tests are younger than this lock
+        let old = made(24 * 3600);
+        assert_eq!(old.state, LockState::LeftOver, "{old:?}");
+        repo.repo.remove_lock(&old, false).unwrap();
+        assert!(!lock.exists());
     }
 
     #[test]

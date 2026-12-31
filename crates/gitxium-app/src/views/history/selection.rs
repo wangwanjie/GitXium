@@ -218,6 +218,7 @@ impl HistoryView {
                 .item(item(&registry::DROP_COMMIT, &target, cx))
                 .separator()
                 .item(item(&registry::COPY_COMMIT, &target, cx))
+                .item(item(&registry::COPY_MESSAGE, &target, cx))
                 .item(item(&registry::EXPORT_COMMIT, &target, cx))
         })
     }

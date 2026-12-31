@@ -429,6 +429,7 @@ impl CommitDetailView {
             .map(|info| common::ref_badge(info, None, cx).into_any_element())
             .collect();
         let target = Target::new(&self.repo, Object::Commit(detail.id.clone()));
+        let message = target.clone();
         v_flex()
             .p_4()
             .gap_3()
@@ -468,6 +469,7 @@ impl CommitDetailView {
             .child(self.signature.clone())
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
                     .text_xs()
                     .font_family(cx.theme().mono_font_family.clone())
@@ -480,6 +482,17 @@ impl CommitDetailView {
                             .tooltip(t!("app.history.copy_id"))
                             .on_click(move |_, window, cx| {
                                 perform(&registry::COPY_COMMIT, Some(target.clone()), window, cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("copy-message")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .label(t!("app.commit.message_label"))
+                            .tooltip(t!("app.history.copy_message"))
+                            .on_click(move |_, window, cx| {
+                                perform(&registry::COPY_MESSAGE, Some(message.clone()), window, cx);
                             }),
                     )
                     .children(detail.parents.iter().enumerate().map(|(ix, parent)| {

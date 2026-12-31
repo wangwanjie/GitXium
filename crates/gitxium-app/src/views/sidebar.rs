@@ -1043,6 +1043,7 @@ impl Sidebar {
                     &registry::APPLY_STASH,
                     &registry::TAKE_FROM_STASH,
                     &registry::BRANCH_FROM_STASH,
+                    &registry::COPY_STASH_MESSAGE,
                     &registry::COPY_STASH,
                 ],
                 cx,
@@ -1275,14 +1276,13 @@ fn ref_menu(
     let menu = add(
         menu,
         &target,
-        &[
-            &registry::COPY_REF,
-            &registry::COPY_REF_COMMIT,
-            &registry::WEB_REF,
-        ],
+        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
         cx,
     )
-    .separator();
+    .when(info.kind == RefKind::Tag, |menu| {
+        add(menu, &target, &[&registry::COPY_TAG_MESSAGE], cx)
+    });
+    let menu = add(menu, &target, &[&registry::WEB_REF], cx).separator();
     let menu = add(menu, &target, &[&registry::DELETE_REF], cx);
     let menu = if info.kind == RefKind::Tag {
         on_each_remote(menu, repo, info, &registry::DELETE_REMOTE_TAG, cx)

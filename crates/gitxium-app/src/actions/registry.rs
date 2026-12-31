@@ -14,7 +14,7 @@ use gitxium_core::{
     tools::ToolKind,
 };
 use gitxium_i18n::{Language, t, translate, translate_in};
-use gpui_kit::{Action, App, ClipboardItem, Context, Entity, Window, component::WindowExt as _};
+use gpui_kit::{Action, App, Context, Entity, Window};
 
 use super::{
     scene::{Need, Scene, missing},
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     closing,
-    commands::{self, Version},
+    commands::{self, Version, copy},
     hosting::{self, Place},
     icons::IconName,
     settings::{RecentRepo, Settings, update_settings},
@@ -865,6 +865,12 @@ commands! {
         "copy short commit id hash sha",
         Run::Commit(|_, id, window, cx| copy(crate::format::short_id(&id).to_owned(), window, cx)))
         .reads();
+    COPY_MESSAGE = command("commit.copy_message", "app.history.copy_message", IconName::Copy,
+        "copy commit message subject body description",
+        Run::Object(|repo, object, window, cx| {
+            commands::copy_commit_messages(repo, object.commits().to_vec(), window, cx);
+        }))
+        .wants(Kind::Commit).many("app.history.copy_messages").reads();
     COPY_LINK = command("commit.copy_link", "desktop.link.copy", IconName::Link, "copy link url gitxium",
         Run::Commit(|repo, id, window, cx| {
             let link = Link { path: repo.read(cx).path(), commit: Some(id) };
@@ -1008,6 +1014,10 @@ commands! {
         "copy commit id of branch tag rev-parse",
         Run::Ref(|_, info, window, cx| copy(info.target.clone(), window, cx)))
         .reads();
+    COPY_TAG_MESSAGE = command("tag.copy_message", "app.tag.copy_message", IconName::Copy,
+        "copy tag message annotation",
+        Run::Ref(|repo, info, window, cx| commands::copy_tag_message(repo, info.name.clone(), window, cx)))
+        .needs(&[Need::Tag]).reads();
     PUSH_TAG = command("tag.push", "app.tag.push_one", IconName::ArrowUpToLine, "push tag",
         Run::Object(|repo, object, window, cx| {
             if let Object::Ref { info, remote } = object {
@@ -1100,6 +1110,16 @@ commands! {
         Run::Object(|_, object, window, cx| {
             if let Object::Stash(stash) = object {
                 copy(stash.id.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Stash).reads();
+
+    COPY_STASH_MESSAGE = command("stash.copy_message", "app.stash.copy_message", IconName::Copy,
+        "copy stash message description",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Stash(stash) = object {
+                // As the list shows it, without the branch that Git puts in front
+                copy(crate::format::stash_title(&stash.message), window, cx);
             }
         }))
         .wants(Kind::Stash).reads();
@@ -1824,13 +1844,6 @@ fn with_files(object: &Object, run: impl FnOnce(&Files)) {
     if let Object::Files(files) = object {
         run(files);
     }
-}
-
-fn copy(text: String, window: &mut Window, cx: &mut App) {
-    struct Copied;
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-    let notice = gpui_kit::component::notification::Notification::info(t!("app.history.copied"));
-    window.push_notification(notice.id::<Copied>(), cx);
 }
 
 /// Recent repositories with a name for menus; the folder above tells repositories of the same name apart.

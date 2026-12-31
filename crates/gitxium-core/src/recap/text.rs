@@ -58,6 +58,8 @@ pub struct Labels {
     /// With `{count}`.
     unpushed: String,
     nothing: String,
+    /// Heads what has no version yet.
+    unreleased: String,
     /// With `{name}` and `{items}`.
     item: String,
     separator: String,
@@ -84,6 +86,7 @@ impl Labels {
             uncommitted: word("uncommitted"),
             unpushed: word("unpushed"),
             nothing: word("nothing"),
+            unreleased: word("unreleased"),
             item: word("item"),
             separator: word("separator"),
         }
@@ -267,7 +270,11 @@ pub fn recap(recap: &Recap, labels: &Labels, style: Style) -> String {
 
 /// What is new in a version.
 pub fn release(notes: &ReleaseNotes, labels: &Labels, style: Style) -> String {
-    let title = format!("{} ({})", notes.to.name, notes.date);
+    let name = match notes.to.name.as_str() {
+        "HEAD" => &labels.unreleased,
+        name => name,
+    };
+    let title = format!("{name} ({})", notes.date);
     let mut writer = Writer::new(style, &title);
     if style.format == Format::Plain {
         writer.text.push('\n');

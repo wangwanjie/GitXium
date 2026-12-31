@@ -150,7 +150,9 @@ impl NotesView {
             ..Style::new(format)
         };
         let mut notes = self.notes.value.clone()?;
-        notes.to.name = name_of(if self.to == HEAD { &notes.to.id } else { &self.to });
+        if self.to != HEAD {
+            notes.to.name = name_of(&self.to);
+        }
         Some(text::release(&notes, &labels(), style))
     }
 

@@ -78,6 +78,7 @@
   "recap.text.uncommitted": "{count} 個未提交的檔案",
   "recap.text.unfinished": "未完成",
   "recap.text.unpushed": "{count} 個未推送的提交",
+  "recap.text.unreleased": "未發布",
   "recap.title": "工作回顧",
   "recap.with_merges": "包含合併提交",
   "recap.with_unfinished": "附上未完成的工作"

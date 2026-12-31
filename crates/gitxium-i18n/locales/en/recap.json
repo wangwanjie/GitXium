@@ -78,6 +78,7 @@
   "recap.text.uncommitted": "uncommitted files: {count}",
   "recap.text.unfinished": "Unfinished",
   "recap.text.unpushed": "commits not pushed: {count}",
+  "recap.text.unreleased": "Unreleased",
   "recap.title": "Work Recap",
   "recap.with_merges": "Include Merge Commits",
   "recap.with_unfinished": "Add Unfinished Work"

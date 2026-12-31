@@ -57,7 +57,7 @@ impl MoveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("fixes.move.name")));
         let subscription =
             cx.subscribe_in(
                 &name,
@@ -201,6 +201,18 @@ impl MoveView {
             .collect()
     }
 
+    /// The commits that go, as far as they were chosen here or in the history.
+    fn chosen(&self) -> Vec<String> {
+        match self.oldest {
+            // All that are checked, so that none seems to come along by surprise
+            Some(row) if self.given.is_empty() => {
+                let checked = self.commits.get(..=row).unwrap_or_default();
+                checked.iter().map(|commit| commit.title.id.clone()).collect()
+            }
+            _ => self.given.clone(),
+        }
+    }
+
     fn render_target(&self, cx: &mut Context<Self>) -> AnyElement {
         let kind = |id: &'static str, label: String, existing: bool| {
             Button::new(id)
@@ -319,16 +331,8 @@ impl Fix for MoveView {
         if name.is_empty() {
             return None;
         }
-        let commits = match self.oldest {
-            // All that are checked, so that none seems to come along by surprise
-            Some(row) if self.given.is_empty() => {
-                let checked = self.commits.get(..=row)?;
-                checked.iter().map(|commit| commit.title.id.clone()).collect()
-            }
-            _ => self.given.clone(),
-        };
         Some(MoveRequest {
-            commits,
+            commits: self.chosen(),
             target: if self.existing {
                 MoveTarget::Existing(name)
             } else {
@@ -361,7 +365,11 @@ impl Render for MoveView {
                 .preview
                 .known()
                 .is_some_and(|plan| matches!(plan.blockers[..], [FixBlocker::InTheWay(_)]));
-        let count = self.preview.known().map_or(0, |plan| plan.commits.len());
+        // Before there is a name to plan with, what is checked says how many go
+        let count = self
+            .preview
+            .known()
+            .map_or_else(|| self.chosen().len(), |plan| plan.commits.len());
         v_flex()
             .id("move-view")
             .test_support()

@@ -430,6 +430,13 @@ fn release_notes_begin_at_the_previous_tag() {
         Style::new(Format::Plain),
     );
     assert_eq!(plain, "v1.1 (2026-12-03)\n\nnothing\n");
+    // What has no version yet is not called by the name Git has for it
+    let plain = text::release(
+        &notes(Some("v1.1"), "HEAD"),
+        &english(),
+        Style::new(Format::Plain),
+    );
+    assert!(plain.starts_with("unreleased ("), "{plain}");
 }
 
 #[test]

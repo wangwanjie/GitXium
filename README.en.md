@@ -46,6 +46,8 @@ You can click through this yourself on the [website](https://gitxium.vanjay.cn/e
 
 | You may have been here | What GitXium does |
 | --- | --- |
+| You commit to the wrong branch, a key gets into a commit or merged code is missing, and you search the web for commands | "Something went wrong?" lists the ways out by what happened and shows the result first |
+| Every week you go through each repository to write your report | "Work recap" collects your commits from all repositories, ready to copy |
 | A rebase went wrong and you are digging through the reflog | Takes a snapshot before every change to the repository. Undo it from the list of operations, uncommitted files included |
 | An AI agent changed a lot and you are not sure what to keep | Lists its commits, files and steps. Take a few commits, one file or just some lines |
 | A colleague does not know Git, and staging and rebasing are hard to teach | Simple mode has "Save version", sync and a timeline. You open the same repository in professional mode |

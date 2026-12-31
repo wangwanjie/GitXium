@@ -78,6 +78,7 @@
   "recap.text.uncommitted": "未コミットのファイル {count} 件",
   "recap.text.unfinished": "未完了",
   "recap.text.unpushed": "未プッシュのコミット {count} 件",
+  "recap.text.unreleased": "未リリース",
   "recap.title": "作業の振り返り",
   "recap.with_merges": "マージコミットを含める",
   "recap.with_unfinished": "未完了の作業を付ける"

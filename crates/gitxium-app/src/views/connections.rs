@@ -958,6 +958,7 @@ impl Render for ConnectionsView {
                 h_flex().child(
                     TabBar::new("connection-sections")
                         .segmented()
+                        .min_w_0()
                         .small()
                         .selected_index(
                             Section::ALL

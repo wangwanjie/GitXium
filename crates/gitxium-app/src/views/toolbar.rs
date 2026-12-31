@@ -183,6 +183,8 @@ pub fn toolbar(
         .loading(busy)
         .tooltip(t!("app.sync.tooltip"))
         .on_click(|_, window, cx| perform(&registry::SYNC, None, window, cx));
+    // The pages of simple mode need room beside it
+    let (least, share) = if simple { (12., 0.25) } else { (18., 0.33) };
     h_flex()
         .id("toolbar")
         .h_11()
@@ -200,7 +202,7 @@ pub fn toolbar(
                 })
                 .loading(state.switching_to().is_some())
                 .dropdown_caret(true)
-                .max_w(common::name_limit(rems(18.), 0.33, window))
+                .max_w(common::name_limit(rems(least), share, window))
                 .dropdown_menu(move |menu, _, cx| branch_menu(menu, &branch_repo, simple, cx)),
         )
         .map(|this| {
@@ -215,7 +217,15 @@ pub fn toolbar(
                 )
             }
         })
-        .child(h_flex().flex_1().min_w_0().justify_center().children(center))
+        .child(
+            h_flex()
+                .id("toolbar-center")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .children(center),
+        )
         .child(terminal_button(repo, cx))
         .when(!simple, |this| {
             this.child(soft(

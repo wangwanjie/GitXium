@@ -149,6 +149,8 @@ struct SettingsForm {
     /// The fill of the chosen entry.
     mark: Mark,
     scroll: ScrollHandle,
+    /// Scrolls the list of sections, where it does not fit with large text in a low window.
+    sections: ScrollHandle,
     /// The entries of the list, in the order of `Section::ALL`.
     entries: [FocusHandle; Section::ALL.len()],
 }
@@ -217,6 +219,8 @@ impl SettingsForm {
         cx.observe(&shells, |_, _, cx| cx.notify()).detach();
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
         cx.observe(&repository, |_, _, cx| cx.notify()).detach();
+        let sections = ScrollHandle::new();
+        sections.scroll_to_item(section as usize + 1);
         Self {
             section,
             query,
@@ -228,6 +232,7 @@ impl SettingsForm {
             transparency,
             mark: Mark::default(),
             scroll: ScrollHandle::new(),
+            sections,
             entries: Section::ALL.map(|_| cx.focus_handle()),
         }
     }
@@ -238,6 +243,8 @@ impl SettingsForm {
 
     fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        // The fill behind the chosen one is the first child
+        self.sections.scroll_to_item(section as usize + 1);
         self.query.update(cx, |query, cx| query.set_value("", window, cx));
         self.scroll_up();
         cx.notify();
@@ -300,6 +307,7 @@ impl SettingsForm {
             .track_focus(&self.entries[section as usize])
             .tab_index(0)
             .relative()
+            .flex_none()
             .h(rems(2.))
             .w_full()
             .px_2p5()
@@ -470,7 +478,12 @@ impl Render for SettingsForm {
                             .id("settings-sections")
                             .role(gpui_kit::Role::TabList)
                             .aria_label(t!("app.settings.sections"))
+                            .test_support()
                             .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sections)
                             .gap_0p5()
                             .child(self.mark.layer(Look {
                                 fill: theme.sidebar_accent,

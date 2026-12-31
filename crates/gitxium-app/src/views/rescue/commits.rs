@@ -146,6 +146,7 @@ impl CommitsView {
             .child(
                 TabBar::new("rescue-sources")
                     .segmented()
+                    .min_w_0()
                     .small()
                     .selected_index(
                         SOURCES

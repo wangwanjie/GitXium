@@ -1336,6 +1336,7 @@ impl Workspace {
         };
         TabBar::new("simple-pages")
             .segmented()
+            .min_w_0()
             .small()
             .selected_index(pages.iter().position(|page| *page == shown).unwrap_or(0))
             .child(Tab::new().label(t!("app.simple.changes")))

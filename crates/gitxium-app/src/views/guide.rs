@@ -550,6 +550,8 @@ struct Guide {
     seen: usize,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Scrolls the list of steps, where it does not fit with large text in a low window.
+    list: ScrollHandle,
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -560,6 +562,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             seen: 0,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            list: ScrollHandle::new(),
         }
     });
     let focus = view.read(cx).focus.clone();
@@ -580,6 +583,7 @@ impl Guide {
         self.step = step.min(STEPS.len() - 1);
         self.seen = self.seen.max(self.step);
         self.scroll.set_offset(gpui_kit::Point::default());
+        self.list.scroll_to_item(self.step);
         cx.notify();
     }
 
@@ -617,6 +621,7 @@ impl Guide {
                 .role(gpui_kit::Role::Tab)
                 .aria_label(title.clone())
                 .aria_selected(active)
+                .flex_none()
                 .px_2()
                 .py_1p5()
                 .gap_2()
@@ -664,7 +669,17 @@ impl Guide {
                     .font_semibold()
                     .child(t!("guide.title")),
             )
-            .children(steps)
+            .child(
+                v_flex()
+                    .id("guide-steps")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list)
+                    .children(steps),
+            )
             .into_any_element()
     }
 

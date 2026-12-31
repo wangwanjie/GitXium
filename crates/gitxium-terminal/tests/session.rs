@@ -12,7 +12,8 @@ use gitxium_terminal::{
     fixed,
 };
 
-const LIMIT: Duration = Duration::from_secs(10);
+/// Only matters when something hangs; a busy computer can take ten times as long as an idle one.
+const LIMIT: Duration = Duration::from_secs(30);
 
 struct Running {
     session: Session,

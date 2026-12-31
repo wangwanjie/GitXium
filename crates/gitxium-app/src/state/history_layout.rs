@@ -39,10 +39,17 @@ pub struct ColumnLayout {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetailPlace {
-    #[default]
     Right,
+    #[default]
     Below,
     Hidden,
+}
+
+impl DetailPlace {
+    /// For settings written before the choice existed: nobody's page is rearranged behind their back.
+    fn before() -> Self {
+        Self::Right
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,9 +60,14 @@ pub struct HistoryLayout {
     pub compact: bool,
     /// Commits the current branch does not contain stand back.
     pub dim: bool,
+    #[serde(default = "DetailPlace::before")]
     pub detail: DetailPlace,
     /// Of the details below the list, in pixels.
     pub detail_height: f32,
+    /// Of message and files where the diff is beside them, in pixels.
+    pub info_width: f32,
+    /// Of message and files where the diff is below them, in pixels.
+    pub info_height: f32,
 }
 
 impl Default for HistoryLayout {
@@ -69,13 +81,23 @@ impl Default for HistoryLayout {
             columns: Column::ALL.map(column).to_vec(),
             compact: false,
             dim: true,
-            detail: DetailPlace::Right,
-            detail_height: 280.,
+            detail: DetailPlace::default(),
+            detail_height: 380.,
+            info_width: 380.,
+            info_height: 340.,
         }
     }
 }
 
 impl HistoryLayout {
+    /// The same for settings that know nothing of the layout at all.
+    pub fn before() -> Self {
+        Self {
+            detail: DetailPlace::before(),
+            ..Self::default()
+        }
+    }
+
     /// All columns, each once, whatever the settings file says.
     pub fn columns(&self) -> Vec<ColumnLayout> {
         let mut columns: Vec<ColumnLayout> = Vec::new();
@@ -149,7 +171,7 @@ impl HistoryLayout {
 
     /// In rems.
     pub fn row_height(&self) -> f32 {
-        if self.compact { 1.5 } else { 1.87 }
+        if self.compact { 1.5 } else { 2. }
     }
 }
 
@@ -193,5 +215,20 @@ mod tests {
         assert_eq!(order(&layout), [Column::Date, Column::Subject, Column::Author]);
         assert_eq!(layout.shown()[0].width, MIN_WIDTH);
         assert!(layout.dim);
+    }
+
+    #[test]
+    fn details_begin_below_but_stay_where_they_were() {
+        assert_eq!(HistoryLayout::default().detail, DetailPlace::Below);
+        let read = |text: &str| serde_json::from_str::<HistoryLayout>(text).expect("read").detail;
+        assert_eq!(read(r#"{"compact": true}"#), DetailPlace::Right);
+        assert_eq!(read(r#"{"detail": "right"}"#), DetailPlace::Right);
+        assert_eq!(read(r#"{"detail": "hidden"}"#), DetailPlace::Hidden);
+        let settings = |text: &str| serde_json::from_str::<crate::settings::Settings>(text).expect("read");
+        assert_eq!(settings("{}").history.detail, DetailPlace::Right);
+        assert_eq!(
+            crate::settings::Settings::default().history.detail,
+            DetailPlace::Below
+        );
     }
 }

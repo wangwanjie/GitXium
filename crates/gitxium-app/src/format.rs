@@ -131,6 +131,44 @@ pub fn relative(seconds: i64) -> String {
     }
 }
 
+/// `38 min` without "ago", for the narrow end of a row.
+fn age_from(now: i64, seconds: i64) -> String {
+    let elapsed = now.saturating_sub(seconds);
+    if elapsed < 60 {
+        return t!("app.age.now");
+    }
+    if elapsed < 3600 {
+        return t!("app.age.minutes", count = elapsed / 60);
+    }
+    if elapsed < 86_400 {
+        return t!("app.age.hours", count = elapsed / 3600);
+    }
+    // By the calendar, as "yesterday" is meant that way
+    let days = match (local(seconds), local(now)) {
+        (Some(then), Some(now)) => {
+            let span = then.date().until(now.date());
+            span.map_or(elapsed / 86_400, |span| i64::from(span.get_days()))
+        }
+        _ => elapsed / 86_400,
+    };
+    match days {
+        ..=1 => t!("app.age.yesterday"),
+        2..30 => t!("app.age.days", count = days),
+        30..365 => t!("app.age.months", count = days / 30),
+        _ => t!("app.age.years", count = days / 365),
+    }
+}
+
+/// How long ago something was, as short as possible; or the time itself, if the user prefers that.
+pub fn age(seconds: i64) -> String {
+    let now = Timestamp::now().as_second();
+    if EXACT.load(Ordering::Relaxed) {
+        exact_from(now, seconds)
+    } else {
+        age_from(now, seconds)
+    }
+}
+
 /// Heading for a day in the timeline.
 pub fn day(seconds: i64) -> String {
     let (Some(time), Some(now)) = (local(seconds), local(Timestamp::now().as_second())) else {
@@ -237,6 +275,31 @@ pub fn change_name(kind: ChangeKind) -> String {
     }
 }
 
+/// Columns a name may take in the middle of a sentence, such as an entry of a menu.
+const NAME_COLUMNS: usize = 32;
+
+/// Leaves out the middle of a long name: branches often share their beginning, and the end tells them apart.
+pub fn shortened(name: &str) -> String {
+    // Characters of East Asian scripts are twice as wide
+    let columns = |c: char| if c >= '\u{1100}' { 2 } else { 1 };
+    if name.chars().map(columns).sum::<usize>() <= NAME_COLUMNS {
+        return name.to_owned();
+    }
+    let half = (NAME_COLUMNS - 1) / 2;
+    let fitting = |chars: &mut dyn Iterator<Item = char>| -> String {
+        let mut used = 0;
+        chars
+            .take_while(|c| {
+                used += columns(*c);
+                used <= half
+            })
+            .collect()
+    };
+    let start = fitting(&mut name.chars());
+    let end = fitting(&mut name.chars().rev());
+    format!("{start}…{}", end.chars().rev().collect::<String>())
+}
+
 /// Splits a path into `(folder with trailing slash, file name)`.
 pub fn split_path(path: &str) -> (&str, &str) {
     match path.trim_end_matches('/').rfind('/') {
@@ -264,6 +327,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_names_lose_their_middle() {
+        assert_eq!(shortened("main"), "main");
+        let limit = "a".repeat(NAME_COLUMNS);
+        assert_eq!(shortened(&limit), limit);
+        let long = format!("feature/{}-login", "x".repeat(40));
+        let short = shortened(&long);
+        assert_eq!(short.chars().count(), NAME_COLUMNS - 1);
+        assert!(
+            short.starts_with("feature/x") && short.ends_with("x-login"),
+            "{short}"
+        );
+        // Wide characters count twice
+        assert_eq!(shortened(&"功能".repeat(20)).chars().count(), 15);
+    }
+
+    #[test]
     fn splits_paths_including_folders() {
         assert_eq!(split_path("a/b/c.rs"), ("a/b/", "c.rs"));
         assert_eq!(split_path("c.rs"), ("", "c.rs"));
@@ -289,6 +368,21 @@ mod tests {
     fn old_times_become_dates() {
         let text = relative_from(1_800_000_000, 1_700_000_000);
         assert!(text.starts_with("2023-11-1"), "{text}");
+    }
+
+    #[test]
+    fn ages_are_short() {
+        let now = 1_800_000_000;
+        let key = |elapsed: i64| age_from(now, now - elapsed);
+        assert_eq!(key(-50), t!("app.age.now"));
+        assert_eq!(key(38 * 60 + 59), t!("app.age.minutes", count = 38));
+        assert_eq!(key(23 * 3600), t!("app.age.hours", count = 23));
+        assert_eq!(key(24 * 3600), t!("app.age.yesterday"));
+        assert_eq!(key(5 * 86_400), t!("app.age.days", count = 5));
+        assert_eq!(key(29 * 86_400), t!("app.age.days", count = 29));
+        assert_eq!(key(31 * 86_400), t!("app.age.months", count = 1));
+        assert_eq!(key(364 * 86_400), t!("app.age.months", count = 12));
+        assert_eq!(key(800 * 86_400), t!("app.age.years", count = 2));
     }
 
     #[test]

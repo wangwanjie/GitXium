@@ -34,13 +34,13 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems,
+    px, rems,
 };
 
 pub use self::patch::PatchView;
 use serde::{Deserialize, Serialize};
 
-use super::{common, connections};
+use super::{common, connections, glide::Glide};
 use crate::{
     format,
     hosting::{self, Connections},
@@ -131,6 +131,8 @@ impl Default for HostingLook {
 }
 
 pub struct HostingView {
+    list_glide: Glide,
+    file_glide: Glide,
     repo: Entity<RepoState>,
     focus: FocusHandle,
     active: bool,
@@ -190,6 +192,8 @@ impl HostingView {
         let patch = cx.new(|cx| PatchView::new(repo.clone(), cx));
         Self {
             repo,
+            list_glide: Glide::default(),
+            file_glide: Glide::default(),
             focus: cx.focus_handle(),
             active: false,
             kind: look.kind,
@@ -583,7 +587,7 @@ impl HostingView {
             })
             .when_some(page, |this, page| {
                 this.child(
-                    common::icon_button("hosting-web", IconName::ExternalLink, t!("hosting.open_page"))
+                    common::icon_button("hosting-web", IconName::ExternalLink, hosting::open_label(&page))
                         .on_click(move |_, _, cx| hosting::open(&page, cx)),
                 )
             })
@@ -642,10 +646,12 @@ impl HostingView {
             Chosen::Pull(number) => format!("pull:{number}"),
             Chosen::Issue(id) => format!("issue:{id}"),
         };
+        let key = SharedString::from(id);
         v_flex()
-            .id(SharedString::from(id))
+            .id(key.clone())
             .test_support()
             .role(gpui_kit::Role::Button)
+            .relative()
             .aria_label(title.to_owned())
             .w_full()
             .px_3()
@@ -654,9 +660,7 @@ impl HostingView {
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.6))
             .when(selected, |this| this.bg(common::selection(cx)))
-            .when(!selected, |this| {
-                this.hover(|this| this.bg(cx.theme().list_hover))
-            })
+            .when(!selected, |this| this.child(self.list_glide.row(key.into())))
             .child(div().text_sm().child(title.to_owned()))
             .child(
                 div()
@@ -723,7 +727,7 @@ impl HostingView {
             };
             return common::empty(icon, t!("hosting.empty"), t!("hosting.empty_hint"), cx);
         }
-        v_flex()
+        let list = v_flex()
             .size_full()
             .overflow_y_scrollbar()
             .children(rows)
@@ -746,8 +750,8 @@ impl HostingView {
                             .on_click(cx.listener(move |this, _, _, cx| this.load_list(next, cx))),
                     ),
                 )
-            })
-            .into_any_element()
+            });
+        self.list_glide.behind(list, px(0.), cx).into_any_element()
     }
 
     /// A failure with the place where it can be fixed.
@@ -836,7 +840,7 @@ impl Render for HostingView {
             Some(place) if !place.project.platform.has_api() => {
                 let open = place.project.page(&WebPage::Pulls).map(|page| {
                     Button::new("hosting-web-only")
-                        .label(t!("hosting.open_page"))
+                        .label(hosting::open_label(&page))
                         .on_click(move |_, _, cx| hosting::open(&page, cx))
                 });
                 common::empty_with(

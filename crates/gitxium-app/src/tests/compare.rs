@@ -14,9 +14,10 @@ impl Ui {
         self.choose_entry(cx, entry).await;
     }
 
-    /// Runs an entry of the submenu for comparing.
+    /// Runs an entry of the submenu for comparing with what was picked before.
     async fn compare_on(&self, cx: &mut TestAppContext, row: &str, entry: &str) {
-        self.submenu_on(cx, row, "Compare", entry).await;
+        self.submenu_on(cx, row, "Compare with another version", entry)
+            .await;
     }
 
     pub(super) async fn submenu_on(&self, cx: &mut TestAppContext, row: &str, menu: &str, entry: &str) {
@@ -182,7 +183,7 @@ async fn a_commit_is_compared_with_uncommitted_work(cx: &mut TestAppContext) {
     let first = repo.git(&["rev-parse", "HEAD~"]);
     let ui = Ui::repo(cx, &repo, false).await;
     ui.press(cx, primary!("2"));
-    ui.compare_on(cx, &first, "Compare with working folder").await;
+    ui.menu_on(cx, &first, "Compare with working folder").await;
     ui.wait_files(cx, &[("one.txt", true), ("two.txt", true), ("new.txt", false)])
         .await;
     ui.wait(cx, |window, _| {

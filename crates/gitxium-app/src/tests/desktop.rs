@@ -139,6 +139,8 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-dark-theme",
                 #[cfg(target_os = "macos")]
                 "setting-frosted",
+                #[cfg(target_os = "macos")]
+                "setting-transparency",
                 "open-themes",
                 "setting-text-font",
                 "setting-text-size",

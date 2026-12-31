@@ -3,7 +3,13 @@
 
 mod listing;
 
-use std::{cell::Cell, collections::HashSet, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use gitxium_core::{
     model::{RefInfo, RefKind, Remote, Stash, Worktree},
@@ -36,17 +42,21 @@ use listing::{Look, Source};
 
 use super::{
     common,
+    glide::Glide,
     history_row::compare_menu,
     list::{self, RowAnchor},
+    unfold::{self, Entrance},
 };
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious,
-        asking_item, item, perform, plain_item,
+        asking_item, item, items, perform, plain_item,
         registry::{self, Command},
+        submenu,
         target::{Object, Target},
     },
-    commands::custom_items,
+    commands::{custom_items, folder_name},
+    format,
     icons::IconName,
     state::{RepoState, discard},
     surface,
@@ -54,6 +64,8 @@ use crate::{
 
 /// Branch names longer than this may be cut off at the default width.
 const LONG_NAME: usize = 20;
+/// How often the times in the list are looked at. They are only drawn again when one of them reads differently.
+const AGES_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,8 +145,8 @@ enum Row {
         /// The name below its folder.
         label: String,
         depth: usize,
-        /// Listed as recently used, in addition to its place in the tree.
-        recent: bool,
+        /// Listed as recently used, in addition to its place in the tree: when it was checked out.
+        recent: Option<i64>,
     },
     Folder {
         /// Tells folders of branches, remotes and tags apart.
@@ -147,7 +159,10 @@ enum Row {
         /// Everything inside, for commands on all of it.
         refs: Arc<[Arc<RefInfo>]>,
     },
-    Remote(Remote),
+    /// With the number of its branches.
+    Remote(Remote, usize),
+    /// Lists all tags, of which there are this many, or only the latest again.
+    MoreTags(usize),
     Stash(Stash),
     Worktree(Worktree),
     Submodule(Submodule),
@@ -160,11 +175,14 @@ impl Row {
             Self::Page(page) => format!("page:{page:?}").into(),
             Self::Section(section, _) => format!("section:{section:?}").into(),
             Self::Ref {
-                info, recent: true, ..
+                info,
+                recent: Some(_),
+                ..
             } => format!("recent:{}", info.full_name).into(),
             Self::Ref { info, .. } => info.full_name.clone().into(),
             Self::Folder { key, .. } => format!("folder:{key}").into(),
-            Self::Remote(remote) => format!("remote:{}", remote.name).into(),
+            Self::Remote(remote, _) => format!("remote:{}", remote.name).into(),
+            Self::MoreTags(_) => "more-tags".into(),
             Self::Stash(stash) => format!("stash:{}", stash.id).into(),
             Self::Worktree(worktree) => format!("worktree:{}", worktree.path.display()).into(),
             Self::Submodule(module) => format!("submodule:{}", module.path).into(),
@@ -175,16 +193,35 @@ impl Row {
     fn is(&self, key: &str) -> bool {
         match self {
             Self::Ref {
-                info, recent: false, ..
+                info, recent: None, ..
             } => info.full_name == key,
             _ => self.key() == *key,
+        }
+    }
+
+    /// Whether both are the same row, before and after the rows were worked out again.
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Ref { info, recent, .. },
+                Self::Ref {
+                    info: other,
+                    recent: other_recent,
+                    ..
+                },
+            ) => recent.is_some() == other_recent.is_some() && info.full_name == other.full_name,
+            (Self::Folder { key, .. }, Self::Folder { key: other, .. }) => key == other,
+            (Self::Ref { .. } | Self::Folder { .. }, _) | (_, Self::Ref { .. } | Self::Folder { .. }) => {
+                false
+            }
+            _ => self.key() == other.key(),
         }
     }
 
     /// Whether a right click on it opens a menu.
     fn has_menu(&self) -> bool {
         match self {
-            Self::Page(_) => false,
+            Self::Page(_) | Self::MoreTags(_) => false,
             Self::Section(section, _) => !section.menu().is_empty(),
             _ => true,
         }
@@ -220,6 +257,15 @@ pub struct Sidebar {
     has_folders: bool,
     /// The row to go to once the rows are worked out.
     wanted: Option<SharedString>,
+    /// Something was opened, so the rows that are new with it come in smoothly.
+    opening: bool,
+    entrance: Entrance,
+    glide: Glide,
+    /// For the current branch above the list.
+    head_glide: Glide,
+    /// The times on screen as they read, to know when they are out of date.
+    ages: RefCell<Vec<(i64, String)>>,
+    _clock: Task<()>,
     rebuilding: Task<()>,
     #[cfg(test)]
     pub rebuilds: usize,
@@ -252,6 +298,12 @@ impl Sidebar {
             rows,
             has_folders: false,
             wanted: None,
+            opening: false,
+            entrance: Entrance::default(),
+            glide: Glide::default(),
+            head_glide: Glide::default(),
+            ages: RefCell::default(),
+            _clock: Self::keep_time(cx),
             rebuilding: Task::ready(()),
             #[cfg(test)]
             rebuilds: 0,
@@ -263,6 +315,46 @@ impl Sidebar {
         };
         this.rebuild(cx);
         this
+    }
+
+    fn keep_time(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGES_EVERY).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let mut ages = this.ages.borrow().clone().into_iter();
+                    if ages.any(|(time, text)| format::age(time) != text) {
+                        cx.notify();
+                    }
+                });
+                if goes_on.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Has the times read as if they had been drawn long ago.
+    #[cfg(test)]
+    pub fn outdate_ages(&self) {
+        for (_, text) in self.ages.borrow_mut().iter_mut() {
+            *text = "old".into();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn shown_ages(&self) -> Vec<String> {
+        self.ages.borrow().iter().map(|(_, text)| text.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn entering(&self) -> std::ops::Range<usize> {
+        self.entrance.rows()
+    }
+
+    #[cfg(test)]
+    pub fn highlighted(&self) -> Option<gpui_kit::ElementId> {
+        self.glide.target()
     }
 
     /// What is folded and searched for, to have it again in another window or session.
@@ -297,18 +389,22 @@ impl Sidebar {
         cx.notify();
         let (source, look) = (self.source.clone(), self.look.clone());
         let (current, wanted) = (self.current.clone(), self.wanted.clone());
+        let before = self.opening.then(|| self.rows.clone());
         let rows = cx.background_spawn(async move {
             let rows = listing::rows(&source, &look);
             let current = current.and_then(|key| place_of(&rows, &key));
             let wanted = wanted.and_then(|key| place_of(&rows, &key));
             let has_folders = source.has_folders();
-            (rows, current, wanted, has_folders)
+            let opened = before.map(|before| listing::opened(&before, &rows));
+            (rows, current, wanted, has_folders, opened.unwrap_or_default())
         });
         self.rebuilding = cx.spawn(async move |this, cx| {
-            let (rows, current, wanted, has_folders) = rows.await;
+            let (rows, current, wanted, has_folders, opened) = rows.await;
             let _ = this.update(cx, |this, cx| {
                 discard(std::mem::replace(&mut this.rows, Arc::new(rows)), cx);
                 this.has_folders = has_folders;
+                this.opening = false;
+                this.entrance = Entrance::of(opened);
                 this.current_place.set(current.unwrap_or_default());
                 this.wanted = None;
                 if let Some(ix) = wanted {
@@ -331,12 +427,14 @@ impl Sidebar {
         if !self.look.toggled.remove(key) {
             self.look.toggled.insert(key.to_owned());
         }
+        self.opening = true;
         self.rebuild(cx);
     }
 
     /// Closes or opens the folders of branches, remotes and tags all at once.
     pub fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
         self.look.fold_all(folded);
+        self.opening = true;
         self.rebuild(cx);
     }
 
@@ -461,6 +559,21 @@ impl Sidebar {
         if !self.look.collapsed.remove(&section) {
             self.look.collapsed.insert(section);
         }
+        self.opening = true;
+        self.rebuild(cx);
+    }
+
+    /// Lists all tags, or only the latest. The keyboard stays where the list goes on.
+    fn toggle_tags(&mut self, cx: &mut Context<Self>) {
+        self.look.all_tags ^= true;
+        self.opening = true;
+        let place = self.rows.iter().position(|row| matches!(row, Row::MoreTags(_)));
+        if self.look.all_tags {
+            let last = place.and_then(|ix| self.rows.get(ix.checked_sub(1)?));
+            self.current = last.map(Row::key);
+        } else {
+            self.wanted = place.map(|ix| self.rows[ix].key());
+        }
         self.rebuild(cx);
     }
 
@@ -513,6 +626,7 @@ impl Sidebar {
                 self.toggle(*section, cx);
             }
             Some(Row::Folder { key, .. }) => self.toggle_folder(key, cx),
+            Some(Row::MoreTags(_)) => self.toggle_tags(cx),
             Some(row @ Row::Ref { info, .. }) => {
                 self.choose_only(row.key(), info, cx);
                 cx.emit(SidebarEvent::Reveal(info.target.clone()));
@@ -584,7 +698,7 @@ impl Sidebar {
                 .text_color(theme.tab_active_foreground)
                 .font_medium()
         } else {
-            row_base(id, label.clone(), false, cx)
+            row_base(id, label.clone(), false, &self.glide, cx)
         };
         row.role(gpui_kit::Role::Tab)
             .child(
@@ -608,11 +722,18 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_section(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_section(
+        &self,
+        section: Section,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = !self.look.collapsed.contains(&section);
         let repo = self.repo.clone();
+        let key = SharedString::from(format!("section:{section:?}"));
         let header = h_flex()
-            .id(SharedString::from(format!("section:{section:?}")))
+            .id(key.clone())
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(section.title())
@@ -624,16 +745,13 @@ impl Sidebar {
             .gap_1()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall(),
-            )
+            .relative()
+            .rounded(cx.theme().radius)
+            .child(self.glide.row(key.clone().into()))
+            .child(unfold::arrow(&key, open, window, cx))
             .child(div().font_semibold().truncate().child(section.title()))
-            .child(div().flex_1().child(count.to_string()))
+            .child(count_mark(count, cx))
+            .child(div().flex_1())
             .children(section.command().map(|command| {
                 let icon = if section == Section::Submodules {
                     IconName::CloudDownload
@@ -667,7 +785,10 @@ impl Sidebar {
 
     fn render_ref(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let Row::Ref {
-            info, label, depth, ..
+            info,
+            label,
+            depth,
+            recent,
         } = row
         else {
             return div().into_any_element();
@@ -695,12 +816,36 @@ impl Sidebar {
                 *text = format!("{text} · {}", t!("branch_sync.waiting.mark"));
             }
         }
+        // Short names are fully visible, and a tooltip would cover the row's menu
+        let explains = waits || tooltip.chars().count() > LONG_NAME;
+        let age = match recent {
+            Some(time) => Some((
+                *time,
+                t!("repo.sidebar.checked_out_at", time = format::date_time(*time)),
+            )),
+            None if info.kind == RefKind::Tag => {
+                let time = info.made();
+                Some((time, t!("repo.sidebar.tagged_at", time = format::date_time(time))))
+            }
+            None => None,
+        };
+        let worktree = info.worktree.as_deref();
+        let place = worktree.map(|path| t!("repo.sidebar.in_worktree", path = path.display()));
+        // One tooltip at a time: that of the row says everything, or else each mark has its own
+        for detail in place.iter().chain(age.as_ref().map(|(_, detail)| detail)) {
+            tooltip = format!("{tooltip}\n{detail}");
+        }
         let tooltip: SharedString = tooltip.into();
+        let own = |detail: String| (!explains).then_some(detail);
+        let place = worktree
+            .zip(place)
+            .map(|(path, detail)| worktree_mark(path, own(detail), cx));
+        let age = age.map(|(time, detail)| self.render_age(time, own(detail), cx));
         let chosen = self.chosen.contains(&info.full_name);
         if info.is_head {
-            current_row(key.clone(), label_text, chosen, cx)
+            current_row(key.clone(), label_text, chosen, &self.glide, cx)
         } else {
-            row_base(key.clone(), label_text, chosen, cx)
+            row_base(key.clone(), label_text, chosen, &self.glide, cx)
         }
         .pl(indent(*depth))
         .map(|this| {
@@ -712,12 +857,16 @@ impl Sidebar {
         })
         .child(
             div()
-                .flex_1()
+                .id("ref-name")
+                .test_support()
+                // Its full width counts, so that the marks behind it give way first
+                .flex_auto()
                 .min_w_0()
                 .truncate()
                 .when(info.is_head, |this| this.font_semibold())
                 .child(label.clone()),
         )
+        .children(place)
         .when(waits, |this| {
             this.child(
                 Icon::new(IconName::Archive)
@@ -729,8 +878,8 @@ impl Sidebar {
         .when(!tracking.is_empty(), |this| {
             this.child(div().flex_none().text_xs().text_color(muted).child(tracking))
         })
-        // Short names are fully visible, and a tooltip would cover the row's menu
-        .when(waits || tooltip.chars().count() > LONG_NAME, |this| {
+        .children(age)
+        .when(explains, |this| {
             this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         })
         .on_click(
@@ -768,7 +917,40 @@ impl Sidebar {
         .into_any_element()
     }
 
-    fn render_folder(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+    /// How long ago something was, at the end of a row.
+    fn render_age(&self, time: i64, detail: Option<String>, cx: &App) -> AnyElement {
+        let text = format::age(time);
+        self.ages.borrow_mut().push((time, text.clone()));
+        div()
+            .id("age")
+            .test_support()
+            .aria_label(text.clone())
+            .flex_none()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .when_some(detail, |this, detail| {
+                this.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_more_tags(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let label = if self.look.all_tags {
+            t!("repo.sidebar.latest_tags")
+        } else {
+            t!("repo.sidebar.all_tags", count = count)
+        };
+        row_base(Row::MoreTags(count).key(), label.clone(), false, &self.glide, cx)
+            .role(gpui_kit::Role::Button)
+            .pl(indent(0))
+            .text_color(cx.theme().primary)
+            .child(div().min_w_0().truncate().child(label))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_tags(cx)))
+            .into_any_element()
+    }
+
+    fn render_folder(&self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Row::Folder {
             key,
             label,
@@ -789,19 +971,12 @@ impl Sidebar {
         } else {
             label.clone()
         };
-        row_base(row.key(), label_text, false, cx)
+        let arrow = unfold::arrow(&key, *open, window, cx).text_color(muted);
+        row_base(row.key(), label_text, false, &self.glide, cx)
             .aria_expanded(*open)
             .when(hides_head, |this| lead_to_current(this, cx))
             .pl(indent(*depth))
-            .child(
-                Icon::new(if *open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall()
-                .text_color(muted),
-            )
+            .child(arrow)
             .child(
                 div()
                     .flex_1()
@@ -813,13 +988,7 @@ impl Sidebar {
             .when(hides_head, |this| {
                 this.child(Icon::new(IconName::Check).xsmall().text_color(cx.theme().primary))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(refs.len().to_string()),
-            )
+            .child(count_mark(refs.len(), cx))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(&key, cx)))
             .context_menu(move |menu, _, cx| {
                 let refs = refs.iter().map(|info| RefInfo::clone(info));
@@ -847,6 +1016,7 @@ impl Sidebar {
             format!("submodule:{}", module.path).into(),
             module.path.clone(),
             false,
+            &self.glide,
             cx,
         )
         .pl_5()
@@ -894,7 +1064,7 @@ impl Sidebar {
         let tooltip: SharedString = format!("{}\n{}", info.name, t!("repo.sidebar.locate_hint")).into();
         let repo = self.repo.clone();
         let label = t!("repo.sidebar.current_named", name = info.name);
-        let row = row_base("current-branch".into(), label, false, cx)
+        let row = row_base("current-branch".into(), label, false, &self.head_glide, cx)
             .role(gpui_kit::Role::Button)
             .map(|this| lead_to_current(this, cx))
             .child(Icon::new(IconName::Check).xsmall().text_color(theme.primary))
@@ -919,7 +1089,17 @@ impl Sidebar {
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(|_, window, cx| perform(&registry::LOCATE_BRANCH, None, window, cx))
             .context_menu(move |menu, window, cx| ref_menu(menu, &repo, &info, window, cx));
-        Some(div().flex_none().px_2().py_1().child(row).into_any_element())
+        let highlight = self.head_glide.layer(row_highlight(cx), theme.radius);
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .child(highlight)
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     fn fold_button(&self, folded: bool) -> Button {
@@ -974,13 +1154,14 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_remote(&self, remote: &Remote, cx: &mut Context<Self>) -> AnyElement {
+    fn render_remote(&self, remote: &Remote, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let target = Target::new(&self.repo, Object::Remote(remote.clone()));
         let tooltip: SharedString = remote.fetch_url.clone().into();
         row_base(
             format!("remote:{}", remote.name).into(),
             remote.name.clone(),
             false,
+            &self.glide,
             cx,
         )
         .pl_5()
@@ -990,6 +1171,7 @@ impl Sidebar {
                 .text_color(cx.theme().muted_foreground),
         )
         .child(div().flex_1().min_w_0().truncate().child(remote.name.clone()))
+        .child(count_mark(count, cx))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .context_menu(move |menu, _, cx| {
             let menu = add(
@@ -1016,6 +1198,7 @@ impl Sidebar {
             format!("stash:{}", stash.id).into(),
             stash.message.clone(),
             self.stashes.contains(&stash.id),
+            &self.glide,
             cx,
         )
         .pl_5()
@@ -1083,7 +1266,13 @@ impl Sidebar {
         } else {
             cx.theme().muted_foreground
         };
-        row_base(key, label, false, cx)
+        let state = if worktree.prunable {
+            Some((t!("app.worktree.missing"), cx.theme().warning))
+        } else {
+            let locked = worktree.locked;
+            locked.then(|| (t!("app.worktree.locked"), cx.theme().muted_foreground))
+        };
+        row_base(key, label, false, &self.glide, cx)
             .when(here, |this| lead_to_current(this, cx))
             .pl_5()
             .child(
@@ -1103,6 +1292,7 @@ impl Sidebar {
                     .when(here, |this| this.font_semibold())
                     .child(name),
             )
+            .children(state.map(|(text, color)| div().flex_none().text_xs().text_color(color).child(text)))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(!here, |this| {
                 this.on_click(move |event, window, cx| {
@@ -1145,6 +1335,52 @@ fn indent(depth: usize) -> gpui_kit::Rems {
     rems(1.25 + 0.75 * depth.min(6) as f32)
 }
 
+/// How many entries something has.
+fn count_mark(count: usize, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .id("count")
+        .test_support()
+        .aria_label(count.to_string())
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .bg(theme.muted_foreground.opacity(0.12))
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(count.to_string())
+}
+
+/// Where a branch is checked out. Gives way to the name of the branch until only its icon is left.
+fn worktree_mark(path: &Path, detail: Option<String>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let name = folder_name(path);
+    h_flex()
+        .id("worktree-mark")
+        .test_support()
+        .aria_label(name.clone())
+        .flex_shrink(1000.)
+        .min_w(rems(1.5))
+        .px_1p5()
+        .gap_1()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.muted_foreground.opacity(0.12))
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(IconName::FolderTree).size_3().flex_none())
+        .child(div().min_w_0().truncate().child(name))
+        .when_some(detail, |this, detail| {
+            this.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        })
+        .into_any_element()
+}
+
+/// What the row below the pointer has behind it.
+fn row_highlight(cx: &App) -> gpui_kit::Hsla {
+    cx.theme().sidebar_accent.opacity(0.6)
+}
+
 /// Commands for several branches or tags at once.
 fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Arc<[RefInfo]>, cx: &App) -> PopupMenu {
     let target = Target::new(repo, Object::Refs(refs));
@@ -1181,29 +1417,40 @@ fn lead_to_current(row: RowElement, cx: &App) -> RowElement {
 
 /// The row of the current branch. Only tinted, because a solid fill drowns out everything around it. The line, the check
 /// mark and the weight of the label tell it apart without the color. A stronger tint means that it is selected.
-fn current_row(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
+fn current_row(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    selected: bool,
+    glide: &Glide,
+    cx: &App,
+) -> RowElement {
     let tint = |strength| cx.theme().primary.opacity(strength);
-    let row = row_frame(id, label, selected, cx)
+    let row = row_frame(id.clone(), label, selected, cx)
         .relative()
         .child(common::current_bar(cx));
     if selected {
         row.bg(tint(0.24))
     } else {
-        row.bg(tint(0.10)).hover(|this| this.bg(tint(0.16)))
+        // The highlight shows through the tint
+        row.bg(tint(0.10)).child(glide.row(id.into()))
     }
 }
 
-fn row_base(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
+fn row_base(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    selected: bool,
+    glide: &Glide,
+    cx: &App,
+) -> RowElement {
     let theme = cx.theme();
-    row_frame(id, label, selected, cx)
+    row_frame(id.clone(), label, selected, cx)
         .when(selected, |this| {
             this.bg(theme.sidebar_accent)
                 .text_color(theme.sidebar_accent_foreground)
                 .font_medium()
         })
-        .when(!selected, |this| {
-            this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.6)))
-        })
+        .when(!selected, |this| this.relative().child(glide.row(id.into())))
 }
 
 fn row_frame(id: SharedString, label: impl Into<SharedString>, selected: bool, cx: &App) -> RowElement {
@@ -1227,6 +1474,7 @@ fn add(menu: PopupMenu, target: &Target, commands: &[&'static Command], cx: &App
         .fold(menu, |menu, command| menu.item(item(command, target, cx)))
 }
 
+/// Commands for one branch or tag, in the same order as those of a commit.
 fn ref_menu(
     menu: PopupMenu,
     repo: &Entity<RepoState>,
@@ -1235,67 +1483,81 @@ fn ref_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let target = Target::new(repo, Object::of_ref(info));
-    let checkout = if info.kind == RefKind::Tag {
-        &registry::CHECKOUT_TAG
-    } else {
-        &registry::SWITCH
-    };
-    let look = &[&registry::PREVIEW_REF, &registry::SHOW_REF, &registry::BROWSE_REF];
-    let compare = [
-        &registry::COMPARE_BASE_REF,
-        &registry::COMPARE_REF,
-        &registry::COMPARE_REF_FOLDER,
-    ];
     // By default half of the window, which would cut off the end
     let menu = menu
         .max_h(window.viewport_size().height * 0.9)
         .label(info.name.clone());
-    let menu = add(menu, &target, &[checkout], cx).separator();
-    let menu = transfer_menu(menu, repo, info, cx).separator();
-    let menu = if info.is_head {
-        // It cannot be merged into itself, so this asks which one to bring in
-        menu.item(asking_item(&registry::INTEGRATE, repo, cx))
-    } else {
-        add(
-            menu,
-            &target,
-            &[&registry::INTEGRATE, &registry::MISSING_COMMITS],
-            cx,
-        )
+    let menu = match info.kind {
+        RefKind::Tag => add(menu, &target, &[&registry::CHECKOUT_TAG], cx),
+        // Nothing of this applies to the branch that is checked out
+        _ if info.is_head => menu,
+        _ => items(menu, &[&registry::SWITCH, &registry::REF_WORKTREE], &target, cx),
     };
-    let menu = add(menu, &target, &[&registry::REF_BRANCH], cx).separator();
-    let menu = add(menu, &target, look, cx);
-    let menu = compare_menu(menu, compare, &target, window, cx).separator();
+    let menu = add(menu, &target, &[&registry::REF_BRANCH, &registry::REF_TAG], cx)
+        .when(info.kind == RefKind::LocalBranch, |menu| {
+            add(menu, &target, &[&registry::BRANCH_TERMINAL], cx)
+        })
+        .separator();
+    let menu = add(
+        menu,
+        &target,
+        &[&registry::PREVIEW_REF, &registry::SHOW_REF, &registry::BROWSE_REF],
+        cx,
+    )
+    .when(!info.is_head, |menu| {
+        add(menu, &target, &[&registry::COMPARE_REF_HEAD], cx)
+    });
+    let menu = add(menu, &target, &[&registry::COMPARE_REF_FOLDER], cx);
+    let compare = &[&registry::COMPARE_BASE_REF, &registry::COMPARE_REF];
+    let menu = compare_menu(menu, compare, &target, window, cx)
+        .when(info.kind == RefKind::Tag, |menu| {
+            add(menu, &target, &[&registry::TAG_RELEASE_NOTES], cx)
+        })
+        .separator();
+    let menu = if info.is_head {
+        // It cannot be merged into itself, so these ask for the other one
+        menu.item(asking_item(&registry::INTEGRATE, repo, cx))
+            .item(asking_item(&registry::REBASE_ONTO, repo, cx))
+    } else {
+        add(menu, &target, &[&registry::INTEGRATE, &registry::REBASE_ONTO], cx)
+            .when(info.kind == RefKind::LocalBranch, |menu| {
+                add(menu, &target, &[&registry::SWITCH_AND_REBASE], cx)
+            })
+            .item(item(&registry::MISSING_COMMITS, &target, cx))
+    };
+    let menu = menu.when(is_flow_branch(repo, info, cx), |menu| {
+        add(menu, &target, &[&registry::FLOW_FINISH], cx)
+    });
+    let menu = transfer_menu(menu.separator(), repo, info, cx);
     let menu = match info.kind {
         RefKind::LocalBranch => add(
             menu,
             &target,
-            &[
-                &registry::RENAME_BRANCH,
-                &registry::SET_UPSTREAM,
-                &registry::BRANCH_TERMINAL,
-            ],
+            &[&registry::SET_UPSTREAM, &registry::RENAME_BRANCH],
             cx,
-        )
-        .when(is_flow_branch(repo, info, cx), |menu| {
-            add(menu, &target, &[&registry::FLOW_FINISH], cx)
-        }),
-        RefKind::Tag => {
-            let menu = add(menu, &target, &[&registry::TAG_RELEASE_NOTES], cx);
-            on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx)
-        }
+        ),
+        RefKind::Tag => on_each_remote(menu, repo, info, &registry::PUSH_TAG, cx),
         RefKind::RemoteBranch => menu,
     };
-    let menu = add(
-        menu,
+    let copy: &[&'static Command] = if info.kind == RefKind::Tag {
+        &[
+            &registry::COPY_REF,
+            &registry::COPY_REF_COMMIT,
+            &registry::COPY_TAG_MESSAGE,
+        ]
+    } else {
+        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT]
+    };
+    let menu = submenu(
+        menu.separator(),
+        Some(IconName::Copy),
+        t!("app.menu.copy"),
+        copy,
         &target,
-        &[&registry::COPY_REF, &registry::COPY_REF_COMMIT],
+        window,
         cx,
-    )
-    .when(info.kind == RefKind::Tag, |menu| {
-        add(menu, &target, &[&registry::COPY_TAG_MESSAGE], cx)
-    });
-    let menu = add(menu, &target, &[&registry::WEB_REF], cx).separator();
+    );
+    let menu = add(menu, &target, &[&registry::WEB_REF, &registry::ARCHIVE_REF], cx).separator();
     let menu = add(menu, &target, &[&registry::DELETE_REF], cx);
     let menu = if info.kind == RefKind::Tag {
         on_each_remote(menu, repo, info, &registry::DELETE_REMOTE_TAG, cx)
@@ -1359,6 +1621,7 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         self.anchor.clear();
+        self.ages.borrow_mut().clear();
         let current = self
             .focus
             .contains_focused(window, cx)
@@ -1411,28 +1674,33 @@ impl Render for Sidebar {
                 this.focus.focus(window, cx);
                 this.open_menu(window, cx);
             }))
+            .child(self.glide.layer(row_highlight(cx), cx.theme().radius))
             .child(
-                uniform_list("sidebar-rows", self.rows.len(), move |range, _, cx| {
+                uniform_list("sidebar-rows", self.rows.len(), move |range, window, cx| {
                     view.update(cx, |this, cx| {
                         let rows = this.rows.clone();
                         range
-                            .filter_map(|ix| rows.get(ix))
-                            .map(|row| {
+                            .filter_map(|ix| Some((ix, rows.get(ix)?)))
+                            .map(|(ix, row)| {
                                 let element = match row {
                                     Row::Page(page) => this.render_page(*page, cx),
-                                    Row::Section(section, count) => this.render_section(*section, *count, cx),
+                                    Row::Section(section, count) => {
+                                        this.render_section(*section, *count, window, cx)
+                                    }
                                     Row::Ref { .. } => this.render_ref(row, cx),
-                                    Row::Folder { .. } => this.render_folder(row, cx),
-                                    Row::Remote(remote) => this.render_remote(remote, cx),
+                                    Row::Folder { .. } => this.render_folder(row, window, cx),
+                                    Row::Remote(remote, count) => this.render_remote(remote, *count, cx),
+                                    Row::MoreTags(count) => this.render_more_tags(*count, cx),
                                     Row::Stash(stash) => this.render_stash(stash, cx),
                                     Row::Worktree(worktree) => this.render_worktree(worktree, cx),
                                     Row::Submodule(module) => this.render_submodule(module, cx),
                                 };
-                                if current.as_ref() == Some(&row.key()) {
+                                let element = if current.as_ref() == Some(&row.key()) {
                                     this.render_current(element, cx)
                                 } else {
                                     this.render_other(row, element, cx)
-                                }
+                                };
+                                this.entrance.apply(ix, element, window, cx)
                             })
                             .collect::<Vec<_>>()
                     })

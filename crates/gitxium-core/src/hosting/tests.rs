@@ -1348,3 +1348,41 @@ fn no_server_is_asked_without_need() {
     assert!(find(Some("private")).is_empty());
     assert!(!server.asked().is_empty());
 }
+
+#[test]
+fn a_remote_tells_the_host_of_its_pages() {
+    let mut accounts = Accounts::default();
+    let host = |accounts: &Accounts, url: &str| accounts.web_host(url);
+    for (url, expected) in [
+        ("https://github.com/o/app.git", Some("github.com")),
+        ("git@github.com:o/app.git", Some("github.com")),
+        ("ssh://git@ssh.github.com:443/o/app.git", Some("github.com")),
+        ("https://gitlab.com/group/sub/app.git", Some("gitlab.com")),
+        (
+            "https://user:***@git.corp.example:8443/o/app.git",
+            Some("git.corp.example:8443"),
+        ),
+        (
+            "ssh://git@git.corp.example:2222/o/app.git",
+            Some("git.corp.example"),
+        ),
+        ("/srv/git/app.git", None),
+        ("C:\\work\\app", None),
+        ("file:///srv/git/app.git", None),
+    ] {
+        assert_eq!(host(&accounts, url).as_deref(), expected, "{url}");
+    }
+    // Only an account knows the port of the pages when Git uses SSH
+    accounts.accounts.push(Account {
+        platform: Platform::GitLab,
+        base: "https://git.corp.example:8443/code".into(),
+        login: "me".into(),
+    });
+    let known = host(&accounts, "git@git.corp.example:o/app.git");
+    assert_eq!(known.as_deref(), Some("git.corp.example:8443"));
+    assert_eq!(
+        super::address::host_of("https://a.example/x?y"),
+        Some("a.example")
+    );
+    assert_eq!(super::address::host_of("nothing"), None);
+}

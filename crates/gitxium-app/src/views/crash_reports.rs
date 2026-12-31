@@ -85,6 +85,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 let view = cx.new(|_| CrashReports { reports, shown: 0 });
                 window.open_dialog(cx, move |dialog, window, _| {
                     dialog
+                        .entrance(crate::motion::DIALOG)
                         .w(rems(44.).to_pixels(window.rem_size()))
                         .title(t!("desktop.crash.title"))
                         .child(view.clone())

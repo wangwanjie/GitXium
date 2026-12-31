@@ -4,10 +4,15 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use gitxium_core::{Repository, projects::Glance};
+use gitxium_core::{
+    Repository,
+    projects::Glance,
+    worktree::{Family, family},
+};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global};
 
 /// Git processes at a time. Each of them reads the whole worktree.
@@ -21,11 +26,19 @@ struct Known {
     at: Instant,
 }
 
+/// Which worktrees belong together, by the path that was asked about.
+pub type Families = HashMap<PathBuf, Family>;
+
 #[derive(Default)]
 pub struct Overviews {
     known: HashMap<PathBuf, Known>,
     waiting: VecDeque<PathBuf>,
     asked: Vec<PathBuf>,
+    families: Arc<Families>,
+    /// Counts the times the families were read, so that only the latest answer is taken.
+    reading: u64,
+    /// When the page came into view.
+    looked: Option<Instant>,
     #[cfg(test)]
     pub most_at_once: usize,
 }
@@ -50,8 +63,54 @@ impl Overviews {
         self.known.get(path).map(|known| known.glance.as_ref())
     }
 
+    #[cfg(test)]
+    pub fn is_idle(&self) -> bool {
+        self.asked.is_empty() && self.waiting.is_empty()
+    }
+
+    /// Stays the same in memory until something has changed.
+    pub fn families(&self) -> &Arc<Families> {
+        &self.families
+    }
+
+    /// Finds out which worktrees the repositories have. That takes no process, so it is done for all of them at once.
+    pub fn read_families(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.reading += 1;
+        let reading = self.reading;
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_spawn(async move {
+                let found = paths.into_iter().filter_map(|path| {
+                    let family = family(&path)?;
+                    Some((path, family))
+                });
+                found.collect::<Families>()
+            });
+            let families = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reading == reading && *this.families != families {
+                    this.families = Arc::new(families);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks about a worktree that has just come on screen, before all that is not. Called whenever it is drawn, so it
+    /// is asked again only once the page was left and has come back.
+    pub fn show(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let is_known = self.known.get(path).is_some_and(|known| {
+            let looked = self.looked.unwrap_or(known.at);
+            looked.saturating_duration_since(known.at) < FRESH
+        });
+        if !is_known {
+            self.ask_again(path.to_owned(), cx);
+        }
+    }
+
     /// Asks about repositories in the order given, except for what was just asked.
     pub fn refresh(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.looked = Some(Instant::now());
         // What is not listed any more need not be asked
         self.waiting.clear();
         let mut seen = HashSet::new();

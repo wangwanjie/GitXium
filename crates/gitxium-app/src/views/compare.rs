@@ -25,6 +25,7 @@ use gpui_kit::{
 use super::{
     common,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
+    glide::Glide,
     list, missing,
     preview::{Items, PreviewFile, PreviewList},
     release_notes,
@@ -68,6 +69,7 @@ pub struct CompareView {
     diff: Entity<DiffPane>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -123,6 +125,7 @@ impl CompareView {
             diff,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -602,7 +605,8 @@ impl CompareView {
         }
         let (matches, selected) = (self.matches.clone(), self.selected.clone());
         let owner = cx.entity().downgrade();
-        uniform_list("compare-files", count, move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("compare-files", count, move |range, _, cx| {
             range
                 .filter_map(|row| {
                     let ix = matches
@@ -610,7 +614,6 @@ impl CompareView {
                         .map_or(Some(row), |matches| matches.get(row).copied())?;
                     let file = content.files.get(ix)?;
                     let active = selected.as_ref() == Some(&file.path);
-                    let hover = cx.theme().list_hover;
                     let owner = owner.clone();
                     Some(
                         h_flex()
@@ -619,13 +622,14 @@ impl CompareView {
                             .role(gpui_kit::Role::ListItem)
                             .aria_label(file.path.clone())
                             .aria_selected(active)
+                            .relative()
                             .h(rems(ROW_HEIGHT))
                             .w_full()
                             .px_3()
                             .gap_2()
                             .text_sm()
                             .when(active, |this| this.bg(common::selection(cx)))
-                            .when(!active, |this| this.hover(|this| this.bg(hover)))
+                            .when(!active, |this| this.child(glide.row(row.into())))
                             .child(common::change_badge(file.kind, cx))
                             .child(common::path_label(&file.path, cx))
                             .child(common::line_counts(file, cx))
@@ -640,8 +644,8 @@ impl CompareView {
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 
     fn render_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

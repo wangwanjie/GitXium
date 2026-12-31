@@ -86,8 +86,7 @@ async fn every_entry_copies_the_same_commit(cx: &mut TestAppContext) {
     ui.wait(cx, |window, _| window.try_find("copy-id").is_some())
         .await;
 
-    ui.open_menu(cx, &first);
-    ui.choose(cx, "Copy commit ID");
+    ui.submenu_on(cx, &first, "Copy", "Copy commit ID").await;
     assert_eq!(ui.copied(cx).as_deref(), Some(&*first), "row menu");
 
     ui.forget_copy(cx);
@@ -140,11 +139,11 @@ async fn messages_are_copied_whole(cx: &mut TestAppContext) {
     copied(cx, "Half: done").await;
     ui.click(cx, "section:Tags");
     ui.wait_for(cx, "refs/tags/v1").await;
-    ui.open_menu(cx, "refs/tags/v1");
-    ui.choose(cx, "Copy tag message");
+    ui.submenu_on(cx, "refs/tags/v1", "Copy", "Copy tag message")
+        .await;
     copied(cx, "Version 1").await;
-    ui.open_menu(cx, "refs/tags/light");
-    ui.choose(cx, "Copy tag message");
+    ui.submenu_on(cx, "refs/tags/light", "Copy", "Copy tag message")
+        .await;
     ui.wait(cx, |_, cx| {
         cx.default_global::<actions::LastRefusal>().0 == "This tag has no message"
     })
@@ -153,11 +152,9 @@ async fn messages_are_copied_whole(cx: &mut TestAppContext) {
 
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &older).await;
-    ui.open_menu(cx, &older);
-    ui.choose(cx, "Copy commit message");
+    ui.submenu_on(cx, &older, "Copy", "Copy commit message").await;
     copied(cx, "First\n\nWith a reason").await;
-    ui.open_menu(cx, &silent);
-    ui.choose(cx, "Copy commit message");
+    ui.submenu_on(cx, &silent, "Copy", "Copy commit message").await;
     ui.wait(cx, |_, cx| {
         cx.default_global::<actions::LastRefusal>().0 == "There is no message to copy"
     })

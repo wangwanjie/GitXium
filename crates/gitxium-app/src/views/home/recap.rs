@@ -662,6 +662,7 @@ fn choose_repositories(window: &mut Window, cx: &mut App) {
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(28.).to_pixels(window.rem_size()))
             .title(t!("recap.repositories.title"))
             .child(view.clone())

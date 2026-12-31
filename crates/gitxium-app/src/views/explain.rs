@@ -125,6 +125,7 @@ fn open(question: Question, window: &mut Window, cx: &mut App) {
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(40.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(view.clone())

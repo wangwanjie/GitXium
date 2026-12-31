@@ -79,6 +79,16 @@ pub fn offers(scene: &Scene, selection: &dyn Fn(Kind) -> Option<Object>) -> Vec<
         .map(|command| {
             let object = command.wants.and_then(selection);
             let label = command.label_for(object.as_ref(), scene);
+            let label = if command.opens_page() {
+                // All of them are called like the host, and here no menu tells what they are about
+                t!(
+                    "app.palette.about",
+                    name = label,
+                    object = page_subject(command, object.as_ref())
+                )
+            } else {
+                label
+            };
             let needs_professional = command.advanced && scene.settings.simple;
             let label = if needs_professional {
                 t!("app.palette.needs_professional", name = label)
@@ -87,7 +97,17 @@ pub fn offers(scene: &Scene, selection: &dyn Fn(Kind) -> Option<Object>) -> Vec<
             };
             Offer {
                 command,
-                search: format!("{} {}", label.to_lowercase(), command.search_text()),
+                // Long names are shortened in the label, but are typed in full
+                search: format!(
+                    "{} {} {}",
+                    label.to_lowercase(),
+                    object
+                        .as_ref()
+                        .map(Object::name)
+                        .unwrap_or_default()
+                        .to_lowercase(),
+                    command.search_text()
+                ),
                 label,
                 reason: command
                     .check_offer(scene, object.as_ref())
@@ -98,6 +118,28 @@ pub fn offers(scene: &Scene, selection: &dyn Fn(Kind) -> Option<Object>) -> Vec<
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+impl Offer {
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// What the web page of a command shows.
+fn page_subject(command: &Registered, object: Option<&Object>) -> String {
+    let kind = match command.wants {
+        Some(Kind::Commit) => t!("hosting.subject.commit"),
+        Some(Kind::Ref) => t!("hosting.subject.ref"),
+        Some(Kind::Remote) => t!("hosting.subject.remote"),
+        Some(Kind::Files) => t!("hosting.subject.file"),
+        _ => t!("hosting.subject.project"),
+    };
+    match object {
+        Some(object) => format!("{kind} {}", crate::format::shortened(&object.name())),
+        None => kind,
+    }
 }
 
 /// An object found by the current query.
@@ -785,6 +827,7 @@ pub fn show(palette: Entity<Palette>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, _| {
         let (palette, focus_once) = (palette.clone(), focus_once.clone());
         dialog
+            .entrance(crate::motion::DIALOG)
             .close_button(false)
             .p_0()
             .w(rems(38.).to_pixels(window.rem_size()))

@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, App, AppContext as _, IntoElement as _, Window};
 
 use super::{
     Section, SettingsForm,
-    parts::{Card, Choice, Group, Row, button, cards, segments, select, switch},
+    parts::{Card, Choice, Group, Row, button, cards, segments, select, slider, switch},
     programs::{code_themes, sizes},
     terminal::terminal,
 };
@@ -43,6 +43,7 @@ pub fn copy(section: Section, from: &Settings, to: &mut Settings) {
             new.text_size = old.text_size;
             new.motion = old.motion;
             new.frosted = old.frosted;
+            new.transparency = old.transparency;
             new.exact_time = old.exact_time;
         }
         Section::Code => {
@@ -357,6 +358,14 @@ fn appearance(form: &SettingsForm, current: &Settings, cx: &App) -> Vec<Group> {
             desktop.frosted,
             |settings, frosted| settings.desktop.frosted = frosted,
         ));
+        theme.push(slider(
+            "setting-transparency",
+            t!("desktop.settings.transparency"),
+            t!("desktop.settings.transparency_hint"),
+            &form.transparency,
+            surface::is_frosted(cx),
+            cx,
+        ));
     }
     theme.push(button(
         "open-themes",
@@ -601,8 +610,8 @@ fn history(current: &Settings, cx: &App) -> Vec<Group> {
                 choices(
                     layout.detail,
                     [
-                        (DetailPlace::Right, t!("app.columns.detail_right")),
                         (DetailPlace::Below, t!("app.columns.detail_below")),
+                        (DetailPlace::Right, t!("app.columns.detail_right")),
                         (DetailPlace::Hidden, t!("app.columns.detail_hidden")),
                     ],
                     |settings, place| settings.history.detail = place,

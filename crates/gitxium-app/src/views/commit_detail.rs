@@ -10,13 +10,12 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, Modifiers, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    IntoElement, Modifiers, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        list::ListItem,
         menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
         scroll::Scrollbar,
         v_flex,
@@ -28,6 +27,7 @@ use gpui_kit::{
 
 use super::{
     common,
+    glide::Glide,
     list::{self, RowAnchor},
     preview::{Items, PreviewFile, PreviewList},
     selection::{self, Selection},
@@ -57,8 +57,13 @@ impl selection::Row for String {
 }
 
 pub enum CommitDetailEvent {
-    OpenFile { commit: String, path: String },
+    OpenFile {
+        commit: String,
+        path: String,
+    },
     SelectCommit(String),
+    /// The keyboard goes on into the diff.
+    EnterDiff,
 }
 
 pub struct CommitDetailView {
@@ -69,8 +74,6 @@ pub struct CommitDetailView {
     /// Branches and tags that contain the commit, once somebody has asked.
     containing: Load<Arc<Vec<ContainingRef>>>,
     containing_cancel: Cancel,
-    /// Below the list there is more room side by side.
-    pub wide: bool,
     open_file: Option<String>,
     /// The file the keyboard is on, which need not be open.
     current: Option<String>,
@@ -78,7 +81,10 @@ pub struct CommitDetailView {
     selected: Selection<String>,
     anchor: RowAnchor,
     focus: FocusHandle,
+    /// Around message and files.
+    whole: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
 }
 
 impl EventEmitter<CommitDetailEvent> for CommitDetailView {}
@@ -92,13 +98,14 @@ impl CommitDetailView {
             detail: Load::default(),
             containing: Load::default(),
             containing_cancel: Cancel::new(),
-            wide: false,
             open_file: None,
             current: None,
             selected: Selection::default(),
             anchor: RowAnchor::default(),
             focus: cx.focus_handle().tab_stop(true),
+            whole: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
         }
     }
 
@@ -130,6 +137,48 @@ impl CommitDetailView {
     pub fn first_file(&self) -> Option<(String, String)> {
         let detail = self.detail.value.as_ref()?;
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
+    }
+
+    /// The commit that was asked for last, once it is read.
+    pub fn ready(&self) -> Option<&CommitDetail> {
+        let is_ready = self.id.is_some() && !self.detail.is_loading() && self.detail.error.is_none();
+        self.detail.value.as_deref().filter(|_| is_ready)
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.detail.error.is_some() && !self.detail.is_loading()
+    }
+
+    /// The file to begin with: the one the user is on, otherwise `wanted` or what is likely to be the same file under
+    /// an earlier folder, otherwise the first.
+    pub fn file_to_open(&self, wanted: Option<&str>) -> Option<String> {
+        let files = &self.ready()?.files;
+        let find = |is_it: &dyn Fn(&FileChange) -> bool| files.iter().find(|file| is_it(file));
+        let current = self.open_file.as_ref().or(self.current.as_ref());
+        let name = wanted.map(|path| format::split_path(path).1);
+        let found = find(&|file| Some(&file.path) == current)
+            .or_else(|| find(&|file| Some(file.path.as_str()) == wanted))
+            .or_else(|| find(&|file| Some(format::split_path(&file.path).1) == name))
+            .or_else(|| files.first());
+        found.map(|file| file.path.clone())
+    }
+
+    /// The file below the pointer.
+    #[cfg(test)]
+    pub fn pointed_file(&self) -> Option<gpui_kit::ElementId> {
+        self.glide.target()
+    }
+
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.whole.contains_focused(window, cx)
+    }
+
+    /// Gives the keyboard to the files, if there are any.
+    pub fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ready().is_some_and(|detail| !detail.files.is_empty()) {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
     }
 
     /// Puts the keyboard on a file and selects nothing else.
@@ -199,12 +248,13 @@ impl CommitDetailView {
         if let Some(several) = self.several().filter(|_| current) {
             return Some(several);
         }
-        let open = self
-            .open_file
-            .as_ref()
-            .or(self.current.as_ref())
-            .filter(|_| current)?;
-        let file = detail.files.iter().find(|file| file.path == *open)?;
+        let open = self.open_file.as_ref().or(self.current.as_ref());
+        let files = detail.files.iter().filter(|_| current);
+        // What is highlighted counts, even when the diff shows another file
+        let file = files
+            .clone()
+            .find(|file| self.selected.contains(&file.path))
+            .or_else(|| files.clone().find(|file| Some(&file.path) == open))?;
         Some(changed_file(detail, file))
     }
 
@@ -243,6 +293,7 @@ impl CommitDetailView {
             self.go_to(path);
             self.scroll
                 .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+            self.open_current(cx);
             cx.notify();
         }
     }
@@ -255,10 +306,12 @@ impl CommitDetailView {
             let path = file.path.clone();
             self.go_to(path);
             self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+            self.open_current(cx);
             cx.notify();
         }
     }
 
+    /// Shows the diff of the file the keyboard is on. The keyboard stays in the list.
     fn open_current(&mut self, cx: &mut Context<Self>) {
         if let (Some(detail), Some(path)) = (&self.detail.value, self.current.clone()) {
             cx.emit(CommitDetailEvent::OpenFile {
@@ -512,16 +565,15 @@ impl CommitDetailView {
     }
 
     fn render_files(&self, detail: &Arc<CommitDetail>, cx: &mut Context<Self>) -> AnyElement {
-        let (detail, open) = (detail.clone(), self.open_file.clone());
+        let detail = detail.clone();
         let (current, anchor, repo) = (self.current.clone(), self.anchor.clone(), self.repo.clone());
-        let owner = cx.entity().downgrade();
-        let several = self.several().is_some();
+        let (owner, glide) = (cx.entity().downgrade(), self.glide.clone());
         let selected: Rc<HashSet<String>> = Rc::new(
             detail
                 .files
                 .iter()
                 .map(|file| &file.path)
-                .filter(|path| several && self.selected.contains(path))
+                .filter(|path| self.selected.contains(path))
                 .cloned()
                 .collect(),
         );
@@ -533,10 +585,10 @@ impl CommitDetailView {
         });
         v_flex()
             .flex_1()
-            .min_h(rems(if self.wide { 0. } else { 10. }))
+            // A long message scrolls before the files disappear
+            .min_h(rems(6.))
             .min_w_0()
-            .when(!self.wide, |this| this.border_t_1())
-            .when(self.wide, |this| this.h_full().border_l_1())
+            .border_t_1()
             .border_color(cx.theme().border)
             .child(
                 h_flex()
@@ -582,6 +634,7 @@ impl CommitDetailView {
                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                         if list::owns_key(&this.focus, window, cx) {
                             this.open_current(cx);
+                            cx.emit(CommitDetailEvent::EnterDiff);
                         }
                     }))
                     .on_action(cx.listener(|this, _: &QuickPreview, window, cx| {
@@ -598,6 +651,7 @@ impl CommitDetailView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .child(self.glide.layer(cx.theme().list_hover, cx.theme().radius))
                     .child(
                         uniform_list("commit-files", detail.files.len(), move |range, _, cx| {
                             range
@@ -610,27 +664,24 @@ impl CommitDetailView {
                                         Files::new(FileSource::Commit(detail.id.clone()), vec![file.clone()]);
                                     let (clicked, opened) = (repo.clone(), files);
                                     let (menu_owner, menu_detail) = (owner.clone(), detail.clone());
-                                    let is_selected = if several {
-                                        selected.contains(&file.path)
+                                    let is_selected = if selected.is_empty() {
+                                        is_current
                                     } else {
-                                        is_current || open.as_ref() == Some(&file.path)
+                                        selected.contains(&file.path)
                                     };
                                     let (pressed, pressed_path) = (owner.clone(), path.clone());
-                                    let row = ListItem::new(("commit-file", ix))
-                                        .selected(is_selected)
-                                        .accessibility_label(file.path.clone())
+                                    let row = h_flex()
+                                        .id(("commit-file", ix))
                                         .h(rems(1.87))
                                         .w_full()
-                                        .px_4()
+                                        .px_2()
+                                        .gap_2()
+                                        .rounded(cx.theme().radius)
                                         .text_sm()
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .gap_2()
-                                                .child(common::change_badge(file.kind, cx))
-                                                .child(common::path_label(&file.path, cx))
-                                                .child(common::line_counts(file, cx)),
-                                        )
+                                        .when(is_selected, |this| this.bg(common::selection(cx)))
+                                        .child(common::change_badge(file.kind, cx))
+                                        .child(common::path_label(&file.path, cx))
+                                        .child(common::line_counts(file, cx))
                                         .on_click(move |event, window, cx| {
                                             let modifiers = event.modifiers();
                                             let _ = owner.update(cx, |this, cx| {
@@ -653,6 +704,14 @@ impl CommitDetailView {
                                         .test_support()
                                         .relative()
                                         .w_full()
+                                        .role(gpui_kit::Role::ListItem)
+                                        .aria_label(file.path.clone())
+                                        .aria_selected(is_selected)
+                                        .when(!is_selected, |this| {
+                                            this.child(
+                                                glide.row(SharedString::from(file.path.clone()).into()),
+                                            )
+                                        })
                                         .child(row)
                                         .when(is_current, |this| this.child(anchor.mark()))
                                         .capture_any_mouse_down(move |event, window, cx| {
@@ -663,11 +722,12 @@ impl CommitDetailView {
                                                     && !this.selected.contains(&pressed_path)
                                                 {
                                                     this.go_to(pressed_path.clone());
+                                                    this.open_current(cx);
                                                 }
                                                 cx.notify();
                                             });
                                         })
-                                        .context_menu(move |menu, _, cx| {
+                                        .context_menu(move |menu, window, cx| {
                                             let Some(owner) = menu_owner.upgrade() else {
                                                 return menu;
                                             };
@@ -681,12 +741,15 @@ impl CommitDetailView {
                                                 other => other.name(),
                                             };
                                             let target = Target::new(&this.repo, object);
+                                            // By default half of the window, which would cut off the end
+                                            let menu = menu.max_h(window.viewport_size().height * 0.9);
                                             file_menu(menu.label(title), &target, cx)
                                         })
                                 })
                                 .collect::<Vec<_>>()
                         })
                         .size_full()
+                        .px_2()
                         .track_scroll(&self.scroll),
                     )
                     .child(Scrollbar::vertical(&self.scroll)),
@@ -717,27 +780,39 @@ fn changed_file(detail: &CommitDetail, file: &FileChange) -> Object {
 /// Opening is about the file on disk, so it is refused once that is gone or a new one of the same name.
 fn file_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
     let groups: [&[&'static registry::Command]; 4] = [
-        &[&registry::PREVIEW_FILES, &registry::OPEN_VERSION],
+        &[
+            &registry::PREVIEW_FILES,
+            &registry::OPEN_VERSION,
+            &registry::EDIT_OUTSIDE,
+            &registry::OPEN_FILE,
+            &registry::REVEAL_FILE,
+        ],
+        &[
+            &registry::EXTERNAL_DIFF,
+            &registry::FILE_HISTORY,
+            &registry::LINE_HISTORY,
+            &registry::BLAME,
+            &registry::EXPLAIN_FILES,
+        ],
         &[
             &registry::RESTORE_FILE,
             &registry::RESTORE_FILE_BEFORE,
             &registry::RESTORE_FILE_INDEX,
-            &registry::EXPORT_FILE,
             &registry::TAKE_OUT_FILE,
         ],
-        &[&registry::FILE_HISTORY, &registry::LINE_HISTORY, &registry::BLAME],
         &[
-            &registry::OPEN_FILE,
-            &registry::EDIT_OUTSIDE,
-            &registry::EXTERNAL_DIFF,
-            &registry::REVEAL_FILE,
+            &registry::COPY_PATH,
+            &registry::COPY_FULL_PATH,
+            &registry::WEB_FILE,
+            &registry::EXPORT_FILE,
         ],
     ];
     let menu = crate::commands::with_submodule_item(menu, target, cx);
-    let menu = groups
-        .iter()
-        .fold(menu, |menu, group| items(menu, group, target, cx).separator());
-    custom_items(items(menu, &[&registry::COPY_PATH], target, cx), target, cx)
+    let menu = groups.iter().enumerate().fold(menu, |menu, (ix, group)| {
+        let menu = if ix > 0 { menu.separator() } else { menu };
+        items(menu, group, target, cx)
+    });
+    custom_items(menu, target, cx)
 }
 
 impl Render for CommitDetailView {
@@ -762,18 +837,17 @@ impl Render for CommitDetailView {
                 cx,
             )
         } else if let Some(detail) = self.detail.value.clone() {
-            div()
-                .flex()
+            v_flex()
                 .size_full()
-                .when(!self.wide, |this| this.flex_col())
                 .child(
                     div()
                         .id("commit-message")
+                        .flex_none()
                         .map(|this| {
-                            if self.wide {
-                                this.flex_1().min_w_0().h_full()
+                            if detail.files.is_empty() {
+                                this.max_h(gpui_kit::relative(0.8))
                             } else {
-                                this.flex_none().max_h(gpui_kit::relative(0.5))
+                                this.max_h(gpui_kit::relative(0.5))
                             }
                         })
                         .min_h_0()
@@ -787,6 +861,10 @@ impl Render for CommitDetailView {
         } else {
             div().into_any_element()
         };
-        div().id("commit-detail").size_full().child(body)
+        div()
+            .id("commit-detail")
+            .track_focus(&self.whole)
+            .size_full()
+            .child(body)
     }
 }

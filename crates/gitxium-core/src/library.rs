@@ -4,7 +4,7 @@
 pub mod shelf;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -19,6 +19,9 @@ pub struct Library {
     pub groups: Vec<Group>,
     /// Within a group in the order they are shown.
     pub entries: Vec<Entry>,
+    /// Repositories whose other worktrees are not listed. Kept when one is taken off the page, as it may come back.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +189,15 @@ impl Library {
         }
     }
 
+    /// Lists the other worktrees of a repository, or only the repository.
+    pub fn set_folded(&mut self, path: &Path, folded: bool) {
+        if folded {
+            self.folded.insert(path.to_owned());
+        } else {
+            self.folded.remove(path);
+        }
+    }
+
     /// Puts a group in front of another one, or last.
     pub fn move_group(&mut self, name: &str, before: Option<&str>) {
         if before == Some(name) {
@@ -324,6 +336,26 @@ mod tests {
             library.place(&paths(&[path]), Some(group), None);
         }
         library
+    }
+
+    #[test]
+    fn folded_worktrees_are_kept_and_unknown_to_older_files() {
+        let mut library = library();
+        let plain = serde_json::to_value(&library).unwrap();
+        assert!(plain.get("folded").is_none());
+        library.set_folded(Path::new("/a"), true);
+        library.forget(&paths(&["/a"]));
+        let text = serde_json::to_string(&library).unwrap();
+        assert_eq!(serde_json::from_str::<Library>(&text).unwrap(), library);
+        assert!(library.folded.contains(Path::new("/a")));
+        library.set_folded(Path::new("/a"), false);
+        assert!(library.folded.is_empty());
+        assert!(
+            serde_json::from_value::<Library>(plain)
+                .unwrap()
+                .folded
+                .is_empty()
+        );
     }
 
     fn work(library: &Library) -> Vec<&str> {

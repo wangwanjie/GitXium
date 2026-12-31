@@ -86,6 +86,7 @@ pub fn open(
     let shown = view.clone();
     let id = window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(54.).to_pixels(window.rem_size()))
             .title(t!("merge_traps.missing.title"))
             .on_ok(|_, _, _| false)

@@ -771,6 +771,7 @@ impl CommitBox {
             window.open_alert_dialog(cx, move |alert, window, cx| {
                 let (owner, checked) = (owner.clone(), checked.clone());
                 alert
+                    .entrance(crate::motion::DIALOG)
                     .confirm()
                     .width(rems(34.).to_pixels(window.rem_size()))
                     .icon(

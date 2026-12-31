@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gitxium_core::{
+    integration::IntegrationPlan,
     model::Ongoing,
     rewrite::Rewritten,
     sequence::{ReplayAction, SequenceProgress, Stop},
@@ -152,6 +153,28 @@ pub fn replay(
     );
 }
 
+/// Previews putting the commits of the current branch on top of another one.
+pub fn rebase_onto(repo: &Entity<RepoState>, source: String, window: &mut Window, cx: &mut App) {
+    inspect(
+        repo,
+        window,
+        cx,
+        move |repo| repo.integration_plan(&source),
+        integration::open_rebase,
+    );
+}
+
+/// Previews checking out another branch and putting its commits on top of the current one.
+pub fn switch_and_rebase(repo: &Entity<RepoState>, branch: String, window: &mut Window, cx: &mut App) {
+    inspect(
+        repo,
+        window,
+        cx,
+        move |repo| repo.switch_rebase_plan(&branch),
+        integration::open_switch_rebase,
+    );
+}
+
 /// Previews the ways of bringing another branch into the current one.
 pub fn integrate(repo: &Entity<RepoState>, source: String, window: &mut Window, cx: &mut App) {
     inspect(
@@ -166,6 +189,20 @@ pub fn integrate(repo: &Entity<RepoState>, source: String, window: &mut Window, 
 /// Like `integrate`, for a commit of the history. The tip of a branch is named after it, in the preview as well as in
 /// the merge message.
 pub fn integrate_commit(repo: &Entity<RepoState>, id: String, window: &mut Window, cx: &mut App) {
+    let plan = plan_for(repo, id, cx);
+    inspect(repo, window, cx, plan, integration::open);
+}
+
+pub fn rebase_onto_commit(repo: &Entity<RepoState>, id: String, window: &mut Window, cx: &mut App) {
+    let plan = plan_for(repo, id, cx);
+    inspect(repo, window, cx, plan, integration::open_rebase);
+}
+
+fn plan_for(
+    repo: &Entity<RepoState>,
+    id: String,
+    cx: &App,
+) -> impl FnOnce(&Repository) -> Result<IntegrationPlan> + Send + 'static {
     let name = repo.read(cx).refs.value.as_ref().and_then(|refs| {
         refs.at(&id)
             .filter(|info| info.kind != RefKind::Tag && !info.is_head && is_selectable(info))
@@ -173,21 +210,15 @@ pub fn integrate_commit(repo: &Entity<RepoState>, id: String, window: &mut Windo
             .min_by_key(|info| info.kind != RefKind::LocalBranch)
             .map(|info| info.full_name.clone())
     });
-    inspect(
-        repo,
-        window,
-        cx,
-        move |repo| {
-            if let Some(name) = name
-                && repo.resolve(&name).is_ok_and(|now| now == id)
-            {
-                return repo.integration_plan(&name);
-            }
-            // The branch may have moved on since the history was read; the commit is what was picked
-            repo.integration_plan(&id)
-        },
-        integration::open,
-    );
+    move |repo| {
+        if let Some(name) = name
+            && repo.resolve(&name).is_ok_and(|now| now == id)
+        {
+            return repo.integration_plan(&name);
+        }
+        // The branch may have moved on since the history was read; the commit is what was picked
+        repo.integration_plan(&id)
+    }
 }
 
 // ---- Stopped operations ----

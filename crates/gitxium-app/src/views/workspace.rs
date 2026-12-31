@@ -61,6 +61,7 @@ use crate::{
     commands::{CompareEnd, Navigate},
     format,
     icons::IconName,
+    motion::Swap,
     settings::{AppSettings, settings},
     state::{HistoryScope, RepoEvent, RepoState, filter::SavedFilter},
     surface, windows,
@@ -155,6 +156,8 @@ pub struct Workspace {
     simple_shown: bool,
     /// What this tab brought from another window and what the views of a mode have not taken yet.
     luggage: Luggage,
+    /// Fades a page in: the mode, the page, and the page about a file over it.
+    swap: Swap<(bool, Page, Option<*const FileSpec>)>,
 }
 
 impl EventEmitter<SelectionChanged> for Workspace {}
@@ -243,6 +246,7 @@ impl Workspace {
             terminal_full: false,
             simple_shown: settings(cx).simple,
             luggage,
+            swap: Swap::default(),
         };
         this.ensure_mode(window, cx);
         let trail = std::mem::take(&mut this.luggage.trail);
@@ -492,6 +496,11 @@ impl Workspace {
     pub fn show_hosting(&mut self, kind: HostingKind, window: &mut Window, cx: &mut Context<Self>) {
         self.hosting.update(cx, |hosting, cx| hosting.show(kind, cx));
         self.show(Page::Hosting, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn pointed_file(&self, cx: &App) -> Option<gpui_kit::ElementId> {
+        self.shown_history()?.read(cx).pointed_file(cx)
     }
 
     #[cfg(test)]
@@ -1117,6 +1126,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn compared_ends(&self, cx: &App) -> Option<(CompareEnd, CompareEnd)> {
+        match self.file.as_ref().map(|file| &file.view) {
+            Some(FilePage::Compare(view)) => Some(view.read(cx).ends()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn compared_lines(&self, cx: &App) -> Vec<String> {
         match self.file.as_ref().map(|file| &file.view) {
             Some(FilePage::Compare(view)) => view.read(cx).changed_lines(cx),
@@ -1249,7 +1266,7 @@ impl Workspace {
         }
     }
 
-    fn render_professional(&self, views: &Professional, cx: &mut Context<Self>) -> AnyElement {
+    fn render_professional(&self, views: &Professional, opacity: f32, cx: &mut Context<Self>) -> AnyElement {
         let main = match (&self.file, self.page) {
             (Some(file), _) => self.render_file_page(&file.spec.path, &file.view, cx),
             (None, Page::Changes) => views.changes.clone().into_any_element(),
@@ -1281,9 +1298,12 @@ impl Workspace {
                     .child(views.sidebar.clone()),
             )
             .child(
-                resizable_panel()
-                    .size_range(px(500.)..px(10_000.))
-                    .child(div().size_full().pr_2().child(surface::sheet(cx).child(main))),
+                resizable_panel().size_range(px(500.)..px(10_000.)).child(
+                    div()
+                        .size_full()
+                        .pr_2()
+                        .child(surface::sheet(cx).child(faded(main, opacity))),
+                ),
             )
             .into_any_element()
     }
@@ -1331,6 +1351,11 @@ impl Workspace {
     }
 }
 
+/// A page that has just taken the place of another one.
+fn faded(page: AnyElement, opacity: f32) -> impl IntoElement {
+    div().size_full().opacity(opacity).child(page)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A file that left the list takes its page along
@@ -1343,13 +1368,19 @@ impl Render for Workspace {
         let simple = settings(cx).simple;
         let nav = simple.then(|| self.render_simple_nav(cx));
         let steps = (!simple).then(|| self.render_steps(cx));
+        let shown = (
+            simple,
+            self.page,
+            self.file.as_ref().map(|file| Rc::as_ptr(&file.spec)),
+        );
+        let opacity = self.swap.sample(shown, window, cx);
         let body = match (&self.simple, &self.professional) {
             (Some(views), _) if simple => div()
                 .size_full()
                 .px_2()
-                .child(surface::sheet(cx).child(self.render_simple(views)))
+                .child(surface::sheet(cx).child(faded(self.render_simple(views), opacity)))
                 .into_any_element(),
-            (_, Some(views)) if !simple => self.render_professional(views, cx),
+            (_, Some(views)) if !simple => self.render_professional(views, opacity, cx),
             _ => div().into_any_element(),
         };
         if let Some(full) = &self.full {

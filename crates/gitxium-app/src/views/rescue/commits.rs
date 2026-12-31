@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems, uniform_list,
+    px, rems, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,7 @@ use crate::{
     icons::IconName,
     settings::{AppSettings, settings},
     state::{Load, RepoState},
-    views::common,
+    views::{common, glide::Glide},
 };
 
 const SOURCES: [Option<RescueSource>; 4] = [
@@ -64,6 +64,7 @@ pub struct CommitsView {
     /// What the filters leave, worked out when they or the data change.
     shown: Arc<Vec<RescueCandidate>>,
     scroll: UniformListScrollHandle,
+    glide: Glide,
 }
 
 impl CommitsView {
@@ -77,6 +78,7 @@ impl CommitsView {
             lost_only: true,
             shown: Arc::default(),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
         }
     }
 
@@ -188,15 +190,16 @@ impl CommitsView {
             );
         }
         let (shown, repo) = (self.shown.clone(), self.repo.clone());
-        uniform_list("rescue-list", shown.len(), move |range, _, cx| {
+        let glide = self.glide.clone();
+        let list = uniform_list("rescue-list", shown.len(), move |range, _, cx| {
             range
-                .filter_map(|ix| shown.get(ix))
-                .map(|candidate| render_candidate(candidate, &repo, cx))
+                .filter_map(|ix| Some((ix, shown.get(ix)?)))
+                .map(|(ix, candidate)| render_candidate(ix, candidate, &repo, &glide, cx))
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 }
 
@@ -226,7 +229,13 @@ fn source_label(source: RescueSource) -> (IconName, String) {
     }
 }
 
-fn render_candidate(candidate: &RescueCandidate, repo: &Entity<RepoState>, cx: &App) -> AnyElement {
+fn render_candidate(
+    ix: usize,
+    candidate: &RescueCandidate,
+    repo: &Entity<RepoState>,
+    glide: &Glide,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let simple = settings(cx).simple;
     let (icon, source) = source_label(candidate.source);
@@ -259,7 +268,8 @@ fn render_candidate(candidate: &RescueCandidate, repo: &Entity<RepoState>, cx: &
         .gap_3()
         .border_b_1()
         .border_color(theme.border.opacity(0.6))
-        .hover(|this| this.bg(theme.list_hover))
+        .relative()
+        .child(glide.row(ix.into()))
         .child(Icon::new(icon).text_color(theme.muted_foreground))
         .child(
             v_flex()

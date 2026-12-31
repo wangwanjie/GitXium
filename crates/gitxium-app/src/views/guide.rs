@@ -565,6 +565,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     let focus = view.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(54.).to_pixels(window.rem_size()))
             .margin_top(window.viewport_size().height * 0.08)
             // The list of steps reaches to the edges

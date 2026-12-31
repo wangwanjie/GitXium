@@ -110,6 +110,7 @@ fn show(found: Found, name: &str, window: &mut Window, cx: &mut gpui_kit::App) {
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(t!("desktop.home.scan_title"))
             .child(results.clone())

@@ -744,8 +744,12 @@ fn save_config(repo: &Repository) -> Result<String> {
 }
 
 pub(super) fn linked_worktrees(repo: &Repository) -> BTreeMap<String, String> {
+    linked_worktrees_in(repo.common_dir())
+}
+
+pub(super) fn linked_worktrees_in(common_dir: &Path) -> BTreeMap<String, String> {
     let mut linked = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(repo.common_dir().join("worktrees")) else {
+    let Ok(entries) = fs::read_dir(common_dir.join("worktrees")) else {
         return linked;
     };
     for entry in entries.flatten() {

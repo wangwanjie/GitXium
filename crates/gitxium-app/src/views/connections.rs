@@ -116,6 +116,7 @@ fn open_with(section: Section, suggested: Vec<Account>, window: &mut Window, cx:
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(42.).to_pixels(window.rem_size()))
             .title(t!("hosting.connections"))
             .child(view.clone())

@@ -29,6 +29,7 @@ use super::{
     conflict::ConflictView,
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     find::{self, FindBar, FindEvent, Finder},
+    glide::Glide,
     list::{self, RowAnchor},
     local_files,
     luggage::{ProfessionalWork, TabView},
@@ -120,6 +121,7 @@ pub struct ChangesView {
     anchor: RowAnchor,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -170,6 +172,7 @@ impl ChangesView {
             anchor: RowAnchor::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.on_status(cx);
@@ -683,8 +686,7 @@ impl ChangesView {
         };
         let key = (group, file.path.clone());
         let selected = self.selected.contains(&key);
-        let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, common::selection(cx));
+        let active = common::selection(cx);
         let owner = cx.entity().downgrade();
         let menu_key = key.clone();
         let path = file.path.clone();
@@ -701,6 +703,7 @@ impl ChangesView {
             .role(gpui_kit::Role::ListItem)
             .aria_label(path.clone())
             .aria_selected(selected)
+            .relative()
             .h(rems(ROW_HEIGHT))
             .w_full()
             .px_2()
@@ -708,7 +711,7 @@ impl ChangesView {
             .rounded(cx.theme().radius)
             .text_sm()
             .when(selected, |this| this.bg(active))
-            .when(!selected, |this| this.hover(|this| this.bg(hover)))
+            .when(!selected, |this| this.child(self.glide.row(row.into())))
             .child(common::change_badge(file.kind, cx))
             .child(common::path_label(&file.path, cx))
             .children(
@@ -793,7 +796,7 @@ impl ChangesView {
             );
         }
         let view = cx.entity();
-        uniform_list("changes", self.rows.len(), move |range, _, cx| {
+        let list = uniform_list("changes", self.rows.len(), move |range, _, cx| {
             view.update(cx, |this, cx| {
                 range
                     .filter_map(|row| {
@@ -808,8 +811,9 @@ impl ChangesView {
         .size_full()
         .px_2()
         .pt_1()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        let radius = cx.theme().radius;
+        self.glide.behind(list, radius, cx).into_any_element()
     }
 }
 

@@ -117,6 +117,7 @@ impl TimelineView {
                     this.open_file(commit.clone(), path.clone(), cx);
                 }
                 CommitDetailEvent::SelectCommit(id) => this.view(id.clone(), cx),
+                CommitDetailEvent::EnterDiff => {}
             }),
             cx.subscribe(&diff, |_, _, event: &DiffPaneEvent, cx| {
                 if matches!(event, DiffPaneEvent::Looked) {

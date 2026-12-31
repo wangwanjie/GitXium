@@ -337,7 +337,7 @@ impl HostingView {
                                 let page = page.clone();
                                 Button::new("open-sent")
                                     .small()
-                                    .label(t!("hosting.open_page"))
+                                    .label(hosting::open_label(&page))
                                     .on_click(move |_, _, cx| hosting::open(&page, cx))
                             }),
                             None => notice,
@@ -438,6 +438,7 @@ fn confirm(
         let muted = cx.theme().muted_foreground;
         let (preview, agreed) = (preview.clone(), agreed.clone());
         alert
+            .entrance(crate::motion::DIALOG)
             .confirm()
             .width(rems(38.).to_pixels(window.rem_size()))
             .title(title.clone())

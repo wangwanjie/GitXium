@@ -120,6 +120,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(t!("update.title"))
             .child(view.clone())

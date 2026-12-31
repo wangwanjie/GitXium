@@ -31,6 +31,7 @@ use crate::{
     views::{
         common::{self, Split},
         diff_pane::{DiffPane, DiffTarget},
+        glide::Glide,
     },
 };
 
@@ -43,6 +44,7 @@ pub struct CompareView {
     diff: Entity<DiffPane>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,6 +65,7 @@ impl CompareView {
             current: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -169,8 +172,7 @@ impl CompareView {
 
     fn render_file(&self, file: &FileChange, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.current.as_ref() == Some(&file.path);
-        let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, common::selection(cx));
+        let active = common::selection(cx);
         let exists_there = file.kind != ChangeKind::Deleted;
         h_flex()
             .id(SharedString::from(format!("compared:{}", file.path)))
@@ -178,13 +180,14 @@ impl CompareView {
             .role(gpui_kit::Role::ListItem)
             .aria_label(file.path.clone())
             .aria_selected(selected)
+            .relative()
             .h(rems(2.4))
             .w_full()
             .px_3()
             .gap_2()
             .text_sm()
             .when(selected, |this| this.bg(active))
-            .when(!selected, |this| this.hover(|this| this.bg(hover)))
+            .when(!selected, |this| this.child(self.glide.row(ix.into())))
             .child(common::path_label(&file.path, cx))
             .child(
                 div()
@@ -243,7 +246,7 @@ impl CompareView {
             );
         }
         let view = cx.entity();
-        uniform_list("compared-files", files.len(), move |range, _, cx| {
+        let list = uniform_list("compared-files", files.len(), move |range, _, cx| {
             view.update(cx, |this, cx| {
                 range
                     .map(|ix| this.render_file(&files[ix], ix, cx))
@@ -251,8 +254,8 @@ impl CompareView {
             })
         })
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 }
 

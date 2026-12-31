@@ -40,6 +40,7 @@ pub fn open(repo: Option<Entity<RepoState>>, window: &mut Window, cx: &mut App) 
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(40.).to_pixels(window.rem_size()))
             .title(t!("desktop.custom.title"))
             .child(view.clone())

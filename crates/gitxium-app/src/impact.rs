@@ -90,6 +90,7 @@ pub fn ask(
             .clone()
             .map(|(label, run)| Button::new("other").label(label).on_click(close_and(run)));
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(32.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(

@@ -31,6 +31,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| About::new(graphics, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(30.).to_pixels(window.rem_size()))
             .child(view.clone())
     });

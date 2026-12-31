@@ -121,6 +121,7 @@ fn list(files: Vec<Ignored>, more: bool, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let muted = cx.theme().muted_foreground;
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(36.).to_pixels(window.rem_size()))
             .title(t!("app.command.ignored"))
             .child(

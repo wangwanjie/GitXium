@@ -12,18 +12,23 @@ use std::path::PathBuf;
 
 use gitxium_i18n::t;
 use gpui_kit::{
-    Action, App, Entity, InteractiveElement, WeakEntity, Window, WindowId,
-    component::menu::{PopupMenu, PopupMenuItem},
+    Action, App, Context, Entity, InteractiveElement, WeakEntity, Window, WindowId,
+    component::{
+        Icon,
+        menu::{PopupMenu, PopupMenuItem},
+    },
 };
 
 use self::{
     registry::{Call, Command, Risk},
-    scene::Scene,
+    scene::{Head, Scene},
     target::{Object, Target},
 };
 use crate::{
     closing,
     commands::{self, CustomId},
+    format, hosting,
+    icons::IconName,
     settings::AppSettings,
     shell::Shell,
     state::RepoState,
@@ -278,6 +283,10 @@ fn entry(command: &'static Command, label: String, check: &Result<(), String>) -
     let item = PopupMenuItem::new(with_reason(label, check))
         .disabled(check.is_err())
         .action(command.action());
+    let item = match command.menu_icon() {
+        Some(icon) => item.icon(icon),
+        None => item,
+    };
     if command.risk == Risk::Danger {
         item.danger()
     } else {
@@ -310,6 +319,33 @@ pub fn items(menu: PopupMenu, commands: &[&'static Command], target: &Target, cx
         .iter()
         .filter(|command| !(simple && command.advanced))
         .fold(menu, |menu, command| menu.item(item(command, target, cx)))
+}
+
+/// Commands for the same object behind one entry, for what would make the menu too long.
+pub fn submenu(
+    menu: PopupMenu,
+    icon: Option<IconName>,
+    title: String,
+    commands: &[&'static Command],
+    target: &Target,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (commands, target) = (commands.to_vec(), target.clone());
+    menu.submenu_with_icon(icon.map(Icon::new), title, window, cx, move |menu, _, cx| {
+        commands
+            .iter()
+            .fold(menu, |menu, command| menu.item(item(command, &target, cx)))
+    })
+}
+
+/// The title above the ways to reset, which says what moves.
+pub fn reset_title(scene: &Scene) -> String {
+    match scene.head() {
+        Some(Head::Branch(name)) => t!("app.history.reset_named", branch = format::shortened(&name)),
+        Some(Head::Detached) => t!("app.history.reset_named_detached"),
+        None => t!("app.history.reset"),
+    }
 }
 
 fn with_reason(label: String, check: &Result<(), String>) -> String {
@@ -353,6 +389,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| closing::request(closing::What::App, cx));
     listen_without_window(cx);
     menus::install_empty(cx);
+    hosting::learn(cx);
+    commands::find_editor(cx);
 }
 
 /// macOS keeps the menu bar after the last window is closed. Windows and lists of windows do not need one either.

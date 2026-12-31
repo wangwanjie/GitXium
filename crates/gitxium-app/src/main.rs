@@ -80,6 +80,7 @@ fn prepare(loaded: AppSettings, session: session::SessionStore, cx: &mut App) {
     actions::init(cx);
     terminal::init(cx);
     motion::apply(cx);
+    surface::follow_system(cx);
     cx.on_app_quit(|cx| {
         commands::forget_copies(cx);
         async {}

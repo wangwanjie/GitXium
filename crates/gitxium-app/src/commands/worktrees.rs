@@ -110,34 +110,96 @@ fn explain(blocker: &RemovalBlocker) -> String {
     }
 }
 
+/// What a new worktree is made for, when that was picked before.
+#[derive(Clone)]
+pub enum WorktreeFrom {
+    Commit(String),
+    /// Checked out there; a remote branch gets a local one that tracks it.
+    Branch(RefInfo),
+}
+
 /// Asks what to check out where, and which ignored folders to take along.
 pub fn add_worktree(repo: &Entity<RepoState>, _: &mut Window, cx: &mut App) {
+    prepare_worktree(repo, None, cx);
+}
+
+/// The same for a commit or branch, so that only the folder is left to ask for.
+pub fn add_worktree_at(repo: &Entity<RepoState>, from: WorktreeFrom, cx: &mut App) {
+    prepare_worktree(repo, Some(from), cx);
+}
+
+fn prepare_worktree(repo: &Entity<RepoState>, from: Option<WorktreeFrom>, cx: &mut App) {
     let work = repo.update(cx, |state, cx| {
         state.run(Op::quiet("app.worktree.checking"), cx, |repo, _, _| {
             let parent = repo.root().parent().unwrap_or(repo.root()).to_owned();
             repo.carry_choice(&parent)
         })
     });
-    present_when(repo.clone(), work, cx, ask_worktree);
+    present_when(repo.clone(), work, cx, move |repo, choice, window, cx| {
+        ask_worktree(repo, from, choice, window, cx);
+    });
 }
 
-fn ask_worktree(repo: &Entity<RepoState>, choice: CarryChoice, window: &mut Window, cx: &mut App) {
+/// The branch a worktree checks out, and what its folder is named after.
+fn start_at(repo: &Entity<RepoState>, info: &RefInfo, cx: &App) -> (WorktreeStart, String) {
+    let on_remote = (info.kind == RefKind::RemoteBranch).then(|| split_remote_branch(repo, &info.name, cx));
+    let Some((_, name)) = on_remote.flatten() else {
+        return (WorktreeStart::Branch(info.name.clone()), info.name.clone());
+    };
+    let refs = repo.read(cx).refs.value.as_ref();
+    let start = if refs.is_some_and(|refs| refs.find(&format!("refs/heads/{name}")).is_some()) {
+        WorktreeStart::Branch(name.clone())
+    } else {
+        WorktreeStart::NewBranch {
+            name: name.clone(),
+            start: Some(info.full_name.clone()),
+        }
+    };
+    (start, name)
+}
+
+fn ask_worktree(
+    repo: &Entity<RepoState>,
+    from: Option<WorktreeFrom>,
+    choice: CarryChoice,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let root = repo.read(cx).path();
     let repo = repo.clone();
-    let mut parts = vec![
-        Part::Note(t!("app.worktree.add_note")),
-        Part::Choice {
-            label: t!("repo.worktree.start"),
-            options: vec![
-                (t!("app.worktree.new_branch"), t!("repo.worktree.new_branch_hint")),
-                (t!("repo.worktree.existing"), t!("repo.worktree.existing_hint")),
-                (t!("repo.worktree.detached"), t!("repo.worktree.detached_hint")),
-            ],
-            selected: 0,
-        },
-        Part::text(t!("repo.worktree.what"), "", "feature/login"),
-        Part::optional_text(t!("app.worktree.path"), "", t!("app.worktree.path_hint")),
-    ];
+    let title = match &from {
+        None => t!("app.worktree.add_title"),
+        Some(WorktreeFrom::Commit(id)) => {
+            t!("app.worktree.add_title_at", name = crate::format::short_id(id))
+        }
+        Some(WorktreeFrom::Branch(info)) => t!("app.worktree.add_title_at", name = info.name),
+    };
+    let mut parts = vec![Part::Note(t!("app.worktree.add_note"))];
+    match &from {
+        None => parts.extend([
+            Part::Choice {
+                label: t!("repo.worktree.start"),
+                options: vec![
+                    (t!("app.worktree.new_branch"), t!("repo.worktree.new_branch_hint")),
+                    (t!("repo.worktree.existing"), t!("repo.worktree.existing_hint")),
+                    (t!("repo.worktree.detached"), t!("repo.worktree.detached_hint")),
+                ],
+                selected: 0,
+            },
+            Part::text(t!("repo.worktree.what"), "", "feature/login"),
+        ]),
+        Some(WorktreeFrom::Commit(_)) => parts.extend([
+            Part::optional_text(t!("app.worktree.branch_here"), "", "feature/login"),
+            Part::Note(t!("app.worktree.branch_here_hint")),
+        ]),
+        Some(WorktreeFrom::Branch(_)) => {}
+    }
+    let folder = parts.len();
+    parts.push(Part::optional_text(
+        t!("app.worktree.path"),
+        "",
+        t!("app.worktree.path_hint"),
+    ));
     let carry = parts.len();
     if !choice.entries.is_empty() {
         let blocked = choice
@@ -161,7 +223,7 @@ fn ask_worktree(repo: &Entity<RepoState>, choice: CarryChoice, window: &mut Wind
     }
     sheet::open(
         Sheet {
-            title: t!("app.worktree.add_title"),
+            title,
             parts,
             submit: t!("app.common.create"),
             danger: false,
@@ -169,20 +231,39 @@ fn ask_worktree(repo: &Entity<RepoState>, choice: CarryChoice, window: &mut Wind
         window,
         cx,
         move |entered, _, cx| {
-            let what = entered.text(2).to_owned();
-            let path = entered
-                .given(3)
-                .map_or_else(|| default_worktree_path(&root, &what), PathBuf::from);
-            let new = NewWorktree {
-                path,
-                start: match entered.choice(1) {
-                    0 => WorktreeStart::NewBranch {
-                        name: what,
-                        start: None,
-                    },
-                    1 => WorktreeStart::Branch(what),
-                    _ => WorktreeStart::Detached(what),
+            let (start, name) = match &from {
+                None => {
+                    let what = entered.text(2).to_owned();
+                    let start = match entered.choice(1) {
+                        0 => WorktreeStart::NewBranch {
+                            name: what.clone(),
+                            start: None,
+                        },
+                        1 => WorktreeStart::Branch(what.clone()),
+                        _ => WorktreeStart::Detached(what.clone()),
+                    };
+                    (start, what)
+                }
+                Some(WorktreeFrom::Commit(id)) => match entered.given(1) {
+                    Some(name) => {
+                        let start = WorktreeStart::NewBranch {
+                            name: name.clone(),
+                            start: Some(id.clone()),
+                        };
+                        (start, name)
+                    }
+                    None => (
+                        WorktreeStart::Detached(id.clone()),
+                        crate::format::short_id(id).to_owned(),
+                    ),
                 },
+                Some(WorktreeFrom::Branch(info)) => start_at(&repo, info, cx),
+            };
+            let new = NewWorktree {
+                path: entered
+                    .given(folder)
+                    .map_or_else(|| default_worktree_path(&root, &name), PathBuf::from),
+                start,
                 carry: entered
                     .checks(carry)
                     .iter()

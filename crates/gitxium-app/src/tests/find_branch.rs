@@ -48,7 +48,7 @@ impl Ui {
         })
     }
 
-    fn label_of(&self, cx: &mut TestAppContext, row: &str) -> String {
+    pub(super) fn label_of(&self, cx: &mut TestAppContext, row: &str) -> String {
         let row = id(row.to_owned());
         self.act(cx, |window, _| {
             window.find(row).label().unwrap_or_default().to_owned()

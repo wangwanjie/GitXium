@@ -263,6 +263,14 @@ impl RemoteAddress {
     }
 }
 
+/// The host of a web page with its port, for names such as "Open on github.com".
+pub fn host_of(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    Some(host).filter(|host| !host.is_empty())
+}
+
 /// Some services take SSH connections under another name than their web pages.
 fn web_place(host: &str, path: &str) -> (String, String) {
     match host {

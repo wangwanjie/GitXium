@@ -22,7 +22,7 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
-use super::common;
+use super::{common, glide::Glide};
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, items, registry,
@@ -57,6 +57,7 @@ pub struct ReflogView {
     selected: Option<usize>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscription: Subscription,
 }
 
@@ -95,6 +96,7 @@ impl ReflogView {
             selected: Some(0),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscription: subscription,
         };
         this.load(cx);
@@ -267,33 +269,37 @@ impl ReflogView {
         }
         let (repo, owner, selected) = (self.repo.clone(), cx.entity().downgrade(), self.selected);
         let name = short_ref(&self.name).to_owned();
-        uniform_list(
+        let glide = self.glide.clone();
+        let list = uniform_list(
             "reflog-entries",
             content.log.entries.len(),
             move |range, _, cx| {
                 range
                     .filter_map(|ix| Some((ix, content.log.entries.get(ix)?)))
                     .map(|(ix, entry)| {
-                        render_entry(ix, entry, &name, Some(ix) == selected, &repo, &owner, cx)
+                        let glide = (Some(ix) != selected).then_some(&glide);
+                        render_entry(ix, entry, &name, &repo, &owner, glide, cx)
                     })
                     .collect::<Vec<_>>()
             },
         )
         .size_full()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        self.glide.behind(list, px(0.), cx).into_any_element()
     }
 }
 
+/// `glide` is that of the list, and `None` for the row that is selected.
 fn render_entry(
     ix: usize,
     entry: &ReflogEntry,
     name: &str,
-    active: bool,
     repo: &Entity<RepoState>,
     owner: &gpui_kit::WeakEntity<ReflogView>,
+    glide: Option<&Glide>,
     cx: &App,
 ) -> AnyElement {
+    let active = glide.is_none();
     let theme = cx.theme();
     let quiet = theme.muted_foreground;
     let subject = if entry.exists {
@@ -314,13 +320,14 @@ fn render_entry(
             name, entry.index, entry.message
         ))
         .aria_selected(active)
+        .relative()
         .h(rems(1.87))
         .w_full()
         .px_3()
         .gap_3()
         .text_sm()
         .when(active, |this| this.bg(common::selection(cx)))
-        .when(!active, |this| this.hover(|this| this.bg(theme.list_hover)))
+        .children(glide.map(|glide| glide.row(ix.into())))
         .child(
             div()
                 .flex_none()

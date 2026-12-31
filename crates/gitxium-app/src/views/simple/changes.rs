@@ -50,6 +50,7 @@ use crate::{
         conflict::ConflictView,
         diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
+        glide::Glide,
         list::{self, RowAnchor},
         local_files,
         luggage::{SimpleWork, TabView},
@@ -102,6 +103,7 @@ pub struct SimpleChanges {
     find: Finder,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    glide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -158,6 +160,7 @@ impl SimpleChanges {
             find: None,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            glide: Glide::default(),
             _subscriptions: subscriptions,
         };
         this.on_status(cx);
@@ -759,8 +762,7 @@ impl SimpleChanges {
             return div().into_any_element();
         };
         let selected = self.current.as_ref() == Some(&file.path);
-        let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, common::selection(cx));
+        let active = common::selection(cx);
         let conflicted = file.kind == ChangeKind::Conflicted;
         let path = file.path.clone();
         let (owner, menu_path) = (cx.entity().downgrade(), path.clone());
@@ -770,6 +772,7 @@ impl SimpleChanges {
             .role(gpui_kit::Role::ListItem)
             .aria_label(path.clone())
             .aria_selected(selected)
+            .relative()
             .h(rems(2.4))
             .w_full()
             .px_2()
@@ -778,7 +781,7 @@ impl SimpleChanges {
             .rounded(cx.theme().radius)
             .text_sm()
             .when(selected, |this| this.bg(active))
-            .when(!selected, |this| this.hover(|this| this.bg(hover)))
+            .when(!selected, |this| this.child(self.glide.row(ix.into())))
             .child(
                 Checkbox::new("include")
                     .checked(!self.excluded.contains(&path))
@@ -903,15 +906,16 @@ impl SimpleChanges {
             );
         }
         let view = cx.entity();
-        uniform_list("simple-changes", self.rows.len(), move |range, _, cx| {
+        let list = uniform_list("simple-changes", self.rows.len(), move |range, _, cx| {
             view.update(cx, |this, cx| {
                 range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
             })
         })
         .size_full()
         .px_1()
-        .track_scroll(&self.scroll)
-        .into_any_element()
+        .track_scroll(&self.scroll);
+        let radius = cx.theme().radius;
+        self.glide.behind(list, radius, cx).into_any_element()
     }
 }
 

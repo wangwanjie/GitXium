@@ -572,7 +572,12 @@ pub(crate) fn keeps_worktrees(repo: &Repository) -> bool {
 
 /// Linked worktrees as `(administrative name, path)`.
 pub(crate) fn linked_worktrees(repo: &Repository) -> Vec<(String, PathBuf)> {
-    state::linked_worktrees(repo)
+    linked_worktrees_in(repo.common_dir())
+}
+
+/// The same for a Git directory that is shared by worktrees.
+pub(crate) fn linked_worktrees_in(common_dir: &Path) -> Vec<(String, PathBuf)> {
+    state::linked_worktrees_in(common_dir)
         .into_iter()
         .map(|(name, path)| (name, PathBuf::from(path)))
         .collect()

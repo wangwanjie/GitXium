@@ -72,6 +72,7 @@ pub fn open(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let focus = view.read(cx).focus.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(60.).to_pixels(window.rem_size()))
             .title(t!("local.title"))
             .child(view.clone())
@@ -349,6 +350,7 @@ pub fn open_phantoms(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App
     });
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(38.).to_pixels(window.rem_size()))
             .title(t!("local.phantom.title"))
             .child(view.clone())

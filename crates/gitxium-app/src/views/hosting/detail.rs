@@ -129,7 +129,7 @@ impl HostingView {
                                     common::icon_button(
                                         "pull-web",
                                         IconName::ExternalLink,
-                                        t!("hosting.open_page"),
+                                        hosting::open_label(&page),
                                     )
                                     .on_click(move |_, _, cx| hosting::open(&page, cx)),
                                 )
@@ -345,13 +345,15 @@ impl HostingView {
                 .test_support()
                 .role(gpui_kit::Role::Button)
                 .aria_label(path.clone())
+                .relative()
                 .px_3()
                 .py_1()
                 .gap_2()
                 .text_sm()
                 .when(selected, |this| this.bg(common::selection(cx)))
                 .when(!selected, |this| {
-                    this.hover(|this| this.bg(cx.theme().list_hover))
+                    let key = SharedString::from(path.clone());
+                    this.child(self.file_glide.row(key.into()))
                 })
                 .child(common::change_badge(file.change.kind, cx))
                 .child(common::path_label(&path, cx))
@@ -370,14 +372,23 @@ impl HostingView {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                v_flex()
+                div()
                     .w(rems(18.))
+                    .h_full()
                     .flex_none()
-                    .overflow_y_scrollbar()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .children(rows)
-                    .when(more, |this| this.child(self.render_more("more-files", cx))),
+                    .child(
+                        self.file_glide.behind(
+                            v_flex()
+                                .size_full()
+                                .overflow_y_scrollbar()
+                                .children(rows)
+                                .when(more, |this| this.child(self.render_more("more-files", cx))),
+                            px(0.),
+                            cx,
+                        ),
+                    ),
             )
             .child(div().flex_1().min_w_0().min_h_0().child(self.patch.clone()))
             .into_any_element()
@@ -436,7 +447,7 @@ impl HostingView {
                                     common::icon_button(
                                         "issue-web",
                                         IconName::ExternalLink,
-                                        t!("hosting.open_page"),
+                                        hosting::open_label(&page),
                                     )
                                     .on_click(move |_, _, cx| hosting::open(&page, cx)),
                                 )

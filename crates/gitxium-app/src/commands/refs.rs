@@ -1,6 +1,6 @@
 //! Branch and tag commands.
 
-use gitxium_core::{GitError, impact::Change};
+use gitxium_core::{GitError, impact::Change, model::Remote};
 
 use super::*;
 
@@ -151,7 +151,10 @@ pub(super) fn split_remote_branch(
     name: &str,
     cx: &App,
 ) -> Option<(String, String)> {
-    let remotes = repo.read(cx).remotes.value.clone()?;
+    split_remote(repo.read(cx).remotes.value.as_deref()?, name)
+}
+
+pub fn split_remote(remotes: &[Remote], name: &str) -> Option<(String, String)> {
     remotes
         .iter()
         .filter_map(|remote| {

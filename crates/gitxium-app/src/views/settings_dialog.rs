@@ -21,6 +21,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         notification::Notification,
         scroll::ScrollableElement as _,
+        slider::{SliderEvent, SliderState},
         v_flex,
     },
     div,
@@ -32,6 +33,10 @@ pub use self::pages::first_choices;
 use self::{
     git::GitSettings, parts::Group, preview::Preview, programs::Installed, repository::RepositorySettings,
     terminal::Shells,
+};
+use super::{
+    mark::{Look, Mark},
+    wash::Wash,
 };
 use crate::{
     actions::keymap::list_end,
@@ -139,6 +144,10 @@ struct SettingsForm {
     git: Entity<GitSettings>,
     repository: Entity<RepositorySettings>,
     preview: Entity<Preview>,
+    /// How much of the desktop shows, in percent.
+    transparency: Entity<SliderState>,
+    /// The fill of the chosen entry.
+    mark: Mark,
     scroll: ScrollHandle,
     /// The entries of the list, in the order of `Section::ALL`.
     entries: [FocusHandle; Section::ALL.len()],
@@ -150,6 +159,7 @@ pub fn open(section: Section, window: &mut Window, cx: &mut App) {
     let shown = form.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(58.).to_pixels(window.rem_size()))
             .margin_top(window.viewport_size().height * 0.07)
             // The list of sections reaches to the edges
@@ -173,7 +183,31 @@ impl SettingsForm {
             }
         })
         .detach();
-        cx.observe_global::<AppSettings>(|_, cx| cx.notify()).detach();
+        let percent = settings(cx).desktop.transparency;
+        let transparency = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(1.)
+                .default_value(percent)
+        });
+        cx.subscribe(&transparency, |_, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                let percent = value.end();
+                update_settings(cx, |settings| settings.desktop.transparency = percent);
+            }
+        })
+        .detach();
+        cx.observe_global_in::<AppSettings>(window, |this, window, cx| {
+            // Going back to the defaults changes it as well
+            let percent = settings(cx).desktop.transparency;
+            if this.transparency.read(cx).value().end() != percent {
+                this.transparency
+                    .update(cx, |slider, cx| slider.set_value(percent, window, cx));
+            }
+            cx.notify();
+        })
+        .detach();
         let installed = cx.new(Installed::new);
         let shells = cx.new(Shells::new);
         let git = cx.new(GitSettings::new);
@@ -191,6 +225,8 @@ impl SettingsForm {
             git,
             repository,
             preview: cx.new(Preview::new),
+            transparency,
+            mark: Mark::default(),
             scroll: ScrollHandle::new(),
             entries: Section::ALL.map(|_| cx.focus_handle()),
         }
@@ -263,6 +299,7 @@ impl SettingsForm {
             .aria_selected(selected)
             .track_focus(&self.entries[section as usize])
             .tab_index(0)
+            .relative()
             .h(rems(2.))
             .w_full()
             .px_2p5()
@@ -273,12 +310,12 @@ impl SettingsForm {
             .focus_visible(|this| this.border_color(theme.ring))
             .text_sm()
             .when(selected, |this| {
-                this.bg(theme.sidebar_accent)
+                this.child(self.mark.spot(section as usize))
                     .text_color(theme.sidebar_accent_foreground)
                     .font_medium()
             })
             .when(!selected, |this| {
-                this.hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
+                this.child(Wash::new(theme.sidebar_accent.opacity(0.5), theme.radius))
             })
             .child(Icon::new(section.icon()).small().text_color(if selected {
                 theme.primary
@@ -433,7 +470,14 @@ impl Render for SettingsForm {
                             .id("settings-sections")
                             .role(gpui_kit::Role::TabList)
                             .aria_label(t!("app.settings.sections"))
+                            .relative()
                             .gap_0p5()
+                            .child(self.mark.layer(Look {
+                                fill: theme.sidebar_accent,
+                                border: None,
+                                shadows: Vec::new(),
+                                radius: theme.radius,
+                            }))
                             .children(entries),
                     ),
             )

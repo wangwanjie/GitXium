@@ -123,6 +123,7 @@ fn choose(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     input.focus_handle(cx).focus(window, cx);
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
+            .entrance(crate::motion::DIALOG)
             .w(rems(30.).to_pixels(window.rem_size()))
             .title(t!("app.scope.title"))
             .child(picker.clone())

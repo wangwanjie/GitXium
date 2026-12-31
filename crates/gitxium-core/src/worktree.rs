@@ -9,9 +9,11 @@ use crate::{
     repo::Repository,
 };
 
+mod family;
 mod manage;
 mod overview;
 
+pub use family::*;
 pub use manage::*;
 pub use overview::*;
 

@@ -119,17 +119,17 @@ fn layout_menu(menu: PopupMenu, clicked: Option<Column>, cx: &App) -> PopupMenu 
         .separator()
         .label(t!("app.columns.detail"))
         .item(on(
-            t!("app.columns.detail_right"),
-            layout.detail == DetailPlace::Right,
-            |layout| {
-                layout.detail = DetailPlace::Right;
-            },
-        ))
-        .item(on(
             t!("app.columns.detail_below"),
             layout.detail == DetailPlace::Below,
             |layout| {
                 layout.detail = DetailPlace::Below;
+            },
+        ))
+        .item(on(
+            t!("app.columns.detail_right"),
+            layout.detail == DetailPlace::Right,
+            |layout| {
+                layout.detail = DetailPlace::Right;
             },
         ))
         .item(on(

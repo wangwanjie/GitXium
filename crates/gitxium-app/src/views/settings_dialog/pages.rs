@@ -601,8 +601,8 @@ fn history(current: &Settings, cx: &App) -> Vec<Group> {
                 choices(
                     layout.detail,
                     [
-                        (DetailPlace::Right, t!("app.columns.detail_right")),
                         (DetailPlace::Below, t!("app.columns.detail_below")),
+                        (DetailPlace::Right, t!("app.columns.detail_right")),
                         (DetailPlace::Hidden, t!("app.columns.detail_hidden")),
                     ],
                     |settings, place| settings.history.detail = place,

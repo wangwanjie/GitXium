@@ -147,6 +147,7 @@ pub struct Settings {
     pub open_tabs: Vec<PathBuf>,
     pub active_tab: usize,
     /// Columns, rows and details of the history.
+    #[serde(default = "HistoryLayout::before")]
     pub history: HistoryLayout,
     /// Saved and recent history filters of each repository.
     pub filters: Vec<RepoFilters>,
@@ -181,7 +182,7 @@ impl Default for Settings {
             scheme_explained: true,
             keymap: BTreeMap::new(),
             sidebar_width: 220.,
-            detail_width: 380.,
+            detail_width: 460.,
             files_width: 320.,
             splits: BTreeMap::new(),
             ai: AiSettings::default(),
@@ -280,6 +281,7 @@ impl AppSettings {
                     // Whoever has a settings file has used the application before
                     space: SpaceKey::before(),
                     scheme_explained: false,
+                    history: HistoryLayout::before(),
                     ..Settings::default()
                 }
             }),

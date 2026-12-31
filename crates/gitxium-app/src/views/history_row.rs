@@ -1,10 +1,12 @@
 //! Rows of the commit list and the commands for one commit.
 
+use gitxium_core::history::Commit;
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, h_flex, menu::PopupMenu},
+    AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
+    component::{ActiveTheme as _, StyledExt as _, h_flex, menu::PopupMenu, v_flex},
     div,
     prelude::FluentBuilder as _,
     relative, rems,
@@ -23,6 +25,7 @@ use crate::{
         HistoryRow, RefIndex, RepoState,
         history_layout::{Column, ColumnLayout},
     },
+    surface,
 };
 
 /// How much is left of a commit that the current branch does not contain.
@@ -124,7 +127,13 @@ fn render_cell(
         .text_color(theme.muted_foreground);
     match known.column {
         Column::Subject => render_subject(item, refs, known, graph, lane, dimmed, cx),
-        Column::Author => cell.child(commit.author.to_string()).into_any_element(),
+        Column::Author => fitted(h_flex(), known)
+            .when(dimmed, |this| this.opacity(DIMMED))
+            .gap_1p5()
+            .text_color(theme.muted_foreground)
+            .child(initial(&commit.author, cx))
+            .child(div().min_w_0().truncate().child(commit.author.to_string()))
+            .into_any_element(),
         Column::Date => cell
             .id("commit-time")
             .test_support()
@@ -137,6 +146,83 @@ fn render_cell(
             .font_family(theme.mono_font_family.clone())
             .child(format::short_id(&commit.id).to_owned())
             .into_any_element(),
+    }
+}
+
+/// The first letter of an author in their color, small enough for the lowest rows.
+fn initial(name: &str, cx: &App) -> impl IntoElement + use<> {
+    let letter = name.chars().next().map_or('?', |first| first);
+    h_flex()
+        .flex_none()
+        .size(rems(1.2))
+        .justify_center()
+        .rounded_full()
+        .bg(surface::lit(common::name_color(name, cx), cx))
+        .text_color(common::on_color(cx))
+        .text_size(rems(0.65))
+        .font_semibold()
+        .child(letter.to_uppercase().to_string())
+}
+
+/// What a row has no space for. Shown once the pointer rests on the message.
+struct CommitCard {
+    commit: Commit,
+}
+
+impl Render for CommitCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme, commit) = (cx.theme(), &self.commit);
+        let quiet = theme.muted_foreground;
+        // Clear of the pointer
+        div().pt_4().pl_2().child(
+            v_flex()
+                .id("commit-card")
+                .test_support()
+                .aria_label(format!("{} {}", commit.author, commit.subject))
+                .w(rems(25.))
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .text_sm()
+                .when(theme.shadow, |this| this.shadow_lg())
+                .child(
+                    h_flex().gap_2().child(common::avatar(&commit.author, cx)).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_semibold().child(commit.author.to_string()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(quiet)
+                                    .child(commit.email.to_string()),
+                            ),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(quiet)
+                        .child(format::date_time(commit.time))
+                        .child(div().flex_1().child(format::relative(commit.time)))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .child(format::short_id(&commit.id).to_owned()),
+                        ),
+                )
+                .child(div().line_clamp(4).child(if commit.subject.is_empty() {
+                    t!("app.history.no_subject")
+                } else {
+                    commit.subject.clone()
+                })),
+        )
     }
 }
 
@@ -157,6 +243,8 @@ fn render_subject(
         .map(|info| common::ref_badge(info, lane, cx))
         .collect();
     let has_names = !badges.is_empty();
+    let is_head = refs.at(&commit.id).any(|info| info.is_head);
+    let card = commit.clone();
     let hidden = refs.at(&commit.id).count().saturating_sub(3);
     let names = h_flex()
         .min_w_0()
@@ -187,6 +275,9 @@ fn render_subject(
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .tooltip(move |_, cx| cx.new(|_| CommitCard { commit: card.clone() }).into())
+                // Where the user is stands out from what is around it
+                .when(is_head, |this| this.font_semibold())
                 .when(dimmed, |this| this.opacity(DIMMED))
                 .when(commit.subject.is_empty(), |this| {
                     this.text_color(theme.muted_foreground)

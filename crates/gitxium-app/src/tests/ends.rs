@@ -1,6 +1,7 @@
 //! The keys that lead to the ends of a list, or of a text that has the keyboard.
 
 use super::{preview::label, *};
+use crate::state::history_layout::DetailPlace;
 
 /// What people press on this system, and the other keys for the same.
 fn ends() -> [[&'static str; 2]; 2] {
@@ -205,13 +206,10 @@ async fn the_files_of_a_commit_and_the_journal_have_ends(cx: &mut TestAppContext
     }
     let [first, last] = ends()[0];
     let ui = Ui::repo(cx, &repo, false).await;
+    ui.place_detail(cx, DetailPlace::Hidden);
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &commit).await;
     ui.click(cx, &commit);
-    ui.wait(cx, |window, _| {
-        window.try_find(("commit-file-row", 2usize)).is_some()
-    })
-    .await;
     // With a diff open the keys go from file to file, as the arrows do
     ui.press(cx, "enter");
     ui.wait_for(cx, "close-diff").await;

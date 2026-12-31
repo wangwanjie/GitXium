@@ -1,6 +1,7 @@
 //! Structured search, going back and forward, and following lines and files into the past.
 
 use super::{preview::label, *};
+use crate::state::history_layout::DetailPlace;
 
 impl Ui {
     /// Fills in the filter form. `fields` are positions in the form.
@@ -159,6 +160,8 @@ async fn going_back_restores_filter_selection_and_viewport(cx: &mut TestAppConte
         .map(|n| repo.commit("file", &format!("{n}\n"), &format!("Change {n}")))
         .collect();
     let ui = Ui::repo(cx, &repo, false).await;
+    // The diff takes the place of the list
+    ui.place_detail(cx, DetailPlace::Hidden);
     ui.press(cx, primary!("2"));
     ui.wait_for(cx, &ids[79]).await;
     ui.press(cx, primary!("f"));
@@ -187,6 +190,9 @@ async fn going_back_restores_filter_selection_and_viewport(cx: &mut TestAppConte
     assert_eq!(ui.act(cx, |window, _| top(window)), before);
 
     // Another commit is shown without the search, which returns with the way back
+    ui.place_detail(cx, DetailPlace::Right);
+    ui.wait(cx, |window, _| window.try_find(("parent", 0usize)).is_some())
+        .await;
     ui.act(cx, |window, cx| {
         window.click(("parent", 0usize), cx);
     });

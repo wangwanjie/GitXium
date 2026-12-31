@@ -368,12 +368,24 @@ async fn tabs_that_do_not_fit_can_be_scrolled(cx: &mut TestAppContext) {
     for repo in &repos[1..] {
         ui.open_tab(cx, repo.path()).await;
     }
+    let widths = |cx: &mut TestAppContext| -> Vec<f32> {
+        ui.act(cx, |window, _| {
+            let width = |tab: usize| window.find(("tab", tab)).bounds().size.width;
+            (0..repos.len()).map(|tab| width(tab).into()).collect()
+        })
+    };
+    // Wide enough for all of them
+    cx.simulate_window_resize(ui.handle, gpui_kit::size(px(6000.), px(700.)));
+    ui.rest(cx);
+    let whole = widths(cx);
     cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
     ui.settle(cx).await;
     ui.press(cx, "ctrl-tab");
     ui.press(cx, "ctrl-shift-tab");
     // A tab is followed until it has grown
     ui.rest(cx);
+    // Names are not cut to make room, which is what scrolling is for
+    assert_eq!(widths(cx), whole);
 
     // The tabs give way, not what is beside them, and the one in front is in view
     let last = repos.len() - 1;

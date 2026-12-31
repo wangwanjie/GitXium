@@ -794,6 +794,22 @@ async fn the_tab_in_front_stays_in_view_among_many(cx: &mut TestAppContext) {
         })
     };
     assert!(in_view(cx, 11) && !in_view(cx, 0));
+    // A tab is as wide as its name, however many there are
+    let width = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, _| {
+            f32::from(window.find(("terminal-tab", ids[5])).bounds().size.width)
+        })
+    };
+    let rename = |cx: &mut TestAppContext, name: &str| {
+        ui.act(cx, |_, cx| {
+            terminals.update(cx, |terminals, cx| terminals.rename(ids[5], name, cx));
+        });
+    };
+    rename(cx, "A");
+    let short = width(cx);
+    rename(cx, "A name of some length");
+    let long = width(cx);
+    assert!(long > short + 40., "{short} {long}");
     ui.act(cx, |window, cx| {
         window.scroll(
             "terminal-tab-list",

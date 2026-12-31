@@ -936,6 +936,8 @@ impl Shell {
             })
             .aria_selected(active)
             .relative()
+            // Tabs that do not fit are scrolled. Shrinking them first would cut every name
+            .flex_none()
             .h_7()
             .map(|this| {
                 if tab.pinned {

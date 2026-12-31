@@ -149,8 +149,6 @@ async fn line_endings_are_marked_and_brought_back_in_one_step(cx: &mut TestAppCo
     assert!(repo.repo.status().unwrap().is_clean());
 }
 
-/// Elsewhere processes of other tests are in the way of a clear answer.
-#[cfg(unix)]
 #[gpui_kit::test]
 async fn a_leftover_lock_is_removed_and_the_operation_repeated(cx: &mut TestAppContext) {
     let repo = changed_repo();

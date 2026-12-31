@@ -1,6 +1,7 @@
 //! The Model Context Protocol server: task-shaped tools over stdio, confined to allowed directories.
 
 pub mod edits;
+mod fixes;
 mod hosting;
 mod lookup;
 mod places;
@@ -1544,6 +1545,7 @@ impl Server {
             + Self::lookup_tools()
             + Self::hosting_tools()
             + Self::ref_tools()
+            + Self::fix_tools()
     }
 }
 

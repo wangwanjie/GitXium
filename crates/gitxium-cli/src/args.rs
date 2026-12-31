@@ -21,6 +21,7 @@ use crate::{
     plan,
     policy::Level,
     projects::{CloneArgs, GroupCommand, Listing, ProjectCommand},
+    fixes_cli::FixCommand,
     refs_cli::{RefsCommand, StashMore},
 };
 
@@ -571,6 +572,8 @@ pub enum Command {
     Capabilities,
     #[command(flatten)]
     Refs(RefsCommand),
+    #[command(flatten)]
+    Fix(FixCommand),
     /// Open the desktop app.
     Open { path: Option<PathBuf> },
     /// Repositories on the home page of the desktop app. Only the list changes, never the folders.

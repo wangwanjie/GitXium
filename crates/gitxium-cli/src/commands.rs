@@ -870,6 +870,7 @@ pub fn run(cli: &Cli) -> Outcome {
         Command::File(args) => files::file(cli, &repo, args),
         Command::Files(args) => files::files(&repo, args),
         Command::Refs(command) => refs_cli::run(cli, &repo, command),
+        Command::Fix(command) => crate::fixes_cli::run(cli, &repo, command),
         Command::Mcp(_)
         | Command::Open { .. }
         | Command::CompareFiles(_)

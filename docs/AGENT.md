@@ -136,6 +136,7 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `read_file_version` | 一个文件在某个版本或暂存区里的内容，自动识别编码 | `path`、`revision`、`staged`、`cursor`、`max_lines` |
 | `list_files` | 某个版本的全部文件 | `revision`、`path`、`cursor` |
 | `get_split_plan` | 一个提交能怎样拆分；给 `path` 时列出带编号的块和行 | `commit`、`path`、`cursor` |
+| `list_unpushed_files` | 未推送的提交里有哪些文件、多大；可疑的和大的排在前面 | `cursor` |
 | `get_stash` | 一份贮藏的文件；给 `path` 时返回该文件的补丁 | `index` 或 `id`、`path`、`cursor` |
 | `list_ignored` | 被忽略的文件和对应规则（最多 200 项） | |
 | `get_identity` | 提交作者、设置来源和签名方式 | |
@@ -194,6 +195,9 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 | `reset_branch` | 把当前分支移到某个提交，或只让文件回到某个版本 | `revision`、`mode`（soft / mixed / hard / files_only） | |
 | `split_commit` | 把一个未推送的提交拆成几个，剩余内容成为最后一个 | `commit`、`parts`、`rest_message` | |
 | `amend_earlier_commit` | 把已暂存内容并入较早的未推送提交，先检查密钥 | `commit` | |
+| `move_commits` | 提交到了错误的分支：把当前分支最新的若干提交移到另一个分支，当前分支退回到它们之前 | `branch`、`commits`、`create`、`switch` | 含远端已有的提交时 |
+| `correct_author` | 改正未推送提交的作者，日期、说明、文件和合并结构不变 | `commits`、`from`、`name`、`email` | |
+| `remove_file_from_commits` | 把误提交的文件或文件夹从所有未推送的提交里去掉 | `path`、`delete`、`ignore` | |
 | `ignore_files` | 往 `.gitignore` 加规则 | `path`、`what`（file / folder / ending） | |
 | `export_patch` | 导出补丁；不给 `output` 时直接返回文本 | `commits`、`staged`、`paths`、`output`、`series` | |
 | `apply_patch` | 应用补丁或生成其中的提交；`dry_run` 即检查 | `patch` 或 `file`、`as_commits`、`staged`、`reverse`、`three_way` | |
@@ -265,6 +269,16 @@ gitxium mcp --allow-dir ~/code/project-worktrees --allow-dir ~/code/project
 - 其中有提交已在远端时，风险级别为 `danger`：需要 `confirm`，`--strict` 下需要人批准。整理后再推送必须强制推送，会影响已经拿到旧提交的人。
 - 冲突返回 `conflict`，操作停在中途：用 `get_conflict`、`resolve_conflict` 解决，再用 `integrate_changes` 的 `continue`、`skip` 或 `abort`。
 - 三者都受 `--protect-branch` 约束，都不检查内容里的密钥。
+
+### 改正未推送的提交
+
+三个工具都先完整预演，做不到就不改动任何东西；执行后一次撤销即可全部恢复，未提交的改动不受影响。
+
+- `move_commits`：`commits` 里最早的一个决定范围，它之后的提交都会一起移走，预演会写明多带了几个；不给 `commits` 时移动全部未推送的提交，从未推送过的分支只移动最新一个。`create` 新建分支，提交原样保留；否则目标必须是本机已有的分支，得到的是新编号的副本，目标已有的改动不再复制，会冲突时直接拒绝。留在原分支而有文件会被覆盖时返回 `dirty_worktree`，改用 `switch` 跟过去即可。提交已在远端的同名或上游分支时风险为 `danger`，需要 `confirm`，之后原分支只能强制推送。
+- `correct_author`：不给 `name`、`email` 时用当前身份；`from` 只改正这些邮箱的提交，避免动到别人写的。已推送的提交一律拒绝。提交者与原作者是同一人时一并改正。
+- `remove_file_from_commits`：去掉后没有内容的提交会消失，`dropped` 列出它们。远端已有该文件的某个版本时，提交回到那个版本。同样的内容还在别的文件里时由 `still_in` 指出。**密码或密钥只要推送过就必须作废**，从这里去掉收不回来。旧提交仍留在本机的撤销记录里，不会被推送。
+- 推送因文件过大或含有密钥被拒绝（GitHub 的 GH001、GH013，GitLab 和 Gitee 的同类提示）时，`error.hint` 会建议这样处理。
+- 新提交不运行钩子，也不签名。
 
 ### 重试与核对
 
@@ -439,6 +453,9 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | `tag <名称> … --sign`、`tag-delete <名称…> [--remote R] [-f]` | 签名标签、删除标签；删远端的，或 `-f` 会丢下独有提交时要 `--yes` |
 | `reset <版本> [--soft \| --mixed \| --hard]`、`restore-version <版本>` | 移动当前分支，或只让文件回到某个版本 |
 | `split <提交> [--path P [--cursor C] \| --parts 文件 [-m 说明]]`、`amend-into <提交> [--allow-secrets]` | 拆分提交、把已暂存内容并入较早的提交 |
+| `move-commits <分支> [提交…] [--create] [--switch]` | 把提交移到另一个分支，当前分支退回；提交已在远端时要 `--yes` |
+| `fix-author [提交…] [--name N] [--email E] [--from 邮箱…]` | 改正未推送提交的作者；默认用当前身份，针对全部未推送的提交 |
+| `take-out <路径> [--delete] [--ignore]`、`take-out --list` | 把文件从未推送的提交里去掉；列出这些提交里的文件 |
 | `stash push [--keep-index] [--version V (--blocks … \| --lines …)] [路径…]`、`stash show [N \| ID] [-p] [--path P]`、`stash take-file <N \| ID> <路径>`、`stash branch <N \| ID> <名称>` | 贮藏一部分、查看、取出一个文件、建分支 |
 | `discard … [--staged \| --version V (--blocks … \| --lines …)]` | 连同已暂存的一起丢弃，或只丢弃几块、几行 |
 | `ignore <路径> [--folder \| --ending]`、`ignore --list` | 忽略规则 |

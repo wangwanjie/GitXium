@@ -2,6 +2,7 @@
 
 mod common;
 mod edits;
+mod fixes_mcp;
 mod handover;
 mod hosting_mcp;
 mod lookup_mcp;
@@ -233,6 +234,10 @@ fn lists_annotated_tools_and_warns_about_untrusted_data() {
         "get_split_plan",
         "split_commit",
         "amend_earlier_commit",
+        "move_commits",
+        "correct_author",
+        "remove_file_from_commits",
+        "list_unpushed_files",
         "get_stash",
         "ignore_files",
         "list_ignored",

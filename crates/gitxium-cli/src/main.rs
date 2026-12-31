@@ -12,6 +12,8 @@ mod conflicts;
 mod execute;
 mod explain;
 mod files;
+mod fix_steps;
+mod fixes_cli;
 mod flows;
 mod handover;
 mod history;

@@ -7,7 +7,7 @@ mod scan;
 mod sourcetree;
 mod update;
 
-use std::{ops::Range, path::PathBuf, rc::Rc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gitxium_core::{
     ErrorCode, GitError,
@@ -36,7 +36,9 @@ use gpui_kit::{
 
 pub use recap::labels;
 
-use super::{clone_form, common::Split, list::RowAnchor, selection::Selection};
+use super::{
+    clone_form, common::Split, glide::Glide, list::RowAnchor, selection::Selection, unfold::Entrance,
+};
 use crate::{
     actions::{
         UndoOperation, perform,
@@ -46,7 +48,7 @@ use crate::{
     commands::{self, pick_folder},
     dialogs,
     icons::IconName,
-    overview::{self, Overviews},
+    overview::{self, Families, Overviews},
     settings::AppSettings,
     surface,
 };
@@ -89,6 +91,18 @@ pub struct Home {
     places: Vec<list::Place>,
     /// The selected repositories, each once, in the order they are shown.
     selected_paths: Rc<[PathBuf]>,
+    /// The same without those that are only listed as worktrees of another one.
+    selected_repositories: Rc<[PathBuf]>,
+    /// How many repositories are listed, each once and without their worktrees.
+    count: usize,
+    /// What Enter in the filter opens.
+    found: Option<PathBuf>,
+    /// The worktrees as of the last time the lines were worked out.
+    families: Arc<Families>,
+    glide: Glide,
+    /// Something was opened, so the lines that are new with it come in smoothly.
+    opening: bool,
+    entrance: Entrance,
     scroll: ListState,
     /// Something is held over the page.
     dragging: Option<drop::Dragging>,
@@ -115,7 +129,14 @@ impl Home {
         })
         .detach();
         let overviews = overview::shared(cx);
-        cx.observe(&overviews, |_, _, cx| cx.notify()).detach();
+        cx.observe(&overviews, |this, overviews, cx| {
+            if Arc::ptr_eq(&this.families, overviews.read(cx).families()) {
+                cx.notify();
+            } else {
+                this.rebuild(cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             cloning: None,
             filter,
@@ -128,6 +149,13 @@ impl Home {
             lines: Rc::from([]),
             places: Vec::new(),
             selected_paths: Rc::from([]),
+            selected_repositories: Rc::from([]),
+            count: 0,
+            found: None,
+            families: Arc::default(),
+            glide: Glide::default(),
+            opening: false,
+            entrance: Entrance::default(),
             scroll: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             dragging: None,
         };

@@ -126,6 +126,7 @@ mod tests {
             upstream_gone: false,
             worktree: None,
             time: 0,
+            tagged: None,
         }
     }
 

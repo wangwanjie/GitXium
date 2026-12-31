@@ -13,7 +13,7 @@ use crate::{
     error::{ErrorCode, GitError, Result},
     flow::FlowConfig,
     journal,
-    model::{Oid, RefInfo, RefKind},
+    model::{Oid, RecentBranch, RefInfo, RefKind},
     remote::{FetchOptions, Progress, run_network},
     repo::Repository,
     runner::Cancel,
@@ -250,13 +250,27 @@ fn spread(marks: &mut HashMap<String, Mark>, commit: &str, mark: Mark) {
     }
 }
 
+/// Time, start and destination of an entry of HEAD's record that is a switch.
+fn parse_switch(line: &str) -> Option<(i64, &str, &str)> {
+    let (time, rest) = line.strip_prefix("HEAD@{")?.split_once("} ")?;
+    let (from, to) = rest.strip_prefix("checkout: moving from ")?.split_once(" to ")?;
+    Some((time.parse().ok()?, from, to))
+}
+
 impl Repository {
     /// Branches switched to most recently, latest first, without the current one and without deleted ones.
-    pub fn recent_branches(&self, limit: usize) -> Result<Vec<String>> {
+    pub fn recent_branches(&self, limit: usize) -> Result<Vec<RecentBranch>> {
         let output = self
             .git()
-            .args(["log", "-g", "--no-show-signature", "--format=%gs", SWITCHES])
-            .args(["HEAD", "--"])
+            // The selector ends with the time of the entry, such as `HEAD@{1700000000}`
+            .args([
+                "log",
+                "-g",
+                "--no-show-signature",
+                "--date=unix",
+                "--format=%gd %gs",
+            ])
+            .args([SWITCHES, "HEAD", "--"])
             .output()?;
         if output.code != 0 {
             // Before the first commit
@@ -272,24 +286,33 @@ impl Repository {
             .lines()
             .filter_map(|line| line.strip_prefix(" refs/heads/"))
             .collect();
-        let mut recent = vec![];
+        let mut recent: Vec<RecentBranch> = vec![];
+        // Those of which only the end of their use was seen so far
+        let mut only_left: HashSet<String> = HashSet::new();
         for line in output.text().lines() {
-            let Some((from, to)) = line
-                .strip_prefix("checkout: moving from ")
-                .and_then(|rest| rest.split_once(" to "))
-            else {
+            let Some((time, from, to)) = parse_switch(line) else {
                 continue;
             };
+            if only_left.remove(to)
+                && let Some(branch) = recent.iter_mut().find(|branch| branch.name == to)
+            {
+                branch.time = time;
+            }
             for name in [to, from] {
-                if known.remove(name) {
-                    recent.push(name.to_owned());
+                if recent.len() < limit && known.remove(name) {
+                    recent.push(RecentBranch {
+                        name: name.to_owned(),
+                        time,
+                    });
+                    if name == from {
+                        only_left.insert(name.to_owned());
+                    }
                 }
             }
-            if recent.len() >= limit {
+            if recent.len() >= limit && only_left.is_empty() {
                 break;
             }
         }
-        recent.truncate(limit);
         Ok(recent)
     }
 
@@ -828,8 +851,47 @@ mod tests {
         repo.repo.checkout_detached("HEAD").unwrap();
         repo.repo.switch("一").unwrap();
         repo.git(&["branch", "-D", "gone"]);
-        assert_eq!(repo.repo.recent_branches(5).unwrap(), ["main", "two"]);
-        assert_eq!(repo.repo.recent_branches(1).unwrap(), ["main"]);
+        let names = |limit| {
+            let recent = repo.repo.recent_branches(limit).unwrap().into_iter();
+            recent.map(|branch| branch.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(5), ["main", "two"]);
+        assert_eq!(names(1), ["main"]);
+        assert!(names(0).is_empty());
+    }
+
+    #[test]
+    fn recent_branches_tell_when_they_were_checked_out() {
+        let repo = TestRepo::new();
+        repo.commit("a", "a", "one");
+        let switch = |time: i64, args: &[&str]| {
+            let git = Git::at(repo.path()).writes();
+            let git = git.env("GIT_COMMITTER_DATE", format!("{time} +0000"));
+            git.args(["switch", "-q"]).args(args).run().unwrap();
+        };
+        switch(1_800_000_100, &["-c", "one"]);
+        switch(1_800_000_200, &["-c", "two"]);
+        switch(1_800_000_300, &["--detach"]);
+        switch(1_800_000_400, &["one"]);
+        switch(1_800_000_500, &["-c", "three"]);
+        let times = |limit| {
+            let recent = repo.repo.recent_branches(limit).unwrap().into_iter();
+            recent
+                .map(|branch| (branch.name, branch.time - 1_800_000_000))
+                .collect::<Vec<_>>()
+        };
+        let known = |name: &str, time: i64| (name.to_owned(), time);
+        // Not when they were left. Of the first branch nothing else is known
+        assert_eq!(
+            times(5),
+            [known("one", 400), known("two", 200), known("main", 100)]
+        );
+        assert_eq!(times(1), [known("one", 400)]);
+
+        std::fs::write(repo.repo.git_dir().join("logs/HEAD"), "").unwrap();
+        assert!(times(5).is_empty());
+        std::fs::remove_file(repo.repo.git_dir().join("logs/HEAD")).unwrap();
+        assert!(times(5).is_empty());
     }
 
     #[test]

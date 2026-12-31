@@ -137,6 +137,21 @@ fn naturally(one: &str, two: &str) -> Ordering {
     pieces(one).cmp(&pieces(two))
 }
 
+/// Orders names of tags by the version they stand for, so that `v1.9` comes before `v1.10` and a candidate before its
+/// release. Names without a number come first.
+pub fn by_version(one: &str, two: &str) -> Ordering {
+    let number = |name| Number::read(name).map(|number| (number.series, number));
+    let by_number = match (number(one), number(two)) {
+        (Some((one_series, one)), Some((two_series, two))) => {
+            naturally(one_series, two_series).then_with(|| one.cmp(&two))
+        }
+        (one, two) => one.is_some().cmp(&two.is_some()),
+    };
+    by_number
+        .then_with(|| naturally(one, two))
+        .then_with(|| one.cmp(two))
+}
+
 struct Tag {
     name: String,
     commit: Oid,
@@ -324,6 +339,25 @@ mod tests {
         // Only candidates came before
         let early = tags(&["v1.0-beta", "v1.0-rc.1"]);
         assert_eq!(previous("v1.0", &early).unwrap().name, "v1.0-rc.1");
+    }
+
+    #[test]
+    fn names_are_ordered_by_version() {
+        let sorted = [
+            "latest",
+            "v0.9.0",
+            "v0.10.0-rc2",
+            "v0.10.0-rc10",
+            "v0.10.0",
+            "1.2",
+            "v1.10",
+            "app-v0.1",
+        ];
+        for (ix, one) in sorted.iter().enumerate() {
+            for (other_ix, other) in sorted.iter().enumerate() {
+                assert_eq!(by_version(one, other), ix.cmp(&other_ix), "{one} {other}");
+            }
+        }
     }
 
     #[test]

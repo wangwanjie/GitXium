@@ -56,7 +56,7 @@ const KEPT_WHEN_FULL: usize = LIMIT * 4 / 5;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Undo skips these: they only change what is known about a remote, or nothing at all.
-const PASSIVE: [&str; 12] = [
+const PASSIVE: [&str; 14] = [
     "fetch",
     "fetch.unshallow",
     "push",
@@ -64,6 +64,8 @@ const PASSIVE: [&str; 12] = [
     "remote.tag.delete",
     // Snapshots do not reach into other repositories, and these only bring content to where Git expects it
     "submodule.update",
+    "submodule.update_latest",
+    "submodule.fetch",
     "submodule.sync",
     "lfs.pull",
     "worktree.repair",
@@ -873,7 +875,11 @@ impl Repository {
         }
         let current = state::save(self, &id, None, current)?;
         let pending = self::record(self, lock, id.clone(), action, target, current)?;
+        let submodules = self.submodules_to_follow(crate::submodule::original_action(&record.entry));
         let result = apply::apply(self, &plan);
+        if let Some(before) = submodules.filter(|_| result.is_ok() && mode == Mode::Undo) {
+            crate::submodule::follow_return(self, &before);
+        }
         if result.is_ok() && mode == Mode::Undo {
             append(
                 self,

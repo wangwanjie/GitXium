@@ -39,6 +39,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::GitTooOld => 24,
         ErrorCode::NoWorktree => 25,
         ErrorCode::LocalFilesInTheWay => 26,
+        ErrorCode::TransportBlocked => 27,
     }
 }
 

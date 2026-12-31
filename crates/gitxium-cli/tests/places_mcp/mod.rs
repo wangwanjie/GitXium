@@ -259,6 +259,26 @@ fn submodules_and_large_files() {
         0
     );
 
+    let removal = json!({ "action": "remove", "path": "lib" });
+    let preview = client.ok(
+        "manage_submodules",
+        json!({ "action": "remove", "path": "lib", "purge": true, "dry_run": true }),
+    );
+    assert_eq!(preview["preview"]["risk"], "danger");
+    let purge = json!({ "action": "remove", "path": "lib", "purge": true });
+    client.fails("manage_submodules", purge, "confirmation_required");
+    let done = client.ok("manage_submodules", removal);
+    assert_eq!(done["submodules"], json!([]));
+    t.git(&["commit", "-qm", "without the module"]);
+    client.fails(
+        "manage_submodules",
+        json!({ "action": "edit" }),
+        "invalid_argument",
+    );
+    // Folders outside the allowed ones cannot be read this way either
+    let outside = json!({ "action": "add", "url": inner.path().to_str().unwrap() });
+    client.fails("manage_submodules", outside, "invalid_argument");
+
     client.fails("manage_lfs", json!({ "action": "track" }), "invalid_argument");
     client.fails("manage_lfs", json!({ "action": "lock" }), "invalid_argument");
     // Everybody sees a lock

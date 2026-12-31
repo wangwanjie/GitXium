@@ -1,6 +1,11 @@
 //! Tools for worktrees, submodules, large files, partial checkouts, Git Flow and the search for a broken commit.
 
-use gitxium_core::{bisect::BisectVerdict, flow::FlowKind, maintenance::MaintenanceTask};
+use gitxium_core::{
+    bisect::BisectVerdict,
+    flow::FlowKind,
+    maintenance::MaintenanceTask,
+    submodule::{NewSubmodule, SubmoduleEdit},
+};
 use rmcp::tool_router;
 
 use super::*;
@@ -35,21 +40,48 @@ pub struct SubmodulesParams {
 pub enum SubmoduleAction {
     /// Take over the addresses from .gitmodules, so that update downloads them.
     Init,
-    /// Download what is missing and check out the recorded commits.
+    /// Download what is missing and check out the recorded commits, also inside submodules.
     Update,
+    /// Check out the latest commit of the followed branch, which then differs from what is recorded.
+    UpdateLatest,
+    /// Ask the remotes for new commits without checking anything out.
+    Fetch,
     /// Take over changed addresses from .gitmodules.
     Sync,
+    /// Download `url` into `path` and stage it as a submodule.
+    Add,
+    /// Change `url` or `branch` of the submodule at `path`.
+    Edit,
+    /// Take the submodule at `path` out of this repository.
+    Remove,
+    /// Remove the files of the submodule at `path`, but leave it in this repository.
+    Deinit,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SubmoduleParams {
     repository: Option<String>,
     action: SubmoduleAction,
-    /// Submodules by path; all when empty.
+    /// For init, update, update_latest, fetch and sync: submodules by path; all when empty.
     #[serde(default)]
     paths: Vec<String>,
+    /// For add, edit, remove and deinit. When adding, the folder is named after the address without it.
+    path: Option<String>,
+    /// For add and edit. Saved in .gitmodules for everyone, so it must not contain a password.
+    url: Option<String>,
+    /// For add and edit: the branch to follow. When editing, an empty one stands for the default branch of the remote.
+    branch: Option<String>,
+    /// For remove: also delete the downloaded repository, which is kept for undo otherwise (needs confirm).
+    #[serde(default)]
+    purge: bool,
+    /// For remove and deinit: agree to lose uncommitted changes, and with purge also commits and stashes that no
+    /// remote has (needs confirm). Look at a dry run first and ask the user.
+    #[serde(default)]
+    discard: bool,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    confirm: bool,
     #[serde(flatten)]
     follow: Follow,
 }
@@ -329,7 +361,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Set up submodules, bring them to the recorded commits (downloads from the addresses in the repository), or take over changed addresses. Refused when that would leave work behind in a submodule. Undo does not reach into submodules.",
+        description = "Add, change, set up, update and remove submodules. Updating downloads from the addresses in the repository, checks out the recorded commits or with update_latest newer ones, and is refused when that would leave work behind in a submodule; undo does not reach there. Adding, editing and removing can be undone.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
     )]
     async fn manage_submodules(
@@ -337,13 +369,56 @@ impl Server {
         Parameters(p): Parameters<SubmoduleParams>,
         context: RequestContext<RoleServer>,
     ) -> CallToolResponse {
-        let ask = ask("manage_submodules", &p, gate(p.dry_run, false));
-        let change = match p.action {
-            SubmoduleAction::Init => ModuleChange::Init(p.paths),
-            SubmoduleAction::Update => ModuleChange::Update(p.paths),
-            SubmoduleAction::Sync => ModuleChange::Sync(p.paths),
+        let ask = ask("manage_submodules", &p, gate(p.dry_run, p.confirm));
+        let build = move |scope: &Scope, repo: &Repository, cancel: &Cancel| {
+            // Relative ones start at the remote of this repository
+            let url = match p.url {
+                Some(url) if !url.starts_with("./") && !url.starts_with("../") => {
+                    Some(scope.check_source(&url)?)
+                }
+                url => url,
+            };
+            let change = match p.action {
+                SubmoduleAction::Init => ModuleChange::Init(p.paths),
+                SubmoduleAction::Update => ModuleChange::Update {
+                    paths: p.paths,
+                    latest: false,
+                },
+                SubmoduleAction::UpdateLatest => ModuleChange::Update {
+                    paths: p.paths,
+                    latest: true,
+                },
+                SubmoduleAction::Fetch => ModuleChange::Fetch(p.paths),
+                SubmoduleAction::Sync => ModuleChange::Sync(p.paths),
+                SubmoduleAction::Edit => {
+                    let branch = p
+                        .branch
+                        .map(|branch| Some(branch).filter(|branch| !branch.is_empty()));
+                    ModuleChange::Edit {
+                        path: need(p.path, "path")?,
+                        edit: SubmoduleEdit { url, branch },
+                    }
+                }
+                SubmoduleAction::Add => {
+                    let new = NewSubmodule {
+                        url: need(url, "url")?,
+                        path: p.path,
+                        branch: p.branch,
+                        commit: None,
+                    };
+                    return modules::addition(repo, new, cancel);
+                }
+                SubmoduleAction::Remove => {
+                    return modules::removal(repo, &need(p.path, "path")?, p.purge, p.discard);
+                }
+                SubmoduleAction::Deinit => {
+                    return modules::deinit(repo, &need(p.path, "path")?, p.discard);
+                }
+            };
+            Ok(change.into())
         };
-        self.change(context, p.repository, ask, Ok(change.into())).await
+        self.write(context, p.repository, ask, build, |_, _, _| Ok(()))
+            .await
     }
 
     #[tool(

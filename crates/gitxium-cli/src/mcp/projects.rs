@@ -153,7 +153,7 @@ impl Scope {
     }
 
     /// A clone reads its source, so one on this computer has to be allowed as well.
-    fn check_source(&self, url: &str) -> GitResult<String> {
+    pub(super) fn check_source(&self, url: &str) -> GitResult<String> {
         let is_file = url
             .get(..5)
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));

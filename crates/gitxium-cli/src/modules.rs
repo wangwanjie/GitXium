@@ -11,7 +11,7 @@ use gitxium_core::{
     model::{DiffSource, Risk},
     remote::Progress,
     runner::Cancel,
-    submodule::SubmoduleState,
+    submodule::{NewSubmodule, SubmoduleEdit, SubmoduleRemoval, SubmoduleState},
 };
 use serde_json::{Value, json};
 
@@ -28,8 +28,54 @@ pub enum SubmoduleCommand {
     List,
     /// Take over the addresses from .gitmodules, so that `update` downloads them; all without paths.
     Init { paths: Vec<String> },
-    /// Download what is missing and check out the recorded commits; all without paths.
-    Update { paths: Vec<String> },
+    /// Download what is missing and check out the recorded commits, also inside submodules; all without paths.
+    Update {
+        paths: Vec<String>,
+        /// Go to the latest commit of the followed branch instead, which then differs from what is recorded.
+        #[arg(long)]
+        latest: bool,
+    },
+    /// Ask the remotes for new commits without checking anything out; all downloaded ones without paths.
+    Fetch { paths: Vec<String> },
+    /// Download a repository into a folder and stage it as a submodule.
+    Add {
+        /// Saved in .gitmodules for everyone. May be relative, such as ../library.git.
+        url: String,
+        /// Folder below the repository root; named after the address when left out.
+        path: Option<String>,
+        /// Follow this branch instead of the default one.
+        #[arg(short, long)]
+        branch: Option<String>,
+    },
+    /// Change the address or the followed branch.
+    Edit {
+        path: String,
+        #[arg(long)]
+        url: Option<String>,
+        /// Follow this branch; `.` stands for the one checked out here.
+        #[arg(long, conflicts_with = "default_branch")]
+        branch: Option<String>,
+        /// Follow the default branch of the remote again.
+        #[arg(long)]
+        default_branch: bool,
+    },
+    /// Take a submodule out of this repository. Its downloaded repository is kept for undo.
+    Remove {
+        path: String,
+        /// Also delete the downloaded repository; undo then needs a download.
+        #[arg(long)]
+        purge: bool,
+        /// Agree to lose uncommitted changes, and with --purge commits and stashes nobody else has.
+        #[arg(long)]
+        discard: bool,
+    },
+    /// Remove the files of a submodule, but leave it in this repository.
+    Deinit {
+        path: String,
+        /// Agree to lose uncommitted changes.
+        #[arg(long)]
+        discard: bool,
+    },
     /// Take over changed addresses from .gitmodules; all without paths.
     Sync { paths: Vec<String> },
     /// Commits between the recorded and the checked out version of one submodule.
@@ -114,8 +160,52 @@ impl From<Task> for MaintenanceTask {
 #[derive(Debug)]
 pub enum ModuleChange {
     Init(Vec<String>),
-    Update(Vec<String>),
+    Update {
+        paths: Vec<String>,
+        latest: bool,
+    },
+    Fetch(Vec<String>),
     Sync(Vec<String>),
+    /// With the commit that was found, so that a plan stands for it.
+    Add(NewSubmodule),
+    Edit {
+        path: String,
+        edit: SubmoduleEdit,
+    },
+    /// With what would be lost, so that a plan stands for it.
+    Remove {
+        removal: SubmoduleRemoval,
+        purge: bool,
+        discard: bool,
+    },
+    Deinit {
+        removal: SubmoduleRemoval,
+        discard: bool,
+    },
+}
+
+/// Asks the remote what adding would bring.
+pub fn addition(repo: &Repository, mut new: NewSubmodule, cancel: &Cancel) -> Result<Operation> {
+    new.commit = Some(repo.inspect_submodule(&new, cancel)?.commit);
+    Ok(ModuleChange::Add(new).into())
+}
+
+/// Finds out what would be lost. Work that nobody agreed to lose rules it out.
+pub fn removal(repo: &Repository, path: &str, purge: bool, discard: bool) -> Result<Operation> {
+    let removal = repo.inspect_submodule_removal(path)?;
+    removal.check(purge, discard)?;
+    let step = ModuleChange::Remove {
+        removal,
+        purge,
+        discard,
+    };
+    Ok(step.into())
+}
+
+pub fn deinit(repo: &Repository, path: &str, discard: bool) -> Result<Operation> {
+    let removal = repo.inspect_submodule_removal(path)?;
+    removal.check(false, discard)?;
+    Ok(ModuleChange::Deinit { removal, discard }.into())
 }
 
 #[derive(Debug)]
@@ -172,40 +262,119 @@ fn all_or(names: &[String], all: &str) -> String {
     }
 }
 
+impl ModuleChange {
+    /// Those it is about; none means all of them.
+    fn paths(&self) -> &[String] {
+        match self {
+            Self::Init(paths) | Self::Update { paths, .. } | Self::Fetch(paths) | Self::Sync(paths) => paths,
+            Self::Edit { path, .. } => std::slice::from_ref(path),
+            Self::Remove { removal, .. } | Self::Deinit { removal, .. } => {
+                std::slice::from_ref(&removal.path)
+            }
+            Self::Add(new) => new.path.as_slice(),
+        }
+    }
+}
+
+fn describe_loss(removal: &SubmoduleRemoval, purge: bool, preview: &mut Preview) {
+    if removal.changed > 0 {
+        preview.notes.push(format!(
+            "{} files with uncommitted changes go away.",
+            removal.changed
+        ));
+    }
+    if !removal.ignored.is_empty() {
+        preview.notes.push(format!(
+            "Ignored files go away for good: {}.",
+            removal.ignored.join(", ")
+        ));
+    }
+    if purge && removal.unpushed + removal.stashes > 0 {
+        preview.notes.push(format!(
+            "{} commits and {} stashes that no remote has are deleted.",
+            removal.unpushed, removal.stashes
+        ));
+    }
+    preview.notes.push(
+        if purge {
+            "The downloaded repository is deleted. Undo restores the entry; its content has to be downloaded again."
+        } else {
+            "The downloaded repository is kept below the Git directory, so undo needs no download."
+        }
+        .into(),
+    );
+}
+
 impl Step for ModuleChange {
     fn action(&self) -> &'static str {
         match self {
             Self::Init(_) => "submodule.init",
-            Self::Update(_) => "submodule.update",
+            Self::Update { latest: false, .. } => "submodule.update",
+            Self::Update { latest: true, .. } => "submodule.update_latest",
+            Self::Fetch(_) => "submodule.fetch",
             Self::Sync(_) => "submodule.sync",
+            Self::Add(_) => "submodule.add",
+            Self::Edit { .. } => "submodule.edit",
+            Self::Remove { .. } => "submodule.remove",
+            Self::Deinit { .. } => "submodule.deinit",
         }
     }
 
     fn target(&self) -> String {
-        let (Self::Init(paths) | Self::Update(paths) | Self::Sync(paths)) = self;
-        all_or(paths, "all submodules")
+        match self {
+            Self::Add(new) => new
+                .path
+                .clone()
+                .unwrap_or_else(|| gitxium_core::error::redact(&new.url)),
+            _ => all_or(self.paths(), "all submodules"),
+        }
     }
 
     fn risk(&self) -> Risk {
-        Risk::Caution
+        match self {
+            Self::Fetch(_) => Risk::Safe,
+            Self::Remove { removal, purge, .. } if removal.is_final(*purge) => Risk::Danger,
+            Self::Deinit { removal, .. } if removal.is_final(false) => Risk::Danger,
+            _ => Risk::Caution,
+        }
     }
 
     /// Undo does not reach into submodules.
     fn undoable(&self) -> bool {
-        matches!(self, Self::Init(_))
+        match self {
+            Self::Init(_) | Self::Add(_) | Self::Edit { .. } => true,
+            Self::Remove { .. } | Self::Deinit { .. } => self.risk() != Risk::Danger,
+            Self::Update { .. } | Self::Fetch(_) | Self::Sync(_) => false,
+        }
     }
 
     fn watched(&self) -> Vec<Watch> {
-        let (Self::Init(paths) | Self::Update(paths) | Self::Sync(paths)) = self;
         vec![
-            Watch::Index(paths.clone()),
+            Watch::Index(self.paths().to_vec()),
             Watch::Index(vec![".gitmodules".into()]),
             Watch::Files(vec![".gitmodules".into()]),
         ]
     }
 
-    fn preview(&self, repo: &Repository, _: &Cancel, preview: &mut Preview) -> Result<()> {
-        let (Self::Init(paths) | Self::Update(paths) | Self::Sync(paths)) = self;
+    fn preview(&self, repo: &Repository, cancel: &Cancel, preview: &mut Preview) -> Result<()> {
+        if let Self::Add(new) = self {
+            let plan = repo.inspect_submodule(new, cancel)?;
+            preview.summary = format!(
+                "add {} at commit {} as the submodule {}",
+                plan.url, plan.commit, plan.path
+            );
+            if plan.reuses {
+                preview
+                    .notes
+                    .push("An earlier download from this address is still there and is used again.".into());
+            }
+            preview
+                .notes
+                .push("Its entry and .gitmodules are staged, not committed. Undo leaves the download below the Git directory.".into());
+            preview.details = Some(json!({ "addition": plan }));
+            return Ok(());
+        }
+        let paths = self.paths();
         known_modules(repo, paths)?;
         let mut modules = repo.submodules()?;
         modules.retain(|module| {
@@ -215,8 +384,17 @@ impl Step for ModuleChange {
         preview.summary = match self {
             Self::Init(_) => format!("register the addresses of {count} submodule(s)"),
             Self::Sync(_) => format!("take over the addresses of {count} submodule(s) from .gitmodules"),
-            Self::Update(_) => {
-                modules.retain(|module| module.state != SubmoduleState::UpToDate);
+            Self::Fetch(_) => {
+                modules.retain(|module| module.is_downloaded());
+                format!(
+                    "ask the remotes of {} submodule(s) for new commits",
+                    modules.len()
+                )
+            }
+            Self::Update { latest, .. } => {
+                if !latest {
+                    modules.retain(|module| module.state != SubmoduleState::UpToDate);
+                }
                 preview
                     .notes
                     .push("Missing commits are downloaded, also of submodules inside. Undo does not reach into submodules.".into());
@@ -225,10 +403,38 @@ impl Step for ModuleChange {
                         .notes
                         .push("A submodule with uncommitted changes that has to move rules this out.".into());
                 }
-                format!("check out the recorded commit in {} submodule(s)", modules.len())
+                let count = modules.len();
+                if *latest {
+                    format!("check out the latest commit of the followed branch in {count} submodule(s)")
+                } else {
+                    format!("check out the recorded commit in {count} submodule(s)")
+                }
             }
+            Self::Edit { edit, .. } => {
+                let url = edit.url.as_deref().map(gitxium_core::error::redact);
+                let branch = edit.branch.as_ref();
+                let branch = branch.map(|branch| branch.as_deref().unwrap_or("the default branch"));
+                let parts = [
+                    url.map(|url| format!("use the address {url}")),
+                    branch.map(|branch| format!("follow {branch}")),
+                ];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" and ")
+            }
+            Self::Remove { removal, purge, .. } => {
+                describe_loss(removal, *purge, preview);
+                format!("remove the submodule {}", removal.path)
+            }
+            Self::Deinit { removal, .. } => {
+                describe_loss(removal, false, preview);
+                format!("remove the files of the submodule {}", removal.path)
+            }
+            Self::Add(_) => String::new(),
         };
-        preview.details = Some(json!({ "submodules": modules }));
+        let mut details = json!({ "submodules": modules });
+        if let Self::Remove { removal, .. } | Self::Deinit { removal, .. } = self {
+            details["removal"] = json!(removal);
+        }
+        preview.details = Some(details);
         Ok(())
     }
 
@@ -239,12 +445,25 @@ impl Step for ModuleChange {
         cancel: &Cancel,
         on_progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<Value> {
-        let (Self::Init(paths) | Self::Update(paths) | Self::Sync(paths)) = self;
-        known_modules(repo, paths)?;
+        if !matches!(self, Self::Add(_)) {
+            known_modules(repo, self.paths())?;
+        }
         match self {
             Self::Init(paths) => repo.init_submodules(paths)?,
-            Self::Update(paths) => repo.update_submodules(paths, cancel, on_progress)?,
+            Self::Update { paths, latest: false } => repo.update_submodules(paths, cancel, on_progress)?,
+            Self::Update { paths, latest: true } => {
+                repo.update_submodules_to_latest(paths, cancel, on_progress)?;
+            }
+            Self::Fetch(paths) => repo.fetch_submodules(paths, cancel, on_progress)?,
             Self::Sync(paths) => repo.sync_submodules(paths)?,
+            Self::Add(new) => drop(repo.add_submodule(new, cancel, on_progress)?),
+            Self::Edit { path, edit } => repo.edit_submodule(path, edit)?,
+            Self::Remove {
+                removal,
+                purge,
+                discard,
+            } => repo.remove_submodule(&removal.path, *purge, *discard)?,
+            Self::Deinit { removal, discard } => repo.deinit_submodule(&removal.path, *discard)?,
         }
         Ok(json!({ "submodules": repo.submodules()? }))
     }
@@ -561,7 +780,40 @@ pub fn submodule(cli: &Cli, repo: &Repository, command: Option<&SubmoduleCommand
             return reply(&data, text);
         }
         Some(SubmoduleCommand::Init { paths }) => ModuleChange::Init(paths.clone()),
-        Some(SubmoduleCommand::Update { paths }) => ModuleChange::Update(paths.clone()),
+        Some(SubmoduleCommand::Update { paths, latest }) => ModuleChange::Update {
+            paths: paths.clone(),
+            latest: *latest,
+        },
+        Some(SubmoduleCommand::Fetch { paths }) => ModuleChange::Fetch(paths.clone()),
+        Some(SubmoduleCommand::Edit {
+            path,
+            url,
+            branch,
+            default_branch,
+        }) => ModuleChange::Edit {
+            path: path.clone(),
+            edit: SubmoduleEdit {
+                url: url.clone(),
+                branch: branch.clone().map(Some).or(default_branch.then_some(None)),
+            },
+        },
+        Some(SubmoduleCommand::Add { url, path, branch }) => {
+            let new = NewSubmodule {
+                url: url.clone(),
+                path: path.clone(),
+                branch: branch.clone(),
+                commit: None,
+            };
+            return change(cli, repo, "submodule.add", || addition(repo, new, &Cancel::new()));
+        }
+        Some(SubmoduleCommand::Remove { path, purge, discard }) => {
+            return change(cli, repo, "submodule.remove", || {
+                removal(repo, path, *purge, *discard)
+            });
+        }
+        Some(SubmoduleCommand::Deinit { path, discard }) => {
+            return change(cli, repo, "submodule.deinit", || deinit(repo, path, *discard));
+        }
         Some(SubmoduleCommand::Sync { paths }) => ModuleChange::Sync(paths.clone()),
     };
     change(cli, repo, step.action(), || Ok(step.into()))

@@ -171,6 +171,55 @@ fn submodules_are_set_up_and_brought_to_the_recorded_commit() {
 }
 
 #[test]
+fn submodules_are_added_changed_and_removed() {
+    let (inner, t) = (seeded(), seeded());
+    inner.git(&["branch", "next"]);
+    let list = || t.git(&["ls-files"]);
+    let done = planned(
+        t.path(),
+        &["submodule", "add", text(inner.path()), "libs/lib", "-b", "next"],
+        list,
+    );
+    assert_eq!(done["submodules"][0]["state"], "up_to_date");
+    assert_eq!(done["submodules"][0]["branch"], "next");
+    fails(
+        t.path(),
+        &["submodule", "add", text(inner.path()), "libs/lib"],
+        "already_exists",
+        5,
+    );
+    let option = ["submodule", "add", "--", "--upload-pack=x", "y"];
+    fails(t.path(), &option, "invalid_argument", 2);
+    t.git(&["commit", "-qm", "module"]);
+
+    let edited = ok(t.path(), &["submodule", "edit", "libs/lib", "--default-branch"]);
+    assert!(edited["submodules"][0]["branch"].is_null());
+    t.git(&["commit", "-qm", "follow the default branch"]);
+    let newer = inner.commit("a.txt", "newer\n", "newer");
+    ok(t.path(), &["submodule", "fetch"]);
+    assert_eq!(ok(t.path(), &["submodules"])[0]["behind"], 1);
+    let latest = ok(t.path(), &["submodule", "update", "--latest"]);
+    assert_eq!(latest["submodules"][0]["checked_out"], newer.trim());
+
+    std::fs::write(t.path().join("libs/lib/new.txt"), "mine").unwrap();
+    fails(
+        t.path(),
+        &["submodule", "remove", "libs/lib"],
+        "dirty_worktree",
+        6,
+    );
+    let discard = ["submodule", "deinit", "libs/lib", "--discard"];
+    fails(t.path(), &discard, "confirmation_required", 17);
+    std::fs::remove_file(t.path().join("libs/lib/new.txt")).unwrap();
+    let purge = ["submodule", "remove", "libs/lib", "--purge"];
+    fails(t.path(), &purge, "confirmation_required", 17);
+    let done = planned(t.path(), &["submodule", "remove", "libs/lib"], list);
+    assert_eq!(done["submodules"], serde_json::json!([]));
+    ok(t.path(), &["undo"]);
+    assert_eq!(ok(t.path(), &["submodules"]).as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn lfs_is_described_with_and_without_the_program() {
     let t = seeded();
     let overview = ok(t.path(), &["lfs"]);

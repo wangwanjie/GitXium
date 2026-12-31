@@ -110,6 +110,7 @@ fn every_error_code_has_a_title_and_a_hint() {
         GitTooOld,
         NoWorktree,
         LocalFilesInTheWay,
+        TransportBlocked,
     ];
     let english = entries(Language::En);
     for code in codes {
@@ -119,7 +120,7 @@ fn every_error_code_has_a_title_and_a_hint() {
             | Conflict | NothingToCommit | IdentityMissing | AuthFailed | Network | NonFastForward
             | NoUpstream | HookFailed | Locked | Cancelled | ConfirmationRequired | SecretDetected | Io
             | CommandFailed | StalePlan | OutcomeUnknown | NotPermitted | GitTooOld | NoWorktree
-            | LocalFilesInTheWay => {}
+            | LocalFilesInTheWay | TransportBlocked => {}
         }
         let name = serde_json::to_value(code).unwrap();
         let name = name.as_str().unwrap();

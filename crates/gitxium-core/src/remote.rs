@@ -114,7 +114,7 @@ pub(crate) fn run_network(git: Git, cancel: &Cancel, on_progress: OnProgress<'_>
     Ok(())
 }
 
-fn check_url(url: &str) -> Result<()> {
+pub(crate) fn check_url(url: &str) -> Result<()> {
     if url.trim().is_empty() || url.starts_with('-') || url.contains(['\0', '\n']) {
         return Err(GitError::invalid(format!("invalid address: {:?}", redact(url)))
             .with_hint("Use an address such as https://host/project.git or git@host:project.git."));

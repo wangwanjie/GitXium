@@ -568,7 +568,7 @@ gitxium [-C <目录>] [--json] [--dry-run] [--yes] [--plan ID] [--request-id ID]
 | 10 | `auth_failed` | 21 | `stale_plan` |
 | 22 | `outcome_unknown` | 23 | `not_permitted` |
 | 24 | `git_too_old` | 25 | `no_worktree`（裸仓库没有工作区） |
-| 26 | `local_files_in_the_way`（见「只留在本机的改动」） | | |
+| 26 | `local_files_in_the_way`（见「只留在本机的改动」） | 27 | `transport_blocked`（Git 默认不允许这类地址，如把本机文件夹作为子模块） |
 
 界面语言跟随系统，可用 `GITXIUM_LANG`（`zh-Hans`、`zh-Hant`、`en`、`ja`）指定；JSON 内容不受影响。
 

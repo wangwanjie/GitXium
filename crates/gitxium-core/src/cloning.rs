@@ -87,7 +87,7 @@ impl CloneOptions {
         }
         if self.submodules {
             // Not part of the undo history: before this there was no repository
-            repo.fetch_submodules(&[], self.depth, cancel, on_progress)?;
+            repo.check_out_submodules(&[], self.depth, cancel, on_progress)?;
         }
         Ok(())
     }

@@ -39,6 +39,8 @@ pub enum ErrorCode {
     NoWorktree,
     /// Changes that are kept on this computer only are in the way of a new version of the same file.
     LocalFilesInTheWay,
+    /// Git's settings do not allow this kind of address here, such as a local folder as a submodule.
+    TransportBlocked,
 }
 
 const NO_WORKTREE_HINT: &str = "Clone this repository into another folder and work there.";
@@ -104,6 +106,11 @@ impl GitError {
             "is not allowed in a bare repository",
         ]) {
             (ErrorCode::NoWorktree, NO_WORKTREE_HINT)
+        } else if text.contains("transport '") && text.contains("' not allowed") {
+            (
+                ErrorCode::TransportBlocked,
+                "Git does not use local folders as submodules, because such an address in a foreign repository could be an attack. Use an address on a server, or allow them yourself in the setting protocol.file.allow.",
+            )
         } else if has(&["index.lock", "cannot lock ref", ".lock': file exists"]) {
             (
                 ErrorCode::Locked,
@@ -319,6 +326,7 @@ mod tests {
                 "fatal: mixed reset is not allowed in a bare repository",
                 ErrorCode::NoWorktree,
             ),
+            ("fatal: transport 'file' not allowed", ErrorCode::TransportBlocked),
             ("weird", ErrorCode::CommandFailed),
         ];
         for (text, code) in cases {

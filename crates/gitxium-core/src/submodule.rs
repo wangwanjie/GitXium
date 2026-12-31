@@ -1,11 +1,22 @@
 //! Submodules: other repositories pinned to a commit. Undo does not reach into them, so whatever could leave work
 //! behind there is refused up front.
 
-use std::path::{Path, PathBuf};
+mod manage;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 
+pub use manage::{
+    NewSubmodule, SubmoduleAddition, SubmoduleEdit, SubmoduleProblem, SubmoduleRemoval, folder_from_address,
+};
+pub(crate) use manage::{follow_return, original_action};
+
 use crate::{
+    content::ContentSource,
     error::{ErrorCode, GitError, Result, redact},
     index::{LITERAL, clean_paths, covers, summary},
     journal::Raw,
@@ -18,6 +29,8 @@ use crate::{
 
 /// Commits listed between two versions; the count is always complete.
 const MAX_COMMITS: usize = 50;
+/// Submodules that are looked at together. Each takes a few short Git processes.
+const AT_ONCE: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +59,36 @@ pub struct Submodule {
     pub state: SubmoduleState,
     /// There are uncommitted changes inside.
     pub dirty: bool,
+    /// The branch checked out inside. Without one it is at a commit of its own, as after every update.
+    pub on_branch: Option<String>,
+    /// The remote branch it follows, as in `origin/main`, by what was fetched last.
+    pub tracked: Option<String>,
+    /// Commits that branch does not have, and the other way round.
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+impl Submodule {
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            path: String::new(),
+            url: String::new(),
+            branch: None,
+            recorded: None,
+            checked_out: None,
+            state: SubmoduleState::NotInitialized,
+            dirty: false,
+            on_branch: None,
+            tracked: None,
+            ahead: 0,
+            behind: 0,
+        }
+    }
+
+    pub fn is_downloaded(&self) -> bool {
+        self.checked_out.is_some()
+    }
 }
 
 /// What lies between two commits of a submodule.
@@ -73,6 +116,33 @@ fn transport(git: Git) -> Git {
 impl Repository {
     /// Lists the submodules of the current index.
     pub fn submodules(&self) -> Result<Vec<Submodule>> {
+        let mut modules = self.listed_submodules()?;
+        if modules.is_empty() {
+            return Ok(modules);
+        }
+        let current = self.current_branch()?;
+        let share = modules.len().div_ceil(AT_ONCE);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = modules
+                .chunks_mut(share)
+                .map(|part| {
+                    let current = current.as_deref();
+                    scope.spawn(move || {
+                        part.iter_mut()
+                            .try_for_each(|module| self.examine_submodule(module, current))
+                    })
+                })
+                .collect();
+            parts.into_iter().try_for_each(|part| {
+                part.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+        })?;
+        Ok(modules)
+    }
+
+    /// What `.gitmodules` and the index say, without a look into the folders.
+    fn listed_submodules(&self) -> Result<Vec<Submodule>> {
         if self.is_bare() || !self.root().join(".gitmodules").is_file() {
             return Ok(vec![]);
         }
@@ -95,16 +165,7 @@ impl Repository {
             let ix = match modules.iter().position(|module| module.name == name) {
                 Some(ix) => ix,
                 None => {
-                    modules.push(Submodule {
-                        name: name.to_owned(),
-                        path: String::new(),
-                        url: String::new(),
-                        branch: None,
-                        recorded: None,
-                        checked_out: None,
-                        state: SubmoduleState::NotInitialized,
-                        dirty: false,
-                    });
+                    modules.push(Submodule::named(name));
                     modules.len() - 1
                 }
             };
@@ -118,49 +179,101 @@ impl Repository {
         modules.retain(|module| {
             clean_paths(std::slice::from_ref(&module.path)).is_ok() && !module.path.is_empty()
         });
-        for module in &mut modules {
-            self.examine_submodule(module)?;
+        if modules.is_empty() {
+            return Ok(modules);
         }
-        modules.retain(|module| module.recorded.is_some() || module.state == SubmoduleState::Conflict);
+        let pins = self.pins(modules.iter().map(|module| module.path.as_str()))?;
+        modules.retain_mut(|module| {
+            let Some(pin) = pins.get(&module.path) else {
+                return false;
+            };
+            match pin {
+                Some(commit) => module.recorded = Some(commit.clone()),
+                None => module.state = SubmoduleState::Conflict,
+            }
+            true
+        });
         modules.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(modules)
     }
 
-    fn examine_submodule(&self, module: &mut Submodule) -> Result<()> {
-        let entry = self
+    /// The commits the index pins these paths to; `None` for those with several in a conflict. Paths that are no
+    /// submodules are left out.
+    fn pins<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Result<HashMap<String, Option<Oid>>> {
+        let output = self
             .git()
-            .args([LITERAL, "ls-files", "-s", "-z", "--", &module.path])
+            .args([LITERAL, "ls-files", "-s", "-z", "--"])
+            .args(paths)
             .run()?
             .text();
-        let pins: Vec<&str> = entry
-            .split('\0')
-            .filter(|line| line.starts_with("160000 "))
-            .collect();
-        let conflict = pins.len() > 1 || pins.iter().any(|line| !line.contains(" 0\t"));
-        if !conflict {
-            module.recorded = pins
-                .first()
-                .and_then(|line| line.split(' ').nth(1))
-                .map(str::to_owned);
+        let mut pins = HashMap::new();
+        for entry in output.split('\0') {
+            // `mode commit stage<TAB>path`
+            let Some((fields, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut fields = fields.split(' ');
+            if let (Some("160000"), Some(commit), Some(stage)) = (fields.next(), fields.next(), fields.next())
+            {
+                pins.insert(path.to_owned(), (stage == "0").then(|| commit.to_owned()));
+            }
         }
-        let inner = self.submodule_at(&module.path);
-        if let Some(inner) = &inner {
-            module.checked_out = inner.head_commit()?;
+        Ok(pins)
+    }
+
+    /// Looks into the folder. `current` is the branch checked out here, which `.gitmodules` can refer to.
+    fn examine_submodule(&self, module: &mut Submodule, current: Option<&str>) -> Result<()> {
+        if let Some(inner) = self.submodule_at(&module.path) {
             let status = inner
                 .git()
-                .args(["status", "--porcelain", "--untracked-files=normal"])
-                .run()?;
-            module.dirty = !status.stdout.is_empty();
+                .args(["status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
+                .run()?
+                .text();
+            for line in status.lines() {
+                if let Some(commit) = line.strip_prefix("# branch.oid ") {
+                    module.checked_out = Some(commit.to_owned()).filter(|commit| !commit.starts_with('('));
+                } else if let Some(branch) = line.strip_prefix("# branch.head ") {
+                    module.on_branch = Some(branch.to_owned()).filter(|branch| !branch.starts_with('('));
+                } else if !line.starts_with('#') {
+                    module.dirty = true;
+                }
+            }
+            if module.checked_out.is_some() {
+                inner.measure_gap(module, current)?;
+            }
         }
-        module.state = if conflict {
-            SubmoduleState::Conflict
-        } else if module.checked_out.is_none() {
-            SubmoduleState::NotInitialized
-        } else if module.checked_out == module.recorded {
-            SubmoduleState::UpToDate
-        } else {
-            SubmoduleState::Moved
+        if module.state != SubmoduleState::Conflict {
+            module.state = if module.checked_out.is_none() {
+                SubmoduleState::NotInitialized
+            } else if module.checked_out == module.recorded {
+                SubmoduleState::UpToDate
+            } else {
+                SubmoduleState::Moved
+            };
+        }
+        Ok(())
+    }
+
+    /// Compares this submodule with the remote branch that `update --remote` would take, without asking the remote.
+    fn measure_gap(&self, module: &mut Submodule, current: Option<&str>) -> Result<()> {
+        let followed = match module.branch.as_deref() {
+            Some(".") => current,
+            branch => branch,
         };
+        let tracked = format!("origin/{}", followed.unwrap_or("HEAD"));
+        let counts = self
+            .git()
+            .args(["rev-list", "--left-right", "--count", "--end-of-options"])
+            .arg(format!("HEAD...refs/remotes/{tracked}"))
+            .arg("--")
+            .output()?;
+        let line = counts.line();
+        // Unknown when the remote has another name or no such branch
+        if let Some((ahead, behind)) = line.split_once('\t').filter(|_| counts.code == 0) {
+            module.ahead = ahead.parse().unwrap_or(0);
+            module.behind = behind.parse().unwrap_or(0);
+            module.tracked = Some(tracked);
+        }
         Ok(())
     }
 
@@ -179,6 +292,29 @@ impl Repository {
             .ok()
             .filter(|inner| !is_same(inner.root(), self.root()))
             .map(|inner| inner.with_actor(self.actor()))
+    }
+
+    /// Opens a submodule by its path. The error says what is missing.
+    fn downloaded_submodule(&self, path: &str) -> Result<Repository> {
+        self.submodule_at(path).ok_or_else(|| {
+            GitError::new(
+                ErrorCode::NotFound,
+                format!("the submodule {path} is not downloaded"),
+            )
+            .with_hint("Update it first.")
+        })
+    }
+
+    fn known_submodule(&self, path: &str) -> Result<Submodule> {
+        clean_paths(&[path.to_owned()])?;
+        let path = path.trim_end_matches('/');
+        let mut modules = self.listed_submodules()?.into_iter();
+        let mut module = modules.find(|module| module.path == path).ok_or_else(|| {
+            GitError::new(ErrorCode::NotFound, format!("no submodule at {path}"))
+                .with_hint("List the submodules to see their paths.")
+        })?;
+        self.examine_submodule(&mut module, self.current_branch()?.as_deref())?;
+        Ok(module)
     }
 
     /// Takes over the addresses from `.gitmodules`, so that `update` downloads them. No paths means all of them.
@@ -205,7 +341,7 @@ impl Repository {
         let chosen = clean_paths(paths)?;
         self.mutate("submodule.update", &summary(&chosen), |_| {
             self.refuse_leaving(&chosen, "", false)?;
-            self.fetch_submodules(paths, None, cancel, on_progress)
+            self.check_out_submodules(paths, None, cancel, on_progress)
         })
     }
 
@@ -274,7 +410,7 @@ impl Repository {
         Ok(())
     }
 
-    pub(crate) fn fetch_submodules(
+    pub(crate) fn check_out_submodules(
         &self,
         paths: &[String],
         depth: Option<u32>,
@@ -309,31 +445,28 @@ impl Repository {
     /// The commits a submodule is pinned to on both sides of a diff; `None` where it does not exist.
     pub fn submodule_pointers(&self, source: &DiffSource, path: &str) -> Result<[Option<Oid>; 2]> {
         clean_paths(&[path.to_owned()])?;
-        let at = |revision: &str| -> Result<Option<Oid>> {
-            let entry = self.entry_in(revision, path)?;
-            Ok(entry
-                .filter(|entry| entry.mode == "160000")
-                .map(|entry| entry.oid))
-        };
-        let head = || match self.head_commit()? {
-            Some(head) => at(&head),
-            None => Ok(None),
-        };
-        let module = || -> Result<Option<Submodule>> {
-            Ok(self.submodules()?.into_iter().find(|module| module.path == path))
-        };
-        Ok(match source {
-            DiffSource::Unstaged => {
-                module()?.map_or([None, None], |module| [module.recorded, module.checked_out])
+        let path = path.trim_end_matches('/');
+        let at = |place: ContentSource| -> Result<Option<Oid>> {
+            let pinned =
+                || -> Result<Option<Option<Oid>>> { Ok(self.pins([path].into_iter())?.remove(path)) };
+            match place {
+                ContentSource::Commit { id } => {
+                    let entry = self.entry_in(&id, path)?;
+                    Ok(entry
+                        .filter(|entry| entry.mode == "160000")
+                        .map(|entry| entry.oid))
+                }
+                ContentSource::Index => Ok(pinned()?.flatten()),
+                // A folder that is not downloaded counts as unchanged, as it does for Git
+                ContentSource::Worktree => match (pinned()?, self.submodule_at(path)) {
+                    (Some(recorded), None) => Ok(recorded),
+                    (Some(_), Some(inner)) => inner.head_commit(),
+                    (None, _) => Ok(None),
+                },
             }
-            DiffSource::Staged => [head()?, module()?.and_then(|module| module.recorded)],
-            DiffSource::Commit { id } => {
-                let id = self.resolve(id)?;
-                let parent = self.resolve(&format!("{id}^1")).ok();
-                [parent.map(|parent| at(&parent)).transpose()?.flatten(), at(&id)?]
-            }
-            _ => [head()?, module()?.and_then(|module| module.checked_out)],
-        })
+        };
+        let (old, new) = self.content_sides(source)?;
+        Ok([old.map(&at).transpose()?.flatten(), at(new)?])
     }
 
     /// Commits between two versions of a submodule, such as both sides of a diff.

@@ -495,6 +495,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn pointed_file(&self, cx: &App) -> Option<gpui_kit::ElementId> {
+        self.shown_history()?.read(cx).pointed_file(cx)
+    }
+
+    #[cfg(test)]
     pub fn hosting(&self) -> Entity<HostingView> {
         self.hosting.clone()
     }

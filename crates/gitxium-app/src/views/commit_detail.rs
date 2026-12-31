@@ -163,6 +163,12 @@ impl CommitDetailView {
         found.map(|file| file.path.clone())
     }
 
+    /// The file below the pointer.
+    #[cfg(test)]
+    pub fn pointed_file(&self) -> Option<gpui_kit::ElementId> {
+        self.glide.target()
+    }
+
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.whole.contains_focused(window, cx)
     }

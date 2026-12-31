@@ -434,3 +434,21 @@ async fn resting_on_a_message_tells_more_about_the_commit(cx: &mut TestAppContex
         label(window, "commit-card").contains("Three files")
     }));
 }
+
+#[gpui_kit::test]
+async fn the_highlight_follows_the_pointer_over_the_files(cx: &mut TestAppContext) {
+    let (repo, [three, ..]) = varied();
+    let ui = open(cx, &repo, Motion::Reduced).await;
+    ui.wait_for(cx, &three).await;
+    ui.click(cx, &three);
+    ui.wait_diff(cx, &three, "a").await;
+    // The first one is selected, which is highlight enough
+    for (row, lit) in [(1usize, Some("b")), (2, Some("c")), (0, None)] {
+        ui.act(cx, |window, cx| window.hover(("commit-file-row", row), cx));
+        let pointed = ui.act(cx, |_, cx| {
+            let workspace = ui.shell.read(cx).workspace().unwrap();
+            workspace.read(cx).pointed_file(cx)
+        });
+        assert_eq!(pointed, lit.map(|path| id(path).into()), "row {row}");
+    }
+}

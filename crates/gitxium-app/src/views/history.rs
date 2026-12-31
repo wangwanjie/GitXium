@@ -379,6 +379,11 @@ impl HistoryView {
         }
     }
 
+    #[cfg(test)]
+    pub fn pointed_file(&self, cx: &App) -> Option<gpui_kit::ElementId> {
+        self.detail.read(cx).pointed_file()
+    }
+
     pub fn diff(&self) -> &Entity<DiffPane> {
         &self.diff
     }

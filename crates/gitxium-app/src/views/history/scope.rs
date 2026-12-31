@@ -23,7 +23,7 @@ use gpui_kit::{
     rems, uniform_list,
 };
 
-use super::{super::common, HistoryView};
+use super::{super::common, HistoryView, bar::Room};
 use crate::{
     actions::registry::is_selectable,
     icons::IconName,
@@ -42,7 +42,7 @@ pub fn toggle_current(repo: &Entity<RepoState>, cx: &mut App) {
 }
 
 impl HistoryView {
-    pub(super) fn render_scope(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_scope(&self, room: Room, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let scope = self.repo.read(cx).scope().clone();
         let current = scope.refs == ScopeRefs::Current;
         let (menu_repo, repo) = (self.repo.clone(), self.repo.clone());
@@ -53,7 +53,11 @@ impl HistoryView {
             .child(
                 Button::new("history-scope")
                     .small()
-                    .max_w(common::name_limit(rems(14.), 0.2, window))
+                    .max_w(if room.has_extras() {
+                        common::name_limit(rems(room.scope()), 0.2, window)
+                    } else {
+                        rems(room.scope()).to_pixels(window.rem_size())
+                    })
                     .label(label.clone())
                     .accessibility_label(label)
                     .tooltip(t!("app.scope.hint"))
@@ -95,11 +99,13 @@ impl HistoryView {
                             .item(order(t!("app.scope.by_date"), HistoryOrder::Date))
                     }),
             )
-            .child(
-                common::icon_button("scope-current", IconName::GitBranch, t!("app.scope.only_current"))
-                    .selected(current)
-                    .on_click(move |_, _, cx| toggle_current(&repo, cx)),
-            )
+            .when(room.has_extras(), |this| {
+                this.child(
+                    common::icon_button("scope-current", IconName::GitBranch, t!("app.scope.only_current"))
+                        .selected(current)
+                        .on_click(move |_, _, cx| toggle_current(&repo, cx)),
+                )
+            })
             .into_any_element()
     }
 }

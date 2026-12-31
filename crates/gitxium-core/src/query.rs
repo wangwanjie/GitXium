@@ -182,6 +182,29 @@ impl SearchQuery {
     }
 }
 
+/// The text of a search without its conditions of some kinds, such as `author`, as they are now set elsewhere.
+pub fn without_conditions(text: &str, kinds: &[&str]) -> String {
+    let kept = tokens(text).into_iter().filter(|token| {
+        let key = token.key.as_deref().unwrap_or_default();
+        !kinds.contains(&key)
+    });
+    let words = kept.map(|Token { key, value }| {
+        let is_plain = !value.is_empty() && !value.contains(char::is_whitespace) && !value.starts_with('"');
+        // What looks like a condition but is none has to stay in its quotes
+        let is_word = key.is_none() && value.split_once(':').is_some_and(|(start, _)| is_key(start));
+        let value = if is_plain && !is_word {
+            value
+        } else {
+            format!("\"{}\"", value.replace('"', "\\\""))
+        };
+        match key {
+            Some(key) => format!("{key}:{value}"),
+            None => value,
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// The part of a query that a commit answers by itself, prepared for comparing many of them.
 #[derive(Debug, Clone, Default)]
 pub struct QueryMatcher {
@@ -510,14 +533,16 @@ impl Repository {
             return Ok(filter);
         }
         let known = self.identity_info()?;
-        let own = known.email.or(known.name).ok_or_else(|| {
+        // In brackets it is the whole address, not a part of a longer one
+        let email = known.email.map(|email| format!("<{}>", email.value));
+        let own = email.or(known.name.map(|name| name.value)).ok_or_else(|| {
             GitError::new(
                 crate::ErrorCode::IdentityMissing,
                 "neither user.email nor user.name is set",
             )
         })?;
         for author in filter.authors.iter_mut().filter(|author| is_me(author)) {
-            author.clone_from(&own.value);
+            author.clone_from(&own);
         }
         Ok(filter)
     }
@@ -546,6 +571,21 @@ mod tests {
             .unwrap()
             .timestamp()
             .as_second()
+    }
+
+    #[test]
+    fn conditions_are_taken_out_and_the_rest_means_the_same() {
+        let text = r#"crash "exact  phrase" author:"Ada L" "path:not one" say:"hi" AUTHOR:me path:"with space" after:7d"#;
+        let rest = without_conditions(text, &["author"]);
+        let mut wanted = parse(text);
+        wanted.filter.authors.clear();
+        assert_eq!(parse(&rest), wanted, "{rest}");
+        let rest = without_conditions(&rest, &["path", "file"]);
+        wanted.filter.paths.clear();
+        assert_eq!(parse(&rest), wanted, "{rest}");
+        assert_eq!(without_conditions("author:ada", &["author"]), "");
+        let quotes = parse(r#""a \"b\" c""#);
+        assert_eq!(parse(&without_conditions(r#""a \"b\" c""#, &["author"])), quotes);
     }
 
     #[test]

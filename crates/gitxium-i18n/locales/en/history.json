@@ -99,7 +99,6 @@
   "app.search.mine": "My commits",
   "app.search.one_content": "Use content: or regex: only once.",
   "app.search.path_hint": "Such as src/main.rs. Separate several with ;",
-  "app.search.placeholder": "Message, author or ID, or author: after: path: content:",
   "app.search.press_enter": "Press Enter to search files, branches and changes",
   "app.search.regex": "Changed text is a regular expression",
   "app.search.regex_label": "Changed lines matching",

@@ -51,15 +51,19 @@ impl AuthorMatcher {
         )
     }
 
-    /// `person` is the name and the email. Without any author, everybody matches.
+    /// `person` is the name and the email with a tab between them. Without any author, everybody matches. A word in
+    /// angle brackets is the whole address, as in `<ada@example.com>`.
     pub fn matches(&self, person: &str) -> bool {
         if self.0.is_empty() {
             return true;
         }
         let person = person.to_lowercase();
-        self.0
-            .iter()
-            .any(|words| words.iter().all(|word| person.contains(word.as_str())))
+        let email = person.rsplit_once('\t').map_or("", |(_, email)| email);
+        let has = |word: &String| match word.strip_prefix('<').and_then(|word| word.strip_suffix('>')) {
+            Some(address) => address == email,
+            None => person.contains(word.as_str()),
+        };
+        self.0.iter().any(|words| words.iter().all(has))
     }
 }
 

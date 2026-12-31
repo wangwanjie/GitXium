@@ -57,6 +57,7 @@ mod fixes;
 mod guide;
 mod halves;
 mod handover;
+mod history_bar;
 mod history_columns;
 mod history_page;
 mod home;

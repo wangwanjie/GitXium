@@ -85,6 +85,18 @@ impl Drop for Search {
     }
 }
 
+impl Search {
+    /// The authors named in the search field.
+    pub fn typed_authors(&self) -> &[String] {
+        &self.query.filter.authors
+    }
+
+    /// The paths named there, once they were confirmed.
+    pub fn typed_paths(&self) -> &[String] {
+        &self.typed.paths
+    }
+}
+
 /// Everything needed to show a finished search again without running it.
 #[derive(Clone)]
 pub(super) struct Found {
@@ -204,8 +216,10 @@ impl HistoryView {
             self.search.problem = Some(problem);
             form
         });
+        let is_new = self.search.query != query;
+        self.search.query = query.clone();
+        self.light_people();
         if query.is_empty() && conditions.is_empty() {
-            self.search.query = query;
             self.stop_git();
             self.search.git = None;
             self.search.generation += 1;
@@ -226,10 +240,9 @@ impl HistoryView {
         let ended_early = matches!(self.progress(), Progress::Cancelled | Progress::Failed(_));
         // A search the user stopped stays stopped when commits arrive
         let keep = same_conditions && (same_list || ended_early) && !(again && ended_early);
-        if !same_list || !same_conditions || self.search.query != query {
+        if !same_list || !same_conditions || is_new {
             self.search.generation += 1;
         }
-        self.search.query = query;
         self.search.list = list;
         if !keep {
             self.stop_git();

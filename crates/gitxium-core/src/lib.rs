@@ -57,6 +57,7 @@ pub mod model;
 mod net;
 pub mod pairs;
 pub mod patch;
+pub mod people;
 pub mod phantom;
 pub mod prediction;
 pub mod preferences;

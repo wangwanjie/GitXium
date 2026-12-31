@@ -117,6 +117,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | history / search / graph / status / diff / blame / content / tree / compare / watch | 读取 | read 会话 |
 | index / commit / refs / remote / stash / integrate / conflict / worktree / journal / safety | 写入 | write 会话 |
 | view / encoding / bytes | 供阅读的差异：带上未改动的行、识别编码、两侧的原始字节；`FileView::diff` 始终是默认选项的块，暂存以它为准 | diff 会话 |
+| browse | 浏览一个版本：与任一父提交或合并本身对比、要标出的行、函数和类型是谁写的 | 主会话 |
 | edit | 就地编辑工作目录里的文件：按内容摘要核对，保存经过 `mutate` | diff 会话 |
 | pairs | 任意两个文件、文本或文件夹的对比，不需要仓库；`Transfer` 让一侧的文件变得与另一侧相同，先核对再执行 | diff 会话 |
 | merge | 文本合并的唯一模型：`lines` 按行比较，`plan` 把两个或三个版本切成段，`draft` 在编辑时跟踪每段在结果里的位置；三者不碰界面和磁盘 | merge 会话 |

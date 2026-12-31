@@ -17,9 +17,10 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, Modifiers, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
@@ -450,6 +451,13 @@ impl Sidebar {
         self.wanted = Some(head.full_name.clone().into());
         self.focus.focus(window, cx);
         self.rebuild(cx);
+    }
+
+    /// Whether the keyboard is somewhere in here.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        let filter = self.filter.as_ref().map(|filter| filter.focus_handle(cx));
+        self.focus.contains_focused(window, cx)
+            || filter.is_some_and(|filter| filter.contains_focused(window, cx))
     }
 
     /// The chosen branches and tags, for the menu bar.

@@ -598,6 +598,10 @@ commands! {
     SHOW_HEAD = command("view.head", "app.command.show_head", IconName::GitCommitHorizontal, "go to head current",
         Run::Workspace(Workspace::reveal_head))
         .needs(&[Need::Commits]).reads().advanced();
+    TOGGLE_SIDEBAR = command("view.sidebar", "history_bar.sidebar.command", IconName::PanelLeft,
+        "toggle hide show collapse sidebar side panel",
+        Run::Workspace(Workspace::toggle_sidebar))
+        .keys_by_system(&["ctrl-cmd-s"], &["f9"]).checked(|settings| !settings.sidebar_hidden).reads().professional();
     LOCATE_BRANCH = command("view.locate_branch", "repo.sidebar.locate", IconName::LocateFixed,
         "locate reveal find current branch head sidebar",
         Run::Workspace(Workspace::locate_branch))
@@ -1539,6 +1543,10 @@ commands! {
     UNSTAGE_FILES = command("changes.unstage", "app.changes.unstage", IconName::Minus, "unstage index reset",
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::unstage(repo, files.paths(), cx))))
         .wants(Kind::Files).named("app.changes.unstage_files").needs(&[Need::FromStaged]).advanced().meanwhile();
+    DISCARD_ALL = command("changes.discard_all", "history_bar.discard_all", IconName::Eraser,
+        "discard all reset hard clean restore",
+        Run::Repo(commands::discard_all))
+        .needs(&[Need::NoConflicts, Need::Changes]).advanced();
     DISCARD_FILES = command("changes.discard", "app.changes.discard", IconName::Trash, "discard restore checkout",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::discard(repo, files.paths(), false, window, cx));

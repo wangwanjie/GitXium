@@ -99,7 +99,6 @@
   "app.search.mine": "我的提交",
   "app.search.one_content": "content: 和 regex: 合计只能用一次。",
   "app.search.path_hint": "例如 src/main.rs，多个用 ; 分隔",
-  "app.search.placeholder": "说明、作者或 SHA，也可用 author: after: path: content:",
   "app.search.press_enter": "按回车搜索文件、分支和改动内容",
   "app.search.regex": "改动内容按正则表达式匹配",
   "app.search.regex_label": "改动的行匹配",

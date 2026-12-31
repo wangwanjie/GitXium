@@ -21,7 +21,11 @@ use gpui_kit::{
     px, rems,
 };
 
-use super::{super::common, HistoryView, search::Progress};
+use super::{
+    super::{common, workspace::sidebar_button},
+    HistoryView,
+    search::Progress,
+};
 use crate::{
     commands,
     dialogs::{self, Field, Prompt},
@@ -153,18 +157,22 @@ impl HistoryView {
             self.matches.is_some() && matches!(self.progress(), Progress::Cancelled | Progress::Failed(_));
         let filtered = !self.search.form.is_empty();
         let owner = cx.entity();
+        let is_page = self.path.is_none();
+        let room = self.room(window);
         let bar = h_flex()
             .h_10()
             .flex_none()
             .px_3()
             .gap_2()
-            .when(self.path.is_none(), |this| {
-                this.child(self.render_scope(window, cx))
+            .when(is_page, |this| {
+                this.child(sidebar_button())
+                    .child(self.render_title(room, cx))
+                    .child(self.render_scope(room, window, cx))
             })
             .child(
                 div()
                     .flex_1()
-                    .min_w(rems(8.))
+                    .min_w(rems(6.))
                     // One line has no other use for the key, and the results are right below
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let key = &event.keystroke;
@@ -193,7 +201,9 @@ impl HistoryView {
                         .id("search-status")
                         .test_support()
                         .aria_label(status.clone())
-                        .flex_none()
+                        .flex_shrink(1000.)
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(status),
@@ -250,7 +260,9 @@ impl HistoryView {
                     .selected(filtered)
                     .dropdown_menu(move |menu, window, cx| filter_menu(menu, &owner, window, cx)),
             )
-            .child(self.render_layout_button(cx))
+            .when(!is_page || room.has_extras(), |this| {
+                this.child(self.render_layout_button(cx))
+            })
             .when_some(self.path.clone(), |this, path| {
                 let repo = self.repo.clone();
                 this.child(
@@ -277,12 +289,32 @@ impl HistoryView {
                         })),
                 )
             })
+            .when(is_page, |this| this.child(self.render_operations(room, cx)))
             .child(self.render_places(window, cx));
+        let jump_status = self.jump_status();
         div()
+            .relative()
             .flex_none()
             .border_b_1()
             .border_color(cx.theme().border)
+            .child(self.measured.mark())
             .child(bar)
+            .when(is_page, |this| {
+                this.child(self.render_second_row(room, window, cx))
+            })
+            .when_some(jump_status, |this, status| {
+                this.child(
+                    div()
+                        .id("jump-status")
+                        .test_support()
+                        .aria_label(status.clone())
+                        .px_3()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(status),
+                )
+            })
             .when(filtered, |this| {
                 let summary: SharedString = self.search.form.summary().into();
                 this.child(

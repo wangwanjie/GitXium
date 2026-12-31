@@ -78,6 +78,13 @@ fn escape(text: &str) -> String {
     escaped
 }
 
+pub(crate) fn check_rule(rule: &str) -> Result<()> {
+    if rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']) {
+        return Err(GitError::invalid(format!("not a rule: {rule:?}")));
+    }
+    Ok(())
+}
+
 impl Repository {
     /// Works out what a rule would hide. Reads only.
     pub fn preview_ignore(&self, path: &str, kind: IgnoreKind) -> Result<IgnorePreview> {
@@ -154,39 +161,40 @@ impl Repository {
 
     /// Adds the previewed rule to `.gitignore` at the top of the repository. The files themselves are not touched.
     pub fn add_ignore_rule(&self, rule: &str) -> Result<()> {
-        if rule.trim().is_empty() || rule.contains(['\n', '\r', '\0']) {
-            return Err(GitError::invalid(format!("not a rule: {rule:?}")));
+        check_rule(rule)?;
+        self.mutate("ignore.add", rule, |_| self.write_ignore_rule(rule))
+    }
+
+    /// Called inside `mutate`, with a rule that was checked.
+    pub(crate) fn write_ignore_rule(&self, rule: &str) -> Result<()> {
+        let path = self.root().join(FILE);
+        let mut text = match fs::symlink_metadata(&path) {
+            // Writing through a link would change a file somewhere else
+            Ok(entry) if !entry.is_file() => {
+                return Err(GitError::invalid(".gitignore is not a regular file"));
+            }
+            Ok(_) => fs::read(&path)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => vec![],
+            Err(error) => return Err(error.into()),
+        };
+        if text
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == rule.as_bytes())
+        {
+            return Ok(());
         }
-        self.mutate("ignore.add", rule, |_| {
-            let path = self.root().join(FILE);
-            let mut text = match fs::symlink_metadata(&path) {
-                // Writing through a link would change a file somewhere else
-                Ok(entry) if !entry.is_file() => {
-                    return Err(GitError::invalid(".gitignore is not a regular file"));
-                }
-                Ok(_) => fs::read(&path)?,
-                Err(error) if error.kind() == ErrorKind::NotFound => vec![],
-                Err(error) => return Err(error.into()),
-            };
-            if text
-                .split(|byte| *byte == b'\n')
-                .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == rule.as_bytes())
-            {
-                return Ok(());
-            }
-            let line_end: &[u8] = if text.windows(2).any(|pair| pair == b"\r\n") {
-                b"\r\n"
-            } else {
-                b"\n"
-            };
-            if !text.is_empty() && !text.ends_with(b"\n") {
-                text.extend_from_slice(line_end);
-            }
-            text.extend_from_slice(rule.as_bytes());
+        let line_end: &[u8] = if text.windows(2).any(|pair| pair == b"\r\n") {
+            b"\r\n"
+        } else {
+            b"\n"
+        };
+        if !text.is_empty() && !text.ends_with(b"\n") {
             text.extend_from_slice(line_end);
-            fs::write(&path, text)?;
-            Ok(())
-        })
+        }
+        text.extend_from_slice(rule.as_bytes());
+        text.extend_from_slice(line_end);
+        fs::write(&path, text)?;
+        Ok(())
     }
 
     /// Lists what is left out and the rule responsible, at most `limit` entries. The flag tells whether there are more.

@@ -36,7 +36,7 @@ pub fn track_lfs(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
 
 pub fn untrack_lfs(repo: &Entity<RepoState>, pattern: String, cx: &mut App) {
     run(repo, Op::new("lfs.untrack"), cx, move |repo| {
-        repo.lfs_untrack(&[pattern])
+        repo.lfs_untrack(std::slice::from_ref(&pattern))
     });
 }
 

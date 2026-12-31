@@ -246,12 +246,17 @@ fn decide(repo: &Entity<RepoState>, plan: SyncPlan, upload_only: bool, cx: &mut 
 }
 
 fn integrate(repo: &Entity<RepoState>, plan: SyncPlan, mode: PullMode, cx: &mut App) {
-    let repo = repo.clone();
-    cx.spawn(async move |cx| {
-        step(&repo, Op::new("app.sync.integrate"), cx, move |repo, _, _| {
+    let again = plan.clone();
+    let retry = retry(repo, move |repo, cx| integrate(repo, again.clone(), mode, cx));
+    let done = repo.update(cx, |state, cx| {
+        let op = Op::new("app.sync.integrate");
+        state.run_or_retry(op, Some(retry), cx, move |repo, _, _| {
             repo.sync_integrate(&plan, mode)
         })
-        .await?;
+    });
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        done.await?;
         let plan = step(&repo, Op::quiet(PLANNING), cx, |repo, _, _| repo.sync_plan(None)).await?;
         if plan.state == SyncState::Ahead {
             cx.update(|cx| present_upload(&repo, plan, cx));

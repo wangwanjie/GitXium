@@ -1,6 +1,8 @@
 //! Commands that rearrange or combine commits. Each one first looks at the repository in the background, shows which
 //! branch would change and how, and then carries out exactly that.
 
+use std::sync::Arc;
+
 use gitxium_core::{
     model::Ongoing,
     rewrite::Rewritten,
@@ -101,10 +103,18 @@ pub fn run_keeping_stash(
     repo: &Entity<RepoState>,
     op: Op,
     cx: &mut App,
-    work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+    work: impl Fn(&Repository) -> Result<()> + Send + Sync + 'static,
 ) {
+    keep_stash(repo, op, Arc::new(work), cx);
+}
+
+fn keep_stash(repo: &Entity<RepoState>, op: Op, work: Arc<Resumed>, cx: &mut App) {
+    let (again, same) = (op.clone(), work.clone());
+    let retry = retry(repo, move |repo, cx| {
+        keep_stash(repo, again.clone(), same.clone(), cx)
+    });
     let work = repo.update(cx, |state, cx| {
-        state.run(op, cx, move |repo, _, _| {
+        state.run_or_retry(op, Some(retry), cx, move |repo, _, _| {
             let before = repo.latest_stash()?;
             work(repo)?;
             Ok(repo.latest_stash()? != before)
@@ -230,13 +240,21 @@ pub fn skip_ongoing(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App)
 fn finish(
     repo: &Entity<RepoState>,
     name: &'static str,
-    work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+    work: impl Fn(&Repository) -> Result<()> + Send + Sync + 'static,
     cx: &mut App,
 ) {
+    resume(repo, name, Arc::new(work), cx);
+}
+
+type Resumed = dyn Fn(&Repository) -> Result<()> + Send + Sync;
+
+fn resume(repo: &Entity<RepoState>, name: &'static str, work: Arc<Resumed>, cx: &mut App) {
+    let same = work.clone();
+    let retry = retry(repo, move |repo, cx| resume(repo, name, same.clone(), cx));
     // Everyday mode does not talk about commits getting new IDs
     let explain = !settings(cx).simple;
     let work = repo.update(cx, |state, cx| {
-        state.run(Op::new(name), cx, move |repo, _, _| {
+        state.run_or_retry(Op::new(name), Some(retry), cx, move |repo, _, _| {
             let before = repo.sequence_progress().ok().flatten();
             let stash = repo.latest_stash()?;
             work(repo)?;

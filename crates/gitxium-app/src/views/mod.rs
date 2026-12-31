@@ -34,6 +34,7 @@ pub mod lfs;
 pub mod line_history;
 pub mod list;
 pub mod listing;
+pub mod local_files;
 pub mod luggage;
 pub mod markdown;
 pub mod menu_bar;

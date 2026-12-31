@@ -106,6 +106,51 @@ fn a_reading_session_looks_and_previews_only() {
 }
 
 #[test]
+fn local_files_are_kept_apart_and_put_aside() {
+    let t = seeded();
+    t.commit("cfg", "url=prod\n\n\n\n\nlast=1\n", "x");
+    t.git(&["checkout", "-qb", "side"]);
+    t.commit("cfg", "url=prod\n\n\n\n\nlast=2\n", "y");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("cfg", "url=mine\n\n\n\n\nlast=1\n");
+    let mut client = Client::start(t.path(), &[]);
+    let done = client.ok(
+        "manage_local_files",
+        json!({ "action": "keep", "paths": ["cfg"] }),
+    );
+    assert_eq!(done["local_files"], json!([{ "path": "cfg", "state": "kept" }]));
+    let merge = json!({ "action": "merge", "revision": "side" });
+    let error = client.fails("integrate_changes", merge.clone(), "local_files_in_the_way");
+    assert!(error["hint"].as_str().unwrap().contains("set_local_aside"));
+    let mut again = merge;
+    again["set_local_aside"] = json!(true);
+    let done = client.ok("integrate_changes", again);
+    assert_eq!(done["local_files"][0]["state"], "kept");
+    assert_eq!(t.read("cfg"), "url=mine\n\n\n\n\nlast=2\n");
+    let listed = client.ok("list_local_files", json!({}));
+    assert_eq!(listed["local_files"][0]["path"], "cfg");
+    client.fails(
+        "manage_local_files",
+        json!({ "action": "stop_tracking", "paths": ["none"] }),
+        "not_found",
+    );
+    let done = client.ok(
+        "manage_local_files",
+        json!({ "action": "stop_tracking", "paths": ["a.txt"] }),
+    );
+    assert_eq!(
+        (&done["untracked"], &done["rules"]),
+        (&json!(1), &json!(["/a.txt"]))
+    );
+    assert!(t.path().join("a.txt").exists());
+
+    let mut reader = Client::start(t.path(), &["--policy", "read-only"]);
+    reader.ok("list_local_files", json!({}));
+    let keep = json!({ "action": "track", "paths": ["cfg"] });
+    reader.fails("manage_local_files", keep, "not_permitted");
+}
+
+#[test]
 fn storage_and_flow_follow_plans_and_protected_branches() {
     let t = seeded();
     t.commit("apps/x", "x", "x");

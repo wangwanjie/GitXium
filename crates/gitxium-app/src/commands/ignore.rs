@@ -55,9 +55,9 @@ fn offer(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let rules: Vec<(String, String)> = previews
-        .iter()
-        .map(|preview| (describe(preview), preview.rule.clone()))
+    let rules: Vec<(String, IgnorePreview)> = previews
+        .into_iter()
+        .map(|preview| (describe(&preview), preview))
         .collect();
     let repo = repo.clone();
     choose(
@@ -67,10 +67,15 @@ fn offer(
         window,
         cx,
         move |chosen, _, cx| {
-            let Some((_, rule)) = rules.iter().find(|(text, _)| text == chosen) else {
+            let Some((_, preview)) = rules.iter().find(|(text, _)| text == chosen) else {
                 return;
             };
-            let rule = rule.clone();
+            let rule = preview.rule.clone();
+            if !preview.tracked.is_empty() {
+                // The rule alone does nothing for these
+                untrack(&repo, preview.tracked.clone(), Some(rule), cx);
+                return;
+            }
             run(&repo, Op::new("ignore.add"), cx, move |repo| {
                 repo.add_ignore_rule(&rule)
             });

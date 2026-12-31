@@ -30,6 +30,7 @@ use super::{
     diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
     find::{self, FindBar, FindEvent, Finder},
     list::{self, RowAnchor},
+    local_files,
     luggage::{ProfessionalWork, TabView},
     preview::{Items, PreviewFile, PreviewList},
     selection::{self, Selection},
@@ -549,6 +550,8 @@ impl ChangesView {
                 &registry::UNSTAGE_FILES,
                 &registry::STASH_FILES,
                 &registry::EXPORT_FILES,
+                &registry::KEEP_LOCAL,
+                &registry::UNTRACK_FILES,
             ],
             // Discarding a new file deletes it, so the menu says that
             Group::Unstaged if is_new => &[
@@ -561,6 +564,8 @@ impl ChangesView {
                 &registry::STAGE_FILES,
                 &registry::STASH_FILES,
                 &registry::EXPORT_FILES,
+                &registry::KEEP_LOCAL,
+                &registry::UNTRACK_FILES,
                 &registry::DISCARD_FILES,
             ],
             Group::Conflicts => &[],
@@ -706,6 +711,11 @@ impl ChangesView {
             .when(!selected, |this| this.hover(|this| this.bg(hover)))
             .child(common::change_badge(file.kind, cx))
             .child(common::path_label(&file.path, cx))
+            .children(
+                (group == Group::Unstaged)
+                    .then(|| local_files::phantom_mark(self.repo.read(cx), &file.path, cx))
+                    .flatten(),
+            )
             .child(common::line_counts(file, cx))
             .when(self.current.as_ref() == Some(&key), |this| {
                 this.child(self.anchor.mark())
@@ -960,6 +970,7 @@ impl Render for ChangesView {
                                     .child(self.render_files(window, cx))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             )
+                            .children(local_files::bars(&self.repo, cx))
                             .child(self.commit_box.clone()),
                     ),
             )

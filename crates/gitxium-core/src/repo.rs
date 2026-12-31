@@ -53,6 +53,9 @@ pub struct Repository {
     overlay: Option<Arc<Overlay>>,
     precondition: Option<Precondition>,
     execution: Option<Arc<Execution>>,
+    /// Changes kept on this computer only make way for an operation and come back after it. These files where that is
+    /// enough, all when empty.
+    local_files_aside: Option<Arc<[String]>>,
 }
 
 impl Repository {
@@ -104,6 +107,7 @@ impl Repository {
             overlay: None,
             precondition: None,
             execution: None,
+            local_files_aside: None,
         })
     }
 
@@ -134,6 +138,19 @@ impl Repository {
     pub fn with_execution(mut self, execution: Arc<Execution>) -> Self {
         self.execution = Some(execution);
         self
+    }
+
+    /// A handle whose operations put changes kept on this computer only aside first, and back afterwards. `names` are the
+    /// files known to be in the way; empty for all.
+    pub fn setting_local_files_aside(&self, names: &[String]) -> Self {
+        Self {
+            local_files_aside: Some(names.into()),
+            ..self.clone()
+        }
+    }
+
+    pub fn sets_local_files_aside(&self) -> bool {
+        self.local_files_aside.is_some()
     }
 
     pub fn execution(&self) -> Option<&Execution> {
@@ -256,7 +273,9 @@ impl Repository {
             .as_ref()
             .and_then(|known| known.target.as_deref());
         let entry = crate::journal::begin(self, action, named.unwrap_or(target))?;
-        let result = run(self.git().writes());
+        let result = crate::local_files::around(self, action, self.local_files_aside.as_deref(), || {
+            run(self.git().writes())
+        });
         let recorded = crate::journal::finish(self, entry, result.is_ok());
         // The error of the operation itself matters more than a journal failure
         let value = result?;

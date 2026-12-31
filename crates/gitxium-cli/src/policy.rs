@@ -49,6 +49,7 @@ pub const WRITE_TOOLS: &[&str] = &[
     "split_commit",
     "amend_earlier_commit",
     "ignore_files",
+    "manage_local_files",
     "export_patch",
     "apply_patch",
     "export_file",

@@ -44,6 +44,9 @@ impl Source {
 /// Reports how an operation ended, with "undo" or the details one click away.
 pub fn notify_finished(source: Source, completion: &Completion, window: &mut Window, cx: &mut App) {
     let name = toolbar::op_name(completion.op.name, cx);
+    if completion.set_aside {
+        commands::look_after_local_files(&source.state, cx);
+    }
     if let Some(error) = completion.error.clone() {
         // The commit box asks for the missing name and email itself
         let asked = error.code == ErrorCode::IdentityMissing
@@ -57,12 +60,23 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
         } else {
             format!("{}\n{}", format::error_title(&error), format::error_hint(&error))
         };
+        let (repo, op, retry) = (source.state.clone(), completion.op.name, completion.retry.clone());
         window.push_notification(
             Notification::error(message)
                 .title(title)
                 .autohide(false)
-                .action(move |_, _, _| {
+                .action(move |_, _, cx| {
                     let error = error.clone();
+                    if commands::has_way_on(&error) {
+                        let (repo, retry) = (repo.clone(), retry.clone());
+                        return Button::new("error-way-on")
+                            .small()
+                            .label(t!("local.way_on"))
+                            .on_click(cx.listener(move |notice, _, window, cx| {
+                                notice.dismiss(window, cx);
+                                commands::show_way_on(&repo, op, error.clone(), retry.clone(), window, cx);
+                            }));
+                    }
                     Button::new("error-details")
                         .small()
                         .label(t!("app.common.show_details"))

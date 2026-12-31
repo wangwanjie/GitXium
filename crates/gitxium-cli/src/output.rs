@@ -38,6 +38,7 @@ pub fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::NotPermitted => 23,
         ErrorCode::GitTooOld => 24,
         ErrorCode::NoWorktree => 25,
+        ErrorCode::LocalFilesInTheWay => 26,
     }
 }
 
@@ -46,7 +47,12 @@ pub fn success(data: Value) -> Value {
 }
 
 pub fn code_name(code: ErrorCode) -> String {
-    serde_json::to_value(code)
+    code_name_of(code)
+}
+
+/// The name a value has in JSON.
+pub fn code_name_of(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()

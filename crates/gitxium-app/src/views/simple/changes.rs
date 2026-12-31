@@ -51,6 +51,7 @@ use crate::{
         diff_pane::{DiffPane, DiffPaneEvent, DiffTarget},
         find::{self, FindBar, FindEvent, Finder},
         list::{self, RowAnchor},
+        local_files,
         luggage::{SimpleWork, TabView},
         preview::{Items, PreviewFile, PreviewList},
     },
@@ -538,6 +539,7 @@ impl SimpleChanges {
                 &registry::EDIT_OUTSIDE,
                 &registry::REVEAL_FILE,
             ],
+            &[&registry::KEEP_LOCAL, &registry::UNTRACK_FILES],
             &[&registry::COPY_PATH, &registry::COPY_FULL_PATH],
         ]
         .into_iter()
@@ -792,6 +794,7 @@ impl SimpleChanges {
             } else {
                 common::path_label(&file.path, cx).into_any_element()
             })
+            .children(local_files::phantom_mark(self.repo.read(cx), &file.path, cx))
             .children(self.notes.get(&file.path).map(|note| {
                 div()
                     .flex_none()
@@ -1032,6 +1035,7 @@ impl Render for SimpleChanges {
                                     .child(self.render_files(window, cx))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             )
+                            .children(local_files::bars(&self.repo, cx))
                             .child(self.commit_box.clone()),
                     ),
             )

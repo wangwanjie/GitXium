@@ -288,7 +288,7 @@ fn scan_line(line: &str) -> Vec<(&'static str, String)> {
 }
 
 /// The rule matching a path that rarely belongs in a repository, with the part to report.
-fn unwanted(path: &str) -> Option<(&'static str, String)> {
+pub(crate) fn unwanted(path: &str) -> Option<(&'static str, String)> {
     let parts: Vec<&str> = path.split('/').collect();
     let (name, folders) = parts.split_last()?;
     for (depth, folder) in folders.iter().enumerate() {

@@ -11,7 +11,7 @@ fn run_on_ref(
     op: Op,
     info: &RefInfo,
     cx: &mut App,
-    work: impl FnOnce(&Repository, &str) -> Result<()> + Send + 'static,
+    work: impl Fn(&Repository, &str) -> Result<()> + Send + Sync + 'static,
 ) {
     let info = info.clone();
     run(repo, op, cx, move |repo| {

@@ -1386,6 +1386,33 @@ commands! {
             }
         })))
         .wants(Kind::Files).needs(&[Need::OneFile, Need::Untracked]);
+    // Files that should not bother anybody
+    KEEP_LOCAL = command("local.keep", "local.command.keep", IconName::EyeOff,
+        "skip-worktree assume-unchanged local only config never commit",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| {
+            commands::keep_local(repo, files.files.iter().map(|file| file.path.clone()).collect(), cx);
+        })))
+        .many("local.command.keep_many")
+        .wants(Kind::Files).needs(&[Need::Uncommitted, Need::Recorded, Need::Unconflicted]);
+    LOCAL_FILES = command("local.files", "local.command.files", IconName::EyeOff,
+        "skip-worktree local only hidden changes",
+        Run::Repo(commands::show_local_files)).needs(&[Need::Worktree]).reads();
+    UNTRACK_FILES = command("local.untrack_files", "local.command.untrack_files", IconName::EyeOff,
+        "git rm cached untrack",
+        Run::Object(|repo, object, _, cx| with_files(object, |files| {
+            commands::untrack(repo, files.files.iter().map(|file| file.path.clone()).collect(), None, cx);
+        })))
+        .many("local.command.untrack_many")
+        .wants(Kind::Files).needs(&[Need::Uncommitted, Need::Recorded, Need::Unconflicted, Need::OnDisk]);
+    UNTRACK = command("local.untrack", "local.command.untrack", IconName::EyeOff,
+        "git rm cached untrack node_modules env tracked ignored gitignore",
+        Run::Repo(commands::show_untrack)).needs(&[Need::Worktree]);
+    PHANTOMS = command("local.phantoms", "local.command.phantoms", IconName::FileDiff,
+        "line endings crlf lf autocrlf filemode chmod permission mode",
+        Run::Repo(commands::show_phantoms)).needs(&[Need::Worktree]);
+    CHECK_LOCK = command("local.unlock", "local.command.unlock", IconName::TriangleAlert,
+        "index.lock lock file exists stale locked another git process",
+        Run::Repo(|repo, _, cx| commands::check_lock(repo, None, None, cx)));
     STASH_FILES = command("changes.stash", "app.command.stash_files", IconName::Archive, "stash push path",
         Run::Object(|repo, object, window, cx| with_files(object, |files| {
             commands::stash_files(repo, files.paths(), window, cx);

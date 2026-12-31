@@ -37,6 +37,8 @@ pub enum ErrorCode {
     GitTooOld,
     /// A bare repository has no files, so nothing can be checked out in it.
     NoWorktree,
+    /// Changes that are kept on this computer only are in the way of a new version of the same file.
+    LocalFilesInTheWay,
 }
 
 const NO_WORKTREE_HINT: &str = "Clone this repository into another folder and work there.";
@@ -102,7 +104,7 @@ impl GitError {
             "is not allowed in a bare repository",
         ]) {
             (ErrorCode::NoWorktree, NO_WORKTREE_HINT)
-        } else if has(&["index.lock", "cannot lock ref"]) {
+        } else if has(&["index.lock", "cannot lock ref", ".lock': file exists"]) {
             (
                 ErrorCode::Locked,
                 "Another Git process is running. Wait for it to finish and retry.",

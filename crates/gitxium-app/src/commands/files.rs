@@ -1,4 +1,4 @@
-//! Taking one file out of a version: back into the folder, into the index, or somewhere else.
+//! Taking files out of a version: back into the folder, into the index, or somewhere else.
 
 use gitxium_core::{Repository, impact::Change, runner::Cancel, tools::ToolKind, version_copy::Opener};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
@@ -17,19 +17,29 @@ pub enum Version {
     Before,
 }
 
-/// Revision and path of the only file.
-fn find(files: &Files, version: Version) -> Option<(String, String)> {
+/// Revision and paths of the files in it.
+fn find(files: &Files, version: Version) -> Option<(String, Vec<String>)> {
     let (FileSource::Commit(id) | FileSource::Tree(id)) = &files.source else {
         return None;
     };
-    let file = files.single()?;
+    let all = files.files.iter();
     Some(match version {
-        Version::This => (id.clone(), file.path.clone()),
+        Version::This => (id.clone(), all.map(|file| file.path.clone()).collect()),
         Version::Before => (
             format!("{id}^"),
-            file.old_path.as_ref().unwrap_or(&file.path).clone(),
+            all.map(|file| file.old_path.as_ref().unwrap_or(&file.path).clone())
+                .collect(),
         ),
     })
+}
+
+/// The same for commands that take one file.
+fn find_one(files: &Files) -> Option<(String, String)> {
+    let (revision, mut paths) = find(files, Version::This)?;
+    paths
+        .pop()
+        .filter(|_| paths.is_empty())
+        .map(|path| (revision, path))
 }
 
 pub fn restore_from(
@@ -39,21 +49,37 @@ pub fn restore_from(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some((revision, path)) = find(files, version) {
-        restore_file(repo, revision, path, window, cx);
+    if let Some((revision, mut paths)) = find(files, version) {
+        let change = match paths.len() {
+            0 => return,
+            1 => Change::RestoreFile {
+                revision,
+                path: paths.remove(0),
+            },
+            _ => Change::RestoreFiles { revision, paths },
+        };
+        request(repo, change, window, cx);
     }
 }
 
-/// Only stages the version; the file on disk stays.
+/// Only stages the versions; the files on disk stay.
 pub fn restore_staged(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
-    if let Some((revision, path)) = find(files, Version::This) {
-        request(repo, Change::StageFile { revision, path }, window, cx);
+    if let Some((revision, mut paths)) = find(files, Version::This) {
+        let change = match paths.len() {
+            0 => return,
+            1 => Change::StageFile {
+                revision,
+                path: paths.remove(0),
+            },
+            _ => Change::StageFiles { revision, paths },
+        };
+        request(repo, change, window, cx);
     }
 }
 
 /// Opens a temporary copy of the version in another program.
 pub fn open_version(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
-    if let Some((revision, path)) = find(files, Version::This) {
+    if let Some((revision, path)) = find_one(files) {
         open_copy(repo, move |_, _| Ok((revision, path)), window, cx);
     }
 }
@@ -106,9 +132,37 @@ fn open_copy(
         .detach();
 }
 
-/// Asks where to save a copy, which has to be outside the repository.
-pub fn export_file(repo: &Entity<RepoState>, files: &Files, _: &mut Window, cx: &mut App) {
-    let Some((revision, path)) = find(files, Version::This) else {
+/// Asks where to save copies, which has to be outside the repository. Several go into a folder, below their own folders.
+pub fn export_files(repo: &Entity<RepoState>, files: &Files, window: &mut Window, cx: &mut App) {
+    if files.files.len() == 1 {
+        export_file(repo, files, window, cx);
+        return;
+    }
+    let Some((revision, paths)) = find(files, Version::This) else {
+        return;
+    };
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        let Some(folder) = pick_folder(t!("past.files.export_to"), cx).await else {
+            return;
+        };
+        let (saved, count) = (folder.clone(), paths.len());
+        let work = repo.update(cx, |state, cx| {
+            state.run(Op::quiet(EXPORTING), cx, move |repo, cancel, _| {
+                repo.export_files(&revision, &paths, &folder, cancel)
+            })
+        });
+        // A failure is reported like that of any other operation
+        if work.await.is_some() {
+            let text = t!("past.files.exported", count = count, path = saved.display());
+            cx.update(|cx| windows::tell(&repo, Notification::success(text), cx));
+        }
+    })
+    .detach();
+}
+
+fn export_file(repo: &Entity<RepoState>, files: &Files, _: &mut Window, cx: &mut App) {
+    let Some((revision, path)) = find_one(files) else {
         return;
     };
     let root = repo.read(cx).path();

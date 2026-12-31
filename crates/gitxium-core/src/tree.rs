@@ -152,6 +152,59 @@ impl Repository {
         written
     }
 
+    /// Saves several files of a commit below a folder outside the repository, under the paths they have in it. Nothing
+    /// that is there already is replaced, and if one file fails, those already written are taken away again.
+    pub fn export_files(
+        &self,
+        revision: &str,
+        paths: &[String],
+        folder: &Path,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let commit = self.offline().resolve(revision)?;
+        let mut targets = vec![];
+        for path in paths {
+            check_path(path)?;
+            let target = path
+                .split('/')
+                .fold(folder.to_owned(), |all, part| all.join(part));
+            if fs::symlink_metadata(&target).is_ok() {
+                return Err(GitError::new(
+                    ErrorCode::AlreadyExists,
+                    format!("{} exists already", target.display()),
+                )
+                .with_hint("Choose an empty folder."));
+            }
+            targets.push((path, target));
+        }
+        // Checked before any folder is made
+        self.export_folder(&folder.join("file"))?;
+        let mut made: Vec<PathBuf> = vec![];
+        let mut written: Vec<&PathBuf> = vec![];
+        let result = targets.iter().try_for_each(|(path, target)| {
+            let parent = target.parent().unwrap_or(folder);
+            let mut missing: Vec<&Path> = parent.ancestors().take_while(|above| !above.exists()).collect();
+            missing.reverse();
+            for above in missing {
+                fs::create_dir(above)?;
+                made.push(above.to_owned());
+            }
+            self.export_file(&commit, path, target, cancel)?;
+            written.push(target);
+            Ok(())
+        });
+        if result.is_err() {
+            for file in written {
+                let _ = fs::remove_file(file);
+            }
+            // Fails for a folder somebody has put something into, which is right
+            for folder in made.iter().rev() {
+                let _ = fs::remove_dir(folder);
+            }
+        }
+        result
+    }
+
     /// The folder to export into. Writing into the repository would go around snapshots and undo.
     pub(crate) fn export_folder(&self, target: &Path) -> Result<PathBuf> {
         let folder = target
@@ -219,6 +272,36 @@ mod tests {
             ErrorCode::Cancelled
         );
         assert!(repo.repo.list_tree("--all", &Cancel::new()).is_err());
+    }
+
+    #[test]
+    fn several_files_are_exported_below_a_folder_or_not_at_all() {
+        let repo = TestRepo::new();
+        repo.write("docs/a", "a\n");
+        repo.write("docs/deep/b", "b\n");
+        repo.git(&["add", "-A"]);
+        let version = repo.commit("c", "c\n", "one");
+        let outside = tempfile::tempdir().unwrap();
+        let export = |paths: &[&str], folder: &Path| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            repo.repo.export_files(&version, &paths, folder, &Cancel::new())
+        };
+        assert!(export(&["docs/a", "missing"], outside.path()).is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(export(&["c"], &repo.path().join("docs")).is_err());
+        export(&["docs/a", "docs/deep/b"], outside.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.path().join("docs/deep/b")).unwrap(),
+            "b\n"
+        );
+        // What is there already stays, and nothing else is written either
+        fs::write(outside.path().join("docs/a"), "mine").unwrap();
+        assert_eq!(
+            export(&["c", "docs/a"], outside.path()).unwrap_err().code,
+            ErrorCode::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(outside.path().join("docs/a")).unwrap(), "mine");
+        assert!(!outside.path().join("c").exists());
     }
 
     #[test]

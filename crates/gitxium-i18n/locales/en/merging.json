@@ -83,9 +83,14 @@
   "merging.setup_write": "Write Settings",
   "merging.sources_changed": "The files being merged were updated on disk.",
   "merging.still_open": "Decide the open conflicts first",
+  "merging.take_side": "Take whole files ({count}): {side}",
+  "merging.take_side_confirm": "Resolve",
+  "merging.take_side_effect": "Each file becomes what it is on this side: {side}. Changes from the other side are left out, even where they do not conflict. Files missing on this side are deleted.",
+  "merging.take_side_title": "Resolve {count} files with one side: {side}?",
   "merging.title": "{name} — Merge",
   "merging.too_large": "These files are too large to be merged line by line. One version can replace the other as a whole.",
   "merging.unsaved": "Merged result of {name} that is not saved",
+  "merging.unsaved_results": "Unsaved results that are lost",
   "merging.use_left": "Use Left",
   "merging.use_right": "Use Right"
 }

@@ -83,9 +83,14 @@
   "merging.setup_write": "設定を書き込む",
   "merging.sources_changed": "マージ対象のファイルがディスク上で更新されました。",
   "merging.still_open": "未解決の競合を先に決めてください",
+  "merging.take_side": "ファイル全体に採用（{count}）: {side}",
+  "merging.take_side_confirm": "解決する",
+  "merging.take_side_effect": "各ファイルは「{side}」側の内容になります。もう一方の変更は、競合していない部分も含めて採用されません。この側にないファイルは削除されます。",
+  "merging.take_side_title": "{count} 個のファイルに「{side}」を採用しますか？",
   "merging.title": "{name} — マージ",
   "merging.too_large": "大きすぎるため行ごとにマージできません。一方で全体を置き換えることはできます。",
   "merging.unsaved": "{name} のマージ結果が保存されていません",
+  "merging.unsaved_results": "失われる未保存の結果",
   "merging.use_left": "左側を使う",
   "merging.use_right": "右側を使う"
 }

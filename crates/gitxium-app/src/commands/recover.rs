@@ -16,8 +16,8 @@ fn action(change: &Change) -> &'static str {
     match change {
         Change::Discard { .. } => "discard",
         Change::RestoreVersion { .. } => "restore_version",
-        Change::RestoreFile { .. } => "restore_file",
-        Change::StageFile { .. } => "restore_file.index",
+        Change::RestoreFile { .. } | Change::RestoreFiles { .. } => "restore_file",
+        Change::StageFile { .. } | Change::StageFiles { .. } => "restore_file.index",
         Change::Reset { .. } => "reset",
         Change::Undo { .. } => "undo",
         Change::RestoreSnapshot { .. } => "restore",
@@ -39,6 +39,8 @@ fn needs_confirmation(impact: &Impact) -> bool {
             impact.counts.total().max(impact.counts.staged) > 1 || !impact.skipped.is_empty()
         }
         Change::RestoreFile { .. } | Change::StageFile { .. } => impact.counts.uncommitted > 0,
+        // As with discarding, several files at once are worth a look
+        Change::RestoreFiles { .. } | Change::StageFiles { .. } => true,
         // Undo is a promise to take something back, so it has to say when that ends at this computer.
         // Work of an agent or of the command line may come as a surprise as well.
         Change::Undo { .. } => impact.remote.stays() || impact.reverts.iter().any(is_foreign),

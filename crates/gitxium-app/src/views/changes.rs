@@ -40,7 +40,7 @@ use crate::{
         SelectFirst, SelectLast, SelectNext, SelectPrevious, StageSelected, ToggleStage, UnstageSelected,
         items,
         keymap::is_repeat,
-        perform,
+        own_item, perform,
         registry::{self, Command},
         target::{FileSource, Files, Object, Target},
     },
@@ -533,6 +533,15 @@ impl ChangesView {
             return menu;
         };
         let menu = menu.label(files.title());
+        let menu = if key.0 == Group::Conflicts {
+            self.side_items(
+                menu,
+                files.files.iter().map(|file| file.path.clone()).collect(),
+                cx,
+            )
+        } else {
+            menu
+        };
         let is_new = files.files.iter().all(|file| file.kind == ChangeKind::Untracked);
         let target = Target::new(&self.repo, Object::Files(files));
         let index: &[&'static Command] = match key.0 {
@@ -582,6 +591,19 @@ impl ChangesView {
             cx,
         );
         commands::custom_items(menu, &target, cx)
+    }
+
+    /// Deciding files as a whole, which spares opening each of many that all go the same way.
+    fn side_items(&self, menu: PopupMenu, paths: Vec<String>, cx: &App) -> PopupMenu {
+        let (ours, theirs) = self.conflict.read(cx).side_names();
+        let item = |side: String, is_theirs: bool| {
+            let (repo, paths) = (self.repo.clone(), paths.clone());
+            let label = t!("merging.take_side", side = side, count = paths.len());
+            own_item(label, &Ok(()), move |_, cx| {
+                commands::take_side(&repo, paths.clone(), is_theirs, cx);
+            })
+        };
+        menu.item(item(ours, false)).item(item(theirs, true)).separator()
     }
 
     /// The button that opens the menu of a row, for those who do not think of a right click.

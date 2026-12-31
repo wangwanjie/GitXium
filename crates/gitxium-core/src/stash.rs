@@ -393,10 +393,31 @@ impl Repository {
         self.drop_stash(&self.find_stash(id)?)
     }
 
+    /// Drops several stashes as one step, or none if one of them is gone already.
+    pub fn stash_drop_ids(&self, ids: &[String]) -> Result<()> {
+        let stashes: Vec<Stash> = ids.iter().map(|id| self.find_stash(id)).collect::<Result<_>>()?;
+        self.drop_stashes(&stashes)
+    }
+
     fn drop_stash(&self, stash: &Stash) -> Result<()> {
-        self.mutate("stash.drop", &stash.message, |git| {
-            let name = self.position(stash)?;
-            git.args(["stash", "drop", "-q", &name]).run()?;
+        self.drop_stashes(std::slice::from_ref(stash))
+    }
+
+    fn drop_stashes(&self, stashes: &[Stash]) -> Result<()> {
+        let name = match stashes {
+            [] => return Ok(()),
+            [only] => only.message.clone(),
+            [first, rest @ ..] => format!("{} +{}", first.message, rest.len()),
+        };
+        self.mutate("stash.drop", &name, |_| {
+            for stash in stashes {
+                self.position(stash)?;
+            }
+            for stash in stashes {
+                // Each one that goes moves those below it up
+                let name = self.position(stash)?;
+                self.git().writes().args(["stash", "drop", "-q", &name]).run()?;
+            }
             Ok(())
         })
     }
@@ -622,6 +643,34 @@ impl Entry {
 mod tests {
     use super::*;
     use crate::testing::TestRepo;
+
+    #[test]
+    fn several_stashes_are_dropped_as_one_step() {
+        let repo = TestRepo::new();
+        repo.commit("a", "1\n", "one");
+        for text in ["x", "y", "z"] {
+            repo.write("a", text);
+            repo.git(&["stash", "push", "-q", "-m", text]);
+        }
+        let ids = || -> Vec<String> {
+            repo.repo
+                .stashes()
+                .unwrap()
+                .into_iter()
+                .map(|stash| stash.id)
+                .collect()
+        };
+        let all = ids();
+        let missing = vec![all[0].clone(), repo.git(&["rev-parse", "HEAD"])];
+        assert!(repo.repo.stash_drop_ids(&missing).is_err());
+        assert_eq!(ids(), all);
+        repo.repo
+            .stash_drop_ids(&[all[0].clone(), all[2].clone()])
+            .unwrap();
+        assert_eq!(ids(), all[1..2]);
+        repo.repo.undo().unwrap();
+        assert_eq!(ids(), all);
+    }
 
     #[test]
     fn pushes_lists_and_restores_staged_state() {

@@ -14,11 +14,12 @@ use std::fs;
 
 use crate::{
     error::{ErrorCode, GitError, Result},
-    index::clean_paths,
+    index::{clean_paths, summary},
     integrate::OngoingKind,
     journal::Raw,
     model::{ConflictFile, ConflictPart},
     repo::Repository,
+    runner::Git,
 };
 
 pub use details::*;
@@ -313,60 +314,90 @@ impl Repository {
             {
                 return Err(GitError::stale(format!("the conflicted file {path}")));
             }
-            let [base, ours, theirs] = self.stages(path)?;
-            if matches!(resolution, Resolution::Content(_))
-                && [&base, &ours, &theirs]
-                    .into_iter()
-                    .flatten()
-                    .any(|stage| !stage.mode.starts_with("100"))
-            {
-                return Err(
-                    GitError::invalid(format!("{path} is a link or a submodule, not text"))
-                        .with_hint("Choose one of the two sides instead."),
-                );
-            }
-            let chosen = match resolution {
-                Resolution::Ours => ours,
-                Resolution::Theirs => theirs,
-                Resolution::Delete => None,
-                Resolution::Worktree => {
-                    return self.add_paths(&git, &[Raw::from(path)]);
+            self.settle(git, path, resolution)
+        })
+    }
+
+    /// Takes one side of several files as a whole, as one step. Each comes with what `conflict_version` returned for it;
+    /// if one is no longer like that, none is touched.
+    pub fn resolve_conflicts(&self, files: &[(String, String)], resolution: &Resolution) -> Result<()> {
+        if !matches!(resolution, Resolution::Ours | Resolution::Theirs) {
+            return Err(GitError::invalid(
+                "several files can only take one of the two sides",
+            ));
+        }
+        let paths: Vec<Raw> = files.iter().map(|(path, _)| Raw::from(path.as_str())).collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.mutate("conflict.resolve", &summary(&paths), |_| {
+            for (path, expected) in files {
+                if self.conflict_version(path)? != *expected {
+                    return Err(GitError::stale(format!("the conflicted file {path}")));
                 }
-                Resolution::Content(text) => {
-                    let mode = merged_mode(&base, &ours, &theirs);
-                    // Naming the path applies the line ending rules, like `git add` would
-                    let oid = self
-                        .git()
-                        .writes()
-                        // The file is written again from the object, so a conversion loses nothing to refuse over
-                        .args(["-c", "core.safecrlf=false"])
-                        .args(["hash-object", "-w", "--stdin", &format!("--path={path}")])
-                        .stdin(text.as_str())
-                        .run()?
-                        .line();
-                    Some(Stage { mode, oid })
-                }
-            };
-            let Some(Stage { mode, oid }) = chosen else {
-                git.args(["update-index", "--force-remove", "--", path]).run()?;
-                self.delete_file(path)?;
-                return Ok(());
-            };
-            if mode != "160000" {
-                // For example a submodule on the other side, with work in it that no snapshot has
-                self.refuse_displaced(&Raw::from(path))?;
+                self.refuse_displaced(&Raw::from(path.as_str()))?;
             }
-            git.args(["update-index", "--add", "-z", "--index-info"])
-                .stdin(format!("{mode} {oid} 0\t{path}\0"))
-                .run()?;
-            if mode != "160000" {
-                self.git()
-                    .writes()
-                    .args(["checkout-index", "-f", "-u", "--", path])
-                    .run()?;
+            for (path, _) in files {
+                self.settle(self.git().writes(), path, resolution)?;
             }
             Ok(())
         })
+    }
+
+    fn settle(&self, git: Git, path: &str, resolution: &Resolution) -> Result<()> {
+        let [base, ours, theirs] = self.stages(path)?;
+        if matches!(resolution, Resolution::Content(_))
+            && [&base, &ours, &theirs]
+                .into_iter()
+                .flatten()
+                .any(|stage| !stage.mode.starts_with("100"))
+        {
+            return Err(
+                GitError::invalid(format!("{path} is a link or a submodule, not text"))
+                    .with_hint("Choose one of the two sides instead."),
+            );
+        }
+        let chosen = match resolution {
+            Resolution::Ours => ours,
+            Resolution::Theirs => theirs,
+            Resolution::Delete => None,
+            Resolution::Worktree => {
+                return self.add_paths(&git, &[Raw::from(path)]);
+            }
+            Resolution::Content(text) => {
+                let mode = merged_mode(&base, &ours, &theirs);
+                // Naming the path applies the line ending rules, like `git add` would
+                let oid = self
+                    .git()
+                    .writes()
+                    // The file is written again from the object, so a conversion loses nothing to refuse over
+                    .args(["-c", "core.safecrlf=false"])
+                    .args(["hash-object", "-w", "--stdin", &format!("--path={path}")])
+                    .stdin(text.as_str())
+                    .run()?
+                    .line();
+                Some(Stage { mode, oid })
+            }
+        };
+        let Some(Stage { mode, oid }) = chosen else {
+            git.args(["update-index", "--force-remove", "--", path]).run()?;
+            self.delete_file(path)?;
+            return Ok(());
+        };
+        if mode != "160000" {
+            // For example a submodule on the other side, with work in it that no snapshot has
+            self.refuse_displaced(&Raw::from(path))?;
+        }
+        git.args(["update-index", "--add", "-z", "--index-info"])
+            .stdin(format!("{mode} {oid} 0\t{path}\0"))
+            .run()?;
+        if mode != "160000" {
+            self.git()
+                .writes()
+                .args(["checkout-index", "-f", "-u", "--", path])
+                .run()?;
+        }
+        Ok(())
     }
 }
 
@@ -456,6 +487,62 @@ fn parse_merged(text: &str, size: usize, has_base: bool) -> Vec<ConflictPart> {
 mod tests {
     use super::*;
     use crate::{integrate::MergeMode, testing::TestRepo};
+
+    #[test]
+    fn several_files_take_one_side_as_one_step() {
+        let repo = TestRepo::new();
+        let write = |text: &str| {
+            for name in ["a", "[b]", "gone"] {
+                repo.write(name, format!("{name} {text}\n"));
+            }
+            repo.git(&["add", "-A"]);
+        };
+        write("base");
+        repo.git(&["commit", "-qm", "base"]);
+        repo.git(&["checkout", "-q", "-b", "other"]);
+        write("theirs");
+        repo.git(&["rm", "-qf", "gone"]);
+        repo.git(&["commit", "-qm", "theirs"]);
+        repo.git(&["checkout", "-q", "main"]);
+        write("ours");
+        repo.git(&["commit", "-qm", "ours"]);
+        assert!(repo.repo.merge("other", MergeMode::Auto).is_err());
+        let files = |names: &[&str]| -> Vec<(String, String)> {
+            let version = |name: &str| repo.repo.conflict_version(name).unwrap();
+            names
+                .iter()
+                .map(|name| ((*name).to_owned(), version(name)))
+                .collect()
+        };
+        let all = files(&["a", "[b]", "gone"]);
+        let open = || repo.repo.status().unwrap().conflicts.len();
+        // Somebody worked on one of them in the meantime
+        repo.write("[b]", "mine\n");
+        let error = repo
+            .repo
+            .resolve_conflicts(&all, &Resolution::Theirs)
+            .unwrap_err();
+        assert_eq!((error.code, open()), (ErrorCode::StalePlan, 3));
+        assert!(repo.repo.resolve_conflicts(&all, &Resolution::Delete).is_err());
+
+        let all = files(&["a", "[b]", "gone"]);
+        repo.repo.resolve_conflicts(&all, &Resolution::Theirs).unwrap();
+        assert_eq!(open(), 0);
+        assert_eq!(
+            (repo.read("a"), repo.read("[b]")),
+            ("a theirs\n".into(), "[b] theirs\n".into())
+        );
+        assert!(!repo.path().join("gone").exists());
+        repo.repo.undo().unwrap();
+        assert_eq!((repo.read("[b]"), open()), ("mine\n".into(), 3));
+        repo.repo
+            .resolve_conflicts(&files(&["a", "gone"]), &Resolution::Ours)
+            .unwrap();
+        assert_eq!(
+            (repo.read("a"), repo.read("gone"), open()),
+            ("a ours\n".into(), "gone ours\n".into(), 1)
+        );
+    }
 
     /// Merges two versions of a file; `None` means the side deletes it.
     fn merged(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> TestRepo {

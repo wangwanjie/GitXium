@@ -164,6 +164,8 @@ pub enum Object {
     Remote(Remote),
     Files(Files),
     Stash(Stash),
+    /// Several stashes, for the commands that take more than one.
+    Stashes(Vec<Stash>),
     Worktree(Worktree),
     Submodule(Submodule),
     Entry(String),
@@ -180,7 +182,7 @@ impl Object {
             Self::Refs(_) => Kind::Refs,
             Self::Remote(_) => Kind::Remote,
             Self::Files(_) => Kind::Files,
-            Self::Stash(_) => Kind::Stash,
+            Self::Stash(_) | Self::Stashes(_) => Kind::Stash,
             Self::Worktree(_) => Kind::Worktree,
             Self::Submodule(_) => Kind::Submodule,
             Self::Entry(_) => Kind::Entry,
@@ -209,6 +211,7 @@ impl Object {
                 None => t!("app.common.file_count", count = files.files.len()),
             },
             Self::Stash(stash) => stash.message.clone(),
+            Self::Stashes(stashes) => t!("repo.stash.selected", count = stashes.len()),
             Self::Worktree(worktree) => worktree
                 .branch
                 .clone()
@@ -226,6 +229,7 @@ impl Object {
             Self::Commits(ids) => ids.len(),
             Self::Refs(refs) => refs.len(),
             Self::Projects(paths) => paths.len(),
+            Self::Stashes(stashes) => stashes.len(),
             _ => 1,
         }
     }
@@ -248,6 +252,15 @@ impl Object {
         }
     }
 
+    /// The stashes meant, one or several.
+    pub fn stashes(&self) -> &[Stash] {
+        match self {
+            Self::Stash(stash) => std::slice::from_ref(stash),
+            Self::Stashes(stashes) => stashes,
+            _ => &[],
+        }
+    }
+
     /// The repositories meant, one or several.
     pub fn projects(&self) -> &[PathBuf] {
         match self {
@@ -259,7 +272,7 @@ impl Object {
 
     /// Several things that only some commands take together.
     pub fn is_several(&self) -> bool {
-        matches!(self, Self::Commits(_) | Self::Projects(_))
+        matches!(self, Self::Commits(_) | Self::Projects(_) | Self::Stashes(_))
     }
 
     /// Whether the object is still there, exactly as it was when the command was offered.
@@ -285,9 +298,11 @@ impl Object {
                 remotes.is_some_and(|remotes| remotes.contains(remote))
             }
             Self::Files(files) => state.status().is_some_and(|status| files.is_current(status)),
-            Self::Stash(stash) => {
-                let stashes = state.stashes.value.as_ref();
-                stashes.is_some_and(|stashes| stashes.iter().any(|now| now.id == stash.id))
+            Self::Stash(_) | Self::Stashes(_) => {
+                let known = state.stashes.value.as_ref();
+                let is_known =
+                    |stash: &Stash| known.is_some_and(|known| known.iter().any(|now| now.id == stash.id));
+                self.stashes().iter().all(is_known)
             }
             Self::Worktree(worktree) => {
                 let worktrees = state.worktrees.value.as_ref();

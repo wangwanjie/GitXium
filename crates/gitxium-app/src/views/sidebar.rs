@@ -12,8 +12,8 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window,
+    IntoElement, Modifiers, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::Button,
@@ -206,6 +206,8 @@ pub struct Sidebar {
     look: Look,
     /// Full names of the branches and tags chosen for one command.
     chosen: HashSet<String>,
+    /// IDs of the chosen stashes. Never together with branches or tags, which have other commands.
+    stashes: HashSet<String>,
     /// Where a range starts.
     pivot: Option<SharedString>,
     /// Created with the first frame, which has a window.
@@ -242,6 +244,7 @@ impl Sidebar {
             page: Page::Changes,
             look,
             chosen: HashSet::new(),
+            stashes: HashSet::new(),
             pivot: None,
             filter: None,
             source,
@@ -315,6 +318,9 @@ impl Sidebar {
                 // What is gone cannot stay chosen
                 let refs = this.source.refs();
                 this.chosen.retain(|name| refs.find(name).is_some());
+                let known = this.repo.read(cx).stashes.value.clone().unwrap_or_default();
+                this.stashes
+                    .retain(|id| known.iter().any(|stash| stash.id == *id));
                 cx.notify();
             });
         });
@@ -356,6 +362,7 @@ impl Sidebar {
     /// Chooses this one alone.
     fn choose_only(&mut self, key: SharedString, info: &RefInfo, cx: &mut Context<Self>) {
         self.chosen = HashSet::from([info.full_name.clone()]);
+        self.stashes.clear();
         self.pivot = Some(key);
         cx.notify();
     }
@@ -369,6 +376,7 @@ impl Sidebar {
 
     /// Adds a branch or tag to the chosen ones, or takes it out again.
     fn choose(&mut self, key: SharedString, info: &RefInfo, cx: &mut Context<Self>) {
+        self.stashes.clear();
         if !self.chosen.remove(&info.full_name) {
             self.chosen.insert(info.full_name.clone());
         }
@@ -376,19 +384,45 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// A click on a stash: alone it chooses, with the primary key it adds or takes out, with Shift it takes a range.
+    fn choose_stash(&mut self, stash: &Stash, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let key = Row::Stash(stash.clone()).key();
+        self.chosen.clear();
+        if modifiers.shift {
+            let rows = self.rows_up_to(&key).iter();
+            self.stashes = rows
+                .filter_map(|row| match row {
+                    Row::Stash(stash) => Some(stash.id.clone()),
+                    _ => None,
+                })
+                .collect();
+        } else {
+            if !modifiers.secondary(cx) {
+                self.stashes.clear();
+            }
+            if !self.stashes.remove(&stash.id) {
+                self.stashes.insert(stash.id.clone());
+            }
+            self.pivot = Some(key);
+        }
+        cx.notify();
+    }
+
+    /// What the menu of a stash is about: all chosen ones if it is among them, otherwise that one alone.
+    fn stashes_at(&self, stash: &Stash, cx: &App) -> Object {
+        if self.stashes.len() > 1 && self.stashes.contains(&stash.id) {
+            let all = self.repo.read(cx).stashes.value.clone().unwrap_or_default();
+            let chosen = all.iter().filter(|stash| self.stashes.contains(&stash.id));
+            return Object::Stashes(chosen.cloned().collect());
+        }
+        Object::Stash(stash.clone())
+    }
+
     /// Chooses everything from the last chosen row to this one.
     fn choose_range(&mut self, key: &SharedString, cx: &mut Context<Self>) {
-        let place = |wanted: &SharedString| place_of(&self.rows, wanted);
-        let Some(end) = place(key) else {
-            return;
-        };
-        let start = self
-            .pivot
-            .as_ref()
-            .or(self.current.as_ref())
-            .and_then(place)
-            .unwrap_or(end);
-        self.chosen = self.rows[start.min(end)..=start.max(end)]
+        self.stashes.clear();
+        self.chosen = self
+            .rows_up_to(key)
             .iter()
             .filter_map(|row| match row {
                 Row::Ref { info, .. } => Some(info.full_name.clone()),
@@ -396,6 +430,21 @@ impl Sidebar {
             })
             .collect();
         cx.notify();
+    }
+
+    /// From the last chosen row to this one.
+    fn rows_up_to(&self, key: &SharedString) -> &[Row] {
+        let place = |wanted: &SharedString| place_of(&self.rows, wanted);
+        let Some(end) = place(key) else {
+            return &[];
+        };
+        let start = self
+            .pivot
+            .as_ref()
+            .or(self.current.as_ref())
+            .and_then(place)
+            .unwrap_or(end);
+        &self.rows[start.min(end)..=start.max(end)]
     }
 
     /// The chosen branches and tags in the order they are listed.
@@ -467,7 +516,12 @@ impl Sidebar {
                 self.choose_only(row.key(), info, cx);
                 cx.emit(SidebarEvent::Reveal(info.target.clone()));
             }
-            Some(_) => self.open_menu(window, cx),
+            Some(row) => {
+                if let Row::Stash(stash) = row {
+                    self.choose_stash(stash, Modifiers::none(), cx);
+                }
+                self.open_menu(window, cx);
+            }
             None => {}
         }
     }
@@ -932,13 +986,13 @@ impl Sidebar {
     }
 
     fn render_stash(&self, stash: &Stash, cx: &mut Context<Self>) -> AnyElement {
-        let target = Target::new(&self.repo, Object::Stash(stash.clone()));
+        let (view, clicked, pressed) = (cx.entity(), stash.clone(), stash.clone());
         let tooltip: SharedString =
             format!("{} · {}", stash.message, crate::format::date_time(stash.time)).into();
         row_base(
             format!("stash:{}", stash.id).into(),
             stash.message.clone(),
-            false,
+            self.stashes.contains(&stash.id),
             cx,
         )
         .pl_5()
@@ -955,8 +1009,16 @@ impl Sidebar {
                 .child(stash_title(&stash.message)),
         )
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+            this.choose_stash(&clicked, event.modifiers(), cx);
+        }))
         .context_menu(move |menu, _, cx| {
+            let this = view.read(cx);
+            let target = Target::new(&this.repo, this.stashes_at(&pressed, cx));
             let menu = menu.label(stash_title(&target.object.name()));
+            if target.object.is_several() {
+                return add(menu, &target, &[&registry::DROP_STASH], cx);
+            }
             let menu = add(menu, &target, &[&registry::PREVIEW_STASH], cx).separator();
             let menu = add(
                 menu,

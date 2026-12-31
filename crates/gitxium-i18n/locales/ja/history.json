@@ -96,5 +96,15 @@
   "app.search.regex_label": "変更行の正規表現",
   "app.search.saved_group": "保存した検索",
   "app.search.twice": "「{name}」が絞り込みと検索欄の両方にあります。どちらかを消してください。",
-  "app.search.words_differ": "語句はメッセージ全体から探し、名前や ID は対象になりません。"
+  "app.search.words_differ": "語句はメッセージ全体から探し、名前や ID は対象になりません。",
+  "past.files.export": "{count} 個のファイルを書き出す…",
+  "past.files.export_to": "ここに書き出す",
+  "past.files.exported": "{count} 個のファイルを {path} に保存しました",
+  "past.files.restore": "{count} 個のファイルをこのバージョンに戻す…",
+  "past.files.restore_before": "{count} 個のファイルをこのコミットの前に戻す",
+  "past.files.restore_confirm": "戻す",
+  "past.files.restore_effect": "変わるのはこれらのファイルだけです。ステージの内容はそのままです。",
+  "past.files.restore_title": "このバージョンから {count} 個のファイルを戻しますか？",
+  "past.files.stage_effect": "変わるのはこれらのファイルのステージ内容だけです。フォルダー内のファイルはそのままです。",
+  "past.files.stage_title": "{count} 個のファイルのステージ内容を置き換えますか？"
 }

@@ -1,6 +1,7 @@
 //! Opening the merge window for all kinds of files, and setting it up as the tool of Git.
 
 use gitxium_core::{
+    conflict::{ConflictOrigin, Resolution},
     content::ContentSource,
     merge::{
         files::{Inputs, MAX_BYTES, Source},
@@ -21,9 +22,107 @@ use super::{pairs::pick, *};
 use crate::{
     actions::target::Files,
     dialogs,
+    impact::{self, Question, listed},
     state::merging::{Goal, Request},
-    views::merge_window,
+    views::{conflict::sides, merge_window},
 };
+
+/// Takes one side of conflicted files as a whole. Asks first, naming the side and what is given up for it.
+pub fn take_side(repo: &Entity<RepoState>, paths: Vec<String>, theirs: bool, cx: &mut App) {
+    let core = repo.read(cx).repo.clone();
+    let looked = cx.background_spawn(async move {
+        // The side has the same name for all, since they come from one operation
+        let first = paths
+            .first()
+            .map(|path| core.conflict_details(path))
+            .transpose()?;
+        let files = paths
+            .into_iter()
+            .map(|path| core.conflict_version(&path).map(|version| (path, version)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((first, files))
+    });
+    present_when(
+        repo.clone(),
+        async move { Some(looked.await) },
+        cx,
+        move |repo, looked: Result<_>, window, cx| match looked {
+            Ok((Some(first), files)) => ask_side(repo, &first.origin, files, theirs, window, cx),
+            Ok(_) => {}
+            Err(error) => dialogs::show_error(error, window, cx),
+        },
+    );
+}
+
+fn ask_side(
+    repo: &Entity<RepoState>,
+    origin: &ConflictOrigin,
+    files: Vec<(String, String)>,
+    theirs: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (ours_name, theirs_name) = sides::names(origin.cause);
+    let side = if theirs { theirs_name } else { ours_name };
+    let drafts = |cx: &App| -> Vec<_> {
+        let known = &repo.read(cx).conflict_drafts;
+        let drafts = files
+            .iter()
+            .filter_map(|(path, _)| Some((path, known.get(path)?)));
+        drafts
+            .filter(|(_, draft)| draft.read(cx).result.touched)
+            .map(|(path, draft)| (path.clone(), draft.clone()))
+            .collect()
+    };
+    let unsaved = drafts(cx);
+    let names = files.iter().map(|(path, _)| path.clone());
+    let question = Question {
+        title: t!("merging.take_side_title", count = files.len(), side = side),
+        facts: vec![
+            (
+                t!("app.confirm.effect"),
+                vec![
+                    sides::operation(origin),
+                    t!("merging.take_side_effect", side = side),
+                ],
+            ),
+            (t!("app.impact.label_files"), listed(names, files.len())),
+            (
+                t!("merging.unsaved_results"),
+                listed(unsaved.iter().map(|(path, _)| path.clone()), unsaved.len()),
+            ),
+            (t!("app.confirm.undo"), vec![t!("app.impact.undoable")]),
+        ],
+        confirm: t!("merging.take_side_confirm"),
+        danger: true,
+        blocked: false,
+        other: None,
+    };
+    let repo = repo.clone();
+    impact::ask(question, window, cx, move |_, cx| {
+        let files = files.clone();
+        let resolution = if theirs {
+            Resolution::Theirs
+        } else {
+            Resolution::Ours
+        };
+        let work = repo.update(cx, |state, cx| {
+            state.run(Op::new("conflict.resolve"), cx, move |repo, _, _| {
+                repo.resolve_conflicts(&files, &resolution)
+            })
+        });
+        let unsaved = unsaved.clone();
+        cx.spawn(async move |cx| {
+            if work.await.is_some() {
+                // Given up with the rest, so nothing asks to save them any more
+                for (_, draft) in unsaved {
+                    draft.update(cx, |draft, _| draft.result.touched = false);
+                }
+            }
+        })
+        .detach();
+    });
+}
 
 /// Two files on disk, and what both began as if that is known.
 pub fn merge_paths(base: Option<PathBuf>, left: PathBuf, right: PathBuf, goal: Goal) -> Request {

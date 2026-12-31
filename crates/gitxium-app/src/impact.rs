@@ -202,6 +202,16 @@ pub fn question(impact: &Impact, cx: &App) -> Question {
             t!("app.impact.file_effect"),
             t!("app.compare.restore_file"),
         ),
+        Change::RestoreFiles { paths, .. } => (
+            t!("past.files.restore_title", count = paths.len()),
+            t!("past.files.restore_effect"),
+            t!("past.files.restore_confirm"),
+        ),
+        Change::StageFiles { paths, .. } => (
+            t!("past.files.stage_title", count = paths.len()),
+            t!("past.files.stage_effect"),
+            t!("app.file.restore_index"),
+        ),
         Change::StageFile { path, .. } => (
             t!("app.impact.stage_title", name = path),
             t!("app.impact.stage_effect"),

@@ -1,6 +1,6 @@
 //! Information about one commit and its files.
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gitxium_core::{
     containing::ContainingRef,
@@ -10,8 +10,8 @@ use gitxium_core::{
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, UniformListScrollHandle, Window,
+    IntoElement, Modifiers, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -30,11 +30,12 @@ use super::{
     common,
     list::{self, RowAnchor},
     preview::{Items, PreviewFile, PreviewList},
+    selection::{self, Selection},
 };
 use crate::{
     actions::{
-        Activate, LIST_CONTEXT, QuickPreview, SelectFirst, SelectLast, SelectNext, SelectPrevious, items,
-        perform, registry,
+        Activate, ExtendFirst, ExtendLast, ExtendNext, ExtendPrevious, LIST_CONTEXT, QuickPreview,
+        SelectFirst, SelectLast, SelectNext, SelectPrevious, items, perform, registry,
         target::{FileSource, Files, Object, Target},
     },
     commands::{custom_items, open_clicked},
@@ -46,6 +47,14 @@ use crate::{
 
 /// Branches and tags shown of those that contain a commit; an old one is in thousands.
 const MAX_CONTAINING: usize = 60;
+
+impl selection::Row for String {
+    type Id = Self;
+
+    fn id(&self) -> &Self {
+        self
+    }
+}
 
 pub enum CommitDetailEvent {
     OpenFile { commit: String, path: String },
@@ -65,6 +74,8 @@ pub struct CommitDetailView {
     open_file: Option<String>,
     /// The file the keyboard is on, which need not be open.
     current: Option<String>,
+    /// The files commands are about. Going to or opening a file selects that one alone.
+    selected: Selection<String>,
     anchor: RowAnchor,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -84,6 +95,7 @@ impl CommitDetailView {
             wide: false,
             open_file: None,
             current: None,
+            selected: Selection::default(),
             anchor: RowAnchor::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -97,6 +109,7 @@ impl CommitDetailView {
         self.id = id;
         self.open_file = None;
         self.current = None;
+        self.selected = Selection::default();
         self.containing_cancel.cancel();
         self.containing.clear();
         // The previous commit stays visible until the next one is ready, so moving with the
@@ -106,8 +119,8 @@ impl CommitDetailView {
     }
 
     pub fn set_open_file(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        if path.is_some() {
-            self.current.clone_from(&path);
+        if let Some(path) = &path {
+            self.go_to(path.clone());
         }
         self.open_file = path;
         cx.notify();
@@ -119,10 +132,73 @@ impl CommitDetailView {
         Some((detail.id.clone(), detail.files.first()?.path.clone()))
     }
 
-    /// The opened or highlighted file as an object for commands.
+    /// Puts the keyboard on a file and selects nothing else.
+    fn go_to(&mut self, path: String) {
+        self.selected.select(path.clone());
+        self.current = Some(path);
+    }
+
+    /// Several selected files as they are listed.
+    fn several(&self) -> Option<Object> {
+        let detail = self.detail.value.as_ref()?;
+        let files = detail.files.iter();
+        let files: Vec<FileChange> = files
+            .filter(|file| self.selected.contains(&file.path))
+            .cloned()
+            .collect();
+        let source = FileSource::Commit(detail.id.clone());
+        (files.len() > 1).then(|| Object::Files(Files::new(source, files)))
+    }
+
+    /// What the menu of a file is about: the whole selection if it belongs to that, otherwise that file alone.
+    fn files_at(&self, detail: &CommitDetail, file: &FileChange) -> Object {
+        self.several()
+            .filter(|_| self.selected.contains(&file.path))
+            .unwrap_or_else(|| changed_file(detail, file))
+    }
+
+    fn click(&mut self, path: String, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let detail = self.detail.value.clone();
+        let shown = || {
+            let files = detail.iter().flat_map(|detail| &detail.files);
+            files.map(|file| file.path.clone()).collect()
+        };
+        self.selected.click(path.clone(), modifiers, shown, cx);
+        self.current = Some(path);
+        cx.notify();
+    }
+
+    /// Grows or shrinks the range with the keyboard: by one file, or to an end of the list.
+    fn extend(&mut self, forward: bool, to_end: bool, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.value.clone() else {
+            return;
+        };
+        let last = detail.files.len().saturating_sub(1);
+        let ix = match self.current_ix() {
+            _ if to_end => {
+                if forward {
+                    last
+                } else {
+                    0
+                }
+            }
+            Some(ix) if forward => (ix + 1).min(last),
+            Some(ix) => ix.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(file) = detail.files.get(ix) {
+            self.click(file.path.clone(), Modifiers::shift(), cx);
+            self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The selected files, or the opened or highlighted one, as an object for commands.
     pub fn selection(&self) -> Option<Object> {
         let detail = self.detail.value.as_ref()?;
         let current = Some(&detail.id) == self.id.as_ref();
+        if let Some(several) = self.several().filter(|_| current) {
+            return Some(several);
+        }
         let open = self
             .open_file
             .as_ref()
@@ -163,7 +239,8 @@ impl CommitDetailView {
         };
         let files = self.detail.value.as_ref().map(|detail| &detail.files);
         if let Some(file) = files.and_then(|files| files.get(next)) {
-            self.current = Some(file.path.clone());
+            let path = file.path.clone();
+            self.go_to(path);
             self.scroll
                 .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
             cx.notify();
@@ -175,7 +252,8 @@ impl CommitDetailView {
         let files = self.detail.value.as_ref().map(|detail| &detail.files);
         let ix = files.map_or(0, |files| if last { files.len().saturating_sub(1) } else { 0 });
         if let Some(file) = files.and_then(|files| files.get(ix)) {
-            self.current = Some(file.path.clone());
+            let path = file.path.clone();
+            self.go_to(path);
             self.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
             cx.notify();
         }
@@ -424,6 +502,16 @@ impl CommitDetailView {
         let (detail, open) = (detail.clone(), self.open_file.clone());
         let (current, anchor, repo) = (self.current.clone(), self.anchor.clone(), self.repo.clone());
         let owner = cx.entity().downgrade();
+        let several = self.several().is_some();
+        let selected: Rc<HashSet<String>> = Rc::new(
+            detail
+                .files
+                .iter()
+                .map(|file| &file.path)
+                .filter(|path| several && self.selected.contains(path))
+                .cloned()
+                .collect(),
+        );
         let (additions, deletions) = detail.files.iter().fold((0u32, 0u32), |(a, d), file| {
             (
                 a.saturating_add(file.additions.unwrap_or(0)),
@@ -474,6 +562,10 @@ impl CommitDetailView {
                         this.focus.focus(window, cx);
                         this.step(false, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend(true, false, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend(false, false, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendLast, _, cx| this.extend(true, true, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendFirst, _, cx| this.extend(false, true, cx)))
                     .on_action(cx.listener(|this, _: &Activate, window, cx| {
                         if list::owns_key(&this.focus, window, cx) {
                             this.open_current(cx);
@@ -503,12 +595,16 @@ impl CommitDetailView {
                                     let is_current = current.as_ref() == Some(&file.path);
                                     let files =
                                         Files::new(FileSource::Commit(detail.id.clone()), vec![file.clone()]);
-                                    let title = files.title();
-                                    let (clicked, opened) = (repo.clone(), files.clone());
-                                    let target = Target::new(&repo, Object::Files(files));
+                                    let (clicked, opened) = (repo.clone(), files);
+                                    let (menu_owner, menu_detail) = (owner.clone(), detail.clone());
+                                    let is_selected = if several {
+                                        selected.contains(&file.path)
+                                    } else {
+                                        is_current || open.as_ref() == Some(&file.path)
+                                    };
                                     let (pressed, pressed_path) = (owner.clone(), path.clone());
                                     let row = ListItem::new(("commit-file", ix))
-                                        .selected(is_current || open.as_ref() == Some(&file.path))
+                                        .selected(is_selected)
                                         .accessibility_label(file.path.clone())
                                         .h(rems(1.87))
                                         .w_full()
@@ -523,7 +619,13 @@ impl CommitDetailView {
                                                 .child(common::line_counts(file, cx)),
                                         )
                                         .on_click(move |event, window, cx| {
-                                            let _ = owner.update(cx, |_, cx| {
+                                            let modifiers = event.modifiers();
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.click(path.clone(), modifiers, cx);
+                                                // Several are selected for a command and not to look at them
+                                                if modifiers.shift || modifiers.secondary(cx) {
+                                                    return;
+                                                }
                                                 cx.emit(CommitDetailEvent::OpenFile {
                                                     commit: commit.clone(),
                                                     path: path.clone(),
@@ -540,15 +642,33 @@ impl CommitDetailView {
                                         .w_full()
                                         .child(row)
                                         .when(is_current, |this| this.child(anchor.mark()))
-                                        .capture_any_mouse_down(move |_, window, cx| {
+                                        .capture_any_mouse_down(move |event, window, cx| {
                                             let _ = pressed.update(cx, |this, cx| {
                                                 this.focus.focus(window, cx);
-                                                this.current = Some(pressed_path.clone());
+                                                // A right click outside the selection is about that file alone
+                                                if event.button == MouseButton::Right
+                                                    && !this.selected.contains(&pressed_path)
+                                                {
+                                                    this.go_to(pressed_path.clone());
+                                                }
                                                 cx.notify();
                                             });
                                         })
                                         .context_menu(move |menu, _, cx| {
-                                            file_menu(menu.label(title.clone()), &target, cx)
+                                            let Some(owner) = menu_owner.upgrade() else {
+                                                return menu;
+                                            };
+                                            let this = owner.read(cx);
+                                            let Some(file) = menu_detail.files.get(ix) else {
+                                                return menu;
+                                            };
+                                            let object = this.files_at(&menu_detail, file);
+                                            let title = match &object {
+                                                Object::Files(files) => files.title(),
+                                                other => other.name(),
+                                            };
+                                            let target = Target::new(&this.repo, object);
+                                            file_menu(menu.label(title), &target, cx)
                                         })
                                 })
                                 .collect::<Vec<_>>()

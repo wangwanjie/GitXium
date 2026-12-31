@@ -83,9 +83,14 @@
   "merging.setup_write": "寫入設定",
   "merging.sources_changed": "參與合併的檔案已在磁碟上更新。",
   "merging.still_open": "請先處理未解決的衝突",
+  "merging.take_side": "整個檔案都用{side}（{count}）",
+  "merging.take_side_confirm": "解決衝突",
+  "merging.take_side_effect": "每個檔案都變成{side}裡的樣子。另一邊的變更都不採用，沒有衝突的部分也一樣；這一邊沒有的檔案會被刪除。",
+  "merging.take_side_title": "{count} 個檔案都用{side}？",
   "merging.title": "{name} — 合併",
   "merging.too_large": "檔案過大，無法逐行合併，可用一個版本整體取代另一個。",
   "merging.unsaved": "{name} 的合併結果尚未儲存",
+  "merging.unsaved_results": "會遺失的未儲存結果",
   "merging.use_left": "使用左側",
   "merging.use_right": "使用右側"
 }

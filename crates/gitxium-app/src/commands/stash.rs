@@ -58,10 +58,11 @@ pub fn apply_stash(repo: &Entity<RepoState>, stash: &Stash, pop: bool, cx: &mut 
     run(repo, Op::new(name), cx, move |repo| repo.stash_apply_id(&id, pop));
 }
 
-pub fn drop_stash(repo: &Entity<RepoState>, stash: &Stash, cx: &mut App) {
-    let id = stash.id.clone();
+/// Drops these as one step, which one undo takes back.
+pub fn drop_stashes(repo: &Entity<RepoState>, stashes: &[Stash], cx: &mut App) {
+    let ids: Vec<String> = stashes.iter().map(|stash| stash.id.clone()).collect();
     run(repo, Op::new("stash.drop"), cx, move |repo| {
-        repo.stash_drop_id(&id)
+        repo.stash_drop_ids(&ids)
     });
 }
 

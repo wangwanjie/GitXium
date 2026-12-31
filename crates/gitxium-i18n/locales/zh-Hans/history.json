@@ -96,5 +96,15 @@
   "app.search.regex_label": "改动的行匹配",
   "app.search.saved_group": "已保存的搜索",
   "app.search.twice": "筛选条件和搜索框里都设置了“{name}”，请去掉其中一个。",
-  "app.search.words_differ": "其中关键词会匹配完整说明，但不匹配作者和编号。"
+  "app.search.words_differ": "其中关键词会匹配完整说明，但不匹配作者和编号。",
+  "past.files.export": "导出 {count} 个文件…",
+  "past.files.export_to": "导出到这里",
+  "past.files.exported": "已把 {count} 个文件保存到 {path}",
+  "past.files.restore": "把 {count} 个文件恢复到这个版本…",
+  "past.files.restore_before": "恢复 {count} 个文件在这次提交之前的版本",
+  "past.files.restore_confirm": "恢复",
+  "past.files.restore_effect": "只改变这些文件，暂存区不变。",
+  "past.files.restore_title": "从这个版本恢复 {count} 个文件？",
+  "past.files.stage_effect": "只改变这些文件的暂存内容，工作目录里的文件不变。",
+  "past.files.stage_title": "替换 {count} 个文件的暂存内容？"
 }

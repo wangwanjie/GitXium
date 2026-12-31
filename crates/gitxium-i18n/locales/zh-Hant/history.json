@@ -96,5 +96,15 @@
   "app.search.regex_label": "變更的行符合",
   "app.search.saved_group": "已儲存的搜尋",
   "app.search.twice": "篩選條件和搜尋框裡都設定了「{name}」，請移除其中一個。",
-  "app.search.words_differ": "其中關鍵字會比對完整說明，但不比對作者和編號。"
+  "app.search.words_differ": "其中關鍵字會比對完整說明，但不比對作者和編號。",
+  "past.files.export": "匯出 {count} 個檔案…",
+  "past.files.export_to": "匯出到這裡",
+  "past.files.exported": "已把 {count} 個檔案儲存到 {path}",
+  "past.files.restore": "把 {count} 個檔案還原到這個版本…",
+  "past.files.restore_before": "還原 {count} 個檔案在這次提交之前的版本",
+  "past.files.restore_confirm": "還原",
+  "past.files.restore_effect": "只改變這些檔案，暫存區不變。",
+  "past.files.restore_title": "從這個版本還原 {count} 個檔案？",
+  "past.files.stage_effect": "只改變這些檔案的暫存內容，工作目錄裡的檔案不變。",
+  "past.files.stage_title": "取代 {count} 個檔案的暫存內容？"
 }

@@ -2,13 +2,13 @@
 
 mod decision;
 mod panes;
-mod sides;
+pub(crate) mod sides;
 
 use std::sync::Arc;
 
 use gitxium_core::{
     Repository, Result,
-    conflict::{ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers},
+    conflict::{ConflictCause, ConflictDetails, OnDisk, Resolution, keep_line_endings, leftover_markers},
     merge::{Choice, HunkState, tool},
     model::{ChangeKind, ConflictPart},
 };
@@ -89,6 +89,12 @@ impl ConflictView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _draft: None,
         }
+    }
+
+    /// What our and their side are here, as far as that is known yet.
+    pub fn side_names(&self) -> (String, String) {
+        let details = self.content.value.as_ref();
+        sides::names(details.map_or(ConflictCause::Unknown, |details| details.origin.cause))
     }
 
     pub fn is_working(&self) -> bool {

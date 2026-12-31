@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
+    slice,
 };
 
 use serde::{Deserialize, Serialize};
@@ -14,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     commit::ResetMode,
     error::{ErrorCode, GitError, Result},
-    index::{LITERAL, clean_paths, covers, summary},
+    index::{FROM_STDIN, LITERAL, clean_paths, covers, summary},
     integrate::OngoingKind,
-    journal::{Blockers, Raw, blocker, nul_split, stamp},
+    journal::{Blockers, Raw, blocker, nul_joined, nul_split, stamp},
     model::{JournalEntry, Oid},
     publish::PushCommit,
     repo::Repository,
@@ -50,6 +51,16 @@ pub enum Change {
     StageFile {
         revision: String,
         path: String,
+    },
+    /// Like `RestoreFile` for several files of one version, as one step.
+    RestoreFiles {
+        revision: String,
+        paths: Vec<String>,
+    },
+    /// Like `StageFile` for several files of one version, as one step.
+    StageFiles {
+        revision: String,
+        paths: Vec<String>,
     },
     /// Moves the current branch.
     Reset {
@@ -341,8 +352,12 @@ impl Repository {
             }
             Change::Discard { staged, .. } => known.discard_files(&survey.affected, *staged),
             Change::RestoreVersion { .. } => known.restore_version(&survey.object),
-            Change::RestoreFile { path, .. } => known.restore_file(&survey.object, path),
-            Change::StageFile { path, .. } => known.stage_file(&survey.object, path),
+            Change::RestoreFile { path, .. } => known.restore_files(&survey.object, slice::from_ref(path)),
+            Change::RestoreFiles { paths, .. } => known.restore_files(&survey.object, paths),
+            Change::StageFile { path, .. } => {
+                known.stage_version_files(&survey.object, slice::from_ref(path))
+            }
+            Change::StageFiles { paths, .. } => known.stage_version_files(&survey.object, paths),
             Change::Reset { mode, .. } => known.reset(&survey.object, *mode),
             Change::Undo { .. } | Change::RestoreSnapshot { .. } => Ok(()),
             // The impact named the commits that exist only there
@@ -366,8 +381,14 @@ impl Repository {
                 impact.counts.staged = self.staged_against(&target)?.len();
                 self.survey_tree(impact, target)
             }
-            Change::RestoreFile { revision, path } => self.survey_file(change, revision, path),
-            Change::StageFile { revision, path } => self.survey_staging(change, revision, path),
+            Change::RestoreFile { revision, path } => {
+                self.survey_files(change, revision, slice::from_ref(path))
+            }
+            Change::RestoreFiles { revision, paths } => self.survey_files(change, revision, paths),
+            Change::StageFile { revision, path } => {
+                self.survey_staging(change, revision, slice::from_ref(path))
+            }
+            Change::StageFiles { revision, paths } => self.survey_staging(change, revision, paths),
             Change::Reset { revision, mode } => self.survey_reset(change, revision, *mode),
             Change::Undo { id } => self.survey_return(change, id, true),
             Change::RestoreSnapshot { id } => self.survey_return(change, id, false),
@@ -544,122 +565,140 @@ impl Repository {
         Ok((target, raw, entry.mode, entry.oid))
     }
 
-    fn survey_staging(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
-        let (target, raw, mode, object) = self.recorded(revision, path)?;
-        let staged = self.index_stages(path)?;
-        if staged.iter().any(|(stage, _)| *stage != 0) {
-            return Err(
-                GitError::new(ErrorCode::Conflict, format!("{path} has conflicts"))
-                    .with_hint("Resolve them first."),
-            );
-        }
-        // Entries below the path, or one that has the name of a parent folder, would be dropped from the index
-        let listed = self.git().args([LITERAL, "ls-files", "-z", "--", path]).run()?;
-        let mut blocked = nul_split(&listed.stdout).any(|entry| entry != raw);
-        for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str) {
-            blocked |= !folder.is_empty() && !self.index_stages(folder)?.is_empty();
-        }
-        if blocked {
-            return Err(GitError::new(
-                ErrorCode::AlreadyExists,
-                format!("a file and a folder would both be staged as {path}"),
-            )
-            .with_hint("Unstage or rename the other one first."));
-        }
+    fn survey_staging(&self, change: &Change, revision: &str, paths: &[String]) -> Result<Survey> {
+        let head = self.head_commit()?;
         let mut impact = Impact::new(change);
-        impact.target = path.to_owned();
-        let now = staged.into_iter().next().map(|(_, entry)| entry);
-        if now
-            .as_ref()
-            .is_none_or(|entry| entry.oid != object || entry.mode != mode)
-        {
-            impact.counts.staged = 1;
-            // Work that was staged and never committed would be gone
-            if let Some(entry) = &now {
-                let committed = match self.head_commit()? {
-                    Some(head) => self.tree_entry(&head, path)?,
-                    None => None,
-                };
-                impact.counts.uncommitted = usize::from(committed.as_ref() != Some(entry));
+        let mut affected = vec![];
+        let mut target = self.resolve(revision)?;
+        for path in paths {
+            let (version, raw, mode, object) = self.recorded(revision, path)?;
+            let staged = self.index_stages(path)?;
+            if staged.iter().any(|(stage, _)| *stage != 0) {
+                return Err(
+                    GitError::new(ErrorCode::Conflict, format!("{path} has conflicts"))
+                        .with_hint("Resolve them first."),
+                );
             }
+            // Entries below the path, or one that has the name of a parent folder, would be dropped from the index
+            let listed = self.git().args([LITERAL, "ls-files", "-z", "--", path]).run()?;
+            let mut blocked = nul_split(&listed.stdout).any(|entry| entry != raw);
+            for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str) {
+                blocked |= !folder.is_empty() && !self.index_stages(folder)?.is_empty();
+            }
+            if blocked {
+                return Err(GitError::new(
+                    ErrorCode::AlreadyExists,
+                    format!("a file and a folder would both be staged as {path}"),
+                )
+                .with_hint("Unstage or rename the other one first."));
+            }
+            let now = staged.into_iter().next().map(|(_, entry)| entry);
+            if now
+                .as_ref()
+                .is_none_or(|entry| entry.oid != object || entry.mode != mode)
+            {
+                impact.counts.staged += 1;
+                // Work that was staged and never committed would be gone
+                if let Some(entry) = &now {
+                    let committed = match &head {
+                        Some(head) => self.tree_entry(head, path)?,
+                        None => None,
+                    };
+                    impact.counts.uncommitted += usize::from(committed.as_ref() != Some(entry));
+                }
+            }
+            affected.push(raw);
+            target = version;
         }
-        self.finish_survey(impact, vec![raw], target)
+        impact.target = summary(&affected);
+        self.finish_survey(impact, affected, target)
     }
 
-    /// Stages one file of a version; the folder and everything else that is staged stay.
-    pub(crate) fn stage_file(&self, revision: &str, path: &str) -> Result<()> {
-        self.mutate("restore_file.index", path, |git| {
-            git.args([LITERAL, "restore", "--staged"])
-                .arg(format!("--source={revision}"))
-                .args(["--", path])
-                .run()?;
-            Ok(())
-        })
+    /// Stages files of a version; the folder and everything else that is staged stay.
+    pub(crate) fn stage_version_files(&self, revision: &str, paths: &[String]) -> Result<()> {
+        self.restore_paths("restore_file.index", "--staged", revision, paths)
     }
 
-    fn survey_file(&self, change: &Change, revision: &str, path: &str) -> Result<Survey> {
-        let (target, raw, mode, object) = self.recorded(revision, path)?;
-        let tracked = self.listed(&["-c"])?.contains(&raw);
-        let present = self.file_metadata(path)?;
-        if present.as_ref().is_some_and(fs::Metadata::is_dir) {
-            return Err(
-                GitError::new(ErrorCode::AlreadyExists, format!("{path} is a folder now"))
-                    .with_hint("Rename the folder first."),
-            );
+    fn survey_files(&self, change: &Change, revision: &str, paths: &[String]) -> Result<Survey> {
+        let mut target = self.resolve(revision)?;
+        let tracked: HashSet<Raw> = self.listed(&["-c"])?.into_iter().collect();
+        let uncommitted = self.uncommitted()?;
+        let mut affected = vec![];
+        let mut files = vec![];
+        for path in paths {
+            let (version, raw, mode, object) = self.recorded(revision, path)?;
+            let tracked = tracked.contains(&raw);
+            let present = self.file_metadata(path)?;
+            if present.as_ref().is_some_and(fs::Metadata::is_dir) {
+                return Err(
+                    GitError::new(ErrorCode::AlreadyExists, format!("{path} is a folder now"))
+                        .with_hint("Rename the folder first."),
+                );
+            }
+            if let Some(parent) = self.file_in_the_way(&raw) {
+                return Err(GitError::new(
+                    ErrorCode::AlreadyExists,
+                    format!("{} is in the way: a folder is needed there", parent.text()),
+                )
+                .with_hint("Rename that file first."));
+            }
+            let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
+            if present.is_some() && ignored && !tracked {
+                return Err(GitError::new(
+                    ErrorCode::DirtyWorktree,
+                    format!("an ignored file would be overwritten: {path}"),
+                )
+                .with_hint("Move this file away first; it is not part of any version."));
+            }
+            let same = present.as_ref().is_some_and(|metadata| {
+                // Compared the way git stores it, so line ending conversion does not count as a difference
+                metadata.is_file()
+                    && mode != "120000"
+                    && self
+                        .git()
+                        .args(["hash-object", "--", path])
+                        .output()
+                        .is_ok_and(|output| output.code == 0 && output.line() == object)
+            });
+            if !same {
+                let untracked = present.is_some() && !tracked;
+                files.push(FileImpact {
+                    path: path.clone(),
+                    effect: if present.is_some() {
+                        FileEffect::Overwritten
+                    } else {
+                        FileEffect::Added
+                    },
+                    uncommitted: untracked || (present.is_some() && uncommitted.contains(&raw)),
+                    untracked,
+                });
+            }
+            affected.push(raw);
+            target = version;
         }
-        if let Some(parent) = self.file_in_the_way(&raw) {
-            return Err(GitError::new(
-                ErrorCode::AlreadyExists,
-                format!("{} is in the way: a folder is needed there", parent.text()),
-            )
-            .with_hint("Rename that file first."));
-        }
-        let ignored = self.git().args(["check-ignore", "-q", "--", path]).output()?.code == 0;
-        if present.is_some() && ignored && !tracked {
-            return Err(GitError::new(
-                ErrorCode::DirtyWorktree,
-                format!("an ignored file would be overwritten: {path}"),
-            )
-            .with_hint("Move this file away first; it is not part of any version."));
-        }
-        self.refuse_unsaveable([&raw])?;
+        self.refuse_unsaveable(&affected)?;
         let mut impact = Impact::new(change);
-        impact.target = path.to_owned();
-        let same = present.as_ref().is_some_and(|metadata| {
-            // Compared the way git stores it, so line ending conversion does not count as a difference
-            metadata.is_file()
-                && mode != "120000"
-                && self
-                    .git()
-                    .args(["hash-object", "--", path])
-                    .output()
-                    .is_ok_and(|output| output.code == 0 && output.line() == object)
-        });
-        let files = if same {
-            vec![]
-        } else {
-            let untracked = present.is_some() && !tracked;
-            vec![FileImpact {
-                path: path.to_owned(),
-                effect: if present.is_some() {
-                    FileEffect::Overwritten
-                } else {
-                    FileEffect::Added
-                },
-                uncommitted: untracked || (present.is_some() && self.uncommitted()?.contains(&raw)),
-                untracked,
-            }]
-        };
+        impact.target = summary(&affected);
         impact.set_files(files);
-        self.finish_survey(impact, vec![raw], target)
+        self.finish_survey(impact, affected, target)
     }
 
-    /// Writes one file of a version into the folder; what is staged stays.
-    pub(crate) fn restore_file(&self, revision: &str, path: &str) -> Result<()> {
-        self.mutate("restore_file", path, |git| {
-            git.args([LITERAL, "restore", "--worktree"])
+    /// Writes files of a version into the folder; what is staged stays.
+    pub(crate) fn restore_files(&self, revision: &str, paths: &[String]) -> Result<()> {
+        self.restore_paths("restore_file", "--worktree", revision, paths)
+    }
+
+    fn restore_paths(&self, action: &str, place: &str, revision: &str, paths: &[String]) -> Result<()> {
+        // Without paths git would take everything
+        let paths = clean_paths(paths)?;
+        if paths.is_empty() {
+            return Err(GitError::invalid("no files to restore"));
+        }
+        self.mutate(action, &summary(&paths), |git| {
+            git.args([LITERAL, "restore", place])
                 .arg(format!("--source={revision}"))
-                .args(["--", path])
+                .args(FROM_STDIN)
+                .stdin(nul_joined(&paths))
                 .run()?;
             Ok(())
         })
@@ -822,7 +861,10 @@ impl Repository {
         ));
         if !affected.is_empty() {
             // Staging leaves the folder alone
-            if !matches!(impact.change, Change::StageFile { .. }) {
+            if !matches!(
+                impact.change,
+                Change::StageFile { .. } | Change::StageFiles { .. }
+            ) {
                 for path in &affected {
                     basis.push_str(&format!("{path:?} {}\n", stamp(&path.under(self.root()))));
                 }
@@ -1077,8 +1119,10 @@ impl Repository {
 fn stale(change: &Change) -> GitError {
     GitError::stale(match change {
         Change::Discard { .. } => "the files to discard",
-        Change::RestoreVersion { .. } | Change::RestoreFile { .. } => "the files to restore",
-        Change::StageFile { .. } => "the staged file",
+        Change::RestoreVersion { .. } | Change::RestoreFile { .. } | Change::RestoreFiles { .. } => {
+            "the files to restore"
+        }
+        Change::StageFile { .. } | Change::StageFiles { .. } => "the staged content",
         Change::Reset { .. } => "the branch or the files",
         Change::Undo { .. } | Change::RestoreSnapshot { .. } => "what this step would restore",
         Change::DeleteBranch { .. } | Change::DeleteTag { .. } | Change::DeleteRemoteBranch { .. } => {
@@ -1437,6 +1481,57 @@ mod tests {
         );
         repo.repo.undo().unwrap();
         assert_eq!(repo.read("笔记.md"), "mine\n");
+    }
+
+    #[test]
+    fn several_files_of_a_version_come_back_as_one_step() {
+        let repo = TestRepo::new();
+        repo.write("a", "a old\n");
+        repo.write("[b]", "b old\n");
+        let old = repo.commit("c", "c\n", "one");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "?? [b]\n?? a");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "all"]);
+        let all = repo.git(&["rev-parse", "HEAD"]);
+        repo.write("a", "a new\n");
+        repo.git(&["rm", "-q", "[b]"]);
+        repo.git(&["commit", "-qam", "two"]);
+        repo.write("a", "draft\n");
+        let restore = |revision: &String, paths: &[&str]| Change::RestoreFiles {
+            revision: revision.clone(),
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        };
+        // One that is not there keeps all of them from being touched
+        assert!(repo.repo.inspect(&restore(&old, &["c", "a"])).is_err());
+        let steps = repo.repo.journal(100).unwrap().len();
+        let impact = run(&repo, &restore(&all, &["a", "[b]", "c"]));
+        assert_eq!(
+            effects(&impact),
+            [
+                ("a", FileEffect::Overwritten, true, false),
+                ("[b]", FileEffect::Added, false, false)
+            ]
+        );
+        assert_eq!(
+            (repo.read("a"), repo.read("[b]")),
+            ("a old\n".into(), "b old\n".into())
+        );
+        assert_eq!(repo.repo.journal(100).unwrap().len(), steps + 1);
+        repo.repo.undo().unwrap();
+        assert_eq!(repo.read("a"), "draft\n");
+        assert!(!repo.path().join("[b]").exists());
+
+        let stage = Change::StageFiles {
+            revision: all,
+            paths: vec!["a".into(), "[b]".into()],
+        };
+        assert_eq!(run(&repo, &stage).counts.staged, 2);
+        assert_eq!(repo.git(&["show", ":a"]), "a old");
+        assert_eq!(repo.git(&["show", ":[b]"]), "b old");
+        assert_eq!(repo.read("a"), "draft\n");
+        let none = restore(&old, &[]);
+        let state = repo.repo.inspect(&none).unwrap().state;
+        assert!(repo.repo.carry_out(&none, &state).is_err());
     }
 
     #[test]

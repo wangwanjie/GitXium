@@ -245,7 +245,7 @@ impl Command {
         self.checked.is_some_and(|checked| checked(settings))
     }
 
-    /// Whether it can act on several commits or repositories at once.
+    /// Whether it can act on several objects at once.
     pub fn takes_several(&self) -> bool {
         self.many.is_some()
     }
@@ -290,7 +290,7 @@ impl Command {
             };
         }
         if let (Some(key), Some(object)) = (self.many, object)
-            && object.is_several()
+            && (object.is_several() || object.kind() == Kind::Files && object.count() > 1)
         {
             return translate(key, &[("count", &object.count().to_string())]);
         }
@@ -386,6 +386,7 @@ impl Command {
         {
             return Err(match object.kind() {
                 Kind::Project => t!("desktop.reason.one_repository"),
+                Kind::Stash => t!("repo.reason.one_stash"),
                 _ => t!("app.reason.one_commit"),
             });
         }
@@ -1081,12 +1082,8 @@ commands! {
         }))
         .wants(Kind::Stash).needs(&[Need::Settled]).advanced();
     DROP_STASH = command("stash.drop", "app.stash.drop", IconName::Trash, "stash drop delete",
-        Run::Object(|repo, object, _, cx| {
-            if let Object::Stash(stash) = object {
-                commands::drop_stash(repo, stash, cx);
-            }
-        }))
-        .wants(Kind::Stash);
+        Run::Object(|repo, object, _, cx| commands::drop_stashes(repo, object.stashes(), cx)))
+        .wants(Kind::Stash).many("repo.stash.drop_many");
 
     COPY_STASH = command("stash.copy_id", "app.stash.copy_id", IconName::Copy, "copy stash id hash sha",
         Run::Object(|_, object, window, cx| {
@@ -1444,19 +1441,19 @@ commands! {
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::restore_from(repo, files, Version::This, window, cx));
         }))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion, Need::Settled]);
+        .wants(Kind::Files).many("past.files.restore").needs(&[Need::InVersion, Need::Settled]);
     RESTORE_FILE_BEFORE = command("file.restore_before", "app.file.restore_before", IconName::ArchiveRestore,
         "restore file deleted parent",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::restore_from(repo, files, Version::Before, window, cx));
         }))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::BeforeVersion, Need::Settled]).advanced();
+        .wants(Kind::Files).many("past.files.restore_before").needs(&[Need::BeforeVersion, Need::Settled]).advanced();
     RESTORE_FILE_INDEX = command("file.restore_index", "app.file.restore_index", IconName::ArchiveRestore,
         "restore file staged index",
         Run::Object(|repo, object, window, cx| {
             with_files(object, |files| commands::restore_staged(repo, files, window, cx));
         }))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).advanced();
+        .wants(Kind::Files).needs(&[Need::InVersion]).advanced();
     OPEN_VERSION = command("file.open_version", "app.file.open_version", IconName::ExternalLink,
         "open old version historic file editor",
         Run::Object(|repo, object, window, cx| {
@@ -1465,9 +1462,9 @@ commands! {
         .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).reads();
     EXPORT_FILE = command("file.export", "app.file.export", IconName::Save, "export file save as",
         Run::Object(|repo, object, window, cx| {
-            with_files(object, |files| commands::export_file(repo, files, window, cx));
+            with_files(object, |files| commands::export_files(repo, files, window, cx));
         }))
-        .wants(Kind::Files).needs(&[Need::OneFile, Need::InVersion]).reads().advanced();
+        .wants(Kind::Files).many("past.files.export").needs(&[Need::InVersion]).reads().advanced();
     COPY_PATH = command("file.copy_path", "app.file.copy_path", IconName::Copy, "copy path",
         Run::Object(|_, object, window, cx| with_files(object, |files| {
             let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();

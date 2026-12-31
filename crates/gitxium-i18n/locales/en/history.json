@@ -96,5 +96,15 @@
   "app.search.regex_label": "Changed lines matching",
   "app.search.saved_group": "Saved searches",
   "app.search.twice": "“{name}” is set both in the filter and in the search field. Remove one of them.",
-  "app.search.words_differ": "Words are looked up in the whole message there, but not in names or IDs."
+  "app.search.words_differ": "Words are looked up in the whole message there, but not in names or IDs.",
+  "past.files.export": "Export {count} files…",
+  "past.files.export_to": "Export here",
+  "past.files.exported": "Saved {count} files to {path}",
+  "past.files.restore": "Restore {count} files from here…",
+  "past.files.restore_before": "Restore {count} files from before this commit",
+  "past.files.restore_confirm": "Restore",
+  "past.files.restore_effect": "Only these files change. What is staged stays.",
+  "past.files.restore_title": "Restore {count} files from this version?",
+  "past.files.stage_effect": "Only the staged content of these files changes. The files in the folder stay.",
+  "past.files.stage_title": "Replace the staged content of {count} files?"
 }

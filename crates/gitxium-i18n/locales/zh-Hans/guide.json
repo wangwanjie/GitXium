@@ -44,7 +44,7 @@
   "guide.history.restore_where_simple": "时间线里每个版本右侧的「回到这个版本」",
   "guide.history.search": "查找和筛选",
   "guide.history.search_simple": "在当前页查找",
-  "guide.history.search_text": "可以搜索说明、作者或提交编号。漏斗按钮还能按日期、分支、文件和改动内容筛选。",
+  "guide.history.search_text": "可以搜索说明、作者或 SHA。漏斗按钮还能按日期、分支、文件和改动内容筛选。",
   "guide.history.search_text_simple": "在时间线里查找版本，在「我的改动」里查找文件，打开了改动时查找其中的文字。",
   "guide.history.search_where": "历史列表上方的搜索框",
   "guide.history.search_where_simple": "按快捷键，搜索框就会出现",

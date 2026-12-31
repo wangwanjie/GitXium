@@ -25,6 +25,7 @@
   "app.columns.detail_hidden": "Hidden",
   "app.columns.detail_right": "On the right",
   "app.columns.dim": "Fade commits outside the current branch",
+  "app.columns.graph": "Graph",
   "app.columns.id": "ID",
   "app.columns.left": "Move left",
   "app.columns.no_files_hint": "It only records a message or joins branches.",

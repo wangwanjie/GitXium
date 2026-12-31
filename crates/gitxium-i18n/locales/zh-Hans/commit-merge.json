@@ -174,7 +174,7 @@
   "rework.reword": "修改提交说明…",
   "rework.reword_confirm": "修改说明",
   "rework.reword_title": "修改提交说明",
-  "rework.rewritten": "{name} 上会有 {count} 个提交被重写，得到新编号。",
+  "rework.rewritten": "{name} 上会有 {count} 个提交被重写，得到新的 SHA。",
   "rework.squash": "压缩到前一个提交 (squash)…",
   "rework.squash_many": "把选中的提交合成一个…",
   "rework.stopped": "遇到冲突，已停下。请解决冲突后继续，或中止。"

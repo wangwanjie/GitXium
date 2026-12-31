@@ -10,12 +10,12 @@ use crate::{
 };
 
 impl Ui {
-    async fn history(&self, cx: &mut TestAppContext, first: &str) {
+    pub(super) async fn history(&self, cx: &mut TestAppContext, first: &str) {
         self.press(cx, primary!("2"));
         self.wait_for(cx, first).await;
     }
 
-    fn type_search(&self, cx: &mut TestAppContext, text: &str) {
+    pub(super) fn type_search(&self, cx: &mut TestAppContext, text: &str) {
         self.act(cx, |window, cx| {
             window.click("history-search", cx);
             window.press(primary!("a"), cx);
@@ -41,7 +41,7 @@ impl Ui {
         })
     }
 
-    fn bounds(&self, cx: &mut TestAppContext, name: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    pub(super) fn bounds(&self, cx: &mut TestAppContext, name: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
         let name = id(name.to_owned());
         self.act(cx, |window, _| window.find(name).bounds())
     }
@@ -255,7 +255,15 @@ async fn columns_rows_and_details_are_arranged_and_stored(cx: &mut TestAppContex
     ui.wait(cx, |_, _| {
         let saved: Settings = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let columns: Vec<Column> = saved.history.shown().iter().map(|column| column.column).collect();
-        saved.history.compact && columns == [Column::Date, Column::Subject, Column::Author, Column::Id]
+        saved.history.compact
+            && columns
+                == [
+                    Column::Graph,
+                    Column::Date,
+                    Column::Subject,
+                    Column::Author,
+                    Column::Id,
+                ]
     })
     .await;
 }

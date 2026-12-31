@@ -1359,6 +1359,7 @@
   "app.settings.check_whitespace_hint": "Such as blanks at the end of lines, by Git’s core.whitespace rules.",
   "app.settings.column_author": "Show the author",
   "app.settings.column_date": "Show the date",
+  "app.settings.column_graph": "Show the graph",
   "app.settings.column_id": "Show the commit ID",
   "app.settings.conflicts": "Layout for resolving conflicts",
   "app.settings.conflicts_columns": "Three columns",

@@ -71,7 +71,7 @@ pub fn render_row(
         .when(selected, |this| this.bg(common::selection(cx)))
 }
 
-/// `graph` goes in front of the message, wherever that column is, and `lane` is the color the commit has in it.
+/// `graph` fills its column, and `lane` is the color the commit has in it.
 pub fn render_columns(
     item: &HistoryRow,
     refs: &RefIndex,
@@ -89,7 +89,7 @@ pub fn render_columns(
                 item,
                 refs,
                 known,
-                graph.take_if(|_| known.column == Column::Subject),
+                graph.take_if(|_| known.column == Column::Graph),
                 lane,
                 dimmed,
                 cx,
@@ -99,18 +99,11 @@ pub fn render_columns(
     h_flex().flex_1().min_w_0().h_full().gap_2().children(cells)
 }
 
-/// The width of a column, the same for the header and every row, whatever names a row carries. In a narrow list the
-/// author gives way before the message does.
+/// The width of a column, the same for the header and every row. The message takes what the others leave.
 pub fn fitted<E: gpui_kit::Styled>(cell: E, known: &ColumnLayout) -> E {
     match known.column {
-        Column::Subject => cell
-            .flex_grow(1.)
-            .flex_shrink(1.)
-            .flex_basis(rems(14.))
-            .min_w_0()
-            .overflow_hidden(),
-        Column::Author => cell.w(rems(known.width)).flex_shrink(3.).min_w_0(),
-        Column::Date | Column::Id => cell.w(rems(known.width)).flex_none(),
+        Column::Subject => cell.flex_1().min_w_0(),
+        _ => cell.w(rems(known.width)).flex_none(),
     }
 }
 
@@ -130,8 +123,18 @@ fn render_cell(
         .truncate()
         .text_color(theme.muted_foreground);
     match known.column {
-        Column::Subject => render_subject(item, refs, known, graph, lane, dimmed, cx),
+        // The lines stay as they are: those of the current branch pass through rows that stand back
+        Column::Graph => fitted(div(), known)
+            .id("commit-graph")
+            .test_support()
+            .h_full()
+            .children(graph)
+            .into_any_element(),
+        Column::Subject => render_subject(item, refs, known, lane, dimmed, cx),
         Column::Author => fitted(h_flex(), known)
+            .id("commit-author")
+            .test_support()
+            .overflow_hidden()
             .when(dimmed, |this| this.opacity(DIMMED))
             .gap_1p5()
             .text_color(theme.muted_foreground)
@@ -141,11 +144,12 @@ fn render_cell(
         Column::Date => cell
             .id("commit-time")
             .test_support()
-            .text_right()
             .text_xs()
             .child(format::relative(commit.time))
             .into_any_element(),
         Column::Id => cell
+            .id("commit-sha")
+            .test_support()
             .text_xs()
             .font_family(theme.mono_font_family.clone())
             .child(format::short_id(&commit.id).to_owned())
@@ -242,7 +246,6 @@ fn render_subject(
     item: &HistoryRow,
     refs: &RefIndex,
     known: &ColumnLayout,
-    graph: Option<AnyElement>,
     lane: Option<Hsla>,
     dimmed: bool,
     cx: &App,
@@ -301,10 +304,10 @@ fn render_subject(
                 }),
         );
     fitted(h_flex(), known)
+        .id("commit-message")
+        .test_support()
         .h_full()
-        .gap_2()
-        // The lanes stay as they are: lines of the current branch pass through these rows
-        .children(graph)
+        .overflow_hidden()
         .child(summary)
         .into_any_element()
 }

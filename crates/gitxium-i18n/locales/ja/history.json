@@ -25,6 +25,7 @@
   "app.columns.detail_hidden": "表示しない",
   "app.columns.detail_right": "右側",
   "app.columns.dim": "現在のブランチにないコミットを薄く表示",
+  "app.columns.graph": "グラフ",
   "app.columns.id": "ID",
   "app.columns.left": "左へ移動",
   "app.columns.no_files_hint": "メッセージの記録、またはブランチのマージのみです。",

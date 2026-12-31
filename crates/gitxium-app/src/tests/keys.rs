@@ -56,7 +56,7 @@ impl Ui {
         });
     }
 
-    fn shows(&self, cx: &mut TestAppContext, name: &str) -> bool {
+    pub(super) fn shows(&self, cx: &mut TestAppContext, name: &str) -> bool {
         let name = id(name.to_owned());
         self.act(cx, |window, _| window.try_find(name).is_some())
     }

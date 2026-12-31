@@ -2,11 +2,15 @@
 
 pub mod columns;
 mod filter;
+mod panes;
 pub mod scope;
 mod search;
 mod selection;
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gitxium_core::{
     graph::{GraphBuilder, GraphRow},
@@ -24,13 +28,12 @@ use gpui_kit::{
         ActiveTheme as _, h_flex,
         input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem, ShowContextMenu},
-        resizable::{h_resizable, resizable_panel, v_resizable},
         scroll::Scrollbar,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems, uniform_list,
+    rems, uniform_list,
 };
 
 use search::{Found, Matches, Search};
@@ -54,7 +57,7 @@ use crate::{
     },
     commands,
     icons::IconName,
-    settings::{AppSettings, settings, update_settings},
+    settings::{AppSettings, settings},
     state::{
         CommitList, HistoryRow, Load, RepoEvent, RepoState, ScopeRefs, filter::FilterForm, history::layout,
         history_layout::DetailPlace, repo::SLOW_AFTER,
@@ -65,6 +68,9 @@ use crate::{
 const READ_AHEAD: usize = 200;
 
 /// What the user was looking at, to come back to later.
+/// Diffs asked for faster than this, as with an arrow key held down, are read once the last one has been chosen.
+const HURRY: Duration = Duration::from_millis(120);
+
 #[derive(Clone)]
 pub struct HistoryPlace {
     text: SharedString,
@@ -73,8 +79,10 @@ pub struct HistoryPlace {
     regex: bool,
     found: Option<Found>,
     selected: Option<String>,
-    /// Commit and path of the open diff.
+    /// Commit and path of the diff that covered the list.
     open_file: Option<(String, String)>,
+    /// The same for a diff next to the list, which is no place of its own.
+    beside: Option<(String, String)>,
     offset: Point<Pixels>,
 }
 
@@ -124,6 +132,20 @@ pub struct HistoryView {
     anchor: Option<(String, usize)>,
     detail: Entity<CommitDetailView>,
     diff: Entity<DiffPane>,
+    /// Where the details were when the page was last drawn.
+    place: DetailPlace,
+    /// Without details on the page a diff covers the list; whether one was opened.
+    opened: bool,
+    /// A diff is to cover the list as soon as the files of the selected commit are known.
+    opening: bool,
+    /// Whether a file of the selected commit was chosen for the diff next to the list.
+    followed: bool,
+    /// Whether the diff asked for next is needed at once.
+    at_once: bool,
+    /// Counts the diffs asked for, so that only the last one is read.
+    diff_turn: u64,
+    diff_asked: Option<Instant>,
+    panes: panes::Panes,
     focus: FocusHandle,
     row_anchor: RowAnchor,
     glide: Glide,
@@ -147,12 +169,16 @@ impl HistoryView {
         });
         let detail = cx.new(|cx| CommitDetailView::new(repo.clone(), cx));
         let diff = cx.new(|cx| DiffPane::new(repo.clone(), cx).walks().fills());
+        let place = settings(cx).history.detail;
         let subscriptions = vec![
             cx.observe(&repo, |_, _, cx| cx.notify()),
+            // Its files decide about the diff
+            cx.observe(&detail, |_, _, cx| cx.notify()),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => {
                     if this.detail.read(cx).has_neighbour(*forward) {
                         this.diff.update(cx, |diff, _| diff.arrive(*forward));
+                        this.at_once = true;
                         this.detail
                             .update(cx, |detail, cx| detail.step_file(*forward, cx));
                     }
@@ -185,8 +211,8 @@ impl HistoryView {
                 window,
                 |this, _, event: &CommitDetailEvent, window, cx| match event {
                     CommitDetailEvent::OpenFile { commit, path } => {
-                        // Going through the files of a commit is one step, not many
-                        if this.diff.read(cx).target().is_none() {
+                        // Going through the files of a commit is one step, not many. Next to the list it is none
+                        if this.place == DetailPlace::Hidden && !this.opened {
                             cx.emit(HistoryEvent::Moved(Box::new(this.place(cx))));
                         }
                         this.open_file(commit.clone(), path.clone(), cx);
@@ -195,6 +221,7 @@ impl HistoryView {
                         cx.emit(HistoryEvent::Moved(Box::new(this.place(cx))));
                         this.reveal(id, window, cx);
                     }
+                    CommitDetailEvent::EnterDiff => this.diff.update(cx, |diff, cx| diff.focus(window, cx)),
                 },
             ),
         ];
@@ -217,6 +244,14 @@ impl HistoryView {
             anchor: None,
             detail,
             diff,
+            place,
+            opened: false,
+            opening: false,
+            followed: false,
+            at_once: false,
+            diff_turn: 0,
+            diff_asked: None,
+            panes: panes::Panes::new(place),
             focus: cx.focus_handle().tab_stop(true),
             row_anchor: RowAnchor::default(),
             glide: Glide::default(),
@@ -263,7 +298,9 @@ impl HistoryView {
         view.search_regex = self.search.regex;
         view.conditions = self.search.form.clone();
         let diff = self.diff.read(cx);
-        view.commit_file = diff.target().map(|target| target.path.clone());
+        let is_shown = self.place != DetailPlace::Hidden || self.opened;
+        let target = diff.target().filter(|_| is_shown);
+        view.commit_file = target.map(|target| target.path.clone());
         view.history_diff = diff.look(cx);
     }
 
@@ -284,8 +321,7 @@ impl HistoryView {
             self.selected = Some(commit.clone());
             self.selected_ix = None;
             self.returning = true;
-            self.detail
-                .update(cx, |detail, cx| detail.show(Some(commit.clone()), cx));
+            self.show_detail(cx);
             if let Some(path) = &view.commit_file {
                 self.open_file(commit.clone(), path.clone(), cx);
             }
@@ -293,9 +329,9 @@ impl HistoryView {
         self.on_rows_changed(cx);
     }
 
-    /// Finds in the open diff, otherwise in the list.
+    /// Finds in the diff that covers the list or has the keyboard, otherwise in the list.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.diff.read(cx).target().is_some() {
+        if self.covers() || self.diff.read(cx).has_focus(window, cx) {
             self.diff.update(cx, |diff, cx| diff.search(window, cx));
         } else {
             self.input.update(cx, |input, cx| input.focus(window, cx));
@@ -343,13 +379,18 @@ impl HistoryView {
         }
     }
 
+    #[cfg(test)]
+    pub fn pointed_file(&self, cx: &App) -> Option<gpui_kit::ElementId> {
+        self.detail.read(cx).pointed_file()
+    }
+
     pub fn diff(&self) -> &Entity<DiffPane> {
         &self.diff
     }
 
-    /// The files of the commit whose diff is open, or the commits of the list.
+    /// The files of the commit whose diff covers the list, or the commits of the list.
     pub fn preview(&self, cx: &App) -> Option<PreviewList> {
-        if self.diff.read(cx).target().is_some() {
+        if self.covers() {
             return self.detail.read(cx).preview();
         }
         let (list, rows) = (
@@ -439,8 +480,7 @@ impl HistoryView {
         {
             self.selected = Some(first);
             self.selected_ix = Some(0);
-            self.detail
-                .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
+            self.show_detail(cx);
         }
         if self.matches.is_some() {
             self.run_search(false, cx);
@@ -463,14 +503,14 @@ impl HistoryView {
         };
         self.selected_ix = Some(ix);
         self.on_changes = false;
-        self.selected = Some(id.clone());
+        self.selected = Some(id);
         self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-        self.detail.update(cx, |detail, cx| detail.show(Some(id), cx));
+        self.show_detail(cx);
         cx.notify();
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.diff.read(cx).target().is_some() {
+        if self.covers() {
             self.detail.update(cx, |detail, cx| detail.step_file(forward, cx));
             return;
         }
@@ -494,9 +534,9 @@ impl HistoryView {
         self.select_row(row, cx);
     }
 
-    /// Goes to the first or last row, or file while a diff is open.
+    /// Goes to the first or last row, or file while a diff covers the list.
     fn jump(&mut self, last: bool, cx: &mut Context<Self>) {
-        if self.diff.read(cx).target().is_some() {
+        if self.covers() {
             self.detail.update(cx, |detail, cx| detail.jump_file(last, cx));
             return;
         }
@@ -517,8 +557,7 @@ impl HistoryView {
         let ix = self.rows(cx).and_then(|list| list.position(id));
         self.selected = Some(id.to_owned());
         self.selected_ix = ix;
-        self.detail
-            .update(cx, |detail, cx| detail.show(Some(id.to_owned()), cx));
+        self.show_detail(cx);
         if let Some(ix) = ix {
             if self.row_of_commit(ix).is_none() {
                 self.clear_search(window, cx);
@@ -595,29 +634,100 @@ impl HistoryView {
         )
     }
 
+    /// Whether a diff is shown in place of the list.
+    pub(super) fn covers(&self) -> bool {
+        self.place == DetailPlace::Hidden && self.opened
+    }
+
+    /// Shows the details of the selected commit. The diff next to the list follows once its files are known.
+    fn show_detail(&mut self, cx: &mut Context<Self>) {
+        self.followed = false;
+        self.opening = false;
+        self.detail
+            .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
+    }
+
+    /// Chooses the file whose diff is shown next to the list. Runs when the page is drawn, so that nothing is read for
+    /// a page nobody looks at.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.place == DetailPlace::Hidden {
+            // The files on hand may still be those of the commit before
+            if self.opening && self.detail.read(cx).ready().is_some() {
+                self.opening = false;
+                self.detail.update(cx, |detail, cx| detail.step_file(true, cx));
+            }
+            return;
+        }
+        if self.followed {
+            return;
+        }
+        let detail = self.detail.read(cx);
+        if detail.has_failed() {
+            self.followed = true;
+            self.show_diff(None, cx);
+            return;
+        }
+        let Some(ready) = detail.ready() else {
+            return;
+        };
+        let file = detail.file_to_open(self.path.as_deref());
+        let commit = ready.id.clone();
+        match file {
+            Some(path) => self.open_file(commit, path, cx),
+            None => {
+                self.followed = true;
+                self.show_diff(None, cx);
+            }
+        }
+    }
+
     fn open_file(&mut self, commit: String, path: String, cx: &mut Context<Self>) {
+        self.followed = true;
+        self.opened = self.place == DetailPlace::Hidden;
         self.detail
             .update(cx, |detail, cx| detail.set_open_file(Some(path.clone()), cx));
-        self.diff.update(cx, |diff, cx| {
-            diff.show(
-                Some(DiffTarget {
-                    source: DiffSource::Commit { id: commit },
-                    path,
-                }),
-                cx,
-            );
-        });
+        self.show_diff(
+            Some(DiffTarget {
+                source: DiffSource::Commit { id: commit },
+                path,
+            }),
+            cx,
+        );
         cx.notify();
     }
 
-    /// Returns whether there was a diff to close.
+    /// The first diff comes at once. While others are asked for in quick succession only the last one is read.
+    fn show_diff(&mut self, target: Option<DiffTarget>, cx: &mut Context<Self>) {
+        self.diff_turn += 1;
+        let (turn, now) = (self.diff_turn, cx.background_executor().now());
+        let before = self.diff_asked.replace(now);
+        let is_hurried = before.is_some_and(|before| now.duration_since(before) < HURRY);
+        let at_once = std::mem::take(&mut self.at_once) || self.covers() || target.is_none();
+        if at_once || !is_hurried {
+            self.diff.update(cx, |diff, cx| diff.show(target, cx));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HURRY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.diff_turn == turn {
+                    this.diff.update(cx, |diff, cx| diff.show(target, cx));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Uncovers the list. Returns whether there was a diff to close.
     pub fn close_diff(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.diff.read(cx).target().is_none() {
+        if !self.covers() {
             return false;
         }
+        self.opened = false;
         self.detail
             .update(cx, |detail, cx| detail.set_open_file(None, cx));
-        self.diff.update(cx, |diff, cx| diff.show(None, cx));
+        self.show_diff(None, cx);
         cx.notify();
         true
     }
@@ -628,6 +738,20 @@ impl HistoryView {
     }
 
     pub fn place(&self, cx: &App) -> HistoryPlace {
+        let shown = self
+            .diff
+            .read(cx)
+            .target()
+            .and_then(|target| match &target.source {
+                DiffSource::Commit { id } => Some((id.clone(), target.path.clone())),
+                _ => None,
+            });
+        // A diff that is still on its way out, or of the commit before, is not what the user looks at
+        let is_current = shown.as_ref().map(|(id, _)| id) == self.selected.as_ref();
+        let (open_file, beside) = match self.place {
+            DetailPlace::Hidden => (shown.filter(|_| self.opened), None),
+            _ => (None, shown.filter(|_| is_current)),
+        };
         HistoryPlace {
             text: self.input.read(cx).value().clone(),
             form: self.search.form.clone(),
@@ -635,14 +759,8 @@ impl HistoryView {
             regex: self.search.regex,
             found: self.found(),
             selected: self.selected.clone(),
-            open_file: self
-                .diff
-                .read(cx)
-                .target()
-                .and_then(|target| match &target.source {
-                    DiffSource::Commit { id } => Some((id.clone(), target.path.clone())),
-                    _ => None,
-                }),
+            open_file,
+            beside,
             offset: self.scroll.0.borrow().base_handle.offset(),
         }
     }
@@ -661,9 +779,12 @@ impl HistoryView {
             (Some(id), Some(list)) => list.position(id),
             _ => None,
         };
-        self.detail
-            .update(cx, |detail, cx| detail.show(self.selected.clone(), cx));
-        match place.open_file {
+        self.show_detail(cx);
+        let open_file = match self.place {
+            DetailPlace::Hidden => place.open_file,
+            _ => place.open_file.or(place.beside),
+        };
+        match open_file {
             Some((commit, path)) => self.open_file(commit, path, cx),
             None => {
                 self.close_diff(cx);
@@ -865,10 +986,11 @@ impl Render for HistoryView {
         if std::mem::take(&mut self.outdated) {
             self.load_file_history(cx);
         }
+        self.sync_place(window, cx);
+        self.follow(cx);
         self.track_viewport(window, cx);
         self.row_anchor.clear();
-        let showing_diff = self.diff.read(cx).target().is_some();
-        let main = if showing_diff {
+        let body = if self.covers() {
             v_flex()
                 .size_full()
                 .child(
@@ -890,9 +1012,8 @@ impl Render for HistoryView {
                 .child(div().flex_1().min_h_0().child(self.diff.clone()))
                 .into_any_element()
         } else {
-            v_flex()
+            let list = v_flex()
                 .size_full()
-                .child(self.render_search(window, cx))
                 .children(self.render_selection(cx))
                 .child(self.render_header(cx))
                 .children(self.render_changes_row(cx))
@@ -908,6 +1029,11 @@ impl Render for HistoryView {
                         .child(self.render_list(window, cx))
                         .child(Scrollbar::vertical(&self.scroll)),
                 )
+                .into_any_element();
+            v_flex()
+                .size_full()
+                .child(self.render_search(window, cx))
+                .child(self.render_panes(list, window, cx))
                 .into_any_element()
         };
         div()
@@ -917,19 +1043,35 @@ impl Render for HistoryView {
             .track_focus(&self.focus)
             .key_context(LIST_CONTEXT)
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                if this.is_beside_diff(window, cx) {
+                    this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
+                    return;
+                }
                 // Away from a button in some row, which would keep Space and Enter
                 this.focus.focus(window, cx);
                 this.step(true, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                if this.is_beside_diff(window, cx) {
+                    this.detail.update(cx, |detail, cx| detail.jump_file(false, cx));
+                    return;
+                }
                 this.focus.focus(window, cx);
                 this.jump(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                if this.is_beside_diff(window, cx) {
+                    this.detail.update(cx, |detail, cx| detail.jump_file(true, cx));
+                    return;
+                }
                 this.focus.focus(window, cx);
                 this.jump(true, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                if this.is_beside_diff(window, cx) {
+                    this.detail.update(cx, |detail, cx| detail.step_file(false, cx));
+                    return;
+                }
                 // Away from a button in some row, which would keep Space and Enter
                 this.focus.focus(window, cx);
                 this.step(false, cx);
@@ -955,23 +1097,29 @@ impl Render for HistoryView {
             }))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
                 let row = this.selected_ix.and_then(|ix| this.row_of_commit(ix));
-                if let Some(row) = row.filter(|_| this.diff.read(cx).target().is_none()) {
+                if let Some(row) = row.filter(|_| !this.covers()) {
                     this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                     this.row_anchor.open_menu(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Activate, window, cx| {
-                if !list::owns_key(&this.focus, window, cx) || this.diff.read(cx).target().is_some() {
+                if !list::owns_key(&this.focus, window, cx) || this.covers() {
                     return;
                 }
                 if this.on_changes && this.has_changes_row(cx) {
                     cx.emit(HistoryEvent::OpenChanges);
+                } else if this.place != DetailPlace::Hidden {
+                    // The diff is on screen already, so the key leads on to the files
+                    this.detail
+                        .update(cx, |detail, cx| detail.focus_files(window, cx));
                 } else {
-                    this.detail.update(cx, |detail, cx| detail.step_file(true, cx));
+                    this.opening = true;
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-                if this.close_diff(cx) {
+                if this.close_diff(cx) || this.is_aside(window, cx) {
+                    // From the files or the diff back to the list
                     this.focus.focus(window, cx);
                 } else if this.marks.clear() {
                     cx.notify();
@@ -979,61 +1127,13 @@ impl Render for HistoryView {
                     cx.propagate();
                 }
             }))
-            .child(self.render_split(main, cx))
+            .child(body)
     }
 }
 
 impl HistoryView {
-    /// The list and the details, side by side, one above the other or alone.
-    fn render_split(&self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let place = settings(cx).history.detail;
-        self.detail
-            .update(cx, |detail, _| detail.wide = place == DetailPlace::Below);
-        match place {
-            DetailPlace::Hidden => main,
-            DetailPlace::Below => {
-                let height = settings(cx).history.detail_height.clamp(160., 2000.);
-                v_resizable("history-split-below")
-                    .on_resize(|state, _, cx| {
-                        if let Some(height) = state.read(cx).sizes().get(1).copied() {
-                            let height = f32::from(height);
-                            update_settings(cx, |settings| settings.history.detail_height = height);
-                        }
-                    })
-                    .child(resizable_panel().size_range(px(160.)..px(10_000.)).child(main))
-                    .child(
-                        resizable_panel()
-                            .size(px(height))
-                            .size_range(px(160.)..px(2000.))
-                            .child(self.detail.clone()),
-                    )
-                    .into_any_element()
-            }
-            DetailPlace::Right => {
-                let repo = self.repo.clone();
-                let width = repo.read(cx).widths.detail.unwrap_or(settings(cx).detail_width);
-                h_resizable("history-split")
-                    .on_resize(move |state, _, cx| {
-                        if let Some(width) = state.read(cx).sizes().get(1).copied() {
-                            let width = f32::from(width);
-                            repo.update(cx, |repo, cx| {
-                                repo.set_widths(
-                                    cx,
-                                    |widths| widths.detail = Some(width),
-                                    |settings| settings.detail_width = width,
-                                );
-                            });
-                        }
-                    })
-                    .child(resizable_panel().size_range(px(320.)..px(10_000.)).child(main))
-                    .child(
-                        resizable_panel()
-                            .size(px(width))
-                            .size_range(px(260.)..px(720.))
-                            .child(self.detail.clone()),
-                    )
-                    .into_any_element()
-            }
-        }
+    /// Whether the keyboard is in a diff next to the list, where the keys go from file to file.
+    fn is_beside_diff(&self, window: &Window, cx: &App) -> bool {
+        self.place != DetailPlace::Hidden && self.diff.read(cx).has_focus(window, cx)
     }
 }

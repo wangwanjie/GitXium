@@ -169,7 +169,7 @@ impl HistoryView {
 
     /// Extends or shrinks the selection from the keyboard.
     pub(super) fn extend(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.diff.read(cx).target().is_some() {
+        if self.covers() {
             return;
         }
         let Some(row) = self.selected_ix.and_then(|ix| self.row_of_commit(ix)) else {
@@ -184,7 +184,7 @@ impl HistoryView {
     /// Takes the selection to the first or last commit, as far as a selection may reach.
     pub(super) fn extend_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
         let count = self.row_count(cx);
-        if count > 0 && self.diff.read(cx).target().is_none() {
+        if count > 0 && !self.covers() {
             self.extend_to(if last { count - 1 } else { 0 }, cx);
         }
     }

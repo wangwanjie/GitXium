@@ -238,8 +238,9 @@ async fn columns_rows_and_details_are_arranged_and_stored(cx: &mut TestAppContex
     assert!(ui.bounds(cx, &main).size.height < row);
 
     let detail = ui.bounds(cx, "commit-files-list");
-    ui.choose_in(cx, "history-layout", "Below the list").await;
-    assert!(ui.bounds(cx, "commit-files-list").top() > detail.top());
+    ui.choose_in(cx, "history-layout", "On the right").await;
+    ui.wait_for(cx, "commit-files-list").await;
+    assert!(ui.bounds(cx, "commit-files-list").left() > detail.left());
     ui.choose_in(cx, "history-layout", "Hidden").await;
     ui.wait_gone(cx, "commit-files-list").await;
     // Files still open from the keyboard

@@ -55,6 +55,7 @@ mod first_use;
 mod fixes;
 mod guide;
 mod handover;
+mod history_page;
 mod home;
 mod hosting;
 mod keys;

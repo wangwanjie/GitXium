@@ -880,7 +880,9 @@ impl Render for MergeView {
                         let _ = owner.update(cx, |this, cx| this.close(window, cx));
                     })
                     .h_10()
-                    .child(div().text_sm().font_medium().truncate().child(title)),
+                    .child(common::title_content(h_flex().size_full().pr_3().child(
+                        div().min_w_0().text_sm().font_medium().truncate().child(title),
+                    ))),
             )
             .child(self.render_titles(cx))
             .children(self.render_problem(cx))

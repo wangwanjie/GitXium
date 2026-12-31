@@ -759,10 +759,17 @@ impl BrowseView {
                 .aria_label(detail.subject.clone())
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .text_sm()
                 .child(common::avatar(&detail.author.name, cx))
-                .child(div().flex_none().child(detail.author.name.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(rems(10.))
+                        .truncate()
+                        .child(detail.author.name.clone()),
+                )
                 .child(
                     div()
                         .min_w_0()
@@ -795,10 +802,9 @@ impl BrowseView {
             .h_12()
             .bg(gpui_kit::transparent_black())
             .border_b_0()
-            .child(
+            .child(common::title_content(
                 h_flex()
-                    .w_full()
-                    .min_w_0()
+                    .size_full()
                     .pr_3()
                     .gap_2()
                     .child(
@@ -844,7 +850,7 @@ impl BrowseView {
                                 &registry::ARCHIVE_COMMIT,
                             )),
                     ),
-            )
+            ))
             .into_any_element()
     }
 

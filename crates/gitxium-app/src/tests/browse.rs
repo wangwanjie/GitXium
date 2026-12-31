@@ -417,6 +417,38 @@ async fn the_function_around_stays_in_sight_and_words_are_found_again(cx: &mut T
 }
 
 #[gpui_kit::test]
+async fn the_buttons_of_the_title_stay_whatever_the_message(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let words = "A subject that is much longer than any window is wide ".repeat(8);
+    let old = repo.commit("a", "a\n", words.trim());
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &old).await;
+    browse.wait_for(cx, "browse-about").await;
+    for width in [880., 960., 1100., 1210., 1230., 1400., 1800.] {
+        cx.simulate_window_resize(browse.0, gpui_kit::size(px(width), px(700.)));
+        browse.act(cx, |window, _| {
+            let mut left = window.find("browse-version").bounds().right();
+            let about = window.find("browse-about").bounds();
+            // The message is what gives way
+            assert!(about.size.width > px(100.), "{width} {about:?}");
+            for name in [
+                "browse-about",
+                "browse-in-history",
+                "browse-compare-folder",
+                "browse-archive",
+            ] {
+                let area = window.find(name).bounds();
+                assert!(
+                    area.left() >= left && area.right() <= px(width),
+                    "{width} {name} {area:?}"
+                );
+                left = area.right();
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 async fn begins_where_something_changed(cx: &mut TestAppContext) {
     let repo = TestRepo::new();
     let text = |line: usize, new: &str| -> String {

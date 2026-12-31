@@ -598,7 +598,9 @@ impl Render for PairView {
                 TitleBar::new()
                     .on_close_window(|_, window, _| window.remove_window())
                     .h_10()
-                    .child(div().text_sm().font_medium().truncate().child(title)),
+                    .child(common::title_content(h_flex().size_full().pr_3().child(
+                        div().min_w_0().text_sm().font_medium().truncate().child(title),
+                    ))),
             )
             .child(self.render_header(cx))
             .child(

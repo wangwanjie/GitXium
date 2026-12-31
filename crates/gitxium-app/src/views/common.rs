@@ -111,6 +111,17 @@ pub fn name_limit(least: Rems, share: f32, window: &Window) -> Pixels {
         .max(window.viewport_size().width * share)
 }
 
+/// What a title bar holds. The bar grows with its content instead of cutting it off, which would push whatever is at the
+/// end out of the window. This takes the room there is and none besides.
+pub fn title_content(content: impl IntoElement) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(div().absolute().inset_0().child(content))
+}
+
 /// Placeholder rows for a load that takes noticeably long.
 pub fn loading_rows(cx: &App) -> AnyElement {
     let widths = [0.7, 0.5, 0.82, 0.6, 0.75, 0.45];

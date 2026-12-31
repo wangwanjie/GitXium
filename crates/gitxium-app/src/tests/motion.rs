@@ -23,7 +23,7 @@ impl Ui {
     }
 
     /// Lets everything arrive, and returns how many frames that took.
-    fn rest(&self, cx: &mut TestAppContext) -> usize {
+    pub(super) fn rest(&self, cx: &mut TestAppContext) -> usize {
         for frames in 0..200 {
             if self.frame(cx, 10) == 0 {
                 return frames;
@@ -216,4 +216,24 @@ async fn the_transparency_applies_while_it_is_chosen(cx: &mut TestAppContext) {
     assert_eq!(sheet(cx), 1.);
     cx.update(|cx| surface::reduce(false, cx));
     assert!(cx.update(|cx| surface::is_frosted(cx)));
+}
+
+#[gpui_kit::test]
+async fn a_new_tab_is_in_view_once_it_has_grown(cx: &mut TestAppContext) {
+    let (ui, _repos) = two_tabs(cx, Motion::Full).await;
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    let more: Vec<TestRepo> = (0..10).map(|_| TestRepo::new()).collect();
+    for repo in &more {
+        ui.open_tab(cx, repo.path()).await;
+    }
+    ui.settle(cx).await;
+    ui.rest(cx);
+    ui.act(cx, |window, _| {
+        let (tab, strip) = (
+            window.find(("tab", 11usize)).bounds(),
+            window.find("tabs").bounds(),
+        );
+        assert!(tab.right() <= strip.right() + px(0.5), "{tab:?} {strip:?}");
+        assert!(window.find(("tab", 0usize)).bounds().left() < strip.left());
+    });
 }

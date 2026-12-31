@@ -1114,6 +1114,13 @@ impl Shell {
             .enumerate()
             .map(|(ix, tab)| self.render_tab(ix, tab, window, cx))
             .collect();
+        // Scrolling to a tab that has just been opened finds it without any width yet, so it is followed as it grows
+        if let Some(ix) = self.active
+            && let Some(tab) = self.tabs.get(ix)
+            && self.widths.is_opening(&tab.path)
+        {
+            self.tab_scroll.scroll_to_item(ix);
+        }
         let simple = settings(cx).simple;
         let id = self.window;
         let takes_first = self.tabs.is_empty() && self.drop_mark(cx).is_some();
@@ -1125,48 +1132,54 @@ impl Shell {
             .bg(gpui_kit::transparent_black())
             .border_b_0()
             .child(
-                h_flex()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .when(takes_first, |this| this.bg(target))
-                    .child(self.tab_mark.layer(Look {
-                        fill: surface::raised_fill(cx),
-                        border: None,
-                        shadows: surface::raised(cx),
-                        radius: cx.theme().radius,
-                    }))
-                    .children(self.menu_bar.clone())
-                    .child(self.render_home_tab(cx))
-                    .child(
-                        h_flex()
-                            .id("tabs")
-                            .min_w_0()
-                            // Room for the edge and the shadow of the open tab, which scrolling would cut off
-                            .p_1()
-                            .gap_1()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.tab_scroll)
-                            .role(gpui_kit::Role::TabList)
-                            // Windows treats the bar behind it as a handle of the window, which would swallow drags
-                            .occlude()
-                            .on_drop(cx.listener(Self::open_dropped))
-                            // Pressing a tab must not start moving the window
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .children(tabs),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .children(self.render_tab_list(cx))
-                            .child(soft(
-                                common::icon_button("new-tab", IconName::Plus, t!("app.nav.home"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
-                                true,
-                            )),
-                    ),
+                // The title bar is never narrower than what is in it, so many tabs would push it past the edge of the
+                // window, with nothing left to scroll. What is positioned does not count for its width.
+                div().relative().flex_1().min_w_0().h_full().child(
+                    h_flex()
+                        .absolute()
+                        .inset_0()
+                        .gap_1()
+                        .when(takes_first, |this| this.bg(target))
+                        .child(self.tab_mark.layer(Look {
+                            fill: surface::raised_fill(cx),
+                            border: None,
+                            shadows: surface::raised(cx),
+                            radius: cx.theme().radius,
+                        }))
+                        .children(self.menu_bar.clone())
+                        .child(self.render_home_tab(cx))
+                        .child(
+                            h_flex()
+                                .id("tabs")
+                                .test_support()
+                                .min_w_0()
+                                // Room for the edge and the shadow of the open tab, which scrolling would cut off
+                                .p_1()
+                                .gap_1()
+                                .overflow_x_scroll()
+                                .track_scroll(&self.tab_scroll)
+                                .role(gpui_kit::Role::TabList)
+                                // Windows treats the bar behind it as a handle of the window, which would swallow drags
+                                .occlude()
+                                .on_drop(cx.listener(Self::open_dropped))
+                                // Pressing a tab must not start moving the window
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .children(tabs),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .children(self.render_tab_list(cx))
+                                .child(soft(
+                                    common::icon_button("new-tab", IconName::Plus, t!("app.nav.home"))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| this.show_home(window, cx)),
+                                        ),
+                                    true,
+                                )),
+                        ),
+                ),
             )
             .child(
                 h_flex()

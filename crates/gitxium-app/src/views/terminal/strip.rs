@@ -224,9 +224,11 @@ impl TerminalPanel {
             .child(
                 h_flex()
                     .id("terminal-tab-list")
+                    .test_support()
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
+                    .track_scroll(&self.strip)
                     .children(tabs),
             )
             .child(button("terminal-new", IconName::Plus, &registry::NEW_TERMINAL))

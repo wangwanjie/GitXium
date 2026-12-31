@@ -175,3 +175,65 @@ async fn long_branch_names_use_the_width_of_the_window(cx: &mut TestAppContext) 
     // More than the 11 rems that cut such a name before
     assert!(wide.1 > px(200.), "{wide:?}");
 }
+
+#[gpui_kit::test]
+async fn the_lists_beside_a_dialog_scroll_with_large_text(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.act(cx, |_, cx| Theme::update(cx, |theme| theme.font_size = px(24.)));
+    smallest(&ui, cx);
+    let bottoms = |cx: &mut TestAppContext, list: &'static str, entry: gpui_kit::ElementId| {
+        ui.act(cx, |window, _| {
+            let (list, entry) = (window.find(list).bounds(), window.find(entry).bounds());
+            (f32::from(entry.bottom()), f32::from(list.bottom()))
+        })
+    };
+    let wheel = |cx: &mut TestAppContext, list: &'static str| {
+        ui.act(cx, |window, cx| {
+            window.scroll(list, ScrollDelta::Pixels(point(px(0.), px(-5000.))), cx);
+        });
+    };
+
+    ui.perform(cx, &registry::SETTINGS);
+    ui.wait_for(cx, "settings-sections").await;
+    let last = || gpui_kit::ElementId::from("settings-tools");
+    let (entry, list) = bottoms(cx, "settings-sections", last());
+    assert!(list < 560. && entry > list, "{entry} {list}");
+    wheel(cx, "settings-sections");
+    let (entry, list) = bottoms(cx, "settings-sections", last());
+    assert!(entry <= list + 0.5, "{entry} {list}");
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "settings-sections").await;
+
+    ui.perform(cx, &registry::GUIDE);
+    ui.wait_for(cx, "guide-steps").await;
+    let last = || gpui_kit::ElementId::from(("guide-step", 9usize));
+    let (entry, list) = bottoms(cx, "guide-steps", last());
+    assert!(list < 560. && entry > list, "{entry} {list}");
+    // Going on by keyboard keeps the step in view
+    for _ in 0..9 {
+        ui.press(cx, "right");
+    }
+    let (entry, list) = bottoms(cx, "guide-steps", last());
+    assert!(entry <= list + 0.5, "{entry} {list}");
+}
+
+#[gpui_kit::test]
+async fn the_pages_of_simple_mode_give_way_to_the_buttons_beside_them(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["branch", "-m", "feature/someone/20261229-a-long-branch-name"]);
+    let ui = Ui::repo(cx, &repo, true).await;
+    smallest(&ui, cx);
+    for size in [16., 21.] {
+        for language in ["en", "zh-Hans", "ja"] {
+            ui.act(cx, |_, cx| {
+                update_settings(cx, |settings| settings.language = Some(language.into()));
+                Theme::update(cx, |theme| theme.font_size = px(size));
+            });
+            let (_, end) = span(&ui, cx, "redo");
+            assert!(end <= 880., "{language} at {size}: {end}");
+            let (left, right) = span(&ui, cx, "toolbar-center");
+            assert!(right - left > 90., "{language} at {size}: {left} {right}");
+        }
+    }
+}

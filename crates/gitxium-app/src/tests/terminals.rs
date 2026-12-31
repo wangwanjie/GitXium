@@ -771,3 +771,44 @@ async fn output_without_an_end_does_not_hold_up_the_window(cx: &mut TestAppConte
     other.end();
     assert!(other.wait_gone(Duration::from_secs(5)));
 }
+
+#[gpui_kit::test]
+async fn the_tab_in_front_stays_in_view_among_many(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, true).await;
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    ui.open_terminal(cx).await;
+    for _ in 0..11 {
+        ui.perform(cx, &registry::NEW_TERMINAL);
+        ui.shell_in_front(cx).await;
+    }
+    let terminals = ui.terminals(cx);
+    let ids: Vec<u64> = cx.update(|cx| terminals.read(cx).tabs().iter().map(|tab| tab.id).collect());
+    let in_view = |cx: &mut TestAppContext, ix: usize| {
+        ui.act(cx, |window, _| {
+            let list = window.find("terminal-tab-list").bounds();
+            let tab = window.find(("terminal-tab", ids[ix])).bounds();
+            let hide = window.find("terminal-hide").bounds();
+            assert!(hide.right() <= crate::windows::MIN_SIZE.width, "{hide:?}");
+            tab.left() >= list.left() - px(0.5) && tab.right() <= list.right() + px(0.5)
+        })
+    };
+    assert!(in_view(cx, 11) && !in_view(cx, 0));
+    ui.act(cx, |window, cx| {
+        window.scroll(
+            "terminal-tab-list",
+            ScrollDelta::Pixels(point(px(0.), px(5000.))),
+            cx,
+        );
+    });
+    assert!(in_view(cx, 0) && !in_view(cx, 11));
+    // What a shell does in the meantime leaves the tabs where they were scrolled to
+    ui.act(cx, |_, cx| {
+        terminals.update(cx, |terminals, cx| terminals.rename(ids[11], "Server", cx));
+    });
+    assert!(in_view(cx, 0));
+    ui.act(cx, |_, cx| {
+        terminals.update(cx, |terminals, cx| terminals.activate(ids[10], cx));
+    });
+    assert!(in_view(cx, 10));
+}

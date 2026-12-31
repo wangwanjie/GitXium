@@ -44,6 +44,10 @@ impl Widths {
         self.opening.insert(path.to_owned(), Default::default());
     }
 
+    pub fn is_opening(&self, path: &Path) -> bool {
+        self.opening.contains_key(path)
+    }
+
     /// `ix` is where the tab was.
     pub fn close(&mut self, path: &Path, ix: usize) {
         self.opening.remove(path);

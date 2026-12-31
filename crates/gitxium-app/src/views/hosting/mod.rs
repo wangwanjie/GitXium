@@ -564,6 +564,7 @@ impl HostingView {
             .child(
                 TabBar::new("hosting-kinds")
                     .segmented()
+                    .min_w_0()
                     .small()
                     .selected_index(kinds.iter().position(|kind| *kind == self.kind).unwrap_or(0))
                     .child(Tab::new().label(t!("hosting.pulls")))

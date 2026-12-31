@@ -166,6 +166,7 @@ impl RescueView {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("rescue-sections")
             .segmented()
+            .min_w_0()
             .small()
             .selected_index(
                 Section::ALL

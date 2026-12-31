@@ -347,3 +347,53 @@ async fn a_tab_that_has_to_stay_is_not_dragged_away(cx: &mut TestAppContext) {
     ui.settle(cx).await;
     assert_eq!(ui.tab_paths(cx), [paths([&a, &b, &c])]);
 }
+
+// ---- More tabs than fit ----
+
+/// Left and right edge of a tab, and of what lies behind all tabs.
+fn edges(ui: &Ui, cx: &mut TestAppContext, tab: usize) -> (f32, f32, f32) {
+    ui.act(cx, |window, _| {
+        let (tab, end) = (
+            window.find(("tab", tab)).bounds(),
+            window.find("new-tab").bounds().right(),
+        );
+        (tab.left().into(), tab.right().into(), end.into())
+    })
+}
+
+#[gpui_kit::test]
+async fn tabs_that_do_not_fit_can_be_scrolled(cx: &mut TestAppContext) {
+    let repos: Vec<TestRepo> = (0..14).map(|_| TestRepo::new()).collect();
+    let ui = Ui::repo(cx, &repos[0], false).await;
+    for repo in &repos[1..] {
+        ui.open_tab(cx, repo.path()).await;
+    }
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    ui.settle(cx).await;
+    ui.press(cx, "ctrl-tab");
+    ui.press(cx, "ctrl-shift-tab");
+    // A tab is followed until it has grown
+    ui.rest(cx);
+
+    // The tabs give way, not what is beside them, and the one in front is in view
+    let last = repos.len() - 1;
+    let (left, right, end) = edges(&ui, cx, last);
+    let width = f32::from(crate::windows::MIN_SIZE.width);
+    assert!(end < width, "the button ends at {end}");
+    assert!(left > 0. && right < end, "{left} {right} {end}");
+    let first = edges(&ui, cx, 0).0;
+
+    // A plain wheel is enough, and both ends can be reached
+    let wheel = |cx: &mut TestAppContext, y: f32| {
+        ui.act(cx, |window, cx| {
+            window.scroll("tabs", ScrollDelta::Pixels(point(px(0.), px(y))), cx);
+        });
+    };
+    wheel(cx, 5000.);
+    let start = edges(&ui, cx, 0).0;
+    let home = ui.act(cx, |window, _| window.find("home-tab").bounds().right());
+    assert!(start > first && start >= f32::from(home), "{first} {start}");
+    wheel(cx, -5000.);
+    let (back, right, _) = edges(&ui, cx, last);
+    assert!(back > start && right < end, "{back} {right} {end}");
+}

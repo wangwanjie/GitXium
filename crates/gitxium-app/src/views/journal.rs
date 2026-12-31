@@ -219,6 +219,7 @@ impl JournalView {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("journal-tabs")
             .segmented()
+            .min_w_0()
             .small()
             .selected_index(usize::from(self.shows_tasks))
             .child(Tab::new().label(t!("app.handover.tab_steps")))
@@ -234,6 +235,7 @@ impl JournalView {
     fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("journal-filter")
             .segmented()
+            .min_w_0()
             .small()
             .selected_index(
                 Filter::ALL

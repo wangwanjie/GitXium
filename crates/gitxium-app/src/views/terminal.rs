@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use gitxium_terminal::{Found, Step};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription,
-    TestSupportExt as _, Window, canvas,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, Styled as _,
+    Subscription, TestSupportExt as _, Window, canvas,
     component::{ActiveTheme as _, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -42,6 +42,10 @@ pub struct TerminalPanel {
     focus: FocusHandle,
     /// Views of the panes that have been shown.
     panes: HashMap<u64, Entity<PaneView>>,
+    /// Scrolls the tabs above the screens.
+    strip: ScrollHandle,
+    /// The tab in front that was last brought into view, with its position.
+    revealed: Option<(u64, usize)>,
     find: Finder,
     _steps: Option<Subscription>,
     /// The pane whose matches are marked.
@@ -60,6 +64,8 @@ impl TerminalPanel {
             state,
             focus: cx.focus_handle(),
             panes: HashMap::new(),
+            strip: ScrollHandle::new(),
+            revealed: None,
             find: None,
             _steps: None,
             searched: None,
@@ -80,6 +86,16 @@ impl TerminalPanel {
             .flat_map(Tab::panes)
             .map(|pane| pane.id)
             .collect();
+        // Only when it changes, or a title set by a shell would undo scrolling by hand
+        let front = state
+            .active()
+            .and_then(|front| Some((front.id, state.tabs().iter().position(|tab| tab.id == front.id)?)));
+        if self.revealed != front {
+            self.revealed = front;
+            if let Some((_, ix)) = front {
+                self.strip.scroll_to_item(ix);
+            }
+        }
         let gone = |pane: &Entity<PaneView>| !ids.contains(&pane.read(cx).id());
         // Its successor gets the keyboard, or it would go to the repository in the middle of typing
         let orphaned = self

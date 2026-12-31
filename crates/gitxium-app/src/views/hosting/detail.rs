@@ -139,6 +139,7 @@ impl HostingView {
                         h_flex().child(
                             TabBar::new("pull-parts")
                                 .segmented()
+                                .min_w_0()
                                 .small()
                                 .selected_index(parts.iter().position(|part| *part == self.part).unwrap_or(0))
                                 .child(Tab::new().label(t!("hosting.talk")))

@@ -16,10 +16,15 @@ fn with_worktrees(names: &[&str]) -> (TestRepo, Vec<PathBuf>) {
         repo.repo
             .add_worktree(&path, &format!("agent/{name}"), true)
             .unwrap();
-        path.canonicalize().unwrap()
+        real(&path)
     });
     let paths = paths.collect();
     (repo, paths)
+}
+
+/// As the client writes it: without the `\\?\` that Windows puts in front.
+fn real(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap()
 }
 
 fn listed(settings: &mut Settings, paths: &[&Path]) {
@@ -275,9 +280,9 @@ async fn a_detached_worktree_of_a_bare_repository_names_its_commit(cx: &mut Test
     repo.git(&["clone", "-q", "--bare", ".", &bare.to_string_lossy()]);
     let (bare_text, path_text) = (bare.to_string_lossy(), path.to_string_lossy());
     repo.git(&["-C", &bare_text, "worktree", "add", "-q", "--detach", &path_text]);
-    let bare = bare.canonicalize().unwrap();
+    let bare = real(&bare);
     let ui = Ui::open(cx, Vec::new(), |settings| listed(settings, &[&bare])).await;
-    let detached = row(&path.canonicalize().unwrap());
+    let detached = row(&real(&path));
     ui.wait_badge(cx, &detached, "Clean").await;
     let commit = repo.git(&["rev-parse", "HEAD"]);
     let branch = ui.act(cx, |window, _| {

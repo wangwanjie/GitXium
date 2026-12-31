@@ -6,6 +6,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gitxium_core::{
@@ -35,7 +36,7 @@ use gpui_kit::{
 
 use crate::{
     format,
-    state::{Load, RepoState, language, repo::SLOW_AFTER},
+    state::{Load, RepoState, language, marks::Marks, repo::SLOW_AFTER},
     views::{
         common,
         content_pane::{ContentPane, ContentRequest},
@@ -48,6 +49,8 @@ use crate::{
 const EDITOR_LIMIT: u64 = 2 << 20;
 /// Files with more lines do without their stories. Blame takes seconds there.
 const STORY_LINES: usize = 20_000;
+/// Blame waits this long, so that files that are only passed on the way to another one do without.
+const BLAME_AFTER: Duration = Duration::from_millis(150);
 const BLAME_WIDTH: f32 = 17.;
 const MAP_WIDTH: f32 = 84.;
 /// The height of a line in the small picture, unless the text is short of it.
@@ -114,6 +117,30 @@ impl Text {
     }
 }
 
+/// The first line of every change, in order.
+fn starts(marks: &LineMarks) -> Vec<usize> {
+    let added = marks.added.iter().map(|range| range.start);
+    let mut all: Vec<usize> = added.chain(marks.removed.iter().copied()).collect();
+    all.sort_unstable();
+    all
+}
+
+/// Where lines were added and where some are gone, from 0 to 1, as far as that can be told apart.
+fn places(marks: &LineMarks, lines: usize) -> Vec<(Range<f32>, (bool, bool))> {
+    let added = marks.added.iter().map(|range| (range.clone(), (true, false)));
+    let removed = marks.removed.iter().map(|line| (*line..*line, (false, true)));
+    let mut all: Vec<_> = added.chain(removed).collect();
+    all.sort_by_key(|(rows, _)| rows.start);
+    let mut places = Marks::new(lines);
+    for (rows, kind) in all {
+        places.add(rows, kind, |known, one| {
+            known.0 |= one.0;
+            known.1 |= one.1;
+        });
+    }
+    places.all
+}
+
 /// `None` stands for a file that is no text or too long.
 type Loaded = Option<Arc<Text>>;
 
@@ -146,6 +173,12 @@ pub struct CodeView {
     marks: Rc<RefCell<LineMarks>>,
     marks_shown: Rc<Cell<bool>>,
     marks_generation: u64,
+    /// Made from the marks once, as a file can have thousands and is drawn with every step of scrolling.
+    changes: Vec<usize>,
+    places: Vec<(Range<f32>, (bool, bool))>,
+    /// How often Git was asked for the blame.
+    #[cfg(test)]
+    pub blames: usize,
     blame: Load<Arc<Vec<BlameLine>>>,
     stories: Rc<RefCell<Vec<Story>>>,
     /// Rows above lines, which hold the stories.
@@ -182,6 +215,10 @@ impl CodeView {
             marks: Rc::default(),
             marks_shown: Rc::new(Cell::new(extras.marks)),
             marks_generation: 0,
+            changes: vec![],
+            places: vec![],
+            #[cfg(test)]
+            blames: 0,
             blame: Load::default(),
             stories: Rc::default(),
             pads: Rc::default(),
@@ -218,7 +255,9 @@ impl CodeView {
         self.cancel = Cancel::new();
         self.text.clear();
         self.blame.clear();
-        self.marks.take();
+        // Those of the file before may still be on their way
+        self.marks_generation += 1;
+        self.set_marks(LineMarks::default());
         self.stories.take();
         self.pads.borrow_mut().clear();
         self.editor = None;
@@ -342,7 +381,7 @@ impl CodeView {
                     return;
                 }
                 // The text can be read without them, and a diff says what went wrong
-                *this.marks.borrow_mut() = marks.unwrap_or_default();
+                this.set_marks(marks.unwrap_or_default());
                 this.at_change = None;
                 if std::mem::take(&mut this.begin_at_change) && this.extras.marks {
                     this.go_to_change(0, cx);
@@ -356,6 +395,12 @@ impl CodeView {
         .detach();
     }
 
+    fn set_marks(&mut self, marks: LineMarks) {
+        self.changes = starts(&marks);
+        self.places = places(&marks, self.line_count());
+        self.marks.replace(marks);
+    }
+
     /// Needed for the stories as well as for the lines themselves.
     fn load_blame(&mut self, cx: &mut Context<Self>) {
         let (Some(request), Some(Some(text))) = (self.request.clone(), self.text.value.clone()) else {
@@ -366,11 +411,24 @@ impl CodeView {
             return;
         }
         let generation = self.blame.begin();
-        let repo = self.repo.read(cx).repo.clone();
+        // Looking at a file downloads nothing
+        let (repo, cancel) = (self.repo.read(cx).repo.offline(), self.cancel.clone());
         cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BLAME_AFTER).await;
+            let wanted = this.update(cx, |this, _| {
+                let wanted = this.blame.is_current(generation);
+                #[cfg(test)]
+                {
+                    this.blames += usize::from(wanted);
+                }
+                wanted
+            });
+            if !matches!(wanted, Ok(true)) {
+                return;
+            }
             let result = cx
                 .background_spawn(async move {
-                    let blame = repo.blame(&request.path, Some(&request.commit))?;
+                    let blame = repo.blame_until(&request.path, Some(&request.commit), &cancel)?;
                     let stories = stories(text.landmarks.clone(), &blame);
                     Ok((Arc::new(blame), stories))
                 })
@@ -477,27 +535,14 @@ impl CodeView {
 
     // ---- Changes ----
 
-    /// The first line of every change, in order.
-    fn changes(&self) -> Vec<usize> {
-        let marks = self.marks.borrow();
-        let mut changes: Vec<usize> = marks
-            .added
-            .iter()
-            .map(|range| range.start)
-            .chain(marks.removed.iter().copied())
-            .collect();
-        changes.sort_unstable();
-        changes
-    }
-
     /// Which change was gone to, counted from 1, and how many there are.
     pub fn place(&self) -> (usize, usize) {
-        let count = self.changes().len();
+        let count = self.changes.len();
         (self.at_change.map_or(0, |ix| (ix + 1).min(count)), count)
     }
 
     pub fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.changes().len();
+        let count = self.changes.len();
         let next = match self.at_change {
             Some(ix) if forward => (ix + 1).min(count.saturating_sub(1)),
             Some(ix) => ix.saturating_sub(1),
@@ -507,7 +552,7 @@ impl CodeView {
     }
 
     fn go_to_change(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(line) = self.changes().get(ix).copied() else {
+        let Some(line) = self.changes.get(ix).copied() else {
             return;
         };
         self.at_change = Some(ix);
@@ -725,8 +770,10 @@ impl CodeView {
             }
         }
         if self.extras.marks {
-            let removed = self.marks.borrow().removed.clone();
-            for line in removed {
+            let marks = self.marks.borrow();
+            let near = marks.removed.partition_point(|line| *line < visible.start);
+            let removed = marks.removed[near..].iter().copied();
+            for line in removed.take_while(|line| *line <= visible.end) {
                 let editor = editor.read(cx);
                 // Behind the last line there is only the end of that
                 let row = editor
@@ -835,17 +882,16 @@ impl CodeView {
         if !self.extras.marks {
             return vec![];
         }
-        let total = self.line_count() as f32;
-        let marks = self.marks.borrow();
-        let added = marks.added.iter().map(|range| {
-            let place = range.start as f32 / total..range.end as f32 / total;
-            (place, cx.theme().success)
+        let theme = cx.theme();
+        let places = self.places.iter().map(|(place, kind)| {
+            let color = match kind {
+                (true, true) => theme.warning,
+                (true, false) => theme.success,
+                _ => theme.danger,
+            };
+            (place.clone(), color)
         });
-        let removed = marks.removed.iter().map(|line| {
-            let place = *line as f32 / total;
-            (place..place, cx.theme().danger)
-        });
-        added.chain(removed).collect()
+        places.collect()
     }
 
     fn render_strip(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -861,7 +907,7 @@ impl CodeView {
                     let line = (place * this.line_count() as f32) as usize;
                     // To a change if one is near, as those are what the strip shows
                     let near = this.line_count() / 50 + 1;
-                    let changes = this.changes();
+                    let changes = &this.changes;
                     let nearest = (0..changes.len()).min_by_key(|ix| changes[*ix].abs_diff(line));
                     match nearest.filter(|ix| changes[*ix].abs_diff(line) <= near) {
                         Some(ix) => this.go_to_change(ix, cx),
@@ -1130,12 +1176,30 @@ impl Render for CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::marks::MAX_MARKS;
 
     #[test]
     fn lines_are_measured_for_the_small_picture() {
         let text = Text::new("a.rs", "fn a() {\n\tone\n\n    two  \n}".into());
         assert_eq!(text.extents, [(0, 8), (4, 7), (0, 0), (4, 7), (0, 1)]);
         assert_eq!(Text::new("a", "长".repeat(1000)).extents.len(), 1);
+    }
+
+    #[test]
+    fn many_changes_become_few_places() {
+        let marks = LineMarks {
+            added: (0..10_000).map(|ix| ix * 2..ix * 2 + 1).collect(),
+            removed: vec![20_000],
+        };
+        assert_eq!(starts(&marks).len(), 10_001);
+        assert!(places(&marks, 20_000).len() <= MAX_MARKS);
+        // Apart from each other they stay so, in the order of the text
+        let few = LineMarks {
+            added: vec![90..95, 97..98],
+            removed: vec![10],
+        };
+        let kinds: Vec<_> = places(&few, 100).into_iter().map(|(_, kind)| kind).collect();
+        assert_eq!(kinds, [(false, true), (true, false), (true, false)]);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! Ctrl with Alt is AltGr and types characters, and a symbol typed with Shift arrives as that symbol without Shift,
 //! so Shift with `=` is written `+`.
 
+use gitxium_i18n::t;
 use gpui_kit::OperatingSystem;
 
 use super::registry::{self, Command};
@@ -50,8 +51,8 @@ impl Keys {
 pub struct Scheme {
     /// Stable: settings store it.
     pub id: &'static str,
-    /// The name of a program, which is the same in every language.
-    pub name: &'static str,
+    /// The name of a program, which is the same in every language; see `label`.
+    name: Option<&'static str>,
     keys: &'static [(&'static Command, Keys)],
 }
 
@@ -59,6 +60,11 @@ pub struct Scheme {
 pub const ALL: &[&Scheme] = &[&SOURCETREE, &JETBRAINS, &GITXIUM];
 
 impl Scheme {
+    pub fn label(&self) -> String {
+        self.name
+            .map_or_else(|| t!("app.scheme.classic").to_string(), str::to_owned)
+    }
+
     /// An unknown name, for example from a newer version, counts as no choice.
     pub fn of(settings: &Settings) -> &'static Self {
         let chosen = settings.key_scheme.as_deref();
@@ -76,13 +82,13 @@ impl Scheme {
 /// The keys of versions up to 0.2: the base as it is.
 pub static GITXIUM: Scheme = Scheme {
     id: "gitxium",
-    name: "GitXium",
+    name: Some("GitXium"),
     keys: &[],
 };
 
 static SOURCETREE: Scheme = Scheme {
     id: "sourcetree",
-    name: "SourceTree",
+    name: None,
     keys: &[
         // "Show Repository Browser"
         (&registry::SHOW_PROJECTS, Keys::same(&["secondary-0"])),
@@ -131,7 +137,7 @@ static SOURCETREE: Scheme = Scheme {
 
 static JETBRAINS: Scheme = Scheme {
     id: "jetbrains",
-    name: "JetBrains",
+    name: Some("JetBrains"),
     keys: &[
         // The tool windows "Project", "Commit" and "Version Control"
         (
@@ -250,7 +256,7 @@ mod tests {
                         space,
                         ..Settings::default()
                     };
-                    (settings, os, format!("{} on {os:?} with {space:?}", scheme.name))
+                    (settings, os, format!("{} on {os:?} with {space:?}", scheme.id))
                 })
             })
         })
@@ -304,19 +310,19 @@ mod tests {
                 assert!(
                     registry::ALL.contains(command),
                     "{}: {} is not registered",
-                    scheme.name,
+                    scheme.id,
                     command.id
                 );
                 assert!(
                     seen.insert(command.id),
                     "{}: {} is there twice",
-                    scheme.name,
+                    scheme.id,
                     command.id
                 );
                 assert!(
                     !command.menu_only,
                     "{}: {} is only in menus",
-                    scheme.name, command.id
+                    scheme.id, command.id
                 );
             }
         }

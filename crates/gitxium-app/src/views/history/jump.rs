@@ -44,6 +44,10 @@ pub(super) struct Jump {
     /// Places in the list, in its order.
     rows: Arc<Vec<usize>>,
     at: usize,
+    /// The commit at that place, which finds it again in another list.
+    current: Option<String>,
+    /// A step to take once the rows are known for the list on screen.
+    step: Option<bool>,
     problem: Option<Problem>,
     /// It may still come, as the history is being read.
     waiting: bool,
@@ -145,6 +149,8 @@ impl Jump {
             list: CommitList::default(),
             rows: Arc::default(),
             at: 0,
+            current: None,
+            step: None,
             problem: None,
             waiting: false,
             generation: 0,
@@ -155,6 +161,8 @@ impl Jump {
         self.generation += 1;
         self.text.clear();
         self.rows = Arc::default();
+        self.current = None;
+        self.step = None;
         self.problem = None;
         self.waiting = false;
     }
@@ -167,10 +175,7 @@ impl HistoryView {
         if text.is_empty() {
             return;
         }
-        let is_same = self
-            .rows(cx)
-            .is_some_and(|list| self.jump.list.is_same_load(list));
-        if self.jump.text == text && is_same && !self.jump.rows.is_empty() {
+        if self.jump.text == text && !self.jump.rows.is_empty() {
             self.step_jump(forward, window, cx);
             return;
         }
@@ -227,17 +232,28 @@ impl HistoryView {
 
     fn take_jump(&mut self, found: Found, list: CommitList, window: &mut Window, cx: &mut Context<Self>) {
         let is_loading = self.list(cx).is_loading();
+        let is_missing = found.rows.is_empty() || found.outside.is_some();
+        let is_outdated = self.rows(cx).is_some_and(|now| {
+            let has_grown = now.len() != list.len();
+            !list.is_empty() && !now.is_same_load(&list) || is_missing && !is_loading && has_grown
+        });
+        if is_outdated {
+            // The rows are those of a list that has been replaced meanwhile, or that went on
+            self.look_for_jump(window, cx);
+            return;
+        }
         self.jump.list = list;
         self.jump.rows = Arc::new(found.rows);
         self.jump.at = found.best;
         self.jump.problem = None;
         if let Some(id) = found.outside {
             self.jump.rows = Arc::default();
-            if self.path.is_none() && self.repo.read(cx).scope().refs != ScopeRefs::All {
+            if is_loading {
+                // It may only not have been read yet
+                self.jump.waiting = true;
+            } else if self.path.is_none() && self.repo.read(cx).scope().refs != ScopeRefs::All {
                 // Other branches were chosen, and this one belongs to none of them
                 self.reveal(&id, window, cx);
-            } else if is_loading {
-                self.jump.waiting = true;
             } else {
                 self.jump.problem = Some(Problem::Unlisted);
             }
@@ -252,6 +268,16 @@ impl HistoryView {
                 };
                 self.jump.problem = Some(problem);
             }
+        } else if let Some(forward) = self.jump.step.take() {
+            let current = self.jump.current.as_ref();
+            let row = current.and_then(|id| self.jump.list.position(id));
+            match row.and_then(|row| self.jump.rows.binary_search(&row).ok()) {
+                Some(at) => {
+                    self.jump.at = at;
+                    self.step_jump(forward, window, cx);
+                }
+                None => self.show_jump(window, cx),
+            }
         } else {
             self.show_jump(window, cx);
         }
@@ -261,6 +287,15 @@ impl HistoryView {
     fn step_jump(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.jump.rows.len();
         if count == 0 {
+            return;
+        }
+        if !self
+            .rows(cx)
+            .is_some_and(|list| self.jump.list.is_same_load(list))
+        {
+            // Commits came or went, and the rows are those of others now
+            self.jump.step = Some(forward);
+            self.look_for_jump(window, cx);
             return;
         }
         self.jump.at = if forward {
@@ -275,6 +310,7 @@ impl HistoryView {
         let Some(ix) = self.jump.rows.get(self.jump.at).copied() else {
             return;
         };
+        self.jump.current = self.jump.list.id(ix);
         self.close_diff(cx);
         self.marks.clear();
         if self.row_of_commit(ix).is_none() {

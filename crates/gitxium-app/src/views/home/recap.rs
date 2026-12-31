@@ -37,6 +37,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems,
 };
+use jiff::ZonedDateTime;
 
 use super::{
     Home, HomeEvent,
@@ -73,11 +74,29 @@ enum Choice {
 }
 
 /// The period as the user chose it. "Today" is another day when it is read again tomorrow.
-fn period_of(choice: &Choice) -> Option<Period> {
+fn period_of(choice: &Choice, cx: &App) -> Option<Period> {
     match choice {
-        Choice::Span(span) => Period::current(*span).ok(),
+        Choice::Span(span) => Period::of(*span, &now(cx)).ok(),
         Choice::Custom(period) => Some(period.clone()),
     }
+}
+
+#[cfg(not(test))]
+fn now(_: &App) -> ZonedDateTime {
+    ZonedDateTime::now()
+}
+
+/// What the clock says, instead of the one of this computer.
+#[cfg(test)]
+pub struct Clock(pub ZonedDateTime);
+
+#[cfg(test)]
+impl gpui_kit::Global for Clock {}
+
+#[cfg(test)]
+fn now(cx: &App) -> ZonedDateTime {
+    cx.try_global::<Clock>()
+        .map_or_else(ZonedDateTime::now, |clock| clock.0.clone())
 }
 
 /// What the commits depend on. Anything else only changes how they are shown.
@@ -149,8 +168,10 @@ impl Drop for Reading {
 
 pub struct RecapPage {
     choice: Choice,
+    /// The days that `outcomes` are about. Another day may have begun since.
+    period: Option<Period>,
     basis: Basis,
-    /// What was read for the current period, by folder.
+    /// By folder.
     outcomes: HashMap<PathBuf, Arc<Outcome>>,
     reading: Option<Reading>,
     shown: Shown,
@@ -238,6 +259,7 @@ impl RecapPage {
         cx.observe_global::<AppSettings>(Self::settings_changed).detach();
         let mut this = Self {
             choice: Choice::Span(Span::Today),
+            period: None,
             basis: basis(cx),
             outcomes: HashMap::new(),
             reading: None,
@@ -257,12 +279,27 @@ impl RecapPage {
         self.focus.focus(window, cx);
     }
 
+    /// For when the page comes into view.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        if self.is_outdated(cx) {
+            self.read_again(cx);
+        } else if self.reading.is_none() {
+            // There may be new commits. What is known stays on screen until then
+            self.read(self.basis.places.clone(), cx);
+        }
+    }
+
+    /// Whether the chosen days are others by now.
+    fn is_outdated(&self, cx: &App) -> bool {
+        period_of(&self.choice, cx) != self.period
+    }
+
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let basis = basis(cx);
         if basis != self.basis {
             let same_question = basis.emails == self.basis.emails && basis.merges == self.basis.merges;
             self.basis = basis;
-            if same_question {
+            if same_question && !self.is_outdated(cx) {
                 // Only other repositories: what is known of the rest stays on screen
                 self.read_missing(cx);
             } else {
@@ -279,6 +316,7 @@ impl RecapPage {
 
     /// Forgets what is known, for another period or because the repositories may have changed.
     fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.period = period_of(&self.choice, cx);
         self.outcomes.clear();
         self.shown = Shown::default();
         self.cursor = None;
@@ -287,16 +325,20 @@ impl RecapPage {
     }
 
     fn read_missing(&mut self, cx: &mut Context<Self>) {
-        self.reading = None;
-        cx.notify();
-        let Some(period) = period_of(&self.choice) else {
-            return;
-        };
         let missing = self.basis.places.iter();
         let missing = missing.filter(|place| !self.outcomes.contains_key(&place.path));
+        self.read(missing.cloned().collect(), cx);
+    }
+
+    fn read(&mut self, places: Vec<Place>, cx: &mut Context<Self>) {
+        self.reading = None;
+        cx.notify();
+        let Some(period) = self.period.clone() else {
+            return;
+        };
         let request = Request {
-            places: missing.cloned().collect(),
-            period: period.clone(),
+            places,
+            period,
             emails: self.basis.emails.clone(),
             merges: self.basis.merges,
         };
@@ -348,7 +390,7 @@ impl RecapPage {
 
     /// Shows what is known by now.
     fn arrange_again(&mut self, cx: &mut Context<Self>) {
-        let Some(period) = period_of(&self.choice) else {
+        let Some(period) = self.period.clone() else {
             return;
         };
         let places = self.basis.places.iter();
@@ -715,7 +757,7 @@ impl RecapPage {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let period = period_of(&self.choice).map(|period| period.title());
+        let period = self.period.as_ref().map(Period::title);
         let spans = Span::ALL.into_iter().map(|span| {
             let (id, label) = span_name(span);
             Button::new(id)
@@ -780,7 +822,7 @@ impl RecapPage {
                             .label(t!("recap.period.custom"))
                             .selected(matches!(self.choice, Choice::Custom(_)))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let days = period_of(&this.choice)
+                                let days = period_of(&this.choice, cx)
                                     .map_or_else(Default::default, |period| [period.first(), period.last()]);
                                 ask_period(cx.entity(), days, false, window, cx);
                             })),

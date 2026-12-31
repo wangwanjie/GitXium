@@ -50,6 +50,10 @@ pub struct Revisions {
     entries: Rc<Vec<Entry>>,
     selected: usize,
     generation: u64,
+    /// The entries do not answer what was typed last.
+    finding: bool,
+    /// Enter was pressed meanwhile, and is about the answer.
+    enter_due: bool,
     choose: Choose,
     scroll: UniformListScrollHandle,
     glide: Glide,
@@ -65,7 +69,6 @@ pub fn ask(
 ) {
     let picker = cx.new(|cx| Revisions::new(repo.clone(), Rc::new(choose), window, cx));
     let filter = picker.read(cx).filter.clone();
-    filter.update(cx, |input, cx| input.focus(window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .entrance(crate::motion::DIALOG)
@@ -73,6 +76,8 @@ pub fn ask(
             .title(t!("browse.revision.title"))
             .child(picker.clone())
     });
+    // Not before: the dialog gives the focus back to whatever had it when it was opened
+    filter.update(cx, |input, cx| input.focus(window, cx));
 }
 
 impl Revisions {
@@ -82,7 +87,8 @@ impl Revisions {
             &filter,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.find(cx),
+                InputEvent::Change => this.find(window, cx),
+                InputEvent::PressEnter { .. } if this.finding => this.enter_due = true,
                 InputEvent::PressEnter { .. } => this.confirm(this.selected, window, cx),
                 _ => {}
             },
@@ -93,24 +99,28 @@ impl Revisions {
             entries: Rc::default(),
             selected: 0,
             generation: 0,
+            finding: false,
+            enter_due: false,
             choose,
             scroll: UniformListScrollHandle::new(),
             glide: Glide::default(),
             _subscription: subscription,
         };
-        this.find(cx);
+        this.find(window, cx);
         this
     }
 
     /// In the background: a repository can have a hundred thousand branches and more commits.
-    fn find(&mut self, cx: &mut Context<Self>) {
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.finding = true;
+        self.enter_due = false;
         let generation = self.generation;
         let text = self.filter.read(cx).value().trim().to_owned();
         let state = self.repo.read(cx);
         let refs = state.refs.value.clone().unwrap_or_default();
         let (commits, repo) = (state.history.value.clone(), state.repo.clone());
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let entries = cx
                 .background_spawn(async move {
                     let words = text.to_lowercase();
@@ -166,11 +176,15 @@ impl Revisions {
                     entries
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.generation == generation {
                     this.entries = Rc::new(entries);
                     this.selected = 0;
+                    this.finding = false;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    if std::mem::take(&mut this.enter_due) {
+                        this.confirm(0, window, cx);
+                    }
                     cx.notify();
                 }
             });

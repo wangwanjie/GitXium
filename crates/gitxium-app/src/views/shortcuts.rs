@@ -359,7 +359,7 @@ pub fn explain_changes(window: &mut Window, cx: &mut App) {
         update_settings(cx, |settings| settings.scheme_explained = true);
         if is_new {
             explain::<SchemeNotice>(
-                t!("app.scheme.explain", name = Scheme::of(settings(cx)).name),
+                t!("app.scheme.explain", name = Scheme::of(settings(cx)).label()),
                 "keep-keys",
                 t!("app.scheme.keep"),
                 |settings| settings.key_scheme = Some(schemes::GITXIUM.id.into()),

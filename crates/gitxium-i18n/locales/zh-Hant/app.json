@@ -1308,6 +1308,7 @@
   "app.saved.not_uploaded": "尚未上傳。",
   "app.saved.publish": "上傳…",
   "app.saved.view": "檢視版本",
+  "app.scheme.classic": "經典",
   "app.scheme.explain": "快速鍵已改為 {name} 的習慣，你改過的按鍵不變。其他方案在設定中。",
   "app.scheme.hint": "所有命令的預設按鍵。你自己改過的按鍵一律優先。",
   "app.scheme.keep": "沿用舊按鍵",

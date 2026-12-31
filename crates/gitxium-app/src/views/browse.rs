@@ -109,6 +109,16 @@ struct Version {
     name: String,
 }
 
+/// The rows of the list and the outline they point into. Made in the background, so both may be older than what was
+/// chosen last.
+#[derive(Default)]
+struct Listed {
+    outline: Arc<Outline>,
+    rows: Vec<Row>,
+    /// Whether a folder is open.
+    any_open: bool,
+}
+
 struct Opened {
     window: AnyWindowHandle,
     view: WeakEntity<BrowseView>,
@@ -188,7 +198,14 @@ pub struct BrowseView {
     shape: Shape,
     /// The folders the other list had open.
     other_toggled: std::collections::HashSet<String>,
-    rows: Arc<Vec<Row>>,
+    listed: Arc<Listed>,
+    listed_generation: u64,
+    /// The rows on screen are not yet those that were asked for.
+    arranging: bool,
+    /// Where to bring the selected row once it is listed.
+    scroll_due: Option<ScrollStrategy>,
+    /// Enter was pressed in the filter before its answer was there.
+    enter_due: bool,
     cancel: Cancel,
     filter: Entity<InputState>,
     /// The path the keyboard is on, a file or a folder.
@@ -223,19 +240,13 @@ impl BrowseView {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
+                        this.enter_due = false;
                         this.shape.filter = this.filter.read(cx).value().trim().to_lowercase();
                         this.arrange(cx);
                     }
-                    // To the first file found, as the folders above it are only there to tell where it is
                     InputEvent::PressEnter { .. } => {
-                        let first = this.rows.iter().find_map(|row| match row {
-                            Row::File { ix, .. } => Some(this.outline.files[*ix].path.clone()),
-                            Row::Folder { .. } => None,
-                        });
-                        if let Some(path) = first {
-                            this.select(path, window, cx);
-                            this.focus.focus(window, cx);
-                        }
+                        this.enter_due = true;
+                        this.enter_list(window, cx);
                     }
                     _ => {}
                 },
@@ -271,7 +282,11 @@ impl BrowseView {
                 ..Shape::default()
             },
             other_toggled: Default::default(),
-            rows: Arc::default(),
+            listed: Arc::default(),
+            listed_generation: 0,
+            arranging: false,
+            scroll_due: None,
+            enter_due: false,
             cancel: Cancel::new(),
             filter,
             selected: None,
@@ -329,11 +344,16 @@ impl BrowseView {
             // Both decide what to begin with
             let (tree, detail) = (tree.await, detail.await);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.detail.finish(detail_generation, detail);
-                if this.tree.finish(generation, tree) {
-                    this.load_changes(window, cx);
-                    cx.notify();
+                if !this.tree.finish(generation, tree) {
+                    return;
                 }
+                this.detail.finish(detail_generation, detail);
+                if this.tree.error.is_some() {
+                    this.forget_version(window, cx);
+                } else {
+                    this.load_changes(window, cx);
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -346,6 +366,21 @@ impl BrowseView {
             });
         })
         .detach();
+    }
+
+    /// The files of the version before would pass for those of the one that cannot be read.
+    fn forget_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.value = None;
+        if self.detail.error.is_some() {
+            self.detail.value = None;
+        }
+        self.changes.clear();
+        self.outline_generation += 1;
+        self.outline = Arc::default();
+        self.arrange(cx);
+        self.selected = None;
+        self.shown = None;
+        self.show_file(window, cx);
     }
 
     fn load_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -411,7 +446,37 @@ impl BrowseView {
     }
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        self.rows = Arc::new(self.outline.rows(&self.shape));
+        self.listed_generation += 1;
+        self.arranging = true;
+        let generation = self.listed_generation;
+        let (outline, shape) = (self.outline.clone(), self.shape.clone());
+        cx.spawn(async move |this, cx| {
+            let listed = cx
+                .background_spawn(async move {
+                    let rows = outline.rows(&shape);
+                    let any_open = rows
+                        .iter()
+                        .any(|row| matches!(row, Row::Folder { open: true, .. }));
+                    Arc::new(Listed {
+                        outline,
+                        rows,
+                        any_open,
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.listed_generation != generation {
+                    return;
+                }
+                this.arranging = false;
+                this.listed = listed;
+                if let Some(strategy) = this.scroll_due.take() {
+                    this.scroll_to_selected(strategy);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -439,21 +504,44 @@ impl BrowseView {
     fn row_path<'a>(&'a self, row: &'a Row) -> &'a str {
         match row {
             Row::Folder { path, .. } => path,
-            Row::File { ix, .. } => &self.outline.files[*ix].path,
+            Row::File { ix, .. } => &self.listed.outline.files[*ix].path,
         }
     }
 
     fn current(&self) -> Option<usize> {
         let selected = self.selected.as_deref()?;
-        self.rows.iter().position(|row| self.row_path(row) == selected)
+        let mut rows = self.listed.rows.iter();
+        rows.position(|row| self.row_path(row) == selected)
+    }
+
+    /// Now, or as soon as the rows are there.
+    fn scroll_to_selected(&mut self, strategy: ScrollStrategy) {
+        if self.arranging {
+            self.scroll_due = Some(strategy);
+        } else if let Some(ix) = self.current() {
+            self.scroll.scroll_to_item(ix, strategy);
+        }
+    }
+
+    /// From the filter to the first file found, as the folders above it are only there to tell where it is.
+    fn enter_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.arranging || !std::mem::take(&mut self.enter_due) {
+            return;
+        }
+        let first = self.listed.rows.iter().find_map(|row| match row {
+            Row::File { .. } => Some(self.row_path(row).to_owned()),
+            Row::Folder { .. } => None,
+        });
+        if let Some(path) = first {
+            self.select(path, window, cx);
+            self.focus.focus(window, cx);
+        }
     }
 
     fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.outline.find(&path).map(|ix| self.outline.files[ix].clone());
         self.selected = Some(path);
-        if let Some(ix) = self.current() {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
+        self.scroll_to_selected(ScrollStrategy::Nearest);
         if file.is_some() {
             self.shown = file;
             self.show_file(window, cx);
@@ -462,13 +550,13 @@ impl BrowseView {
     }
 
     fn select_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.rows.get(ix).map(|row| self.row_path(row).to_owned()) {
+        if let Some(path) = self.listed.rows.get(ix).map(|row| self.row_path(row).to_owned()) {
             self.select(path, window, cx);
         }
     }
 
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.rows.len().saturating_sub(1);
+        let last = self.listed.rows.len().saturating_sub(1);
         let next = match self.current() {
             Some(ix) if forward => (ix + 1).min(last),
             Some(ix) => ix.saturating_sub(1),
@@ -479,7 +567,7 @@ impl BrowseView {
 
     fn jump(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ix = if last {
-            self.rows.len().saturating_sub(1)
+            self.listed.rows.len().saturating_sub(1)
         } else {
             0
         };
@@ -524,7 +612,7 @@ impl BrowseView {
         let Some(ix) = self.current() else {
             return;
         };
-        match &self.rows[ix] {
+        match &self.listed.rows[ix] {
             Row::Folder { path, open, .. } if *open != right => {
                 let path = path.clone();
                 self.toggle(&path, cx);
@@ -543,7 +631,7 @@ impl BrowseView {
     }
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.current().and_then(|ix| self.rows.get(ix)) else {
+        let Some(row) = self.current().and_then(|ix| self.listed.rows.get(ix)) else {
             return;
         };
         match row {
@@ -563,14 +651,8 @@ impl BrowseView {
         }
     }
 
-    fn any_open(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|row| matches!(row, Row::Folder { open: true, .. }))
-    }
-
     fn fold_all(&mut self, cx: &mut Context<Self>) {
-        let open = !self.any_open();
+        let open = !self.listed.any_open;
         for folder in self.outline.folders() {
             self.shape.set_open(&folder, open);
         }
@@ -590,9 +672,7 @@ impl BrowseView {
             self.shape.reveal(&path);
         }
         self.arrange(cx);
-        if let Some(ix) = self.current() {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
-        }
+        self.scroll_to_selected(ScrollStrategy::Center);
     }
 
     // ---- The file ----
@@ -906,8 +986,8 @@ impl BrowseView {
                 move |this, ix, window, cx| this.set_basis(shown[ix], window, cx),
             )
         });
-        let open = self.any_open();
-        let kinds = self.outline.kinds();
+        let open = self.listed.any_open;
+        let kinds = &self.outline.kinds;
         let chips = (only && kinds.len() > 1).then(|| {
             h_flex()
                 .flex_none()
@@ -915,7 +995,7 @@ impl BrowseView {
                 .px_2()
                 .pb_2()
                 .gap_1()
-                .children(kinds.into_iter().map(|(kind, count)| {
+                .children(kinds.iter().copied().map(|(kind, count)| {
                     let chosen = self.shape.kind == Some(kind);
                     Button::new(SharedString::from(format!(
                         "browse-kind:{}",
@@ -933,7 +1013,7 @@ impl BrowseView {
                     }))
                 }))
         });
-        let (added, removed) = self.outline.lines();
+        let (added, removed) = self.outline.lines;
         let footer = match self.outline.changed {
             0 => t!("browse.unchanged"),
             count => t!("browse.changed_count", count = count),
@@ -996,7 +1076,7 @@ impl BrowseView {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = if self.rows.is_empty() {
+        let body = if self.listed.rows.is_empty() {
             let title = if self.shape.narrows() {
                 t!("app.compare.no_match")
             } else if self.shape.only_changed {
@@ -1039,15 +1119,19 @@ impl BrowseView {
 
     fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let list = uniform_list("browse-files", self.rows.len(), move |range, window, cx| {
-            view.update(cx, |this, cx| {
-                let rows = this.rows.clone();
-                range
-                    .filter_map(|ix| Some((ix, rows.get(ix)?)))
-                    .map(|(ix, row)| this.render_row(ix, row, window, cx))
-                    .collect::<Vec<_>>()
-            })
-        })
+        let list = uniform_list(
+            "browse-files",
+            self.listed.rows.len(),
+            move |range, window, cx| {
+                view.update(cx, |this, cx| {
+                    let listed = this.listed.clone();
+                    range
+                        .filter_map(|ix| Some((ix, listed.rows.get(ix)?)))
+                        .map(|(ix, row)| this.render_row(ix, row, window, cx))
+                        .collect::<Vec<_>>()
+                })
+            },
+        )
         .size_full()
         .px_2()
         .track_scroll(&self.scroll);
@@ -1111,7 +1195,7 @@ impl BrowseView {
                 })
                 .into_any_element(),
             Row::File { ix: file, .. } => {
-                let file = self.outline.files[*file].clone();
+                let file = self.listed.outline.files[*file].clone();
                 let icon = match file.kind {
                     TreeKind::File => IconName::File,
                     TreeKind::Symlink => IconName::ExternalLink,
@@ -1347,9 +1431,13 @@ impl BrowseView {
         };
         h_flex()
             .flex_none()
-            .h(rems(2.))
+            // A narrow window takes a second line for what does not fit
+            .flex_wrap()
+            .min_h(rems(2.))
             .px_3()
-            .gap_2()
+            .py_1()
+            .gap_x_2()
+            .gap_y_1()
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
@@ -1541,6 +1629,7 @@ fn segments(
 
 impl Render for BrowseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.enter_list(window, cx);
         let title = self.render_title(window, cx);
         let content = if self.tree.value.is_some() {
             h_resizable("browse-split")

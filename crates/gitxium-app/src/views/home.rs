@@ -34,6 +34,8 @@ use gpui_kit::{
     div, px, rems,
 };
 
+#[cfg(test)]
+pub use recap::Clock;
 pub use recap::labels;
 
 use super::{

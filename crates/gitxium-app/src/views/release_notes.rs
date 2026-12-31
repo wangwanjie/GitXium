@@ -47,6 +47,8 @@ struct NotesView {
     from: Option<Option<String>>,
     to: String,
     notes: Load<ReleaseNotes>,
+    /// What `notes` are about. While others are read, `to` names another version already.
+    written_to: String,
     /// The report as Markdown, written again only when something changes.
     text: Option<SharedString>,
     ids: bool,
@@ -75,6 +77,7 @@ pub fn open(
             from: from.map(Some),
             to: to.unwrap_or_else(|| HEAD.into()),
             notes: Load::default(),
+            written_to: String::new(),
             text: None,
             ids: false,
             authors: false,
@@ -115,6 +118,7 @@ impl NotesView {
             self.merges,
             self.cancel.clone(),
         );
+        let asked = to.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -127,6 +131,7 @@ impl NotesView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.notes.finish(generation, result) {
+                    this.written_to = asked;
                     if this.notes.error.is_some() {
                         // The commits of another version under this name would mislead
                         this.notes.value = None;
@@ -151,8 +156,8 @@ impl NotesView {
             ..Style::new(format)
         };
         let mut notes = self.notes.value.clone()?;
-        if self.to != HEAD {
-            notes.to.name = name_of(&self.to);
+        if self.written_to != HEAD {
+            notes.to.name = name_of(&self.written_to);
         }
         Some(text::release(&notes, &labels(), style))
     }
@@ -291,6 +296,7 @@ impl Render for NotesView {
             (None, None) => div().into_any_element(),
         };
         let note = self.notes.value.as_ref().map(|notes| self.render_note(notes));
+        let is_loading = self.notes.is_loading();
         let nothing = self
             .notes
             .value
@@ -356,7 +362,7 @@ impl Render for NotesView {
                     .child(
                         Button::new("notes-copy-text")
                             .label(t!("recap.copy_text"))
-                            .disabled(nothing)
+                            .disabled(nothing || is_loading)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.copy(Format::Plain, window, cx);
                             })),
@@ -365,7 +371,7 @@ impl Render for NotesView {
                         Button::new("notes-copy-markdown")
                             .primary()
                             .label(t!("recap.copy_markdown"))
-                            .disabled(nothing)
+                            .disabled(nothing || is_loading)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.copy(Format::Markdown, window, cx);
                             })),

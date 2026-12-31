@@ -109,9 +109,11 @@ pub enum ProjectCommand {
     },
     /// Forget the recently opened repositories that are not arranged.
     ClearRecent,
-    /// Take over the bookmarks of SourceTree with their folders as groups. What is listed already stays as it is.
-    ImportSourcetree {
-        /// Where SourceTree keeps its lists; found by itself otherwise.
+    /// Take over bookmarks another client keeps on this computer, with their folders as groups. What is listed already
+    /// stays as it is.
+    #[command(alias = "import-sourcetree")]
+    ImportBookmarks {
+        /// Where the other client keeps its lists; found by itself otherwise.
         #[arg(long, value_name = "FOLDER")]
         from: Option<PathBuf>,
     },
@@ -764,12 +766,12 @@ pub fn run_projects(cli: &Cli, command: Option<&ProjectCommand>) -> Outcome {
             Ok(Reply { data, text })
         }
         ProjectCommand::ClearRecent => edit(cli, &[Edit::ClearRecent]),
-        ProjectCommand::ImportSourcetree { from } => import(cli, from.as_deref()),
+        ProjectCommand::ImportBookmarks { from } => import(cli, from.as_deref()),
     }
 }
 
 fn import(cli: &Cli, from: Option<&Path>) -> Outcome {
-    let missing = || GitError::new(ErrorCode::NotFound, "no lists of SourceTree were found");
+    let missing = || GitError::new(ErrorCode::NotFound, "no bookmarks to import were found");
     let folder = match from {
         Some(folder) => within(cli, folder),
         None => sourcetree::folder().ok_or_else(missing)?,

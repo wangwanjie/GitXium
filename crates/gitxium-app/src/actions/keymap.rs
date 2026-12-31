@@ -537,7 +537,7 @@ mod tests {
             Err(Problem::Taken(&registry::PALETTE))
         );
         assert_eq!(check(&registry::SYNC, "secondary-u"), Ok(()));
-        assert_eq!(check(&registry::SYNC, "f9"), Ok(()));
+        assert_eq!(check(&registry::SYNC, "f8"), Ok(()));
         assert_eq!(check(&registry::LIST_STAGE, "u"), Ok(()));
         assert_eq!(
             check(&registry::LIST_STAGE, "space"),

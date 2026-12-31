@@ -475,3 +475,19 @@ async fn the_highlight_follows_the_pointer_over_the_files(cx: &mut TestAppContex
         assert_eq!(pointed, lit.map(|path| id(path).into()), "row {row}");
     }
 }
+
+#[gpui_kit::test]
+async fn a_file_of_the_commit_before_does_not_keep_its_diff(cx: &mut TestAppContext) {
+    let (repo, [three, _, one]) = varied();
+    let ui = open(cx, &repo, Motion::Reduced).await;
+    ui.wait_diff(cx, &one, "d").await;
+    // The files on screen are the old ones until the commit has been read
+    ui.act(cx, |window, cx| {
+        window.click(id(three.clone()), cx);
+        window.render_frame(cx);
+        window.click(("commit-file-row", 0usize), cx);
+    });
+    ui.wait_diff(cx, &three, "a").await;
+    cx.run_until_parked();
+    assert_eq!(ui.on_show(cx), Some((three, "a".to_owned())));
+}

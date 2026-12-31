@@ -45,6 +45,9 @@ const GAP: f32 = 0.375;
 #[derive(Default)]
 pub(super) struct Crowd {
     pub people: Arc<People>,
+    /// The latest count, which takes the place of `people` once it is known who of them is lit.
+    counted: Arc<People>,
+    light_generation: u64,
     /// What was counted, even if that is nothing.
     list: Option<CommitList>,
     counting: bool,
@@ -61,15 +64,31 @@ impl Crowd {
     }
 }
 
-/// Whether one of these authors, as they are written in a search, means the person.
-fn means(authors: &[String], person: &Person, is_user: bool) -> bool {
-    let (own, others): (Vec<_>, Vec<_>) = authors.iter().cloned().partition(|author| is_me(author));
-    if is_user && !own.is_empty() {
-        return true;
+/// Authors as they are written in a search, prepared for comparing them with many people.
+struct Wanted {
+    has_me: bool,
+    others: Option<AuthorMatcher>,
+}
+
+impl Wanted {
+    fn new(authors: &[String]) -> Self {
+        let (own, others): (Vec<_>, Vec<_>) = authors.iter().cloned().partition(|author| is_me(author));
+        Self {
+            has_me: !own.is_empty(),
+            others: (!others.is_empty()).then(|| AuthorMatcher::new(&others)),
+        }
     }
-    let matcher = AuthorMatcher::new(&others);
-    let mut written = person.written.iter();
-    !others.is_empty() && written.any(|(name, email)| matcher.matches(&format!("{name}\t{email}")))
+
+    /// Whether one of them means the person.
+    fn means(&self, person: &Person, is_user: bool) -> bool {
+        if is_user && self.has_me {
+            return true;
+        }
+        let mut written = person.written.iter();
+        self.others
+            .as_ref()
+            .is_some_and(|matcher| written.any(|(name, email)| matcher.matches(&format!("{name}\t{email}"))))
+    }
 }
 
 /// How many of the buttons fit, given their widths. Without `rest` nobody is left over, so its button is not needed.
@@ -115,14 +134,9 @@ impl HistoryView {
                     .is_some_and(|now| now.is_same_load(&list) || now.is_empty() && list.is_empty());
                 if is_current {
                     // Without an answer the list is still there, and asking again would not help
-                    this.crowd.people = Arc::new(people.unwrap_or_default());
+                    this.crowd.counted = Arc::new(people.unwrap_or_default());
                     this.crowd.list = Some(list);
-                    this.light_people();
-                    if let Some(picker) = &this.crowd.picker {
-                        let people = this.crowd.people.clone();
-                        picker.update(cx, |picker, cx| picker.set_people(people, cx));
-                    }
-                    cx.notify();
+                    this.light_people(cx);
                 }
                 is_current && this.list(cx).is_loading()
             });
@@ -137,8 +151,8 @@ impl HistoryView {
         .detach();
     }
 
-    /// Finds out whom the conditions are about. There may be thousands, so it is not done while drawing.
-    pub(super) fn light_people(&mut self) {
+    /// Finds out whom the conditions are about, in the background, as there may be thousands of people.
+    pub(super) fn light_people(&mut self, cx: &mut Context<Self>) {
         let chosen = self
             .search
             .form
@@ -146,21 +160,49 @@ impl HistoryView {
             .map(|filter| filter.authors)
             .unwrap_or_default();
         let typed = self.search.typed_authors();
-        let sets: Vec<&[String]> = [chosen.as_slice(), typed]
+        let sets: Vec<Wanted> = [chosen.as_slice(), typed]
             .into_iter()
             .filter(|authors| !authors.is_empty())
+            .map(Wanted::new)
             .collect();
-        self.crowd.lit = if sets.is_empty() {
-            Vec::new()
-        } else {
-            let has_me = self.crowd.people.me.is_some();
-            let everybody = self.crowd.people.all().enumerate();
-            let is_lit = |(ix, person): &(usize, &Person)| {
-                let is_user = has_me && *ix == 0;
-                sets.iter().all(|authors| means(authors, person, is_user))
-            };
-            everybody.filter(is_lit).map(|(ix, _)| ix).collect()
-        };
+        self.crowd.light_generation += 1;
+        let generation = self.crowd.light_generation;
+        let people = self.crowd.counted.clone();
+        if sets.is_empty() {
+            self.set_people(people, Vec::new(), cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let everybody = people.clone();
+            let lit = cx.background_spawn(async move {
+                let has_me = everybody.me.is_some();
+                let is_lit = |(ix, person): &(usize, &Person)| {
+                    let is_user = has_me && *ix == 0;
+                    sets.iter().all(|wanted| wanted.means(person, is_user))
+                };
+                let lit = everybody.all().enumerate().filter(is_lit);
+                lit.map(|(ix, _)| ix).collect()
+            });
+            let lit = lit.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.crowd.light_generation == generation {
+                    this.set_people(people, lit, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Both at once, as the places only hold for these people.
+    fn set_people(&mut self, people: Arc<People>, lit: Vec<usize>, cx: &mut Context<Self>) {
+        self.crowd.lit = lit;
+        if !Arc::ptr_eq(&self.crowd.people, &people) {
+            self.crowd.people = people.clone();
+            if let Some(picker) = &self.crowd.picker {
+                picker.update(cx, |picker, cx| picker.set_people(people, cx));
+            }
+        }
+        cx.notify();
     }
 
     fn has_author(&self) -> bool {
@@ -175,9 +217,12 @@ impl HistoryView {
         } else {
             chosen.push(ix);
         }
-        let people = chosen.into_iter().filter_map(|ix| self.crowd.person(ix));
+        let people = chosen.iter().filter_map(|ix| self.crowd.person(*ix));
         let conditions: Vec<String> = people.flat_map(|person| person.conditions.clone()).collect();
         self.set_authors(conditions.join("; "), window, cx);
+        // At once, as the next click may come before the search has been compared with everybody
+        chosen.sort_unstable();
+        self.crowd.lit = chosen;
     }
 
     /// The one place for authors is the form, so those in the search field go.
@@ -697,7 +742,7 @@ mod tests {
         };
         let means = |authors: &[&str], is_user| {
             let authors: Vec<String> = authors.iter().map(|author| (*author).into()).collect();
-            super::means(&authors, &person, is_user)
+            Wanted::new(&authors).means(&person, is_user)
         };
         assert!(means(&["love"], false) && means(&["<ada@x.org>"], false));
         assert!(!means(&["<da@x.org>"], false) && !means(&["bob"], false));

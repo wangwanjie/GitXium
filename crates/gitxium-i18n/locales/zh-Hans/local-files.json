@@ -14,6 +14,8 @@
   "app.alias.local_untrack_files": "从仓库移除但不删文件 / 误提交的文件",
   "error.local_files_in_the_way.hint": "内容没有丢失。可以先放到一边，完成后自动放回。",
   "error.local_files_in_the_way.title": "只留在本机的改动挡住了新版本",
+  "local.again.busy": "另一项操作正在进行，因此没有重试。等它完成后，请重新执行刚才的操作。",
+  "local.again.changed": "操作失败之后仓库已经变了，因此没有重试。如果仍然需要，请重新执行。",
   "local.bar.kept": "{count} 个文件的改动只留在本机",
   "local.bar.look": "{count} 个只留在本机的文件需要处理",
   "local.command.files": "只留在本机的改动…",

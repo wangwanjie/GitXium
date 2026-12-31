@@ -14,6 +14,8 @@
   "app.alias.local_untrack_files": "從儲存庫移除但不刪檔案 / 誤提交的檔案",
   "error.local_files_in_the_way.hint": "內容沒有遺失。可以先放到一邊，完成後自動放回。",
   "error.local_files_in_the_way.title": "只留在本機的變更擋住了新版本",
+  "local.again.busy": "另一項操作正在進行，因此沒有重試。等它完成後，請重新執行剛才的操作。",
+  "local.again.changed": "操作失敗之後儲存庫已經變了，因此沒有重試。如果仍然需要，請重新執行。",
   "local.bar.kept": "{count} 個檔案的變更只留在本機",
   "local.bar.look": "{count} 個只留在本機的檔案需要處理",
   "local.command.files": "只留在本機的變更…",

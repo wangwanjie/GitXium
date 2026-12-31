@@ -29,6 +29,7 @@ serde_json = "1"
 url = "2"
 
 [dev-dependencies]
+dunce = "1"
 gitxium-core = { workspace = true, features = ["testing"] }
 gpui-kit = { workspace = true, features = ["syntect", "test-support"] }
 tempfile = "3"

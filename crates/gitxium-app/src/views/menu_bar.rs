@@ -1,5 +1,6 @@
 //! The menu bar inside the window, for systems without a global one. It can be used with the keyboard alone:
-//! Alt or F10 opens it, the arrow keys move, Escape returns to where the focus was.
+//! Alt or F10 opens it, the arrow keys move, Escape returns to where the focus was. In a narrow window it is a single
+//! button until it is opened, because the titles would leave no room for the tabs.
 
 use gitxium_i18n::t;
 use gpui_kit::{
@@ -8,7 +9,7 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, anchored,
     base::actions::{SelectLeft, SelectRight},
     component::{
-        ActiveTheme as _, h_flex,
+        ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
         menu::{PopupMenu, PopupMenuItem},
     },
     deferred, div,
@@ -28,6 +29,9 @@ use crate::{
     views::wash::Wash,
     windows,
 };
+
+/// The narrowest window, in rems, that shows all titles while no menu is open.
+const ROOM_FOR_TITLES: f32 = 75.;
 
 struct Open {
     ix: usize,
@@ -188,6 +192,9 @@ impl Render for MenuBar {
             .open
             .as_ref()
             .map_or(1., |open| open.entrance.sample(motion::FADE, window, cx));
+        let is_compact =
+            opened.is_none() && window.viewport_size().width < window.rem_size() * ROOM_FOR_TITLES;
+        let shown = if is_compact { 1 } else { titles.len() };
         let theme = cx.theme();
         let (hover, radius) = (theme.list_hover, theme.radius);
         h_flex()
@@ -201,8 +208,13 @@ impl Render for MenuBar {
             .on_action(cx.listener(|this, _: &SelectRight, window, cx| this.step(true, window, cx)))
             // Pressing a menu must not start moving the window
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(titles.into_iter().enumerate().map(|(ix, title)| {
+            .children(titles.into_iter().take(shown).enumerate().map(|(ix, title)| {
                 let open = opened == Some(ix);
+                let label = if is_compact {
+                    t!("app.command.menu_bar").to_string()
+                } else {
+                    title.clone()
+                };
                 div()
                     .relative()
                     .child(
@@ -210,7 +222,7 @@ impl Render for MenuBar {
                             .id(("menu-title", ix))
                             .test_support()
                             .role(gpui_kit::Role::MenuItem)
-                            .aria_label(title.clone())
+                            .aria_label(label)
                             .aria_expanded(open)
                             .relative()
                             .px_2()
@@ -218,7 +230,18 @@ impl Render for MenuBar {
                             .rounded(radius)
                             .when(open, |this| this.bg(hover))
                             .when(!open, |this| this.child(Wash::new(hover, radius)))
-                            .child(title)
+                            .map(|this| {
+                                if is_compact {
+                                    // As high as a title, so that nothing moves when they appear
+                                    this.child(
+                                        h_flex()
+                                            .h(window.line_height())
+                                            .child(Icon::new(IconName::Menu).small()),
+                                    )
+                                } else {
+                                    this.child(title)
+                                }
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {

@@ -14,6 +14,8 @@
   "app.alias.local_untrack_files": "remove from repository but keep file / committed by mistake",
   "error.local_files_in_the_way.hint": "Nothing is lost. They can be put aside first and come back afterwards.",
   "error.local_files_in_the_way.title": "Changes kept on this computer are in the way",
+  "local.again.busy": "Another operation is running, so this one was not repeated. Start it again when the other is done.",
+  "local.again.changed": "The repository has changed since the operation failed, so it was not repeated. Start it again if you still need it.",
   "local.bar.kept": "Changes to {count} files stay on this computer",
   "local.bar.look": "{count} files kept on this computer need a look",
   "local.command.files": "Changes kept on this computer…",

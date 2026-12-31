@@ -495,3 +495,80 @@ async fn both_rows_fit_whatever_the_size(cx: &mut TestAppContext) {
         perform(&registry::TOGGLE_SIDEBAR, None, window, cx)
     });
 }
+
+#[gpui_kit::test]
+async fn going_on_finds_the_next_match_after_the_history_has_changed(cx: &mut TestAppContext) {
+    let (repo, ids) = crowded();
+    let ui = Ui::open_history(cx, &repo).await;
+    ui.wait_for(cx, &ids[0]).await;
+    ui.type_into(cx, "history-jump", "note");
+    ui.press(cx, "enter");
+    ui.wait_says(cx, "jump-place", "1/3").await;
+    assert!(ui.is_lit(cx, &ids[5]));
+    let late = by(&repo, "Zoe", "zoe@example.com", "z", "Later");
+    ui.press(cx, primary!("r"));
+    ui.wait_for(cx, &late).await;
+    ui.click(cx, "jump-next");
+    ui.wait_says(cx, "jump-place", "2/3").await;
+    assert!(ui.is_lit(cx, &ids[4]));
+    ui.click(cx, "jump-previous");
+    assert!(ui.is_lit(cx, &ids[5]));
+}
+
+#[gpui_kit::test]
+async fn going_to_a_commit_waits_for_the_history_before_it_lists_other_branches(cx: &mut TestAppContext) {
+    let (repo, ids) = crowded();
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    let aside = by(&repo, "Zoe", "zoe@example.com", "z", "Aside");
+    repo.git(&["checkout", "-q", "main"]);
+    let ui = Ui::open_history(cx, &repo).await;
+    ui.wait_for(cx, &aside).await;
+    ui.click(cx, "scope-current");
+    ui.wait_gone(cx, &aside).await;
+    ui.wait_for(cx, &ids[0]).await;
+    cx.run_until_parked();
+    let state = ui.act(cx, |_, cx| {
+        ui.shell.read(cx).workspace().unwrap().read(cx).state.clone()
+    });
+    // More may still come, for all anybody knows
+    ui.act(cx, |_, cx| {
+        state.update(cx, |state, _| {
+            state.history.begin();
+        });
+    });
+    ui.type_into(cx, "history-jump", "side");
+    ui.press(cx, "enter");
+    ui.wait(cx, |window, _| {
+        let status = window.try_find("jump-status");
+        status.is_some_and(|status| status.label().is_some_and(|label| label.contains("side")))
+    })
+    .await;
+    assert_eq!(
+        cx.update(|cx| state.read(cx).scope().refs.clone()),
+        ScopeRefs::Current
+    );
+    // Now it is known that the branch is none of them
+    ui.act(cx, |_, cx| {
+        state.update(cx, |state, cx| state.reload_scope(cx));
+    });
+    ui.wait_for(cx, &aside).await;
+    assert_eq!(
+        cx.update(|cx| state.read(cx).scope().refs.clone()),
+        ScopeRefs::All
+    );
+}
+
+#[gpui_kit::test]
+async fn typing_an_author_compares_people_in_the_background(cx: &mut TestAppContext) {
+    let (repo, _) = crowded();
+    let ui = Ui::open_history(cx, &repo).await;
+    ui.wait_for(cx, "author:bob@one.example").await;
+    ui.type_into(cx, "history-search", "author:bob@one");
+    assert!(!ui.is_lit(cx, "author:bob@one.example"));
+    ui.wait(cx, |window, _| {
+        let chip = window.find("author:bob@one.example");
+        chip.selected() == Some(true)
+    })
+    .await;
+    assert!(!ui.is_lit(cx, "author:bob@two.example"));
+}

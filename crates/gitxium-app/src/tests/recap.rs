@@ -269,3 +269,84 @@ async fn release_notes_are_copied(cx: &mut TestAppContext) {
     let text = ui.report_of(cx, "notes-copy-text").await;
     assert!(text.contains("Fixes\n- Crash\n"), "{text}");
 }
+
+/// Notes of one version must never be copied under the name of another one.
+#[gpui_kit::test]
+async fn notes_that_are_still_read_are_not_copied(cx: &mut TestAppContext) {
+    let repo = worked(&["Begin"]);
+    repo.git(&["tag", "v1.0"]);
+    repo.commit("a.txt", "x\n", "fix: Crash");
+    repo.git(&["tag", "v1.1"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let state = ui.act(cx, |_, cx| {
+        ui.shell.read(cx).workspace().unwrap().read(cx).state.clone()
+    });
+    ui.wait(cx, |_, cx| state.read(cx).refs.value.is_some()).await;
+    ui.act(cx, |window, cx| {
+        crate::views::release_notes::open(&state, None, Some("refs/tags/v1.0".into()), window, cx);
+    });
+    let begins = |window: &mut Window, text: &str| {
+        let found = window.try_find("notes-text");
+        found.is_some_and(|found| found.label().is_some_and(|label| label.starts_with(text)))
+    };
+    ui.wait(cx, |window, _| begins(window, "# v1.0")).await;
+    ui.settle(cx).await;
+
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    ui.choose_in(cx, "notes-to", "v1.1").await;
+    // Nothing is read to its end before the next wait
+    ui.click(cx, "notes-copy-markdown");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("before"));
+    ui.click(cx, "notes-ids");
+    assert!(ui.act(cx, |window, _| begins(window, "# v1.0")));
+
+    ui.wait(cx, |window, _| begins(window, "# v1.1")).await;
+    ui.settle(cx).await;
+    let text = ui.report_of(cx, "notes-copy-text").await;
+    assert!(text.contains("v1.1") && text.contains("Crash"), "{text}");
+}
+
+#[gpui_kit::test]
+async fn a_new_day_begins_a_new_report(cx: &mut TestAppContext) {
+    use crate::views::home::Clock;
+    let (app, lib) = (worked(&["Of today"]), worked(&["Other"]));
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        list(settings, "App", &app);
+        list(settings, "Lib", &lib);
+    })
+    .await;
+    ui.command(cx, &registry::RECAP);
+    ui.wait_for(cx, "recap-commit:App:Of today").await;
+    ui.wait_gone(cx, "recap-stop").await;
+
+    let tomorrow = jiff::ZonedDateTime::now().tomorrow().unwrap();
+    cx.update(|cx| cx.set_global(Clock(tomorrow)));
+    // Opening a repository changes the order, which reads nothing again by itself
+    cx.update(|cx| {
+        crate::settings::update_settings(cx, |settings| {
+            let library = &mut settings.desktop.library;
+            library.place(&[app.path().to_owned()], Some("Lib"), None);
+        });
+    });
+    ui.wait_gone(cx, "recap-commit:App:Of today").await;
+    ui.wait_gone(cx, "recap-stop").await;
+    assert!(!ui.is_there(cx, "recap-commit:App:Of today"));
+    assert!(!ui.is_there(cx, "recap-commit:Lib:Other"));
+}
+
+#[gpui_kit::test]
+async fn new_commits_are_in_the_report_on_the_way_back(cx: &mut TestAppContext) {
+    let repo = worked(&["First"]);
+    let ui = Ui::open(cx, Vec::new(), |settings| list(settings, "App", &repo)).await;
+    ui.command(cx, &registry::RECAP);
+    ui.wait_for(cx, "recap-commit:App:First").await;
+    ui.wait_gone(cx, "recap-stop").await;
+    ui.click(cx, "recap-commit:App:First");
+    ui.wait_for(cx, "workspace").await;
+    repo.commit("a.txt", "more\n", "Second");
+    ui.click(cx, "home-tab");
+    // What is known stays while it is read again
+    assert!(ui.is_there(cx, "recap-commit:App:First"));
+    ui.wait_for(cx, "recap-commit:App:Second").await;
+}

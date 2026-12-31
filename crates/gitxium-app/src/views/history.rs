@@ -187,7 +187,8 @@ impl HistoryView {
             cx.observe(&detail, |_, _, cx| cx.notify()),
             cx.subscribe(&diff, |this, _, event: &DiffPaneEvent, cx| match event {
                 DiffPaneEvent::Leave { forward } => {
-                    if this.detail.read(cx).has_neighbour(*forward) {
+                    let detail = this.detail.read(cx);
+                    if detail.ready().is_some() && detail.has_neighbour(*forward) {
                         this.diff.update(cx, |diff, _| diff.arrive(*forward));
                         this.at_once = true;
                         this.detail
@@ -228,6 +229,8 @@ impl HistoryView {
                 &detail,
                 window,
                 |this, _, event: &CommitDetailEvent, window, cx| match event {
+                    // The files on screen are still those of the commit before, whose diff would stay
+                    CommitDetailEvent::OpenFile { .. } if this.detail.read(cx).ready().is_none() => {}
                     CommitDetailEvent::OpenFile { commit, path } => {
                         // Going through the files of a commit is one step, not many. Next to the list it is none
                         if this.place == DetailPlace::Hidden && !this.opened {

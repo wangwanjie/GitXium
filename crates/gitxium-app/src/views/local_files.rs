@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use gitxium_core::{
-    GitError, Result,
     local_files::{LocalFile, LocalState},
     model::DiffOptions,
     phantom::PhantomKind,
@@ -34,19 +33,27 @@ use crate::{
     commands,
     icons::IconName,
     settings::settings,
-    state::{RepoState, patch::PreparedDiff},
+    state::{Load, RepoState, patch::PreparedDiff},
 };
 
 /// Longer diffs are cut; the file itself can be opened from the list.
 const MAX_LINES: usize = 20_000;
 const ROW_HEIGHT: f32 = 1.87;
 
+/// How often a file was read.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Reads(pub usize);
+
+#[cfg(test)]
+impl gpui_kit::Global for Reads {}
+
 struct LocalFilesView {
     repo: Entity<RepoState>,
     files: Arc<Vec<LocalFile>>,
     current: Option<String>,
     diff: Entity<DiffState>,
-    content: Option<Result<Arc<PreparedDiff>>>,
+    content: Load<Arc<PreparedDiff>>,
     /// The status the shown file was read for.
     revision: u64,
     focus: FocusHandle,
@@ -62,7 +69,7 @@ pub fn open(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
             repo,
             current: None,
             diff: cx.new(|cx| DiffState::new([], cx)),
-            content: None,
+            content: Load::default(),
             revision: 0,
             focus: cx.focus_handle().tab_stop(true),
         };
@@ -110,24 +117,29 @@ impl LocalFilesView {
         let known = |path: &String| files.iter().any(|file| file.path == *path);
         let current = self
             .current
-            .take()
+            .clone()
             .filter(known)
             .or_else(|| files.first().map(|file| file.path.clone()));
-        if files != self.files || self.revision != status || self.content.is_none() {
-            self.files = files;
-            self.revision = status;
-            self.current = current;
+        let is_new = files != self.files || self.revision != status;
+        self.files = files;
+        self.revision = status;
+        if self.current != current {
+            self.show(current, cx);
+        } else if is_new {
             self.load(cx);
-        } else {
-            self.current = current;
         }
         cx.notify();
     }
 
     fn select(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.current.as_ref() != Some(&path) {
-            self.current = Some(path);
-            self.content = None;
+        self.show(Some(path), cx);
+    }
+
+    /// Goes to another file. What is known of the one before is dropped, with what is still being read about it.
+    fn show(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.current != path {
+            self.current = path;
+            self.content.clear();
             self.diff.update(cx, |diff, cx| diff.set_files([], cx));
             self.load(cx);
             cx.notify();
@@ -151,28 +163,36 @@ impl LocalFilesView {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.current.clone() else {
-            self.content = None;
             return;
         };
+        // Once at a time; whatever changes meanwhile is read afterwards
+        let Some(generation) = self.content.begin_or_queue() else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            cx.default_global::<Reads>().0 += 1;
+        }
         let core = self.repo.read(cx).repo.clone();
-        let asked = path.clone();
         let work = cx.background_spawn(async move {
             let options = DiffOptions {
                 max_lines: MAX_LINES,
                 ..DiffOptions::default()
             };
-            PreparedDiff::new(FileView::plain(core.local_diff(&asked, options)?))
+            PreparedDiff::new(FileView::plain(core.local_diff(&path, options)?))
         });
         cx.spawn(async move |this, cx| {
-            let content: std::result::Result<_, GitError> = work.await;
+            let content = work.await;
             let _ = this.update(cx, |this, cx| {
+                let view = content.as_ref().ok().and_then(|content| content.view.clone());
                 // Another file may have been chosen meanwhile
-                if this.current.as_ref() != Some(&path) {
+                if !this.content.finish(generation, content) {
                     return;
                 }
-                let view = content.as_ref().ok().and_then(|content| content.view.clone());
                 this.diff.update(cx, |diff, cx| diff.set_files(view, cx));
-                this.content = Some(content);
+                if this.content.take_again() {
+                    this.load(cx);
+                }
                 cx.notify();
             });
         })
@@ -258,21 +278,21 @@ impl LocalFilesView {
     }
 
     fn render_diff(&self, cx: &App) -> AnyElement {
-        match &self.content {
-            None => common::loading_rows(cx),
-            Some(Err(error)) if error.code == gitxium_core::ErrorCode::NotFound => {
+        match (&self.content.error, &self.content.value) {
+            (None, None) => common::loading_rows(cx),
+            (Some(error), _) if error.code == gitxium_core::ErrorCode::NotFound => {
                 common::empty(IconName::Check, t!("local.same_title"), t!("local.same_hint"), cx)
             }
-            Some(Err(error)) => common::empty(
+            (Some(error), _) => common::empty(
                 IconName::TriangleAlert,
                 crate::format::error_title(error),
                 error.message.clone(),
                 cx,
             ),
-            Some(Ok(content)) if content.view.is_none() => {
+            (None, Some(content)) if content.view.is_none() => {
                 common::empty(IconName::File, t!("app.diff.no_text_title"), "", cx)
             }
-            Some(Ok(_)) => Diff::new(&self.diff)
+            (None, Some(_)) => Diff::new(&self.diff)
                 .header_visible(false)
                 .soft_wrap(settings(cx).wrap_diff)
                 .into_any_element(),

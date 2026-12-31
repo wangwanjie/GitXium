@@ -373,6 +373,9 @@ impl Home {
     /// Asks how the listed repositories stand. For when the page comes into view. Worktrees are asked about once they
     /// are drawn.
     pub fn look(&mut self, cx: &mut Context<Self>) {
+        if let Some(recap) = &self.recap {
+            recap.update(cx, |recap, cx| recap.look(cx));
+        }
         let settings = settings(cx);
         let sections = sections(&settings.desktop.library, &settings.recent);
         let mut seen = HashSet::new();

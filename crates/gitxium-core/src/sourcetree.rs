@@ -126,7 +126,7 @@ pub fn read(folder: &Path, cancel: &Cancel) -> Result<Found> {
     if bookmarks.is_none() && accounts.is_none() && found.unreadable.is_empty() {
         return Err(GitError::new(
             ErrorCode::NotFound,
-            "SourceTree has not stored anything for this user",
+            "no bookmarks to import were found",
         ));
     }
     let mut seen = HashSet::new();

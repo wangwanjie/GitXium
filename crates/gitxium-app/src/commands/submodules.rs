@@ -386,11 +386,11 @@ pub fn remove_submodule(repo: &Entity<RepoState>, module: &Submodule, cx: &mut A
             cx,
             move |entered, _, cx| {
                 let purge = entered.toggle(purge);
-                // The form names what would be lost either way, and cannot be sent without a tick for the changes
-                let discard = purge || removal.changed > 0;
-                let path = removal.path.clone();
+                // The form names what would be lost either way, and cannot be sent without a tick for the changes. What
+                // came up since then is not agreed to.
+                let removal = removal.clone();
                 run(&repo, Op::new("submodule.remove"), cx, move |repo| {
-                    repo.remove_submodule(&path, purge, discard)
+                    repo.remove_inspected_submodule(&removal, purge)
                 });
             },
         );

@@ -14,6 +14,8 @@
   "app.alias.local_untrack_files": "リポジトリから外してファイルは残す / 誤ってコミット",
   "error.local_files_in_the_way.hint": "内容は失われていません。いったん退避し、完了後に戻せます。",
   "error.local_files_in_the_way.title": "このコンピューターだけの変更が妨げています",
+  "local.again.busy": "別の操作が実行中のため、再試行しませんでした。完了してから、もう一度操作を実行してください。",
+  "local.again.changed": "操作が失敗した後にリポジトリの状態が変わったため、再試行しませんでした。必要な場合は、もう一度実行してください。",
   "local.bar.kept": "{count} 個のファイルの変更はこのコンピューターだけ",
   "local.bar.look": "このコンピューターだけのファイル {count} 個に確認が必要",
   "local.command.files": "このコンピューターだけの変更…",

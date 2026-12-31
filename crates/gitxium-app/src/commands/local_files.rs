@@ -3,13 +3,18 @@
 
 use std::sync::Arc;
 
+use futures::{FutureExt as _, future::Shared};
 use gitxium_core::{
     ErrorCode, GitError,
     local_files::{LocalFile, LocalState},
     lock::{LockFile, LockState},
+    model::{Oid, Ongoing},
     untrack::{UntrackGroup, UntrackPreview, UntrackReason},
 };
-use gpui_kit::component::{Sizable as _, WindowExt as _, button::Button, notification::Notification};
+use gpui_kit::{
+    Task,
+    component::{Sizable as _, WindowExt as _, button::Button, notification::Notification},
+};
 
 use super::*;
 use crate::{
@@ -59,6 +64,79 @@ pub(super) fn retry(
             again(&repo, cx);
         }
     })
+}
+
+/// What an operation was started on. Repeating it anywhere else would do something nobody has asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    branch: Option<String>,
+    head: Option<Oid>,
+    ongoing: Option<Ongoing>,
+    /// Tell one unfinished operation from the next one of the same kind.
+    merged: Option<Oid>,
+    replayed: Option<(Oid, Option<Oid>, Option<Oid>)>,
+}
+
+impl Place {
+    fn read(repo: &Repository) -> Result<Self> {
+        let status = repo.status()?;
+        let replayed = repo.sequence_progress()?.map(|progress| {
+            let current = progress.current.map(|(title, _)| title.id);
+            (progress.original, progress.onto, current)
+        });
+        Ok(Self {
+            // There is none unless a merge is stopped
+            merged: repo.resolve("MERGE_HEAD").ok(),
+            branch: status.branch,
+            head: status.head,
+            ongoing: status.ongoing,
+            replayed,
+        })
+    }
+}
+
+/// A failed operation that can be repeated as long as the repository is where it was. The report of the failure stays
+/// on screen, so any amount of time and work may be in between.
+#[derive(Clone)]
+pub struct Again {
+    retry: Retry,
+    /// `None` when it could not be read.
+    failed_at: Shared<Task<Option<Place>>>,
+}
+
+impl Again {
+    /// Has to be called as soon as the operation has failed.
+    pub fn new(repo: &Entity<RepoState>, retry: Retry, cx: &App) -> Self {
+        let core = repo.read(cx).repo.clone();
+        let failed_at = cx
+            .background_spawn(async move { Place::read(&core).ok() })
+            .shared();
+        Self { retry, failed_at }
+    }
+
+    /// Repeats it, or says why not. `prepare` only runs right before it is repeated.
+    fn run(&self, repo: &Entity<RepoState>, prepare: impl FnOnce(&mut RepoState) + 'static, cx: &mut App) {
+        let (repo, again) = (repo.clone(), self.clone());
+        let core = repo.read(cx).repo.clone();
+        cx.spawn(async move |cx| {
+            let failed_at = again.failed_at.await;
+            let now = cx.background_spawn(async move { Place::read(&core).ok() }).await;
+            cx.update(|cx| {
+                let state = repo.read(cx);
+                let reason = if state.changing().is_some() || state.is_busy() {
+                    t!("local.again.busy")
+                } else if failed_at.is_none() || failed_at != now {
+                    t!("local.again.changed")
+                } else {
+                    repo.update(cx, |state, _| prepare(state));
+                    again.retry.run(cx);
+                    return;
+                };
+                windows::present(&repo, cx, move |window, cx| windows::refuse(reason, window, cx));
+            });
+        })
+        .detach();
+    }
 }
 
 fn needs_a_look(state: LocalState) -> bool {
@@ -143,7 +221,7 @@ pub fn show_way_on(
     repo: &Entity<RepoState>,
     op: &'static str,
     error: GitError,
-    retry: Option<Retry>,
+    retry: Option<Again>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -176,16 +254,20 @@ pub fn show_way_on(
     };
     let repo = repo.clone();
     impact::ask(question, window, cx, move |window, cx| {
-        repo.update(cx, |state, _| state.set_aside_for(op, names.clone()));
+        let names = names.clone();
+        let prepare = move |state: &mut RepoState| state.set_aside_for(op, names);
         match &retry {
-            Some(retry) => retry.run(cx),
-            None => window.push_notification(Notification::info(t!("local.way.repeat")), cx),
+            Some(retry) => retry.run(&repo, prepare, cx),
+            None => {
+                repo.update(cx, |state, _| prepare(state));
+                window.push_notification(Notification::info(t!("local.way.repeat")), cx);
+            }
         }
     });
 }
 
 /// Looks for a lock, on request or after an error.
-pub fn check_lock(repo: &Entity<RepoState>, error: Option<GitError>, retry: Option<Retry>, cx: &mut App) {
+pub fn check_lock(repo: &Entity<RepoState>, error: Option<GitError>, retry: Option<Again>, cx: &mut App) {
     let core = repo.read(cx).repo.clone();
     let asked = error.clone();
     let looked = cx.background_spawn(async move { core.lock_file(asked.as_ref()) });
@@ -197,7 +279,7 @@ pub fn check_lock(repo: &Entity<RepoState>, error: Option<GitError>, retry: Opti
             Ok(Some(lock)) => ask_about_lock(repo, lock, error, retry, window, cx),
             Ok(None) => match retry {
                 // It was released in the meantime
-                Some(retry) => retry.run(cx),
+                Some(retry) => retry.run(repo, |_| {}, cx),
                 None => window.push_notification(Notification::info(t!("local.lock.none")), cx),
             },
             Err(error) => dialogs::show_error(error, window, cx),
@@ -218,7 +300,7 @@ fn ask_about_lock(
     repo: &Entity<RepoState>,
     lock: LockFile,
     error: Option<GitError>,
-    retry: Option<Retry>,
+    retry: Option<Again>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -277,12 +359,12 @@ fn ask_about_lock(
             };
             state.run(op, cx, move |repo, _, _| repo.remove_lock(&seen, unclear))
         });
-        let retry = retry.clone();
+        let (repo, retry) = (repo.clone(), retry.clone());
         cx.spawn(async move |cx| {
             if removed.await.is_some()
                 && let Some(retry) = retry
             {
-                cx.update(|cx| retry.run(cx));
+                cx.update(|cx| retry.run(&repo, |_| {}, cx));
             }
         })
         .detach();

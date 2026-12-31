@@ -40,9 +40,6 @@ use crate::{
     views::connections,
 };
 
-/// Repositories outside any folder come into a group of this name, since only arranged ones stay on the page.
-const LOOSE: &str = "SourceTree";
-
 /// Where SourceTree keeps its lists. Tests must not read those of whoever runs them.
 fn folder() -> Option<PathBuf> {
     if cfg!(test) { None } else { sourcetree::folder() }
@@ -100,9 +97,11 @@ impl Plan {
         let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
         let mut places: HashMap<String, usize> = HashMap::new();
         let (mut missing, mut left) = (Vec::new(), Vec::new());
+        // For repositories outside any folder, since only arranged ones stay on the page
+        let loose = t!("import.group").to_string();
         for bookmark in found.bookmarks {
             let is_known = known.contains(&bookmark.path);
-            let group = bookmark.group.unwrap_or_else(|| LOOSE.into());
+            let group = bookmark.group.unwrap_or_else(|| loose.clone());
             let item = Item {
                 what: What::Repository(Entry {
                     group: Some(group.clone()),

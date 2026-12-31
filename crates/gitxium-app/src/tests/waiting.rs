@@ -220,3 +220,29 @@ async fn the_same_failure_is_shown_once(cx: &mut TestAppContext) {
     }
     assert_eq!(ui.act(cx, |window, cx| window.notifications(cx).len()), 2);
 }
+
+#[gpui_kit::test]
+async fn nothing_is_repeated_while_something_else_runs(cx: &mut TestAppContext) {
+    let repo = branches();
+    repo.write("a.txt", "changed\n");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.known(cx).await;
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    ui.perform(cx, &registry::STAGE_ALL);
+    ui.wait_visible(cx, "error-way-on").await;
+    ui.settle(cx).await;
+    std::fs::remove_file(&lock).unwrap();
+
+    let id = ui.block(cx, Op::new("switch"));
+    ui.click(cx, "error-way-on");
+    ui.wait(cx, |_, cx| {
+        cx.default_global::<crate::actions::LastRefusal>()
+            .0
+            .starts_with("Another operation is running")
+    })
+    .await;
+    ui.unblock(cx, id);
+    ui.settle(cx).await;
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+}

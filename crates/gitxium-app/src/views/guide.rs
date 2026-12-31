@@ -855,7 +855,7 @@ impl Render for Guide {
         let simple = current.simple;
         let intro = translate(
             &format!("guide.{}.intro", step.id),
-            &[("scheme", Scheme::of(current).name)],
+            &[("scheme", &Scheme::of(current).label())],
         );
         let points = step
             .points

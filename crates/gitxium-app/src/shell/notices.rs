@@ -65,7 +65,9 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
         } else {
             format!("{}\n{}", format::error_title(&error), format::error_hint(&error))
         };
-        let (repo, op, retry) = (source.state, completion.op.name, completion.retry.clone());
+        let (repo, op) = (source.state, completion.op.name);
+        let retry = completion.retry.clone().filter(|_| commands::has_way_on(&error));
+        let retry = retry.map(|retry| commands::Again::new(&repo, retry, cx));
         let (refused_in, refusal) = (repo.clone(), error.clone());
         let same = SharedString::from(format!("{title}\n{message}\n{}", error.message));
         window.push_notification(

@@ -202,6 +202,37 @@ async fn the_window_menu_works_with_the_keyboard_alone(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+async fn the_window_menu_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.act(cx, |_, cx| {
+        ui.shell.update(cx, |shell, cx| shell.use_own_menu_bar(cx));
+    });
+    let has_titles =
+        |cx: &mut TestAppContext| ui.act(cx, |window, _| window.try_find(("menu-title", 1usize)).is_some());
+    cx.simulate_window_resize(ui.handle, gpui_kit::size(px(1600.), px(900.)));
+    assert!(has_titles(cx));
+    cx.simulate_window_resize(ui.handle, crate::windows::MIN_SIZE);
+    assert!(!has_titles(cx));
+    ui.act(cx, |window, _| {
+        let (tab, strip) = (
+            window.find(("tab", 0usize)).bounds(),
+            window.find("tabs").bounds(),
+        );
+        assert!(tab.right() <= strip.right(), "{tab:?} {strip:?}");
+    });
+    // The titles come with the first menu and leave with the last
+    ui.act(cx, |window, cx| window.click(("menu-title", 0usize), cx));
+    ui.wait_for(cx, "popup-menu").await;
+    assert!(has_titles(cx));
+    ui.press(cx, "right");
+    ui.menu_entry(cx, "Select All");
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "popup-menu").await;
+    assert!(!has_titles(cx));
+}
+
+#[gpui_kit::test]
 async fn text_commands_of_the_window_menu_act_on_the_text(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, false).await;

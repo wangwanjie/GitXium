@@ -1,6 +1,6 @@
 //! Browsing the files of a commit and getting a single old file back.
 
-use gitxium_core::browse::LineMarks;
+use gitxium_core::{browse::LineMarks, runner::Git};
 use gpui_kit::test::TestQueryExt as _;
 
 use super::{preview::label, *};
@@ -506,9 +506,9 @@ async fn the_same_version_has_one_window_and_another_can_be_chosen(cx: &mut Test
     browse.act(cx, |window, cx| window.input("early~0", cx));
     browse.wait_for(cx, "revision:early~0").await;
     browse.press(cx, "escape");
+    browse.wait_gone(cx, "revision:early~0").await;
     browse.press(cx, primary!("w"));
-    cx.run_until_parked();
-    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    ui.wait(cx, |_, cx| cx.windows().len() == 1).await;
 }
 
 #[gpui_kit::test]
@@ -579,4 +579,224 @@ async fn pages_open_where_the_repository_is(cx: &mut TestAppContext) {
     ui.wait_gone(cx, "workspace").await;
     browse.click(cx, "browse-history");
     browse.wait_text(cx, "old\n").await;
+}
+
+#[gpui_kit::test]
+async fn files_passed_on_the_way_are_not_blamed(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    for ix in 0..6 {
+        repo.write(&format!("f{ix}"), format!("text {ix}\n"));
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Files"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_text(cx, "text 0\n").await;
+    let view = browse.view(cx);
+    browse
+        .wait(cx, |_, cx| view.read(cx).code().read(cx).blames == 1)
+        .await;
+    for ix in 1..6 {
+        browse.click(cx, &format!("browse:f{ix}"));
+        // Everything that is ready runs, but no time passes
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| view.read(cx).code().read(cx).text()),
+            Some(format!("text {ix}\n").into())
+        );
+    }
+    browse
+        .wait(cx, |_, cx| view.read(cx).code().read(cx).blames > 1)
+        .await;
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| view.read(cx).code().read(cx).blames), 2);
+}
+
+/// Three commits in a clone that left out what `filter` says.
+fn partial(filter: &str) -> (TestRepo, PathBuf, [String; 3]) {
+    let origin = TestRepo::new();
+    let ids = ["one\n", "one\ntwo\n", "one\ntwo\nthree\n"].map(|text| origin.commit("a", text, text.trim()));
+    origin.git(&["branch", "early", &ids[0]]);
+    let (plain, clone) = (origin.sibling("origin"), origin.sibling("clone"));
+    origin.git(&["clone", "-q", "--bare", ".", &plain.to_string_lossy()]);
+    let git = |args: &[&str]| Git::at(&plain).writes().args(args).run().unwrap();
+    git(&["config", "uploadpack.allowFilter", "true"]);
+    git(&[
+        "clone",
+        "-q",
+        "--no-local",
+        &format!("--filter={filter}"),
+        &format!("file://{}", plain.display()),
+        &clone.to_string_lossy(),
+    ]);
+    (origin, clone, ids)
+}
+
+#[gpui_kit::test]
+async fn looking_at_a_file_downloads_nothing(cx: &mut TestAppContext) {
+    let (_origin, clone, ids) = partial("blob:none");
+    let ui = Ui::open(cx, vec![clone.clone()], |settings| settings.simple = false).await;
+    ui.wait_for(cx, "workspace").await;
+    let browse = ui.browse(cx, &ids[2]).await;
+    browse.wait_text(cx, "one\ntwo\nthree\n").await;
+    let missing = |id: &str| {
+        let git = Git::at(&clone).env("GIT_NO_LAZY_FETCH", "1");
+        let blob = format!("{id}:a");
+        git.args(["cat-file", "-e", &blob]).run().is_err()
+    };
+    let view = browse.view(cx);
+    browse
+        .wait(cx, |_, cx| view.read(cx).code().read(cx).blames == 1)
+        .await;
+    cx.run_until_parked();
+    assert!(missing(&ids[0]), "the blame has downloaded old versions");
+}
+
+#[gpui_kit::test]
+async fn a_version_that_cannot_be_read_does_not_show_the_files_of_another(cx: &mut TestAppContext) {
+    let (_origin, clone, ids) = partial("tree:0");
+    let ui = Ui::open(cx, vec![clone], |settings| settings.simple = false).await;
+    ui.wait_for(cx, "workspace").await;
+    let browse = ui.browse(cx, &ids[2]).await;
+    browse.wait_for(cx, "browse:a").await;
+    browse.click(cx, "browse-version");
+    browse.wait_for(cx, "revision:origin/early").await;
+    browse.click(cx, "revision:origin/early");
+    browse
+        .wait(cx, |window, _| {
+            window.try_find(("browse-error", 0usize)).is_some()
+        })
+        .await;
+    browse.wait_gone(cx, "browse:a").await;
+    browse.wait_gone(cx, "revision:origin/early").await;
+    // Back to one that can
+    browse.click(cx, "browse-version");
+    browse.wait_for(cx, "revision:main").await;
+    browse.click(cx, "revision:main");
+    browse.wait_selected(cx, "browse:a").await;
+    browse.wait_text(cx, "one\ntwo\nthree\n").await;
+}
+
+#[gpui_kit::test]
+async fn the_filter_works_in_the_background_and_enter_waits_for_it(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    for path in ["a", "folder/wanted", "z"] {
+        repo.write(path, format!("{path}\n"));
+    }
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Files"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_selected(cx, "browse:a").await;
+    browse.act(cx, |window, cx| {
+        window.click("browse-filter", cx);
+        window.input("wanted", cx);
+    });
+    // The rows are those from before until the answer is there
+    assert!(browse.act(cx, |window, _| window.try_find("browse:z").is_some()));
+    browse.press(cx, "enter");
+    browse.wait_selected(cx, "browse:folder/wanted").await;
+    browse.wait_text(cx, "folder/wanted\n").await;
+    browse.wait_gone(cx, "browse:z").await;
+}
+
+#[gpui_kit::test]
+async fn marks_that_come_late_do_not_belong_to_the_next_file(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let text = |changed: usize, new: &str| -> String {
+        let line = |ix: usize| if ix == changed { new } else { "line" }.to_owned();
+        (0..300).map(|ix| format!("{} {ix}\n", line(ix))).collect()
+    };
+    let write = |new: &str| {
+        repo.write("a.txt", text(50, new));
+        repo.write("b.txt", text(200, new));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", new]);
+        repo.git(&["rev-parse", "HEAD"])
+    };
+    write("old");
+    let head = write("new");
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_text(cx, &text(50, "new")).await;
+    let view = browse.view(cx);
+    let shown = |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).code().read(cx).text());
+    browse.click(cx, "browse:b.txt");
+    browse.wait_text(cx, &text(200, "new")).await;
+    // What comes first is up to the executor, so it is tried several times
+    for _ in 0..8 {
+        browse.click(cx, "browse:a.txt");
+        // As soon as the text is there its marks are asked for, and the next file is chosen before they come
+        while shown(cx).is_none() {
+            assert!(cx.executor().tick(), "the text never came");
+        }
+        browse.click(cx, "browse:b.txt");
+        while shown(cx).is_none() {
+            assert!(browse.marks(cx).is_empty(), "marks of the file before");
+            assert!(cx.executor().tick(), "the text never came");
+        }
+        browse
+            .wait(cx, |_, cx| {
+                let shown = view.read(cx).code().read(cx).visible_in(cx);
+                shown.is_some_and(|lines| (190..=196).contains(&lines.start))
+            })
+            .await;
+    }
+    assert_eq!(browse.marks(cx).added.first(), Some(&(200..201)));
+}
+
+#[gpui_kit::test]
+async fn the_commands_of_a_file_fit_into_the_smallest_window(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let head = repo.commit("a", "a\n", "One");
+    let ui = Ui::repo(cx, &repo, false).await;
+    // The list was made as wide as it gets, which leaves the least for the file
+    ui.act(cx, |_, cx| {
+        update_settings(cx, |settings| {
+            settings.splits.insert("Browse:0".into(), 720.);
+        });
+    });
+    let browse = ui.browse(cx, &head).await;
+    browse.wait_for(cx, "browse-export").await;
+    cx.simulate_window_resize(browse.0, gpui_kit::size(px(880.), px(560.)));
+    for language in ["en", "zh-Hans", "zh-Hant", "ja"] {
+        browse.act(cx, |_, cx| {
+            update_settings(cx, |settings| settings.language = Some(language.into()));
+        });
+        cx.run_until_parked();
+        browse.act(cx, |window, _| {
+            let code = window.find("browse-code").bounds();
+            for name in [
+                "browse-restore",
+                "browse-history",
+                "browse-lines",
+                "browse-export",
+                "browse-open",
+            ] {
+                let area = window.find(name).bounds();
+                assert!(
+                    area.right() <= code.right() && area.bottom() <= code.top(),
+                    "{language} {name} {area:?} {code:?}"
+                );
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn enter_waits_for_the_version_that_was_typed(cx: &mut TestAppContext) {
+    let repo = TestRepo::new();
+    let one = repo.commit("a", "first\n", "One");
+    let two = repo.commit("a", "second\n", "Two");
+    repo.git(&["branch", "aaa"]);
+    let ui = Ui::repo(cx, &repo, false).await;
+    let browse = ui.browse(cx, &two).await;
+    browse.wait_text(cx, "second\n").await;
+    browse.click(cx, "browse-version");
+    browse.wait_for(cx, "revision:aaa").await;
+    browse.act(cx, |window, cx| window.input(&one, cx));
+    browse.press(cx, "enter");
+    browse.wait_text(cx, "first\n").await;
 }

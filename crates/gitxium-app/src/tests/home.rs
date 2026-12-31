@@ -596,7 +596,7 @@ async fn sourcetree_is_taken_over_once(cx: &mut TestAppContext) {
     .await;
     let real = |repo: &TestRepo| repo.path().to_owned();
     assert_eq!(ui.group(cx, "Team / Apps"), [real(&app)]);
-    assert_eq!(ui.group(cx, "SourceTree"), [real(&tool)]);
+    assert_eq!(ui.group(cx, "Imported"), [real(&tool)]);
     let before = ui.library(cx);
     assert_eq!(before.alias(&real(&app)), Some("The app"));
     assert_eq!(before.entries.len(), 2);

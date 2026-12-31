@@ -36,6 +36,10 @@ pub struct Outline {
     pub files: Vec<File>,
     root: Folder,
     pub changed: usize,
+    /// How many files were changed in which way, in a fixed order.
+    pub kinds: Vec<(ChangeKind, usize)>,
+    /// Added and removed lines of all changes.
+    pub lines: (u32, u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +149,8 @@ impl Outline {
             }
         }
         Self {
+            kinds: kinds(&files),
+            lines: lines(&files),
             files,
             changed: root.changed,
             root,
@@ -225,35 +231,6 @@ impl Outline {
         all
     }
 
-    /// How many files were changed in which way, in a fixed order.
-    pub fn kinds(&self) -> Vec<(ChangeKind, usize)> {
-        let order = [
-            ChangeKind::Modified,
-            ChangeKind::Added,
-            ChangeKind::Deleted,
-            ChangeKind::Renamed,
-            ChangeKind::Copied,
-            ChangeKind::TypeChanged,
-        ];
-        let changes = || self.files.iter().filter_map(|file| file.change.as_ref());
-        order
-            .into_iter()
-            .map(|kind| (kind, changes().filter(|change| change.kind == kind).count()))
-            .filter(|(_, count)| *count > 0)
-            .collect()
-    }
-
-    /// Added and removed lines of all changes.
-    pub fn lines(&self) -> (u32, u32) {
-        let changes = self.files.iter().filter_map(|file| file.change.as_ref());
-        changes.fold((0, 0), |(added, removed), change| {
-            (
-                added + change.additions.unwrap_or(0),
-                removed + change.deletions.unwrap_or(0),
-            )
-        })
-    }
-
     /// The changed files in a folder.
     pub fn changes_in(&self, folder: &str) -> Vec<FileChange> {
         let prefix = format!("{folder}/");
@@ -266,6 +243,33 @@ impl Outline {
             .filter_map(|file| file.change.clone())
             .collect()
     }
+}
+
+fn kinds(files: &[File]) -> Vec<(ChangeKind, usize)> {
+    let order = [
+        ChangeKind::Modified,
+        ChangeKind::Added,
+        ChangeKind::Deleted,
+        ChangeKind::Renamed,
+        ChangeKind::Copied,
+        ChangeKind::TypeChanged,
+    ];
+    let changes = || files.iter().filter_map(|file| file.change.as_ref());
+    order
+        .into_iter()
+        .map(|kind| (kind, changes().filter(|change| change.kind == kind).count()))
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+fn lines(files: &[File]) -> (u32, u32) {
+    let changes = files.iter().filter_map(|file| file.change.as_ref());
+    changes.fold((0, 0), |(added, removed), change| {
+        (
+            added + change.additions.unwrap_or(0),
+            removed + change.deletions.unwrap_or(0),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -364,10 +368,10 @@ mod tests {
     fn changes_are_counted_and_narrowed_down_by_kind() {
         let outline = outline();
         assert_eq!(
-            outline.kinds(),
+            outline.kinds,
             [(ChangeKind::Modified, 1), (ChangeKind::Deleted, 1)]
         );
-        assert_eq!(outline.lines(), (2, 0));
+        assert_eq!(outline.lines, (2, 0));
         let mut shape = Shape {
             only_changed: true,
             kind: Some(ChangeKind::Deleted),

@@ -218,7 +218,7 @@ impl HistoryView {
         });
         let is_new = self.search.query != query;
         self.search.query = query.clone();
-        self.light_people();
+        self.light_people(cx);
         if query.is_empty() && conditions.is_empty() {
             self.stop_git();
             self.search.git = None;

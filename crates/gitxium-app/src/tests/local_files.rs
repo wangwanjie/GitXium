@@ -176,3 +176,103 @@ async fn a_leftover_lock_is_removed_and_the_operation_repeated(cx: &mut TestAppC
     })
     .await;
 }
+
+#[gpui_kit::test]
+async fn a_file_is_read_once_at_a_time(cx: &mut TestAppContext) {
+    use crate::views::local_files::Reads;
+    let repo = with_config(&BASE.replace("last=1", "last=2"));
+    repo.repo.keep_local(&["cfg".into()]).unwrap();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "local-bar").await;
+    ui.settle(cx).await;
+    let state = ui.act(cx, |_, cx| {
+        ui.shell.read(cx).workspace().unwrap().read(cx).state.clone()
+    });
+    // Nothing is read to its end in between
+    let reads = ui.act(cx, |window, cx| {
+        crate::commands::show_local_files(&state, window, cx);
+        cx.default_global::<Reads>().0
+    });
+    assert_eq!(reads, 1);
+    for _ in 0..3 {
+        // Progress of a transfer
+        ui.act(cx, |_, cx| state.update(cx, |_, cx| cx.notify()));
+        // The file was saved
+        ui.act(cx, |_, cx| {
+            state.update(cx, |state, cx| {
+                state.status_revision += 1;
+                cx.notify();
+            });
+        });
+    }
+    assert_eq!(ui.act(cx, |_, cx| cx.default_global::<Reads>().0), 1);
+    // What came meanwhile is read once more, after that
+    ui.wait(cx, |_, cx| cx.default_global::<Reads>().0 == 2).await;
+    ui.settle(cx).await;
+    assert_eq!(ui.act(cx, |_, cx| cx.default_global::<Reads>().0), 2);
+}
+
+/// Has `abort` fail because of a lock, which is gone by the time this returns.
+async fn failed_abort(ui: &Ui, cx: &mut TestAppContext, repo: &TestRepo) {
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    ui.act(cx, |_, cx| {
+        let state = ui.shell.read(cx).workspace().unwrap().read(cx).state.clone();
+        crate::commands::abort_ongoing(&state, cx);
+    });
+    ui.wait_visible(cx, "error-way-on").await;
+    ui.settle(cx).await;
+    std::fs::remove_file(&lock).unwrap();
+}
+
+/// In the middle of merging `one`, which conflicts as `two` does.
+fn merging() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.commit("a", "1\n", "Base");
+    for name in ["one", "two"] {
+        repo.git(&["checkout", "-qb", name, "main"]);
+        repo.commit("a", name, name);
+    }
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("a", "main\n", "Main");
+    merge(&repo, "one");
+    repo
+}
+
+fn merge(repo: &TestRepo, name: &str) {
+    let git = gitxium_core::runner::Git::at(repo.path()).writes();
+    assert_ne!(git.args(["merge", "-q", name]).output().unwrap().code, 0);
+}
+
+#[gpui_kit::test]
+async fn an_operation_is_repeated_where_it_failed(cx: &mut TestAppContext) {
+    let repo = merging();
+    let ui = Ui::repo(cx, &repo, false).await;
+    failed_abort(&ui, cx, &repo).await;
+    ui.click(cx, "error-way-on");
+    ui.wait(cx, |_, _| !repo.path().join(".git/MERGE_HEAD").exists())
+        .await;
+    assert_eq!(ui.refusal(cx), "");
+}
+
+#[gpui_kit::test]
+async fn an_old_failure_does_not_repeat_on_something_else(cx: &mut TestAppContext) {
+    let repo = merging();
+    let ui = Ui::repo(cx, &repo, false).await;
+    failed_abort(&ui, cx, &repo).await;
+    // The same branch, the same commit and a merge again, but another one
+    repo.git(&["merge", "--abort"]);
+    merge(&repo, "two");
+    ui.click(cx, "error-way-on");
+    ui.wait(cx, |_, cx| {
+        cx.default_global::<crate::actions::LastRefusal>()
+            .0
+            .starts_with("The repository has changed since")
+    })
+    .await;
+    ui.settle(cx).await;
+    assert_eq!(
+        repo.git(&["rev-parse", "MERGE_HEAD"]),
+        repo.git(&["rev-parse", "two"])
+    );
+}

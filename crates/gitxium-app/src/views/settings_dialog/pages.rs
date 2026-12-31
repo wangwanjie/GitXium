@@ -179,7 +179,7 @@ fn look(current: &Settings, cx: &App) -> Row {
 fn scheme(current: &Settings) -> Row {
     let chosen = Scheme::of(current);
     let schemes = schemes::ALL.iter().map(|scheme| {
-        Choice::new(scheme.name, scheme.id == chosen.id, |settings| {
+        Choice::new(scheme.label(), scheme.id == chosen.id, |settings| {
             settings.key_scheme = Some(scheme.id.into());
         })
     });

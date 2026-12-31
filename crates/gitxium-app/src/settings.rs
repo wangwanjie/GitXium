@@ -36,6 +36,7 @@ use crate::{
 
 const MAX_IDENTITIES: usize = 6;
 const MAX_ENCODINGS: usize = 500;
+const MAX_SILENT: usize = 500;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +122,8 @@ pub struct Settings {
     pub sign_off: bool,
     /// Latest first.
     pub encodings: Vec<KnownEncoding>,
+    /// Repositories that work without some of their submodules. Latest first.
+    pub silent_submodules: Vec<PathBuf>,
     #[serde(default = "SpaceKey::before")]
     pub space: SpaceKey,
     /// Told once that Space can be changed.
@@ -181,6 +184,7 @@ impl Default for Settings {
             diff_whitespace: Whitespace::Exact,
             sign_off: false,
             encodings: Vec::new(),
+            silent_submodules: Vec::new(),
             space: SpaceKey::default(),
             space_explained: false,
             key_scheme: None,
@@ -245,6 +249,17 @@ impl Settings {
             self.encodings.insert(0, known);
             self.encodings.truncate(MAX_ENCODINGS);
         }
+    }
+
+    /// Whether submodules that are not downloaded are no news here.
+    pub fn is_silent_about_submodules(&self, repo: &Path) -> bool {
+        self.silent_submodules.iter().any(|known| known == repo)
+    }
+
+    pub fn silence_submodules(&mut self, repo: &Path) {
+        self.silent_submodules.retain(|known| known != repo);
+        self.silent_submodules.insert(0, repo.to_owned());
+        self.silent_submodules.truncate(MAX_SILENT);
     }
 
     pub fn remember_identity(&mut self, person: KnownIdentity) {
@@ -510,6 +525,17 @@ mod tests {
         assert_eq!(settings.encodings.len(), 1);
         settings.remember_encoding(repo, "a", None);
         assert!(settings.encodings.is_empty());
+    }
+
+    #[test]
+    fn reminders_of_submodules_are_silenced_by_repository() {
+        let mut settings = Settings::default();
+        let repo = Path::new("/repo");
+        settings.silence_submodules(repo);
+        settings.silence_submodules(repo);
+        assert_eq!(settings.silent_submodules.len(), 1);
+        assert!(settings.is_silent_about_submodules(repo));
+        assert!(!settings.is_silent_about_submodules(Path::new("/other")));
     }
 
     #[test]

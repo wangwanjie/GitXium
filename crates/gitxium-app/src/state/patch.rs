@@ -102,7 +102,9 @@ impl PreparedDiff {
     pub fn new(read: FileView) -> Result<Arc<Self>> {
         let file = &read.diff;
         let name = display_name(&file.change.path);
-        let view = if file.hunks.is_empty() {
+        // Two commit IDs are not a text; `SubmoduleView` tells what they stand for
+        let is_text = !file.change.is_submodule;
+        let view = if file.hunks.is_empty() || !is_text {
             None
         } else {
             let parsed = DiffFile::parse(&patch(read.hunks(), &name))
@@ -120,12 +122,13 @@ impl PreparedDiff {
         let anchors = file
             .hunks
             .iter()
+            .filter(|_| is_text)
             .filter_map(|hunk| {
                 let line = hunk.lines.iter().find(|line| line.kind != LineKind::Context)?;
                 position(&path, line)
             })
             .collect();
-        let (changes, marks) = overview(read.hunks(), &path);
+        let (changes, marks) = overview(if is_text { read.hunks() } else { &[] }, &path);
         Ok(Arc::new(Self {
             read,
             view,

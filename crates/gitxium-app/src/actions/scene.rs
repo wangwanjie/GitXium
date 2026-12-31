@@ -6,7 +6,6 @@ use gitxium_core::{
     hosting::Accounts,
     journal::{next_redo, next_undo, sent_since},
     model::{ChangeKind, FileChange, JournalEntry, Ongoing, RefInfo, RefKind, Status},
-    submodule::SubmoduleState,
 };
 use gitxium_i18n::t;
 use gpui_kit::{App, WindowId};
@@ -139,6 +138,8 @@ pub enum Need {
     Submodules,
     /// The submodule has been downloaded.
     Downloaded,
+    /// It has not been downloaded.
+    NotDownloaded,
     LockedWorktree,
     UnlockedWorktree,
     /// The file is a submodule.
@@ -410,10 +411,12 @@ impl<'a> Scene<'a> {
                 };
                 require(refs.iter().any(there), t!("repo.reason.nothing_remote"))
             }
-            (Need::Downloaded, Object::Submodule(module)) => require(
-                module.state != SubmoduleState::NotInitialized,
-                t!("repo.reason.not_downloaded"),
-            ),
+            (Need::Downloaded, Object::Submodule(module)) => {
+                require(module.is_downloaded(), t!("repo.reason.not_downloaded"))
+            }
+            (Need::NotDownloaded, Object::Submodule(module)) => {
+                require(!module.is_downloaded(), t!("repo.reason.downloaded"))
+            }
             (_, Object::Files(files)) => self.check_files(need, files),
             (Need::OtherWorktree, Object::Worktree(worktree)) => {
                 let here = self.repo.is_some_and(|repo| repo.path() == worktree.path);

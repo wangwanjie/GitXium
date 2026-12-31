@@ -1442,10 +1442,24 @@ commands! {
         .needs(&[Need::FlowPending]).professional();
 
     // ---- Submodules ----
+    ADD_SUBMODULE = command("submodule.add", "repo.submodule.add", IconName::Plus, "submodule add",
+        Run::Repo(commands::add_submodule))
+        .needs(&[Need::Worktree, Need::Idle]).professional();
     UPDATE_SUBMODULES = command("submodule.update_all", "repo.submodule.update_all", IconName::CloudDownload,
         "submodule update init recursive",
         Run::Repo(|repo, _, cx| commands::update_submodules(repo, Vec::new(), cx)))
         .needs(&[Need::Submodules, Need::Idle]).professional();
+    UPDATE_SUBMODULES_LATEST = command("submodule.update_all_latest", "repo.submodule.update_all_latest",
+        IconName::ArrowDownToLine, "submodule update remote latest",
+        Run::Repo(|repo, _, cx| commands::update_submodules_to_latest(repo, Vec::new(), cx)))
+        .needs(&[Need::Submodules, Need::Idle]).professional();
+    FETCH_SUBMODULES = command("submodule.fetch_all", "repo.submodule.fetch_all", IconName::RefreshCw,
+        "submodule foreach fetch",
+        Run::Repo(|repo, _, cx| commands::fetch_submodules(repo, cx)))
+        .needs(&[Need::Submodules, Need::Idle]).reads().professional();
+    SYNC_SUBMODULES = command("submodule.sync_all", "repo.submodule.sync_all", IconName::Globe, "submodule sync url",
+        Run::Repo(|repo, _, cx| commands::sync_submodules(repo, Vec::new(), cx)))
+        .needs(&[Need::Submodules]).professional();
     OPEN_SUBMODULE = command("submodule.open", "repo.submodule.open", IconName::FolderOpen, "submodule open",
         Run::Page(|view, object, window, cx| {
             if let Object::Submodule(module) = object {
@@ -1453,21 +1467,27 @@ commands! {
             }
         }))
         .wants(Kind::Submodule).needs(&[Need::Downloaded]).reads().professional();
-    UPDATE_SUBMODULE = command("submodule.update", "repo.submodule.update", IconName::CloudDownload,
-        "submodule update init",
+    UPDATE_SUBMODULE = command("submodule.update", "repo.submodule.update", IconName::CloudDownload, "submodule update",
         Run::Object(|repo, object, _, cx| {
             if let Object::Submodule(module) = object {
                 commands::update_submodules(repo, vec![module.path.clone()], cx);
             }
         }))
-        .wants(Kind::Submodule).needs(&[Need::Idle]).professional();
-    INIT_SUBMODULE = command("submodule.init", "repo.submodule.init", IconName::Plus, "submodule init",
+        .wants(Kind::Submodule).needs(&[Need::Downloaded, Need::Idle]).professional();
+    UPDATE_SUBMODULE_LATEST = command("submodule.update_latest", "repo.submodule.update_latest", IconName::ArrowDownToLine, "submodule update remote latest",
         Run::Object(|repo, object, _, cx| {
             if let Object::Submodule(module) = object {
-                commands::init_submodules(repo, vec![module.path.clone()], cx);
+                commands::update_submodules_to_latest(repo, vec![module.path.clone()], cx);
             }
         }))
-        .wants(Kind::Submodule).professional();
+        .wants(Kind::Submodule).needs(&[Need::Downloaded, Need::Idle]).professional();
+    INIT_SUBMODULE = command("submodule.init", "repo.submodule.init", IconName::CloudDownload, "submodule init update",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::update_submodules(repo, vec![module.path.clone()], cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::NotDownloaded, Need::Idle]).professional();
     SYNC_SUBMODULE = command("submodule.sync", "repo.submodule.sync", IconName::Globe, "submodule sync url",
         Run::Object(|repo, object, _, cx| {
             if let Object::Submodule(module) = object {
@@ -1475,14 +1495,59 @@ commands! {
             }
         }))
         .wants(Kind::Submodule).professional();
-    SUBMODULE_COMMITS = command("submodule.commits", "repo.submodule.commits", IconName::GitCommitHorizontal,
-        "submodule log commits pointer",
+    EDIT_SUBMODULE = command("submodule.edit", "repo.submodule.edit", IconName::Pencil, "submodule set-url set-branch",
+        Run::Object(|repo, object, window, cx| {
+            if let Object::Submodule(module) = object {
+                commands::edit_submodule(repo, module, window, cx);
+            }
+        }))
+        .wants(Kind::Submodule).professional();
+    SUBMODULE_COMMITS = command("submodule.commits", "repo.submodule.commits", IconName::GitCommitHorizontal, "submodule log commits pointer",
         Run::Object(|repo, object, _, cx| {
             if let Object::Submodule(module) = object {
                 commands::show_submodule_commits(repo, module, cx);
             }
         }))
         .wants(Kind::Submodule).needs(&[Need::Downloaded]).reads().professional();
+    COPY_SUBMODULE_PATH = command("submodule.copy_path", "repo.submodule.copy_path", IconName::Copy, "copy submodule path",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Submodule(module) = object {
+                copy(module.path.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Submodule).reads().professional();
+    COPY_SUBMODULE_URL = command("submodule.copy_url", "repo.submodule.copy_url", IconName::Copy, "copy submodule url",
+        Run::Object(|_, object, window, cx| {
+            if let Object::Submodule(module) = object {
+                copy(module.url.clone(), window, cx);
+            }
+        }))
+        .wants(Kind::Submodule).reads().professional();
+    REVEAL_SUBMODULE = command("submodule.reveal", "repo.submodule.reveal", IconName::FolderOpen, "submodule reveal finder explorer",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                cx.reveal_path(&repo.read(cx).path().join(&module.path));
+            }
+        }))
+        .wants(Kind::Submodule).reads().professional();
+    SUBMODULE_TERMINAL = command("submodule.terminal", "repo.submodule.terminal", IconName::SquareTerminal,
+        "terminal submodule",
+        Run::Page(Workspace::terminal_for))
+        .wants(Kind::Submodule).needs(&[Need::Downloaded]).reads().professional();
+    DEINIT_SUBMODULE = command("submodule.deinit", "repo.submodule.deinit", IconName::Eraser, "submodule deinit",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::deinit_submodule(repo, module, cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::Downloaded, Need::Idle]).danger().professional();
+    REMOVE_SUBMODULE = command("submodule.remove", "repo.submodule.remove", IconName::Trash, "submodule remove delete rm",
+        Run::Object(|repo, object, _, cx| {
+            if let Object::Submodule(module) = object {
+                commands::remove_submodule(repo, module, cx);
+            }
+        }))
+        .wants(Kind::Submodule).needs(&[Need::Idle]).danger().professional();
     POINTER_CHANGE = command("file.submodule_commits", "repo.submodule.commits", IconName::GitCommitHorizontal,
         "submodule log commits pointer",
         Run::Object(|repo, object, _, cx| with_files(object, |files| commands::show_pointer_change(repo, files, cx))))

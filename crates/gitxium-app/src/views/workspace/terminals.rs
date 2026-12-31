@@ -206,6 +206,7 @@ impl Workspace {
         let place = match object {
             Object::Ref { info, .. } => info.worktree.clone(),
             Object::Worktree(worktree) => Some(worktree.path.clone()),
+            Object::Submodule(module) => Some(here.join(&module.path)),
             Object::Commit(id) => {
                 let is_here = state
                     .status()

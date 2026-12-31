@@ -103,6 +103,9 @@ pub struct Look {
     pub(super) query: String,
     /// Lists every tag, not only the latest.
     pub(super) all_tags: bool,
+    /// Lists the worktree this is even though there is no other. That only repeats the current branch, so it is closed
+    /// until asked for, whatever was chosen for repositories with several.
+    pub(super) lone_worktree: bool,
 }
 
 impl Default for Look {
@@ -113,8 +116,13 @@ impl Default for Look {
             toggled: BTreeSet::new(),
             query: String::new(),
             all_tags: false,
+            lone_worktree: false,
         }
     }
+}
+
+fn is_lone_worktree(section: Section, count: usize) -> bool {
+    section == Section::Worktrees && count == 1
 }
 
 impl Look {
@@ -122,6 +130,23 @@ impl Look {
         Self {
             query: String::new(),
             ..self.clone()
+        }
+    }
+
+    /// Whether the rows of a section with this many entries are listed.
+    pub(super) fn is_open(&self, section: Section, count: usize) -> bool {
+        if is_lone_worktree(section, count) {
+            return self.lone_worktree;
+        }
+        !self.collapsed.contains(&section)
+    }
+
+    /// Lists the rows of a section, or no longer.
+    pub(super) fn toggle(&mut self, section: Section, count: usize) {
+        if is_lone_worktree(section, count) {
+            self.lone_worktree ^= true;
+        } else if !self.collapsed.remove(&section) {
+            self.collapsed.insert(section);
         }
     }
 
@@ -174,7 +199,7 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
             return;
         }
         rows.push(Row::Section(section, count));
-        if searching || !look.collapsed.contains(&section) {
+        if searching || look.is_open(section, count) {
             entries(&mut rows);
         }
     };
@@ -197,6 +222,21 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
             }));
         });
     }
+
+    let worktrees: Vec<&Worktree> = source
+        .worktrees
+        .iter()
+        .filter(|worktree| {
+            found(&worktree.path.to_string_lossy()) || worktree.branch.as_deref().is_some_and(found)
+        })
+        .collect();
+    add(Section::Worktrees, worktrees.len(), false, &mut |rows| {
+        rows.extend(
+            worktrees
+                .iter()
+                .map(|worktree| Row::Worktree((*worktree).clone())),
+        );
+    });
 
     let of = |kind: RefKind| -> Vec<&Arc<RefInfo>> {
         let all = source.refs.shared(kind).iter();
@@ -251,24 +291,9 @@ pub(super) fn rows(source: &Source, look: &Look) -> Vec<Row> {
         rows.extend(stashes.iter().map(|stash| Row::Stash((*stash).clone())));
     });
 
-    let worktrees: Vec<&Worktree> = source
-        .worktrees
-        .iter()
-        .filter(|worktree| {
-            found(&worktree.path.to_string_lossy()) || worktree.branch.as_deref().is_some_and(found)
-        })
-        .collect();
-    add(Section::Worktrees, worktrees.len(), false, &mut |rows| {
-        rows.extend(
-            worktrees
-                .iter()
-                .map(|worktree| Row::Worktree((*worktree).clone())),
-        );
-    });
-
     let modules = source.submodules.iter();
     let modules: Vec<&Submodule> = modules.filter(|module| found(&module.path)).collect();
-    add(Section::Submodules, modules.len(), true, &mut |rows| {
+    add(Section::Submodules, modules.len(), false, &mut |rows| {
         rows.extend(modules.iter().map(|module| Row::Submodule((*module).clone())));
     });
     rows
@@ -366,6 +391,7 @@ mod tests {
             toggled: closed.iter().map(|key| (*key).to_owned()).collect(),
             query: query.into(),
             all_tags: false,
+            lone_worktree: false,
         }
     }
 
@@ -410,6 +436,7 @@ mod tests {
             [
                 "section:Recent",
                 "recent:refs/heads/topic/b",
+                "section:Worktrees",
                 "section:Branches",
                 "refs/heads/main",
                 "folder:heads:topic/",
@@ -419,13 +446,49 @@ mod tests {
                 "remote:origin",
                 "section:Tags",
                 "section:Stashes",
-                "section:Worktrees",
+                "section:Submodules",
             ]
         );
         for (ix, row) in rows.iter().enumerate() {
             let key = row.key();
             assert_eq!(rows.iter().position(|row| row.is(&key)), Some(ix), "{key}");
         }
+    }
+
+    fn worktree(name: &str) -> Worktree {
+        Worktree {
+            path: format!("/work/{name}").into(),
+            head: None,
+            branch: Some(name.into()),
+            is_main: name == "main",
+            locked: false,
+            prunable: false,
+        }
+    }
+
+    #[test]
+    fn a_worktree_without_others_takes_one_row() {
+        let mut source = source(0);
+        source.worktrees = Arc::new(vec![worktree("main")]);
+        let mut look = look("", &[]);
+        let listed = |source: &Source, look: &Look| {
+            let keys = keys(&rows(source, look)).into_iter();
+            keys.filter(|key| key.starts_with("worktree:")).count()
+        };
+        assert_eq!(listed(&source, &look), 0);
+        look.toggle(Section::Worktrees, 1);
+        assert_eq!(listed(&source, &look), 1);
+        look.toggle(Section::Worktrees, 1);
+        assert!(!look.collapsed.contains(&Section::Worktrees));
+
+        // Others are listed right away, and what is chosen for them is kept on its own
+        source.worktrees = Arc::new(vec![worktree("main"), worktree("topic")]);
+        assert_eq!(listed(&source, &look), 2);
+        look.toggle(Section::Worktrees, 2);
+        assert_eq!(listed(&source, &look), 0);
+        assert!(!look.lone_worktree);
+        look.query = "topic".into();
+        assert_eq!(listed(&source, &look), 1);
     }
 
     #[test]

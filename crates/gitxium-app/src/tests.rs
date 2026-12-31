@@ -90,6 +90,7 @@ mod session;
 mod sidebar;
 mod speed;
 mod split;
+mod submodules;
 mod sync;
 mod tabs;
 mod terminal;

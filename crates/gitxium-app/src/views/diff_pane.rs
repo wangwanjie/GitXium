@@ -4,6 +4,7 @@ mod editing;
 mod header;
 mod overview;
 mod sides;
+mod submodule;
 
 use std::{
     cell::Cell,
@@ -47,7 +48,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use self::sides::SidesView;
+use self::{sides::SidesView, submodule::SubmoduleView};
 use super::{
     common,
     diff_lines::DiffLines,
@@ -126,6 +127,8 @@ pub struct DiffPane {
     diff: Entity<DiffState>,
     /// Both sides of a file without text.
     sides: Option<Entity<SidesView>>,
+    /// The commits behind the change of a submodule.
+    submodule: Option<Entity<SubmoduleView>>,
     whitespace: Whitespace,
     /// The choice in the settings when it was last looked at.
     usual_whitespace: Whitespace,
@@ -219,6 +222,7 @@ impl DiffPane {
             content: Load::default(),
             diff,
             sides: None,
+            submodule: None,
             whitespace: settings(cx).diff_whitespace,
             usual_whitespace: settings(cx).diff_whitespace,
             reach: Reach::Short,
@@ -359,6 +363,7 @@ impl DiffPane {
         self.at_change = None;
         self.reach = Reach::Short;
         self.sides = None;
+        self.submodule = None;
         self.content.clear();
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
         // Work that is not saved comes back into view with its file
@@ -557,6 +562,23 @@ impl DiffPane {
     /// Files without text show their bytes or their images instead.
     fn show_sides(&mut self, content: &PreparedDiff, cx: &mut Context<Self>) {
         let file = content.file();
+        if let Some(repo) = self.repo.clone().filter(|_| file.change.is_submodule) {
+            let reader = self.reader(cx);
+            let owner = cx.entity().downgrade();
+            let view = self.submodule.get_or_insert_with(|| {
+                let stale = move |cx: &mut App| {
+                    let owner = owner.clone();
+                    // The view itself is asking, so it is busy right now
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |this, cx| this.reload(cx));
+                    });
+                };
+                cx.new(|cx| SubmoduleView::new(repo, stale, cx))
+            });
+            view.update(cx, |view, cx| view.load(reader, cx));
+        } else {
+            self.submodule = None;
+        }
         if !file.binary || file.change.is_submodule {
             self.sides = None;
             return;
@@ -1257,6 +1279,9 @@ impl DiffPane {
             }
             if let Some(sides) = &self.sides {
                 return sides.clone().into_any_element();
+            }
+            if let Some(submodule) = &self.submodule {
+                return submodule.clone().into_any_element();
             }
             let (title, hint) = if content.file().change.is_submodule {
                 (t!("app.diff.submodule_title"), t!("app.diff.submodule_hint"))

@@ -70,6 +70,7 @@ pub mod sidebar;
 pub mod signature;
 pub mod simple;
 pub mod split;
+pub mod submodule_notice;
 pub mod sync_status;
 pub mod taken_back;
 pub mod terminal;

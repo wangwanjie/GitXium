@@ -48,7 +48,7 @@ use super::{
     sequence,
     sidebar::{Page, Sidebar, SidebarEvent},
     simple::{Include, SimpleChanges, TimelineView},
-    sync_status,
+    submodule_notice, sync_status,
     terminal::TerminalPanel,
     toolbar, waiting,
 };
@@ -1488,6 +1488,7 @@ impl Render for Workspace {
             .children(flow_banner::panel(&self.state, cx))
             .children(sync_status::banner(&self.state, cx))
             .children(waiting::banner(&self.state, cx))
+            .children(submodule_notice::banner(&self.state, cx))
             .children(compare_bar.flatten())
             .child(self.render_with_terminal(body, cx))
             .child(toolbar::status_bar(&self.state, cx))

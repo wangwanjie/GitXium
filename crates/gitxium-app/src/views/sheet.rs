@@ -71,6 +71,8 @@ pub enum Part {
         /// Nothing can be submitted without at least one tick.
         required: bool,
     },
+    /// Says what the entries lead to, or what is wrong with them. Nothing can be submitted then.
+    Verdict(Judge),
 }
 
 impl Part {
@@ -151,6 +153,8 @@ impl Entered {
     }
 }
 
+/// Looks at the entries after every key, so it must be quick. An empty text shows nothing.
+pub type Judge = Rc<dyn Fn(&Entered) -> Result<String, String>>;
 type Submit = Rc<dyn Fn(Entered, &mut Window, &mut App)>;
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -175,6 +179,7 @@ struct Form {
 
 impl Form {
     fn is_complete(&self, cx: &App) -> bool {
+        let entered = self.entered(cx);
         self.parts
             .iter()
             .zip(&self.inputs)
@@ -187,6 +192,7 @@ impl Form {
                     required: true,
                     ..
                 } => items.iter().any(|item| item.checked),
+                Part::Verdict(judge) => judge(&entered).is_ok(),
                 _ => true,
             })
     }
@@ -197,7 +203,7 @@ impl Form {
             .iter()
             .zip(&self.inputs)
             .map(|(part, input)| match part {
-                Part::Note(_) | Part::Offer { .. } | Part::Rows { .. } => Value::Nothing,
+                Part::Note(_) | Part::Offer { .. } | Part::Rows { .. } | Part::Verdict(_) => Value::Nothing,
                 Part::Text { .. } => Value::Text(
                     input
                         .as_ref()
@@ -315,6 +321,22 @@ impl Form {
                 })
                 .into_any_element(),
             Part::Checks { label, items, .. } => self.render_checks(ix, label, items, cx),
+            Part::Verdict(judge) => {
+                let (text, color) = match judge(&self.entered(cx)) {
+                    Ok(text) => (text, muted),
+                    Err(text) => (text, cx.theme().danger),
+                };
+                div()
+                    .id("sheet-verdict")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(text.clone())
+                    .min_h(rems(1.))
+                    .text_xs()
+                    .text_color(color)
+                    .child(text)
+                    .into_any_element()
+            }
         }
     }
 

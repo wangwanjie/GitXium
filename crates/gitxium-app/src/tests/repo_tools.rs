@@ -14,7 +14,7 @@ impl Ui {
     }
 
     /// Fills in a text of the open form.
-    fn enter(&self, cx: &mut TestAppContext, part: usize, text: &str) {
+    pub(super) fn enter(&self, cx: &mut TestAppContext, part: usize, text: &str) {
         self.act(cx, |window, cx| window.click(("sheet-text", part), cx));
         self.press(cx, primary!("a"));
         self.act(cx, |window, cx| window.input(text, cx));
@@ -269,7 +269,7 @@ async fn submodules_are_listed_updated_and_opened(cx: &mut TestAppContext) {
     let ui = Ui::repo(cx, &repo, false).await;
     ui.wait_for(cx, "submodule:lib").await;
     ui.open_menu(cx, "submodule:lib");
-    ui.choose(cx, "Show commits between pointers");
+    ui.choose(cx, "Show changed commits");
     ui.wait_for(cx, "listing").await;
     ui.click(cx, "listing-close");
     ui.wait_gone(cx, "listing").await;

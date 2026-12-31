@@ -1,4 +1,4 @@
-//! Professional mode's sidebar: pages, branches, remotes, tags, stashes, worktrees and submodules. Names with slashes
+//! Professional mode's sidebar: pages, worktrees, branches, remotes, tags, stashes and submodules. Names with slashes
 //! form folders, a filter narrows everything down, and several branches or tags can be chosen for one command.
 
 mod listing;
@@ -17,7 +17,7 @@ use gitxium_core::{
 };
 use gitxium_i18n::t;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Render, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
     UniformListScrollHandle, Window,
@@ -34,7 +34,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    rems, uniform_list,
+    relative, rems, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -85,11 +85,11 @@ pub enum Page {
 #[serde(rename_all = "snake_case")]
 enum Section {
     Recent,
+    Worktrees,
     Branches,
     Remotes,
     Tags,
     Stashes,
-    Worktrees,
     Submodules,
 }
 
@@ -110,7 +110,7 @@ impl Section {
     fn command(self) -> Option<&'static Command> {
         Some(match self {
             Self::Recent => return None,
-            Self::Submodules => &registry::UPDATE_SUBMODULES,
+            Self::Submodules => &registry::ADD_SUBMODULE,
             Self::Branches => &registry::CREATE_BRANCH,
             Self::Remotes => &registry::ADD_REMOTE,
             Self::Tags => &registry::CREATE_TAG,
@@ -124,6 +124,7 @@ impl Section {
         match self {
             Self::Branches => BRANCHES_MENU,
             Self::Remotes | Self::Tags => &[FOLD_MENU],
+            Self::Submodules => SUBMODULES_MENU,
             _ => &[],
         }
     }
@@ -136,6 +137,16 @@ const BRANCHES_MENU: &[&[&Command]] = &[
     FOLD_MENU,
     &[&registry::PULL_BRANCHES],
     &[&registry::TIDY_BRANCHES, &registry::DELETE_GONE],
+];
+
+const SUBMODULES_MENU: &[&[&Command]] = &[
+    &[&registry::ADD_SUBMODULE],
+    &[
+        &registry::UPDATE_SUBMODULES,
+        &registry::UPDATE_SUBMODULES_LATEST,
+        &registry::FETCH_SUBMODULES,
+        &registry::SYNC_SUBMODULES,
+    ],
 ];
 
 enum Row {
@@ -564,9 +575,11 @@ impl Sidebar {
     }
 
     fn toggle(&mut self, section: Section, cx: &mut Context<Self>) {
-        if !self.look.collapsed.remove(&section) {
-            self.look.collapsed.insert(section);
-        }
+        let count = self.rows.iter().find_map(|row| match row {
+            Row::Section(other, count) if *other == section => Some(*count),
+            _ => None,
+        });
+        self.look.toggle(section, count.unwrap_or(0));
         self.opening = true;
         self.rebuild(cx);
     }
@@ -737,7 +750,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = !self.look.collapsed.contains(&section);
+        let open = self.look.is_open(section, count);
         let repo = self.repo.clone();
         let key = SharedString::from(format!("section:{section:?}"));
         let header = h_flex()
@@ -761,12 +774,7 @@ impl Sidebar {
             .child(count_mark(count, cx))
             .child(div().flex_1())
             .children(section.command().map(|command| {
-                let icon = if section == Section::Submodules {
-                    IconName::CloudDownload
-                } else {
-                    IconName::Plus
-                };
-                common::icon_button("add", icon, command.label())
+                common::icon_button("add", IconName::Plus, command.label())
                     .xsmall()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -1008,21 +1016,26 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_submodule(&self, module: &Submodule, cx: &mut Context<Self>) -> AnyElement {
+    fn render_submodule(&self, module: &Submodule, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let target = Target::new(&self.repo, Object::Submodule(module.clone()));
         let open = target.clone();
-        let tooltip: SharedString = module.url.clone().into();
-        let (state, color) = match module.state {
-            SubmoduleState::Conflict => (t!("app.source.conflicts"), theme.danger),
-            SubmoduleState::NotInitialized => (t!("repo.submodule.not_initialized"), theme.muted_foreground),
-            SubmoduleState::Moved => (t!("repo.submodule.moved"), theme.warning),
-            SubmoduleState::UpToDate if module.dirty => (t!("repo.submodule.dirty"), theme.warning),
-            SubmoduleState::UpToDate => (String::new(), theme.muted_foreground),
-        };
+        let states = submodule_states(module, cx);
+        // It has several lines, which would cover the menu of the row
+        let has_menu = self.focus.contains_focused(window, cx) && !self.focus.is_focused(window);
+        let tooltip: SharedString = submodule_facts(module, &states).into();
+        let place = module.on_branch.clone().or_else(|| {
+            module
+                .checked_out
+                .as_deref()
+                .map(|id| format::short_id(id).to_owned())
+        });
+        let gap = gap(module.ahead, module.behind);
+        let spoken = states.iter().map(|(text, _)| text.as_str());
+        let spoken: Vec<&str> = [module.path.as_str()].into_iter().chain(spoken).collect();
         row_base(
             format!("submodule:{}", module.path).into(),
-            module.path.clone(),
+            spoken.join(" · "),
             false,
             &self.glide,
             cx,
@@ -1033,34 +1046,50 @@ impl Sidebar {
                 .xsmall()
                 .text_color(theme.muted_foreground),
         )
-        .child(div().flex_1().min_w_0().truncate().child(module.path.clone()))
-        .when(!state.is_empty(), |this| {
-            this.child(div().flex_none().text_xs().text_color(color).child(state))
-        })
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(
+            // The name comes first when space is short; the folder is told by the rest of the row
+            div()
+                .flex_none()
+                .max_w(relative(0.6))
+                .truncate()
+                .child(format::split_path(&module.path).1.to_owned()),
+        )
+        .child(
+            h_flex()
+                .id("facts")
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .justify_end()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .children(place.map(|place| div().min_w_0().truncate().child(place)))
+                .when(!gap.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .id("gap")
+                            .test_support()
+                            .aria_label(gap.clone())
+                            .flex_none()
+                            .child(gap),
+                    )
+                })
+                .children(
+                    states
+                        .into_iter()
+                        .next()
+                        .map(|(text, color)| div().flex_none().text_color(color).child(text)),
+                )
+                .when(!has_menu, |this| {
+                    this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                }),
+        )
         .on_click(move |event, window, cx| {
             if event.click_count() == 2 {
                 perform(&registry::OPEN_SUBMODULE, Some(open.clone()), window, cx);
             }
         })
-        .context_menu(move |menu, _, cx| {
-            let menu = add(
-                menu.label(target.object.name()),
-                &target,
-                &[&registry::OPEN_SUBMODULE, &registry::SUBMODULE_COMMITS],
-                cx,
-            );
-            add(
-                menu.separator(),
-                &target,
-                &[
-                    &registry::UPDATE_SUBMODULE,
-                    &registry::INIT_SUBMODULE,
-                    &registry::SYNC_SUBMODULE,
-                ],
-                cx,
-            )
-        })
+        .context_menu(move |menu, _, cx| submodule_menu(menu, &target, cx))
         .into_any_element()
     }
 
@@ -1337,6 +1366,92 @@ impl Sidebar {
     }
 }
 
+/// What deserves attention about a submodule, the most important first.
+fn submodule_states(module: &Submodule, cx: &App) -> Vec<(String, Hsla)> {
+    let theme = cx.theme();
+    let state = match module.state {
+        SubmoduleState::Conflict => Some((t!("app.source.conflicts"), theme.danger)),
+        SubmoduleState::NotInitialized => {
+            Some((t!("repo.submodule.not_initialized"), theme.muted_foreground))
+        }
+        SubmoduleState::Moved => Some((t!("repo.submodule.moved"), theme.warning)),
+        SubmoduleState::UpToDate => None,
+    };
+    let dirty = module.dirty.then(|| (t!("repo.submodule.dirty"), theme.warning));
+    state.into_iter().chain(dirty).collect()
+}
+
+/// Everything there is to know, a line each.
+fn submodule_facts(module: &Submodule, states: &[(String, Hsla)]) -> String {
+    let states: Vec<&str> = states.iter().map(|(text, _)| text.as_str()).collect();
+    let short = |id: &Option<String>| id.as_deref().map(|id| format::short_id(id).to_owned());
+    let recorded = short(&module.recorded).map(|id| t!("repo.submodule.at_recorded", id = id));
+    let moved = module.checked_out != module.recorded;
+    let here = short(&module.checked_out).filter(|_| moved);
+    let gap = module.tracked.as_ref().map(|tracked| {
+        t!(
+            "repo.submodule.gap",
+            branch = tracked,
+            ahead = module.ahead,
+            behind = module.behind
+        )
+    });
+    let lines = [
+        Some(module.path.clone()),
+        Some(module.url.clone()),
+        Some(states.join(" · ")).filter(|text| !text.is_empty()),
+        recorded,
+        here.map(|id| t!("repo.submodule.at_commit", id = id)),
+        module
+            .on_branch
+            .as_ref()
+            .map(|name| t!("repo.submodule.on_branch", name = name)),
+        gap,
+    ];
+    lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
+fn submodule_menu(menu: PopupMenu, target: &Target, cx: &App) -> PopupMenu {
+    let downloaded = matches!(&target.object, Object::Submodule(module) if module.is_downloaded());
+    // Setting it up is an update as well, so only one of them has a use
+    let get: &[&'static Command] = if downloaded {
+        &[&registry::UPDATE_SUBMODULE, &registry::UPDATE_SUBMODULE_LATEST]
+    } else {
+        &[&registry::INIT_SUBMODULE]
+    };
+    let menu = menu.label(target.object.name());
+    let menu = add(
+        menu,
+        target,
+        &[&registry::OPEN_SUBMODULE, &registry::SUBMODULE_COMMITS],
+        cx,
+    );
+    let menu = add(menu.separator(), target, get, cx);
+    let menu = add(
+        menu.separator(),
+        target,
+        &[&registry::EDIT_SUBMODULE, &registry::SYNC_SUBMODULE],
+        cx,
+    );
+    let menu = add(
+        menu.separator(),
+        target,
+        &[
+            &registry::COPY_SUBMODULE_PATH,
+            &registry::COPY_SUBMODULE_URL,
+            &registry::REVEAL_SUBMODULE,
+            &registry::SUBMODULE_TERMINAL,
+        ],
+        cx,
+    );
+    add(
+        menu.separator(),
+        target,
+        &[&registry::DEINIT_SUBMODULE, &registry::REMOVE_SUBMODULE],
+        cx,
+    )
+}
+
 /// Entries of a section are set in a little, those in folders further.
 fn indent(depth: usize) -> gpui_kit::Rems {
     // Beyond this, narrow sidebars would only show the space
@@ -1404,8 +1519,15 @@ fn refs_menu(menu: PopupMenu, repo: &Entity<RepoState>, refs: Arc<[RefInfo]>, cx
 
 /// How far a branch is from its upstream; empty when there is nothing to say.
 fn tracking(info: &RefInfo) -> String {
-    match (info.ahead, info.behind) {
-        _ if info.upstream_gone => t!("app.branch.gone"),
+    if info.upstream_gone {
+        return t!("app.branch.gone");
+    }
+    gap(info.ahead as usize, info.behind as usize)
+}
+
+/// Commits of its own, and commits it does not have yet.
+fn gap(ahead: usize, behind: usize) -> String {
+    match (ahead, behind) {
         (0, 0) => String::new(),
         (ahead, 0) => format!("↑{ahead}"),
         (0, behind) => format!("↓{behind}"),
@@ -1701,7 +1823,7 @@ impl Render for Sidebar {
                                     Row::MoreTags(count) => this.render_more_tags(*count, cx),
                                     Row::Stash(stash) => this.render_stash(stash, cx),
                                     Row::Worktree(worktree) => this.render_worktree(worktree, cx),
-                                    Row::Submodule(module) => this.render_submodule(module, cx),
+                                    Row::Submodule(module) => this.render_submodule(module, window, cx),
                                 };
                                 let element = if current.as_ref() == Some(&row.key()) {
                                     this.render_current(element, cx)

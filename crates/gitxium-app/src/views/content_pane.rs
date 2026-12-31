@@ -30,8 +30,11 @@ use super::{
     markdown,
 };
 use crate::{
+    actions::{perform, registry, target::Object},
+    commands::submodule_target,
     format,
     icons::IconName,
+    settings::settings,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
 
@@ -64,6 +67,14 @@ pub enum ContentRequest {
         path: String,
         old_path: Option<String>,
     },
+}
+
+impl ContentRequest {
+    fn path(&self) -> &str {
+        match self {
+            Self::At { path, .. } | Self::Change { path, .. } | Self::Before { path, .. } => path,
+        }
+    }
 }
 
 enum Display {
@@ -663,7 +674,28 @@ impl ContentPane {
             ),
             Body::Text { .. } | Body::Missing => return missing(cx),
         };
-        common::empty(icon, title, hint, cx)
+        let submodule = matches!(content.body, Body::Submodule { .. });
+        common::empty_with(
+            icon,
+            title,
+            hint,
+            submodule.then(|| self.open_submodule(cx)).flatten(),
+            cx,
+        )
+    }
+
+    /// The way into a submodule that is in this folder now and has been downloaded.
+    fn open_submodule(&self, cx: &App) -> Option<Button> {
+        let target = submodule_target(&self.repo, self.request.as_ref()?.path(), cx)?;
+        let downloaded = matches!(&target.object, Object::Submodule(module) if module.is_downloaded());
+        (downloaded && !settings(cx).simple).then(|| {
+            Button::new("submodule-open")
+                .small()
+                .label(t!("repo.submodule.open_it"))
+                .on_click(move |_, window, cx| {
+                    perform(&registry::OPEN_SUBMODULE, Some(target.clone()), window, cx);
+                })
+        })
     }
 
     fn render_body(&self, shown: &Arc<Shown>, cx: &mut Context<Self>) -> AnyElement {

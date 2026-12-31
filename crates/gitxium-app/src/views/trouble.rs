@@ -134,6 +134,7 @@ fn signs(state: &RepoState, probe: &Probe, scene: &Scene) -> Vec<Sign> {
                 t!("trouble.sign.conflicts", count = conflicts),
                 &registry::SHOW_CHANGES,
             );
+            add("abort", t!("trouble.sign.abort"), &registry::ABORT);
         } else if status.ongoing.is_some_and(|ongoing| ongoing != Ongoing::Bisect) {
             add("unfinished", t!("trouble.sign.unfinished"), &registry::CONTINUE);
         }
@@ -278,7 +279,12 @@ fn sign_row(sign: &Sign, cx: &App) -> AnyElement {
                 .text_color(theme.warning),
         )
         .child(div().flex_1().min_w_0().child(sign.text.clone()))
-        .child(button(format!("sign-go:{}", sign.key), sign.command).flex_none())
+        .child(
+            button(format!("sign-go:{}", sign.key), sign.command)
+                .flex_none()
+                // The name of a page does not tell what to do there
+                .when(sign.key == "conflicts", |this| this.label(t!("trouble.resolve"))),
+        )
         .into_any_element()
 }
 
@@ -336,22 +342,35 @@ impl Render for Trouble {
             let text = format!("{} {} {}", title_of(key), text_of(key), command.search_text()).to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         };
-        let groups: Vec<AnyElement> = GROUPS
+        let unusable = |(_, command): &Situation| command.check_offer(&scene, None).is_err();
+        let mut groups: Vec<(&str, Vec<Situation>)> = GROUPS
             .into_iter()
-            .filter_map(|(group, situations)| {
-                let rows: Vec<AnyElement> = situations
+            .map(|(group, situations)| {
+                let mut situations: Vec<Situation> = situations
                     .iter()
+                    .copied()
                     .filter(|(_, command)| !command.is_hidden(current))
                     .filter(|situation| matches(situation))
-                    .map(|situation| situation_row(*situation, &scene, cx))
                     .collect();
-                (!rows.is_empty()).then(|| {
-                    v_flex()
-                        .pb_3()
-                        .child(heading(translate(&format!("trouble.group.{group}"), &[]), cx))
-                        .children(rows)
-                        .into_any_element()
-                })
+                situations.sort_by_key(unusable);
+                (group, situations)
+            })
+            .filter(|(_, situations)| !situations.is_empty())
+            .collect();
+        // During a merge most of the rest has to wait; whoever is stuck should not have to look past it
+        groups.sort_by_key(|(_, situations)| situations.iter().all(unusable));
+        let groups: Vec<AnyElement> = groups
+            .into_iter()
+            .map(|(group, situations)| {
+                let rows: Vec<AnyElement> = situations
+                    .into_iter()
+                    .map(|situation| situation_row(situation, &scene, cx))
+                    .collect();
+                v_flex()
+                    .pb_3()
+                    .child(heading(translate(&format!("trouble.group.{group}"), &[]), cx))
+                    .children(rows)
+                    .into_any_element()
             })
             .collect();
         let nothing = groups.is_empty();

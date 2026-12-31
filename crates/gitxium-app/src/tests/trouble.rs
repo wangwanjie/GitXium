@@ -72,9 +72,9 @@ async fn conflicts_come_with_the_way_to_them_and_the_way_out(cx: &mut TestAppCon
     ui.perform(cx, &registry::TROUBLE);
     ui.wait_for(cx, "sign:conflicts").await;
     assert!(!shows(&ui, cx, "trouble-reason:abort"));
-    ui.type_text(cx, "abort");
-    ui.wait_visible(cx, "trouble-go:abort").await;
-    ui.click(cx, "trouble-go:abort");
+    // What helps now is in sight without scrolling
+    ui.wait_visible(cx, "sign-go:abort").await;
+    ui.click(cx, "sign-go:abort");
     ui.wait_gone(cx, "trouble").await;
 }
 

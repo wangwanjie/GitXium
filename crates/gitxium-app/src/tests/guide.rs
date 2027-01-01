@@ -11,7 +11,10 @@ async fn whoever_is_new_is_shown_around_once(cx: &mut TestAppContext) {
         ui.act(cx, |window, _| label(window, "guide-progress")),
         "Step 1 of 10"
     );
+    assert!(!cx.update(|cx| settings(cx).simple));
     // The first choices apply at once
+    ui.act(cx, |window, cx| window.click(("setting-mode", 0usize), cx));
+    assert!(cx.update(|cx| settings(cx).simple));
     ui.act(cx, |window, cx| window.click(("setting-mode", 1usize), cx));
     assert!(!cx.update(|cx| settings(cx).simple));
     for step in 2..=10 {

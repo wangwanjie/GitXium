@@ -174,7 +174,7 @@ impl Default for Settings {
             appearance: Appearance::System,
             light_theme: crate::themes::DEFAULT_LIGHT.into(),
             dark_theme: crate::themes::DEFAULT_DARK.into(),
-            simple: true,
+            simple: false,
             split_diff: false,
             wrap_diff: false,
             stacked_conflicts: false,
@@ -463,7 +463,7 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"), "{ nope").expect("write");
         let loaded = AppSettings::load(dir.path().into());
         assert_eq!(loaded.values.space, SpaceKey::Classic);
-        assert!(loaded.values.simple);
+        assert!(!loaded.values.simple);
         assert!(dir.path().join("settings.broken.json").exists());
     }
 
@@ -577,7 +577,19 @@ mod tests {
     #[test]
     fn missing_fields_use_defaults() {
         let loaded: Settings = serde_json::from_str(r#"{"split_diff": true}"#).expect("parse");
-        assert!(loaded.split_diff && loaded.simple);
+        assert!(loaded.split_diff && !loaded.simple);
         assert_eq!(loaded.sidebar_width, 220.);
+    }
+
+    #[test]
+    fn professional_mode_is_the_default_but_a_saved_mode_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let load = || AppSettings::load(dir.path().into()).values.simple;
+        assert!(!load());
+        for simple in [true, false] {
+            let text = format!(r#"{{"simple": {simple}}}"#);
+            std::fs::write(dir.path().join(FILE), text).expect("write");
+            assert_eq!(load(), simple);
+        }
     }
 }

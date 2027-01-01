@@ -21,6 +21,7 @@ mod session;
 mod settings;
 mod shell;
 mod state;
+mod stored;
 mod surface;
 mod terminal;
 #[cfg(test)]

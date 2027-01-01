@@ -31,9 +31,12 @@ use crate::{
     desktop::Desktop,
     session::{TabSession, WindowSession},
     state::{filter::RepoFilters, history_layout::HistoryLayout},
+    stored,
     views::browse::BrowseLook,
 };
 
+/// Where a file goes that could not be read, at least not as a whole.
+const BROKEN: &str = "settings.broken.json";
 const MAX_IDENTITIES: usize = 6;
 const MAX_ENCODINGS: usize = 500;
 const MAX_SILENT: usize = 500;
@@ -285,8 +288,8 @@ pub struct AppSettings {
 impl Global for AppSettings {}
 
 impl AppSettings {
-    /// Reads settings before the first window opens. A broken file falls back to defaults
-    /// and is kept aside instead of being overwritten.
+    /// Reads settings before the first window opens. Values this version does not know fall back to defaults, as does
+    /// a broken file as a whole; the file is kept aside then instead of being overwritten.
     pub fn load(dir: PathBuf) -> Self {
         let path = dir.join(FILE);
         if let Some(values) = arranged_before_use(&path) {
@@ -297,20 +300,17 @@ impl AppSettings {
             };
         }
         let values = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                let _ = std::fs::rename(&path, dir.join("settings.broken.json"));
-                Settings {
-                    // Whoever has a settings file has used the application before
-                    space: SpaceKey::before(),
-                    scheme_explained: false,
-                    history: HistoryLayout::before(),
-                    ..Settings::default()
-                }
+            Ok(bytes) => stored::read(&bytes, &path, BROKEN).unwrap_or_else(|| Settings {
+                // Whoever has a settings file has used the application before
+                space: SpaceKey::before(),
+                scheme_explained: false,
+                history: HistoryLayout::before(),
+                ..Settings::default()
             }),
             Err(_) => Settings::default(),
         };
         Self {
-            new: !path.exists() && !dir.join("settings.broken.json").exists(),
+            new: !path.exists() && !dir.join(BROKEN).exists(),
             values,
             dir,
             revision: Arc::default(),
@@ -323,7 +323,10 @@ impl AppSettings {
     /// it any moment, so nothing is ever written.
     pub fn borrow(dir: PathBuf) -> Self {
         let bytes = std::fs::read(dir.join(FILE)).ok();
-        let values = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let values = bytes.and_then(|bytes| {
+            let whole = serde_json::from_slice(&bytes).ok();
+            whole.or_else(|| stored::salvage(&bytes))
+        });
         Self {
             values: values.unwrap_or_default(),
             dir,
@@ -464,6 +467,41 @@ mod tests {
         assert_eq!(loaded.values.space, SpaceKey::Classic);
         assert!(loaded.values.simple);
         assert!(dir.path().join("settings.broken.json").exists());
+    }
+
+    #[test]
+    fn a_value_of_another_version_costs_nothing_else() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("settings.json");
+        let mut chosen = Settings {
+            light_theme: "GitXium Sea Salt".into(),
+            recent: vec![RecentRepo {
+                path: "/repo".into(),
+                ..RecentRepo::default()
+            }],
+            ..Settings::default()
+        };
+        chosen.desktop.library.groups = vec![gitxium_core::library::Group {
+            name: "Work".into(),
+            collapsed: true,
+        }];
+        chosen.history.compact = true;
+        let mut stored = serde_json::to_value(&chosen).expect("value");
+        // As 0.3.5 did to 0.3.4 with the column of the graph
+        let later = serde_json::json!({"column": "later", "width": 4.0, "shown": true});
+        let columns = stored["history"]["columns"].as_array_mut().expect("columns");
+        columns.insert(0, later);
+        let bytes = serde_json::to_vec(&stored).expect("write");
+        std::fs::write(&file, &bytes).expect("write");
+
+        assert_eq!(AppSettings::borrow(dir.path().into()).values, chosen);
+        assert!(!dir.path().join(BROKEN).exists());
+        let mut loaded = AppSettings::load(dir.path().into());
+        assert_eq!(loaded.values, chosen);
+        assert!(!loaded.take_new());
+        // The next change overwrites the file, so what was left out is only in the copy
+        assert_eq!(std::fs::read(dir.path().join(BROKEN)).expect("copy"), bytes);
+        assert!(file.exists());
     }
 
     #[test]

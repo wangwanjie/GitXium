@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{settings::write_atomically, views::luggage::TabView};
+use crate::{settings::write_atomically, stored, views::luggage::TabView};
 
 const FILE: &str = "session.json";
 /// Moving a window reports every step; only where it ends up matters.
@@ -106,11 +106,7 @@ impl Global for SessionStore {}
 pub fn load(dir: &Path, legacy: Option<WindowSession>) -> (SessionStore, bool) {
     let path = dir.join(FILE);
     let saved = match std::fs::read(&path) {
-        Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            // Kept aside like broken settings, instead of being overwritten
-            let _ = std::fs::rename(&path, dir.join("session.broken.json"));
-            Session::default()
-        })),
+        Ok(bytes) => Some(stored::read(&bytes, &path, "session.broken.json").unwrap_or_default()),
         Err(_) => None,
     };
     let mut migrated = saved.is_some();
@@ -446,6 +442,25 @@ fn fit(place: &Place, screens: &[Screen]) -> (Bounds<Pixels>, Option<DisplayId>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_survive_a_value_of_another_version() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let text = r#"{"front": 0, "windows": [{"active": 1,
+            "place": {"x": 7.0, "extent": "later"},
+            "tabs": [{"path": "/a", "view": {"page": "later"}}, {"path": "/b", "pinned": true}]}],
+            "closed": [{"later": {}}, {"tab": {"path": "/c"}}]}"#;
+        std::fs::write(dir.path().join(FILE), text).expect("write");
+        let (store, _) = load(dir.path(), None);
+        let window = &store.kept.windows[0];
+        let paths: Vec<_> = window.tabs.iter().map(|tab| tab.path.as_path()).collect();
+        assert_eq!(paths, [Path::new("/a"), Path::new("/b")]);
+        assert!(window.tabs[1].pinned);
+        assert_eq!(window.active, Some(1));
+        assert_eq!(window.place.as_ref().map(|place| place.x), Some(7.));
+        assert_eq!(store.kept.closed.len(), 1);
+        assert!(dir.path().join("session.broken.json").exists());
+    }
 
     fn screen(id: u64, name: &str, width: f32, height: f32) -> Screen {
         Screen {

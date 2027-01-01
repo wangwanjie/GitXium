@@ -567,6 +567,8 @@ async fn another_branch_is_rebased_onto_the_current_one(cx: &mut TestAppContext)
     // A click while the dialog still moves misses
     ui.wait_visible(cx, "integrate-apply").await;
     ui.click(cx, "integrate-apply");
+    // Git can be done before the dialog has faded out, and until then it moves the focus to the notice
+    ui.wait_gone(cx, "integration-view").await;
     ui.wait(cx, |_, _| {
         repo.git(&["log", "--format=%s", "topic"]) == "Topic work\nMain work\nBase"
     })
@@ -590,6 +592,7 @@ async fn another_branch_is_rebased_onto_the_current_one(cx: &mut TestAppContext)
     // A click while the dialog still moves misses
     ui.wait_visible(cx, "integrate-apply").await;
     ui.click(cx, "integrate-apply");
+    ui.wait_gone(cx, "integration-view").await;
     ui.wait_for(cx, "ongoing").await;
     ui.settle(cx).await;
     assert_eq!(

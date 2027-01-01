@@ -48,12 +48,12 @@ pub fn zip<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Vec<u8> 
     out
 }
 
-#[cfg(test)]
+// Windows has no `unzip` to read it with
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// Read back by somebody else's program.
-    #[cfg(unix)]
     #[test]
     fn other_programs_can_read_it() {
         let folder = tempfile::tempdir().unwrap();

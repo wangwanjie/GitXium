@@ -68,13 +68,6 @@ pub enum DetailPlace {
     Hidden,
 }
 
-impl DetailPlace {
-    /// For settings written before the choice existed: nobody's page is rearranged behind their back.
-    fn before() -> Self {
-        Self::Right
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryLayout {
@@ -83,7 +76,6 @@ pub struct HistoryLayout {
     pub compact: bool,
     /// Commits the current branch does not contain stand back.
     pub dim: bool,
-    #[serde(default = "DetailPlace::before")]
     pub detail: DetailPlace,
     /// Of the details below the list, in pixels.
     pub detail_height: f32,
@@ -119,14 +111,6 @@ impl Default for HistoryLayout {
 }
 
 impl HistoryLayout {
-    /// The same for settings that know nothing of the layout at all.
-    pub fn before() -> Self {
-        Self {
-            detail: DetailPlace::before(),
-            ..Self::default()
-        }
-    }
-
     /// All columns, each once, whatever the settings file says.
     pub fn columns(&self) -> Vec<ColumnLayout> {
         let mut columns: Vec<ColumnLayout> = Vec::new();
@@ -532,14 +516,14 @@ mod tests {
     }
 
     #[test]
-    fn details_begin_below_but_stay_where_they_were() {
+    fn details_are_below_unless_chosen_otherwise() {
         assert_eq!(HistoryLayout::default().detail, DetailPlace::Below);
         let read = |text: &str| serde_json::from_str::<HistoryLayout>(text).expect("read").detail;
-        assert_eq!(read(r#"{"compact": true}"#), DetailPlace::Right);
+        assert_eq!(read(r#"{"compact": true}"#), DetailPlace::Below);
         assert_eq!(read(r#"{"detail": "right"}"#), DetailPlace::Right);
         assert_eq!(read(r#"{"detail": "hidden"}"#), DetailPlace::Hidden);
         let settings = |text: &str| serde_json::from_str::<crate::settings::Settings>(text).expect("read");
-        assert_eq!(settings("{}").history.detail, DetailPlace::Right);
+        assert_eq!(settings("{}").history.detail, DetailPlace::Below);
         assert_eq!(
             crate::settings::Settings::default().history.detail,
             DetailPlace::Below

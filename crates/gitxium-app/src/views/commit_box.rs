@@ -33,7 +33,6 @@ use gpui_kit::{
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -47,6 +46,7 @@ use crate::{
     closing::{Stop, Work},
     commands, dialogs, format,
     icons::IconName,
+    scrolling::Scrolls as _,
     settings::{AppSettings, KnownIdentity, settings},
     state::{Op, RepoEvent, RepoState},
     views::common,
@@ -904,12 +904,7 @@ impl CommitBox {
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("app.ai.draft_ready")),
             )
-            .child(
-                div()
-                    .max_h(rems(10.))
-                    .overflow_y_scrollbar()
-                    .child(proposal.text.clone()),
-            )
+            .child(div().max_h(rems(10.)).scrolls_y().child(proposal.text.clone()))
             .when(proposal.outdated, |this| {
                 this.child(
                     div()
@@ -1025,7 +1020,7 @@ pub fn finding_name(kind: FindingKind) -> String {
 fn render_findings(findings: &[Finding], cx: &App) -> impl IntoElement {
     div()
         .max_h(rems(18.))
-        .overflow_y_scrollbar()
+        .scrolls_y()
         .child(v_flex().gap_3().children(findings.iter().take(50).map(|finding| {
             let place = match finding.line {
                 Some(line) => format!("{}:{line}", finding.path),

@@ -1,6 +1,7 @@
 //! Explanations by a model. The dialog first says what would be sent and to whom; nothing leaves before that is
 //! agreed to.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::{
     GitError, Result,
     ai::{Question, Subject},
@@ -16,7 +17,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         notification::Notification,
-        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex,
     },
@@ -217,55 +217,56 @@ impl ExplainView {
 
 impl Render for ExplainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body =
-            match &self.stage {
-                Stage::Asking => self.render_question(cx),
-                Stage::Waiting(..) => h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(Spinner::new())
-                    .child(t!("hosting.explain.waiting"))
-                    .into_any_element(),
-                Stage::Done(answer) => {
-                    v_flex()
+        let body = match &self.stage {
+            Stage::Asking => self.render_question(cx),
+            Stage::Waiting(..) => h_flex()
+                .gap_2()
+                .text_sm()
+                .child(Spinner::new())
+                .child(t!("hosting.explain.waiting"))
+                .into_any_element(),
+            Stage::Done(answer) => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .max_h(rems(28.))
+                        .scrolls_y()
+                        .text_sm()
+                        .child(if self.source {
+                            div().child(answer.clone()).into_any_element()
+                        } else {
+                            markdown::formatted("explain-answer", answer)
+                        }),
+                )
+                .child(
+                    h_flex()
                         .gap_2()
-                        .child(div().max_h(rems(28.)).overflow_y_scrollbar().text_sm().child(
-                            if self.source {
-                                div().child(answer.clone()).into_any_element()
-                            } else {
-                                markdown::formatted("explain-answer", answer)
-                            },
-                        ))
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!("hosting.explain.doubt")),
-                                )
-                                .child(markdown::source_button(
-                                    "explain-source",
-                                    self.source,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.source ^= true;
-                                        cx.notify();
-                                    }),
-                                )),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("hosting.explain.doubt")),
                         )
-                        .into_any_element()
-                }
-                Stage::Failed(error) => v_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().font_medium().child(ai::error_title(error)))
-                    .children(ai::error_hint(error))
-                    .child(git_output(format::error_details(error).into(), cx))
-                    .into_any_element(),
-            };
+                        .child(markdown::source_button(
+                            "explain-source",
+                            self.source,
+                            cx.listener(|this, _, _, cx| {
+                                this.source ^= true;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .into_any_element(),
+            Stage::Failed(error) => v_flex()
+                .gap_2()
+                .text_sm()
+                .child(div().font_medium().child(ai::error_title(error)))
+                .children(ai::error_hint(error))
+                .child(git_output(format::error_details(error).into(), cx))
+                .into_any_element(),
+        };
         let done = match &self.stage {
             Stage::Done(answer) => Some(answer.clone()),
             _ => None,

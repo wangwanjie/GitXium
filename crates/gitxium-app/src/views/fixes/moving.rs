@@ -1,5 +1,6 @@
 //! Commits on the wrong branch: which ones, and where they belong.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::{
     fixes::{MovableCommit, MovePlan, MoveRequest, MoveTarget},
     model::RefKind,
@@ -10,7 +11,6 @@ use gpui_kit::{
         Selectable as _, Sizable as _,
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement as _,
     },
 };
 
@@ -174,7 +174,7 @@ impl MoveView {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .children(rows)
             .into_any_element()
     }

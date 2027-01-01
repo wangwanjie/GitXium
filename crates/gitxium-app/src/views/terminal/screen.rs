@@ -214,7 +214,8 @@ fn lay_out(
     let session = panel.read(cx).session(cx)?;
     let count = |length: Pixels, cell: Pixels| (length / cell).floor().clamp(1., 1000.) as u16;
     let has_to_be_fitted = session.resize(Cells {
-        columns: count(bounds.size.width, cell.width),
+        // The thumb shows up while scrolled back, and must not cover the last column then
+        columns: count(bounds.size.width - px(THUMB.0), cell.width),
         rows: count(bounds.size.height, cell.height),
         cell: (f32::from(cell.width) as u16, f32::from(cell.height) as u16),
     });

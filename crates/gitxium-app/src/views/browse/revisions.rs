@@ -14,7 +14,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -26,6 +25,7 @@ use crate::{
     actions::{LIST_CONTEXT, SelectNext, SelectPrevious},
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::RepoState,
     views::{common, glide::Glide},
 };
@@ -295,7 +295,7 @@ impl Render for Revisions {
                     .relative()
                     .h(rems(24.))
                     .child(self.render_entries(cx))
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
     }
 }

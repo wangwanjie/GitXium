@@ -13,7 +13,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
-        scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
     },
@@ -30,6 +29,7 @@ use crate::{
     },
     commands, format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER, scope::short_ref},
 };
 
@@ -462,7 +462,7 @@ impl Render for ReflogView {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
     }
 }

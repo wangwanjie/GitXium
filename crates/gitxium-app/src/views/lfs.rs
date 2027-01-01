@@ -14,9 +14,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -26,6 +24,7 @@ use gpui_kit::{
 use super::{common, sheet::without_dots};
 use crate::{
     commands, format,
+    scrolling::Scrolls as _,
     state::{Load, RepoEvent, RepoState},
 };
 
@@ -308,7 +307,7 @@ impl Render for LfsView {
             .text_sm()
             .when(overview.program.is_none(), |this| this.child(guide(cx)))
             .child(
-                div().max_h(rems(32.)).overflow_y_scrollbar().child(
+                div().max_h(rems(32.)).scrolls_y().child(
                     v_flex()
                         .gap_4()
                         .child(

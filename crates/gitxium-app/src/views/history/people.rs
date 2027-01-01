@@ -1,6 +1,7 @@
 //! Who wrote the commits that are listed, as buttons that filter by author. They only read and change the conditions of
 //! the search, so what is typed or chosen elsewhere lights them up as well.
 
+use crate::scrolling::ScrollGutter as _;
 use std::{sync::Arc, time::Duration};
 
 use gitxium_core::{
@@ -20,7 +21,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         popover::Popover,
-        scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
     },
@@ -708,7 +708,7 @@ impl Render for Picker {
                         .size_full()
                         .track_scroll(&self.scroll),
                     )
-                    .child(Scrollbar::vertical(&self.scroll))
+                    .scroll_gutter(&self.scroll)
                     .into_any_element()
             })
             .max_h(px(420.))

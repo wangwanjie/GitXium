@@ -46,6 +46,7 @@ use crate::{
     },
     closing::{self, What, Work},
     icons::IconName,
+    scrolling,
     state::{
         Load, RepoState,
         merging::{Goal, MergeDraft, Place, Request},
@@ -746,10 +747,13 @@ impl MergeView {
             .child(
                 div().flex_1().min_h_0().child(
                     // Not read-only while it is saved, as that would end the undo history
-                    Editor::new(&editor)
-                        .h(gpui_kit::relative(1.))
-                        .bordered(false)
-                        .aria_label(t!("app.conflict.result")),
+                    scrolling::editor(
+                        &editor,
+                        Editor::new(&editor)
+                            .h(gpui_kit::relative(1.))
+                            .bordered(false)
+                            .aria_label(t!("app.conflict.result")),
+                    ),
                 ),
             )
             .into_any_element()

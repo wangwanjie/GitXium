@@ -13,9 +13,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -26,6 +24,7 @@ use super::{RescueEvent, load, pending};
 use crate::{
     commands, format,
     icons::IconName,
+    scrolling::Scrolls as _,
     state::{Load, RepoState},
     views::common,
 };
@@ -327,7 +326,7 @@ impl Render for BisectView {
             .collect();
         v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .child(
                 v_flex()
                     .p_4()

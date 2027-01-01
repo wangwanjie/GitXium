@@ -9,7 +9,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         notification::Notification,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -22,6 +21,7 @@ use crate::{
     crash::{self, Report},
     dialogs::git_output,
     format,
+    scrolling::Scrolls as _,
     settings::{AppSettings, settings, update_settings},
     windows,
 };
@@ -127,27 +127,22 @@ impl Render for CrashReports {
         let folder = report.path.clone();
         let copied = text.clone();
         base.when(self.reports.len() > 1, |this| {
-            this.child(
-                h_flex()
-                    .gap_1()
-                    .max_h(rems(6.))
-                    .flex_wrap()
-                    .overflow_y_scrollbar()
-                    .children(self.reports.iter().enumerate().map(|(ix, (report, _))| {
-                        let button = Button::new(("crash", ix))
-                            .xsmall()
-                            .label(format::date_time(report.time()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shown = ix;
-                                cx.notify();
-                            }));
-                        if ix == self.shown {
-                            button.primary()
-                        } else {
-                            button
-                        }
-                    })),
-            )
+            this.child(h_flex().gap_1().max_h(rems(6.)).flex_wrap().scrolls_y().children(
+                self.reports.iter().enumerate().map(|(ix, (report, _))| {
+                    let button = Button::new(("crash", ix))
+                        .xsmall()
+                        .label(format::date_time(report.time()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shown = ix;
+                            cx.notify();
+                        }));
+                    if ix == self.shown {
+                        button.primary()
+                    } else {
+                        button
+                    }
+                }),
+            ))
         })
         .child(
             div()

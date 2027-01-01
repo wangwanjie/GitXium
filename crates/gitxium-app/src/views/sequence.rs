@@ -1,5 +1,6 @@
 //! How far a stopped rebase, cherry-pick or revert got, shown below the banner about it.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::{
     model::Ongoing,
     rewrite::CommitTitle,
@@ -12,9 +13,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div, rems,
 };
@@ -103,7 +102,7 @@ fn show_details(progress: &SequenceProgress, window: &mut Window, cx: &mut App) 
                     .gap_3()
                     .text_sm()
                     .child(
-                        div().max_h(rems(24.)).overflow_y_scrollbar().child(
+                        div().max_h(rems(24.)).scrolls_y().child(
                             v_flex()
                                 .gap_3()
                                 .child(part(

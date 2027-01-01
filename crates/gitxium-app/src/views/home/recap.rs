@@ -28,7 +28,6 @@ use gpui_kit::{
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
-        scroll::{ScrollableElement as _, Scrollbar},
         spinner::Spinner,
         tooltip::Tooltip,
         v_flex,
@@ -53,6 +52,7 @@ use crate::{
     dialogs::{self, Field, Prompt},
     format,
     icons::IconName,
+    scrolling::{ScrollGutter as _, Scrolls as _},
     settings::{AppSettings, settings, update_settings},
     views::{common, explain, list},
 };
@@ -674,7 +674,7 @@ impl Render for Repositories {
                     .max_h(rems(24.))
                     .gap_4()
                     .text_sm()
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .children(groups),
             )
             .child(
@@ -1165,7 +1165,7 @@ impl Render for RecapPage {
                         v_flex()
                             .flex_none()
                             .max_h(rems(16.))
-                            .overflow_y_scrollbar()
+                            .scrolls_y()
                             .children(lines.map(|ix| self.render_line(ix, cx)).collect::<Vec<_>>()),
                     )
                 })
@@ -1180,7 +1180,7 @@ impl Render for RecapPage {
                     })
                     .size_full(),
                 )
-                .child(Scrollbar::vertical(&self.scroll))
+                .scroll_gutter(&self.scroll)
                 .into_any_element()
         };
         v_flex()

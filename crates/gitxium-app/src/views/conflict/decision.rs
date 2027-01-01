@@ -1,6 +1,7 @@
 //! Conflicts that are not about lines of text: deleted, renamed and binary files, links and submodules. Each way out is
 //! a card that says what it means, with its own button.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::conflict::{
     ConflictDetails, ConflictKind, OnDisk, RenameChoice, RenameConflict, Resolution, SideVersion,
 };
@@ -9,8 +10,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
     TestSupportExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button, h_flex,
-        scroll::ScrollableElement as _, v_flex,
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -263,7 +263,7 @@ impl ConflictView {
             .flex_1()
             .min_h_0()
             .child(
-                div().size_full().overflow_y_scrollbar().child(
+                div().size_full().scrolls_y().child(
                     v_flex()
                         .id("conflict-decision")
                         .test_support()

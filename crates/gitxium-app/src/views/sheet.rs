@@ -1,6 +1,7 @@
 //! A form for commands with several options: text, one of a few, switches, and lists to tick. The labels say what each
 //! option does, because none of them should need a look into Git's manual.
 
+use crate::scrolling::{ScrollGutter as _, Scrolls as _};
 use std::{ops::Range, rc::Rc};
 
 use gitxium_i18n::t;
@@ -16,7 +17,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         radio::Radio,
-        scroll::{ScrollableElement as _, Scrollbar},
         tooltip::Tooltip,
         v_flex,
     },
@@ -415,7 +415,7 @@ impl Form {
                 .w_full()
                 .max_h(rems(18.)),
             )
-            .child(Scrollbar::vertical(&place.scroll))
+            .scroll_gutter(&place.scroll)
             .into_any_element()
     }
 
@@ -573,7 +573,7 @@ impl Render for Form {
             .child(
                 div()
                     .max_h(rems(34.))
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .child(v_flex().gap_3().children(parts)),
             )
             .child(

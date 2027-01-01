@@ -6,8 +6,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button, h_flex,
-        scroll::ScrollableElement as _, v_flex,
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::Button, h_flex, v_flex,
     },
     div, rems,
 };
@@ -16,6 +15,7 @@ use super::{load, pending};
 use crate::{
     actions::{perform, registry},
     commands, format,
+    scrolling::Scrolls as _,
     state::{Load, RepoState},
 };
 
@@ -129,7 +129,7 @@ impl Render for StorageView {
             .test_support()
             .size_full()
             .child(
-                v_flex().size_full().overflow_y_scrollbar().child(
+                v_flex().size_full().scrolls_y().child(
                     v_flex()
                         .p_4()
                         .gap_4()

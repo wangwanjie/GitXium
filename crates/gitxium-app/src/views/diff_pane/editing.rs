@@ -11,6 +11,7 @@ use gpui_kit::StatefulInteractiveElement as _;
 use super::{header::notice, *};
 use crate::{
     dialogs::{self, Confirmation, confirm},
+    scrolling,
     state::{FileDraft, file_draft::Outside},
 };
 
@@ -331,12 +332,13 @@ impl DiffPane {
             .on_action(|_: &Redo, _, _| {})
             .children(outside.map(|outside| self.render_outside(&outside, cx)))
             .child(
-                div().flex_1().min_h_0().child(
+                div().flex_1().min_h_0().child(scrolling::editor(
+                    &editor,
                     Editor::new(&editor)
                         .h(gpui_kit::relative(1.))
                         .appearance(false)
                         .aria_label(t!("diff.edit.start")),
-                ),
+                )),
             )
             .into_any_element()
     }

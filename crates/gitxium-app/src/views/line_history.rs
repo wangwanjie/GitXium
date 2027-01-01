@@ -20,7 +20,6 @@ use gpui_kit::{
         h_flex,
         menu::ContextMenuExt as _,
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         spinner::Spinner,
         v_flex,
     },
@@ -29,7 +28,7 @@ use gpui_kit::{
     px, rems, uniform_list,
 };
 
-use super::{common, glide::Glide};
+use super::{common, glide::Glide, halves};
 use crate::{
     actions::{
         Activate, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious, items, registry,
@@ -37,6 +36,7 @@ use crate::{
     },
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{Load, RepoState, patch::PreparedDiff},
 };
@@ -303,10 +303,10 @@ impl LineHistoryView {
                     ),
             )
             .child(div().flex_1().min_h_0().child(if entry.diff.view.is_some() {
-                Diff::new(&self.diff)
+                let diff = Diff::new(&self.diff)
                     .header_visible(false)
-                    .soft_wrap(settings(cx).wrap_diff)
-                    .into_any_element()
+                    .soft_wrap(settings(cx).wrap_diff);
+                halves::diff(diff, &self.diff, cx)
             } else {
                 // A merge can touch the lines without changing them
                 common::empty(IconName::FileDiff, t!("app.lines.no_text"), "", cx)
@@ -365,7 +365,7 @@ impl Render for LineHistoryView {
                                 .relative()
                                 .size_full()
                                 .child(self.render_list(&entries, cx))
-                                .child(Scrollbar::vertical(&self.scroll)),
+                                .scroll_gutter(&self.scroll),
                         ),
                 )
                 .child(

@@ -86,6 +86,7 @@ mod repo_tools;
 mod rescue;
 mod rewrite;
 mod scenarios;
+mod scrolling;
 mod session;
 mod sidebar;
 mod speed;

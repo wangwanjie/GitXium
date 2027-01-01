@@ -27,7 +27,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
-        scroll::Scrollbar,
         spinner::Spinner,
         tooltip::Tooltip,
         v_flex,
@@ -59,6 +58,7 @@ use crate::{
     commands::{custom_items, folder_name},
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{RepoState, discard},
     surface,
 };
@@ -1839,7 +1839,7 @@ impl Render for Sidebar {
                 .p_2()
                 .track_scroll(&self.scroll),
             )
-            .child(Scrollbar::vertical(&self.scroll));
+            .scroll_gutter(&self.scroll);
         // Outside the list, whose keys would otherwise take letters away from the text
         v_flex().size_full().child(filter).children(head).child(list)
     }

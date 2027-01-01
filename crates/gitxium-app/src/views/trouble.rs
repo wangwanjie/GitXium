@@ -17,7 +17,6 @@ use gpui_kit::{
         button::Button,
         h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -32,6 +31,7 @@ use crate::{
         scene::Scene,
     },
     icons::IconName,
+    scrolling::Scrolls as _,
     settings::settings,
     state::{RepoEvent, RepoState},
 };
@@ -384,9 +384,7 @@ impl Render for Trouble {
             .child(
                 v_flex()
                     .max_h(rems(30.))
-                    // The bar lies on top of the content and would cover the buttons
-                    .pr_4()
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .when(!signs.is_empty(), |this| {
                         this.child(
                             v_flex()

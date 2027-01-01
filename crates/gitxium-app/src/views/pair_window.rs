@@ -21,7 +21,6 @@ use gpui_kit::{
         h_flex,
         notification::Notification,
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
     },
@@ -44,6 +43,7 @@ use crate::{
     commands::merge_paths,
     dialogs::{self, Confirmation},
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, merging::Goal, repo::SLOW_AFTER},
     windows,
 };
@@ -556,7 +556,7 @@ impl PairView {
                                         px(0.),
                                         cx,
                                     ))
-                                    .child(Scrollbar::vertical(&self.scroll)),
+                                    .scroll_gutter(&self.scroll),
                             ),
                     ),
             )

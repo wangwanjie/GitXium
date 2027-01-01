@@ -4,6 +4,7 @@
 //! The share is limited before the content is laid out, in the frame that needs it, so no side ever gets too narrow,
 //! however small the window becomes.
 
+use crate::scrolling;
 use std::{cell::RefCell, rc::Rc};
 
 use gitxium_i18n::t;
@@ -11,7 +12,10 @@ use gpui_kit::{
     AnyElement, App, Axis, CursorStyle, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas,
-    component::diff::{Diff, DiffFileStatus, DiffMode, DiffState},
+    component::{
+        diff::{Diff, DiffFileStatus, DiffMode, DiffState},
+        scroll::ScrollbarMode,
+    },
     div,
     prelude::FluentBuilder as _,
     px,
@@ -84,6 +88,8 @@ impl Halves {
 
 /// A diff whose sides can be resized while it shows them next to each other.
 pub fn diff(diff: Diff, state: &Entity<DiffState>, cx: &App) -> AnyElement {
+    // There is no room below the last line, so this bar only shows up while it is used
+    let diff = diff.horizontal_scrollbar_mode(ScrollbarMode::Scrolling);
     let shown = state.read(cx);
     // Files with only one version have one column in every mode
     let has_sides = shown.mode() == DiffMode::Split
@@ -94,16 +100,16 @@ pub fn diff(diff: Diff, state: &Entity<DiffState>, cx: &App) -> AnyElement {
             )
         });
     if !has_sides {
-        return diff.into_any_element();
+        return scrolling::diff(diff).into_any_element();
     }
     let halves = Halves::new("diff-divider", Split::Diff, |share, _, _| {
         diff.split_ratio(share).into_any_element()
     });
-    Halves {
+    scrolling::diff(Halves {
         // The border of the component
         edge: px(1.),
         ..halves
-    }
+    })
     .into_any_element()
 }
 

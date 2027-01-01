@@ -25,7 +25,6 @@ use gpui_kit::{
         h_flex,
         notification::Notification,
         progress::Progress,
-        scroll::ScrollableElement as _,
         spinner::Spinner,
         text::{TextView, TextViewStyle},
         v_flex,
@@ -39,6 +38,7 @@ use crate::{
     closing::{self, What},
     desktop::Updates,
     format,
+    scrolling::Scrolls as _,
     settings::{settings, update_settings},
     updates::{Stage, Updater, is_skipped, updater},
     windows,
@@ -487,7 +487,7 @@ impl UpdateView {
                                 None => this.max_h(height),
                             })
                             .p_3()
-                            .overflow_y_scrollbar()
+                            .scrolls_y()
                             .child(text),
                     ),
             );

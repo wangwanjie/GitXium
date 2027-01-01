@@ -12,9 +12,7 @@ use gitxium_core::{
 };
 use gpui_kit::{
     ParentElement as _, Styled as _,
-    component::{
-        ActiveTheme as _, WindowExt as _, notification::Notification, scroll::ScrollableElement as _, v_flex,
-    },
+    component::{ActiveTheme as _, WindowExt as _, notification::Notification, v_flex},
     div, rems,
 };
 
@@ -23,6 +21,7 @@ use crate::{
     actions::target::Files,
     dialogs,
     impact::{self, Question, listed},
+    scrolling::Scrolls as _,
     state::merging::{Goal, Request},
     views::{conflict::sides, merge_window},
 };
@@ -367,7 +366,7 @@ fn confirm_setup(program: PathBuf, settings: Vec<Setting>, window: &mut Window, 
                         .max_h(rems(18.))
                         .gap_2()
                         .text_xs()
-                        .overflow_y_scrollbar()
+                        .scrolls_y()
                         .children(commands),
                 ),
             )

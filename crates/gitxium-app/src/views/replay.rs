@@ -16,7 +16,6 @@ use gpui_kit::{
         dialog::DialogId,
         h_flex,
         radio::{Radio, RadioGroup},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -31,6 +30,7 @@ use super::{
 use crate::{
     commands, format,
     icons::IconName,
+    scrolling::Scrolls as _,
     state::{Op, RepoState},
 };
 
@@ -320,7 +320,7 @@ impl Render for ReplayView {
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .child(
                         v_flex()
                             .id("replay-list")

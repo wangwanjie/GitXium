@@ -17,7 +17,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -29,6 +28,7 @@ use super::{Home, home_relative};
 use crate::{
     commands::{arrange, folder_name, pick_folder},
     dialogs,
+    scrolling::Scrolls as _,
     settings::settings,
 };
 
@@ -166,13 +166,7 @@ impl Render for Results {
                         cx.notify();
                     })),
             )
-            .child(
-                v_flex()
-                    .max_h(rems(20.))
-                    .gap_2()
-                    .overflow_y_scrollbar()
-                    .children(rows),
-            )
+            .child(v_flex().max_h(rems(20.)).gap_2().scrolls_y().children(rows))
             .when(self.known > 0, |this| {
                 let text = t!("desktop.home.scan_known", count = self.known);
                 this.child(div().text_color(quiet).child(text))

@@ -15,9 +15,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::Scrollbar,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -29,6 +27,7 @@ use crate::{
     commands::submodule_target,
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{Load, RepoState, repo::SLOW_AFTER},
     views::common,
@@ -314,6 +313,6 @@ impl Render for SubmoduleView {
                     .track_scroll(&self.scroll)
                     .child(body),
             )
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
     }
 }

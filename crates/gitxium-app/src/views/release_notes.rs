@@ -20,7 +20,6 @@ use gpui_kit::{
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
-        scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex,
     },
@@ -33,6 +32,7 @@ use super::markdown;
 use crate::{
     dialogs::git_output,
     format,
+    scrolling::Scrolls as _,
     state::{Load, RepoState},
     views::home::labels,
 };
@@ -345,7 +345,7 @@ impl Render for NotesView {
                     .rounded(cx.theme().radius)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .child(body),
             )
             .child(

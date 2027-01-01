@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -22,6 +21,7 @@ use gpui_kit::{
 use super::*;
 use crate::{
     actions::target::{Kind, Object, Target},
+    scrolling::Scrolls as _,
     settings::{Settings, settings, update_settings},
 };
 
@@ -292,13 +292,7 @@ fn ask_trust(
                     } else {
                         t!("desktop.custom.trust_new")
                     })
-                    .child(
-                        v_flex()
-                            .max_h(rems(16.))
-                            .gap_2()
-                            .overflow_y_scrollbar()
-                            .children(lines),
-                    )
+                    .child(v_flex().max_h(rems(16.)).gap_2().scrolls_y().children(lines))
                     .when(!shared.files.is_empty(), |this| {
                         this.child(t!("desktop.custom.trust_files", files = shared.files.join(", ")))
                     })

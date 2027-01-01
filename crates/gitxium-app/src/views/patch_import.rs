@@ -19,7 +19,6 @@ use gpui_kit::{
         dialog::DialogId,
         h_flex,
         radio::{Radio, RadioGroup},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -30,6 +29,7 @@ use gpui_kit::{
 use super::rebase_plan::warning;
 use crate::{
     commands, format,
+    scrolling::Scrolls as _,
     settings::settings,
     state::{Op, RepoState},
 };
@@ -267,7 +267,7 @@ impl Render for PatchView {
                 v_flex()
                     .max_h(rems(16.))
                     .gap_1()
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .children(files.into_iter().map(|file| {
                         let name = match (file.additions, file.deletions) {
                             (Some(added), Some(removed)) => {

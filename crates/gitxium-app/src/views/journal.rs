@@ -17,7 +17,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         menu::{ContextMenuExt as _, ShowContextMenu},
-        scroll::Scrollbar,
         tab::{Tab, TabBar},
         tooltip::Tooltip,
         v_flex,
@@ -44,6 +43,7 @@ use crate::{
     },
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::RepoState,
 };
 
@@ -751,7 +751,7 @@ impl Render for JournalView {
                     }
                 }))
                 .child(self.render_list(window, cx))
-                .child(Scrollbar::vertical(&self.scroll)),
+                .scroll_gutter(&self.scroll),
         )
     }
 }

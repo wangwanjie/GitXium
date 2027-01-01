@@ -35,7 +35,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    format,
+    format, scrolling,
     state::{Load, RepoState, language, marks::Marks, repo::SLOW_AFTER},
     views::{
         common,
@@ -1036,13 +1036,14 @@ impl CodeView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(
+                    .child(scrolling::editor(
+                        editor,
                         Editor::new(editor)
                             .h(gpui_kit::relative(1.))
                             .bordered(false)
                             .readonly(true)
                             .aria_label(path.unwrap_or_default()),
-                    )
+                    ))
                     .child(
                         canvas(
                             |_, _, _| {},

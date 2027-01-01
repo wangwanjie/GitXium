@@ -14,7 +14,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -41,6 +40,7 @@ use crate::{
     commands::open_clicked,
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::{settings, update_settings},
 };
 
@@ -719,7 +719,7 @@ impl CommitDetailView {
                     .min_h_0()
                     .child(self.glide.layer(cx.theme().list_hover, cx.theme().radius))
                     .child(rows)
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             // Without files there is nothing to share the space with
             .map(|this| {

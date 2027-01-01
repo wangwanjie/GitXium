@@ -13,7 +13,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         kbd::Kbd,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -30,6 +29,7 @@ use crate::{
         schemes::Scheme,
     },
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::{AppSettings, Settings, settings},
     windows,
 };
@@ -921,7 +921,7 @@ impl Render for Guide {
                                             .children(points),
                                     ),
                             )
-                            .vertical_scrollbar(&self.scroll),
+                            .scroll_gutter(&self.scroll),
                     )
                     // Below the page instead of at its end, where a long page would hide it
                     .children(actions.map(|actions| {

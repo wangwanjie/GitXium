@@ -1,6 +1,7 @@
 //! The one check before a tab, a window or the application is closed. Files are on disk anyway; what counts is work
 //! that is still running and what exists nowhere but in a window.
 
+use crate::scrolling::Scrolls as _;
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gitxium_i18n::t;
@@ -11,9 +12,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogId,
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -312,7 +311,7 @@ impl Render for Closing {
                 v_flex()
                     .max_h(rems(20.))
                     .gap_3()
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .when(waits, |this| {
                         this.child(listed(t!("app.closing.running"), &running, cx))
                     })

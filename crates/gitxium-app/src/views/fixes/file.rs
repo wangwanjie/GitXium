@@ -5,7 +5,7 @@ use gitxium_core::{
     safety::FindingKind,
 };
 use gpui_kit::{
-    Focusable as _,
+    Focusable as _, UniformListScrollHandle,
     component::{
         Sizable as _,
         checkbox::Checkbox,
@@ -15,7 +15,10 @@ use gpui_kit::{
 };
 
 use super::*;
-use crate::views::{commit_box::finding_name, common, rebase_plan::caption};
+use crate::{
+    scrolling::ScrollGutter as _,
+    views::{commit_box::finding_name, common, rebase_plan::caption},
+};
 
 pub struct FileView {
     preview: Preview<RemovalPlan>,
@@ -27,6 +30,7 @@ pub struct FileView {
     path: Option<String>,
     keep: bool,
     ignore: bool,
+    scroll: UniformListScrollHandle,
     _subscription: Subscription,
 }
 
@@ -53,6 +57,7 @@ pub fn open(
             path,
             keep: true,
             ignore: true,
+            scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
         }
     });
@@ -126,8 +131,10 @@ impl FileView {
                                     .collect::<Vec<_>>()
                             }),
                         )
-                        .size_full(),
+                        .size_full()
+                        .track_scroll(&self.scroll),
                     )
+                    .scroll_gutter(&self.scroll)
                     .into_any_element()
             })
             .into_any_element()

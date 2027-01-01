@@ -30,7 +30,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
     },
@@ -62,6 +61,7 @@ use crate::{
     },
     commands, format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::{settings, update_settings},
     state::{Load, RepoState, repo::SLOW_AFTER},
     surface, windows,
@@ -1113,7 +1113,7 @@ impl BrowseView {
                 cx.stop_propagation();
             }))
             .child(body)
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
             .into_any_element()
     }
 

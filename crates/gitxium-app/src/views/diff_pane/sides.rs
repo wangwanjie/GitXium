@@ -18,7 +18,6 @@ use gpui_kit::{
         ActiveTheme as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        scroll::Scrollbar,
         slider::{Slider, SliderEvent, SliderState},
         v_flex,
     },
@@ -31,6 +30,7 @@ use super::Reader;
 use crate::{
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, repo::SLOW_AFTER},
     views::{common, content_pane, halves::Halves},
 };
@@ -471,7 +471,7 @@ impl SidesView {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(&self.scroll),
             )
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
             .into_any_element()
     }
 }

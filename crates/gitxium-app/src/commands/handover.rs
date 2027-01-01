@@ -1,5 +1,6 @@
 //! Taking over work from other folders, notes for whoever does it, and new tasks.
 
+use crate::scrolling::Scrolls as _;
 use std::rc::Rc;
 
 use gitxium_core::{
@@ -8,7 +9,7 @@ use gitxium_core::{
 };
 use gpui_kit::{
     ParentElement as _, SharedString, Styled as _,
-    component::{ActiveTheme as _, WindowExt as _, scroll::ScrollableElement as _, v_flex},
+    component::{ActiveTheme as _, WindowExt as _, v_flex},
     div,
     prelude::FluentBuilder as _,
     rems,
@@ -112,7 +113,7 @@ fn show_misfit(plan: &Acceptance, window: &mut Window, cx: &mut App) {
                     v_flex()
                         .max_h(rems(18.))
                         .gap_1()
-                        .overflow_y_scrollbar()
+                        .scrolls_y()
                         .children(rows.iter().map(|(name, problem)| {
                             v_flex()
                                 .child(name.clone())

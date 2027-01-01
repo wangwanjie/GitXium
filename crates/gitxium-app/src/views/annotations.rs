@@ -17,7 +17,6 @@ use gpui_kit::{
         diff::{DiffLineRange, DiffSide},
         h_flex,
         notification::Notification,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div, rems,
@@ -32,6 +31,7 @@ use crate::{
     dialogs::choose,
     format,
     icons::IconName,
+    scrolling::Scrolls as _,
     state::{Op, RepoState, patch::copy_lines},
 };
 
@@ -317,7 +317,7 @@ impl Render for AnnotationsView {
                         t!("hosting.note.note")
                     }),
             )
-            .child(v_flex().max_h(rems(24.)).overflow_y_scrollbar().children(rows))
+            .child(v_flex().max_h(rems(24.)).scrolls_y().children(rows))
             .child(
                 h_flex()
                     .gap_2()

@@ -14,7 +14,6 @@ use gpui_kit::{
         button::Button,
         h_flex,
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -27,6 +26,7 @@ use crate::{
     actions::{LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious},
     commands,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
     views::{
         common::{self, Split},
@@ -311,7 +311,7 @@ impl Render for CompareView {
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.jump(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
             .child(self.render_files(window, cx))
-            .child(Scrollbar::vertical(&self.scroll));
+            .scroll_gutter(&self.scroll);
         v_flex().size_full().child(heading).child(
             div().flex_1().min_h_0().child(
                 h_resizable("compare-split")

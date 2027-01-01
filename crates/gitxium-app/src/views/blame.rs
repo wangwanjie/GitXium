@@ -9,9 +9,7 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, UniformListScrollHandle,
     WeakEntity, Window,
-    component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, h_flex, scroll::Scrollbar, tooltip::Tooltip, v_flex,
-    },
+    component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex},
     div,
     prelude::FluentBuilder as _,
     px, rems, uniform_list,
@@ -22,6 +20,7 @@ use crate::{
     actions::keymap::list_end,
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
@@ -197,7 +196,7 @@ impl BlameView {
             .relative()
             .size_full()
             .child(self.glide.behind(list, px(0.), cx))
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
             .into_any_element()
     }
 }

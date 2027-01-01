@@ -1,5 +1,6 @@
 //! One pull request or issue.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::hosting::{CheckState, RemarkKind};
 use gpui_kit::component::{Icon, notification::Notification};
 
@@ -181,7 +182,7 @@ impl HostingView {
         let more = open.more_remarks.is_some();
         v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .child(
                 v_flex()
                     .p_4()
@@ -327,7 +328,7 @@ impl HostingView {
         let more = open.more_commits.is_some();
         v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .children(rows)
             .when(more, |this| this.child(self.render_more("more-commits", cx)))
             .into_any_element()
@@ -369,7 +370,7 @@ impl HostingView {
         let more = open.more_files.is_some();
         let list = v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .children(rows)
             .when(more, |this| this.child(self.render_more("more-files", cx)));
         let split = h_resizable("pull-files-split")
@@ -404,7 +405,7 @@ impl HostingView {
         let more = open.more_remarks.is_some();
         v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .child(
                 v_flex()
                     .p_4()

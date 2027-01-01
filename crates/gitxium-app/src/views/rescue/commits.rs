@@ -13,7 +13,6 @@ use gpui_kit::{
         button::Button,
         checkbox::Checkbox,
         h_flex,
-        scroll::Scrollbar,
         tab::{Tab, TabBar},
         tooltip::Tooltip,
         v_flex,
@@ -28,6 +27,7 @@ use super::{load, pending};
 use crate::{
     commands, format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::{AppSettings, settings},
     state::{Load, RepoState},
     views::{common, glide::Glide},
@@ -369,7 +369,7 @@ impl Render for CommitsView {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_list(window, cx))
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
     }
 }

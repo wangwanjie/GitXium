@@ -1,5 +1,6 @@
 //! Commits under the wrong name: who they should be by, and which ones.
 
+use crate::scrolling::Scrolls as _;
 use std::collections::HashSet;
 
 use gitxium_core::{
@@ -12,7 +13,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         radio::{Radio, RadioGroup},
-        scroll::ScrollableElement as _,
     },
 };
 
@@ -135,7 +135,7 @@ impl AuthorView {
         let more = changed.len().saturating_sub(MAX_LISTED);
         v_flex()
             .max_h(rems(12.))
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .text_color(theme.muted_foreground)
             .children(changed.into_iter().rev().take(MAX_LISTED).map(|commit| {
                 div().truncate().child(format!(

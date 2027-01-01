@@ -21,7 +21,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         list::ListItem,
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -41,6 +40,7 @@ use crate::{
     },
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
 
@@ -682,7 +682,7 @@ impl QuickPreview {
                         .size_full()
                         .track_scroll(&self.scroll),
                     )
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .into_any_element()
     }

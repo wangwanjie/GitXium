@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use super::MergeView;
 use crate::{
+    scrolling,
     state::{
         language,
         marks::Marks,
@@ -397,13 +398,19 @@ impl Columns {
 
     pub fn render(&self, titles: &[String; 2], cx: &Context<MergeView>) -> AnyElement {
         let pane = |id: &'static str, ix: usize| {
-            div().id(id).test_support().min_w_0().h_full().child(
-                Editor::new(&self.panes[ix].editor)
-                    .h(gpui_kit::relative(1.))
-                    .bordered(false)
-                    .readonly(true)
-                    .aria_label(titles[ix].clone()),
-            )
+            div()
+                .id(id)
+                .test_support()
+                .min_w_0()
+                .h_full()
+                .child(scrolling::editor(
+                    &self.panes[ix].editor,
+                    Editor::new(&self.panes[ix].editor)
+                        .h(gpui_kit::relative(1.))
+                        .bordered(false)
+                        .readonly(true)
+                        .aria_label(titles[ix].clone()),
+                ))
         };
         let (left, right) = (pane("merge-left", 0), pane("merge-right", 1));
         let gutter = self.render_gutter(cx);

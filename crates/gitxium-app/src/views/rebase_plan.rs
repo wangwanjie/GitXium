@@ -22,7 +22,6 @@ use gpui_kit::{
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         menu::{DropdownMenu as _, PopupMenuItem},
-        scroll::{ScrollableElement as _, Scrollbar},
         v_flex,
     },
     div,
@@ -39,6 +38,7 @@ use crate::{
     dialogs::{Confirmation, confirm},
     format,
     icons::IconName,
+    scrolling::{ScrollGutter as _, Scrolls as _},
     state::{
         Op, RepoState,
         rebase_draft::{DraftProblem, RebaseDraft},
@@ -688,7 +688,7 @@ impl RebasePlanView {
                         .size_full()
                         .track_scroll(&self.scroll),
                     )
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .child(caption(
                 t!(
@@ -717,7 +717,7 @@ impl RebasePlanView {
                     .min_h_0()
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().muted)
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .child(v_flex().p_1().children(results.into_iter().enumerate().map(
                         |(ix, (message, count))| {
                             h_flex()
@@ -997,7 +997,7 @@ pub(super) fn show_rewritten(title: String, result: &Rewritten, window: &mut Win
                         t!("app.rewrite.done_different")
                     }))
                     .child(
-                        div().max_h(rems(24.)).overflow_y_scrollbar().child(
+                        div().max_h(rems(24.)).scrolls_y().child(
                             h_flex()
                                 .items_start()
                                 .gap_4()

@@ -1,5 +1,6 @@
 //! A dialog that only lists something.
 
+use crate::scrolling::Scrolls as _;
 use std::rc::Rc;
 
 use gitxium_i18n::t;
@@ -8,9 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div, rems,
 };
@@ -48,7 +47,7 @@ pub fn open(
                     .child(
                         div()
                             .max_h(rems(24.))
-                            .overflow_y_scrollbar()
+                            .scrolls_y()
                             .child(v_flex().gap_3().children(parts)),
                     )
                     .child(

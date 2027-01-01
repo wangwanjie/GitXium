@@ -14,7 +14,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -38,6 +37,7 @@ use crate::{
     commands::{self, CompareEnd},
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
@@ -707,7 +707,7 @@ impl CompareView {
                                     .flex_1()
                                     .min_h_0()
                                     .child(self.render_files(content, cx))
-                                    .child(Scrollbar::vertical(&self.scroll)),
+                                    .scroll_gutter(&self.scroll),
                             ),
                     ),
             )

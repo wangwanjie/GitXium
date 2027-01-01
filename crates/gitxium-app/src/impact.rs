@@ -1,6 +1,7 @@
 //! The question before something is taken away: what happens to which files and versions, what stays as it is, and
 //! whether it can be undone. Every such operation uses this one dialog.
 
+use crate::scrolling::Scrolls as _;
 use std::{cell::Cell, rc::Rc};
 
 use gitxium_core::impact::{Change, FileEffect, Impact, Limit, RefImpact, SkipReason, WorktreeEffect};
@@ -11,9 +12,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div, rems,
 };
@@ -96,26 +95,21 @@ pub fn ask(
             .child(
                 v_flex()
                     .gap_4()
-                    .child(
-                        v_flex()
-                            .max_h(rems(24.))
-                            .overflow_y_scrollbar()
-                            .gap_2()
-                            .text_sm()
-                            .children(facts.iter().map(|(label, text)| {
-                                h_flex()
-                                    .items_start()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w(rems(6.))
-                                            .flex_none()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(label.clone()),
-                                    )
-                                    .child(div().flex_1().min_w_0().child(text.clone()))
-                            })),
-                    )
+                    .child(v_flex().max_h(rems(24.)).scrolls_y().gap_2().text_sm().children(
+                        facts.iter().map(|(label, text)| {
+                            h_flex()
+                                .items_start()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .w(rems(6.))
+                                        .flex_none()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(label.clone()),
+                                )
+                                .child(div().flex_1().min_w_0().child(text.clone()))
+                        }),
+                    ))
                     .child(
                         h_flex()
                             .justify_end()

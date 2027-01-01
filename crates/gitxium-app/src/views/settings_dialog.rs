@@ -20,7 +20,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         notification::Notification,
-        scroll::ScrollableElement as _,
         slider::{SliderEvent, SliderState},
         v_flex,
     },
@@ -41,6 +40,7 @@ use super::{
 use crate::{
     actions::keymap::list_end,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::{AppSettings, Settings, settings, update_settings},
 };
 
@@ -509,7 +509,7 @@ impl Render for SettingsForm {
                                 .overflow_y_scroll()
                                 .child(v_flex().px_6().pb_6().gap_5().children(body)),
                         )
-                        .vertical_scrollbar(&self.scroll),
+                        .scroll_gutter(&self.scroll),
                 ),
             )
     }

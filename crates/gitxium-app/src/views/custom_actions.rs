@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         kbd::Kbd,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -25,6 +24,7 @@ use crate::{
     commands::command_line,
     desktop::OwnAction,
     format,
+    scrolling::Scrolls as _,
     settings::{AppSettings, settings, update_settings},
     state::RepoState,
 };
@@ -264,7 +264,7 @@ impl Render for CustomActions {
             .child(
                 v_flex()
                     .max_h(rems(26.))
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .when(is_empty, |this| {
                         this.child(div().py_2().child(t!("desktop.custom.none")))
                     })

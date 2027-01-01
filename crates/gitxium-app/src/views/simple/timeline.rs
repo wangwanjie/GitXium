@@ -20,7 +20,6 @@ use gpui_kit::{
         h_flex,
         menu::{ContextMenuExt as _, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -39,6 +38,7 @@ use crate::{
     },
     commands, format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{CommitList, RepoEvent, RepoState},
     views::{
         commit_detail::{CommitDetailEvent, CommitDetailView},
@@ -696,7 +696,7 @@ impl Render for TimelineView {
                         .flex_1()
                         .min_h_0()
                         .child(self.render_list(window, cx))
-                        .child(Scrollbar::vertical(&self.scroll)),
+                        .scroll_gutter(&self.scroll),
                 )
                 .into_any_element()
         };

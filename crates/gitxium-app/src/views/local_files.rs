@@ -18,20 +18,19 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         diff::{Diff, DiffState},
-        h_flex,
-        scroll::ScrollableElement as _,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     rems,
 };
 
-use super::common;
+use super::{common, halves};
 use crate::{
     actions::{LIST_CONTEXT, SelectNext, SelectPrevious},
     commands,
     icons::IconName,
+    scrolling::Scrolls as _,
     settings::settings,
     state::{Load, RepoState, patch::PreparedDiff},
 };
@@ -292,10 +291,12 @@ impl LocalFilesView {
             (None, Some(content)) if content.view.is_none() => {
                 common::empty(IconName::File, t!("app.diff.no_text_title"), "", cx)
             }
-            (None, Some(_)) => Diff::new(&self.diff)
-                .header_visible(false)
-                .soft_wrap(settings(cx).wrap_diff)
-                .into_any_element(),
+            (None, Some(_)) => {
+                let diff = Diff::new(&self.diff)
+                    .header_visible(false)
+                    .soft_wrap(settings(cx).wrap_diff);
+                halves::diff(diff, &self.diff, cx)
+            }
         }
     }
 }
@@ -330,7 +331,7 @@ impl Render for LocalFilesView {
                         .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
                         // As tall as its rows, up to six of them
                         .h(rems(files.len().min(6) as f32 * ROW_HEIGHT))
-                        .overflow_y_scrollbar()
+                        .scrolls_y()
                         .children(rows),
                 )
                 .child(self.render_actions(file, cx))

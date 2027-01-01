@@ -26,7 +26,6 @@ use gpui_kit::{
         h_flex,
         input::{Editor, Redo, Undo},
         resizable::{resizable_panel, v_resizable},
-        scroll::Scrollbar,
         v_flex,
     },
     div, list,
@@ -39,6 +38,7 @@ use super::{common, merge_window::Begun};
 use crate::{
     commands,
     icons::IconName,
+    scrolling::{self, ScrollGutter as _},
     settings::{settings, update_settings},
     state::{
         ConflictDraft, Load, Op, RepoState, repo::SLOW_AFTER, resolution::is_textual,
@@ -741,12 +741,13 @@ impl ConflictView {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().child(
+                div().flex_1().min_h_0().child(scrolling::editor(
+                    &editor,
                     Editor::new(&editor)
                         .h(gpui_kit::relative(1.))
                         .bordered(false)
                         .aria_label(t!("app.conflict.result")),
-                ),
+                )),
             )
             .into_any_element()
     }
@@ -1065,7 +1066,7 @@ impl ConflictView {
                 )
                 .size_full(),
             )
-            .child(Scrollbar::vertical(&self.list));
+            .scroll_gutter(&self.list);
         v_resizable("conflict-split")
             .on_resize(common::Split::Conflict.keep())
             .child(

@@ -18,6 +18,7 @@ mod impact;
 mod links;
 mod motion;
 mod overview;
+mod scrolling;
 mod session;
 mod settings;
 mod shell;

@@ -12,7 +12,6 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        scroll::ScrollableElement as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -25,6 +24,7 @@ use crate::{
     actions::{AddWorktree, perform, registry},
     commands, format,
     icons::IconName,
+    scrolling::Scrolls as _,
     state::{Load, RepoState},
 };
 
@@ -269,27 +269,30 @@ impl Render for WorktreesView {
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(AddWorktree), cx)),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(
-                v_flex().size_full().overflow_y_scrollbar().children(rows).when(
-                    !leftovers.is_empty(),
-                    |this| {
-                        this.child(
-                            v_flex()
-                                .px_4()
-                                .pt_4()
-                                .pb_2()
-                                .child(div().text_sm().font_medium().child(t!("app.worktree.leftovers")))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(t!("app.worktree.leftovers_hint")),
-                                ),
-                        )
-                        .children(leftovers)
-                    },
-                ),
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(v_flex().size_full().scrolls_y().children(rows).when(
+                        !leftovers.is_empty(),
+                        |this| {
+                            this.child(
+                                v_flex()
+                                    .px_4()
+                                    .pt_4()
+                                    .pb_2()
+                                    .child(div().text_sm().font_medium().child(t!("app.worktree.leftovers")))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(t!("app.worktree.leftovers_hint")),
+                                    ),
+                            )
+                            .children(leftovers)
+                        },
+                    )),
+            )
             .into_any_element()
     }
 }

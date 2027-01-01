@@ -18,7 +18,6 @@ use gpui_kit::{
         h_flex,
         input::{self, Input},
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem, ShowContextMenu},
-        scroll::Scrollbar,
         tooltip::Tooltip,
         v_flex,
     },
@@ -46,6 +45,7 @@ use crate::{
     icons::IconName,
     library::{Entry, Library},
     overview::Families,
+    scrolling::ScrollGutter as _,
     settings::{RecentRepo, settings},
     surface,
     views::{
@@ -960,7 +960,7 @@ impl Home {
                     .min_h_0()
                     .child(self.glide.layer(cx.theme().list_hover, cx.theme().radius))
                     .child(content)
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .into_any_element()
     }

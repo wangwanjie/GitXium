@@ -12,7 +12,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         kbd::Kbd,
         notification::Notification,
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -26,6 +25,7 @@ use crate::{
         registry::{self, Command, Scope},
         schemes::{self, Scheme},
     },
+    scrolling::Scrolls as _,
     settings::{AppSettings, Settings, SpaceKey, settings, update_settings},
 };
 
@@ -291,7 +291,7 @@ impl Render for Shortcuts {
             .track_focus(&self.recorder)
             .child(Input::new(&self.filter).id("shortcut-filter").small())
             .child(
-                v_flex().max_h(rems(28.)).overflow_y_scrollbar().children(
+                v_flex().max_h(rems(28.)).scrolls_y().children(
                     groups
                         .into_iter()
                         .filter(|(_, commands)| !commands.is_empty())

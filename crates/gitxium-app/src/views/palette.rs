@@ -34,6 +34,7 @@ use crate::{
     commands::{self, CustomId},
     format,
     icons::IconName,
+    scrolling,
     settings::settings,
     state::{
         CommitList, RefIndex, RepoState,
@@ -782,7 +783,7 @@ impl Render for Palette {
         };
         let count = self.results.more;
         let (typed, confirmed) = (cx.entity().downgrade(), cx.entity().downgrade());
-        groups
+        let list = groups
             .into_iter()
             .fold(
                 Command::new(&self.state)
@@ -818,7 +819,8 @@ impl Render for Palette {
                 if let Some(choice) = choice.cloned() {
                     let _ = confirmed.update(cx, |this, cx| this.choose(choice, window, cx));
                 }
-            })
+            });
+        scrolling::slim(list)
     }
 }
 

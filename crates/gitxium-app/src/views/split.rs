@@ -20,7 +20,6 @@ use gpui_kit::{
         dialog::DialogId,
         h_flex,
         input::{InputEvent, Redo, Textarea, TextareaState, Undo},
-        scroll::{ScrollableElement as _, Scrollbar},
         v_flex,
     },
     div,
@@ -39,6 +38,7 @@ use crate::{
     },
     dialogs::{Confirmation, confirm},
     icons::IconName,
+    scrolling::{ScrollGutter as _, Scrolls as _},
     state::{
         Op, RepoState,
         split_draft::{Goes, Row, SplitDraft, SplitProblem},
@@ -722,7 +722,7 @@ impl SplitView {
                         .size_full()
                         .track_scroll(&self.scroll),
                     )
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .child(caption(t!("app.split.keys"), cx))
             .into_any_element()
@@ -745,7 +745,7 @@ impl SplitView {
                     .min_h_0()
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().muted)
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .child(
                         v_flex()
                             .p_1()

@@ -23,7 +23,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         notification::Notification,
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -36,6 +35,7 @@ use crate::{
     commands::{arrange, folder_name},
     dialogs, hosting,
     library::{Entry, Library},
+    scrolling::ScrollGutter as _,
     settings::settings,
     views::connections,
 };
@@ -384,7 +384,7 @@ impl Render for Preview {
                     .relative()
                     .h(rems(24.))
                     .child(lines.size_full().track_scroll(&self.scroll))
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .when(accounts > 0, |this| {
                 this.child(div().text_color(quiet).child(t!("import.token_note")))

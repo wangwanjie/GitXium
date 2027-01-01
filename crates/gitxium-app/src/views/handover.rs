@@ -19,7 +19,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         resizable::{h_resizable, resizable_panel},
-        scroll::ScrollableElement as _,
         tooltip::Tooltip,
         v_flex,
     },
@@ -43,6 +42,7 @@ use crate::{
     commands::{self, CompareEnd},
     format,
     icons::IconName,
+    scrolling::Scrolls as _,
     settings::settings,
     state::{Load, RepoEvent, RepoState, patch::PreparedDiff, repo::SLOW_AFTER},
 };
@@ -467,7 +467,7 @@ impl HandoverView {
                             .id("task-list")
                             .role(gpui_kit::Role::List)
                             .size_full()
-                            .overflow_y_scrollbar()
+                            .scrolls_y()
                             .children(rows)
                             .when(hidden > 0, |this| {
                                 this.child(
@@ -505,7 +505,7 @@ impl HandoverView {
             .id("task-details")
             .test_support()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .child(
                 v_flex()
                     .p_4()

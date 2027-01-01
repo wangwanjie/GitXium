@@ -22,6 +22,7 @@ use gpui_kit::{
 use super::super::common::Split;
 use super::{ConflictView, HEAD_HEIGHT, sides};
 use crate::{
+    scrolling,
     state::{ConflictDraft, resolution::ShownSides},
     views::side_texts::{Blank, Linked, Pads, level},
 };
@@ -244,13 +245,14 @@ impl ConflictView {
                         .child(div().min_w_0().truncate().child(name.clone())),
                 )
                 .child(
-                    div().flex_1().min_h_0().child(
+                    div().flex_1().min_h_0().child(scrolling::editor(
+                        editor,
                         Editor::new(editor)
                             .h(gpui_kit::relative(1.))
                             .bordered(false)
                             .readonly(true)
                             .aria_label(name),
-                    ),
+                    )),
                 )
         };
         let ours = side("conflict-ours", 0, names.0, &ours, ours_color, cx);

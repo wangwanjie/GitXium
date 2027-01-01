@@ -32,7 +32,6 @@ use gpui_kit::{
         ActiveTheme as _, h_flex,
         input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem, ShowContextMenu},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -61,6 +60,7 @@ use crate::{
     },
     commands,
     icons::IconName,
+    scrolling::{self, ScrollGutter as _},
     settings::{AppSettings, settings},
     state::{
         CommitList, HistoryRow, Load, RepoEvent, RepoState, ScopeRefs,
@@ -1048,11 +1048,15 @@ impl Render for HistoryView {
                 .child(div().flex_1().min_h_0().child(self.diff.clone()))
                 .into_any_element()
         } else {
+            let header = self.render_header(window, cx);
             let list = v_flex()
                 .size_full()
                 .children(self.render_selection(cx))
-                .child(self.render_header(window, cx))
-                .children(self.render_changes_row(cx))
+                .child(scrolling::above(&self.scroll, header))
+                .children(
+                    self.render_changes_row(cx)
+                        .map(|row| scrolling::above(&self.scroll, row)),
+                )
                 .child(
                     div()
                         .id("history-list")
@@ -1063,7 +1067,7 @@ impl Render for HistoryView {
                         .role(gpui_kit::Role::List)
                         .aria_label(t!("app.nav.history"))
                         .child(self.render_list(window, cx))
-                        .child(Scrollbar::vertical(&self.scroll)),
+                        .scroll_gutter(&self.scroll),
                 )
                 .into_any_element();
             v_flex()

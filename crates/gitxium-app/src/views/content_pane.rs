@@ -16,7 +16,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _, button::Button, h_flex, notification::Notification,
-        scroll::Scrollbar, v_flex,
+        v_flex,
     },
     div, img,
     prelude::FluentBuilder as _,
@@ -34,6 +34,7 @@ use crate::{
     commands::submodule_target,
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
@@ -631,7 +632,7 @@ impl ContentPane {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(&self.scroll),
             )
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
             .into_any_element()
     }
 
@@ -718,7 +719,7 @@ impl ContentPane {
                                 .child(markdown::formatted("content-markdown", &lines.text)),
                         ),
                 )
-                .child(Scrollbar::vertical(&self.page_scroll))
+                .scroll_gutter(&self.page_scroll)
                 .into_any_element(),
             Display::Text(_) => self.render_text(shown.clone(), cx),
             Display::Image(image, ..) => div()

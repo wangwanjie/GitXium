@@ -1,9 +1,10 @@
 //! Leaving files out for good: every rule is offered with what it would hide.
 
+use crate::scrolling::Scrolls as _;
 use gitxium_core::ignore::{IgnoreKind, IgnorePreview, Ignored};
 use gpui_kit::{
     AppContext as _, ParentElement as _, SharedString, Styled as _,
-    component::{ActiveTheme as _, WindowExt as _, scroll::ScrollableElement as _, v_flex},
+    component::{ActiveTheme as _, WindowExt as _, v_flex},
     div, rems,
 };
 
@@ -129,13 +130,17 @@ fn list(files: Vec<Ignored>, more: bool, window: &mut Window, cx: &mut App) {
                     .gap_3()
                     .text_sm()
                     .child(div().text_color(muted).child(note.clone()))
-                    .child(v_flex().max_h(rems(22.)).gap_2().overflow_y_scrollbar().children(
-                        rows.iter().map(|(path, reason)| {
-                            v_flex()
-                                .child(div().child(path.clone()))
-                                .child(div().text_xs().text_color(muted).child(reason.clone()))
-                        }),
-                    )),
+                    .child(
+                        v_flex()
+                            .max_h(rems(22.))
+                            .gap_2()
+                            .scrolls_y()
+                            .children(rows.iter().map(|(path, reason)| {
+                                v_flex()
+                                    .child(div().child(path.clone()))
+                                    .child(div().text_xs().text_color(muted).child(reason.clone()))
+                            })),
+                    ),
             )
     });
 }

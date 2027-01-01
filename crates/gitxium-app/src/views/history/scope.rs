@@ -15,7 +15,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -27,6 +26,7 @@ use super::{super::common, HistoryView, bar::Room};
 use crate::{
     actions::registry::is_selectable,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{RefIndex, RepoState, ScopeRefs},
 };
 
@@ -277,7 +277,7 @@ impl Render for Picker {
                         .track_scroll(&self.scroll)
                         .into_any_element()
                     })
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .scroll_gutter(&self.scroll),
             )
             .child(
                 h_flex()

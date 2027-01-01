@@ -17,7 +17,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
@@ -27,6 +26,7 @@ use gpui_kit::{
 
 use crate::{
     format,
+    scrolling::Scrolls as _,
     settings::settings,
     views::{
         connections::{self, Section},
@@ -290,7 +290,7 @@ pub fn choose(
                             .text_color(cx.theme().muted_foreground)
                             .child(note.clone()),
                     )
-                    .child(v_flex().gap_2().max_h(rems(18.)).overflow_y_scrollbar().children(
+                    .child(v_flex().gap_2().max_h(rems(18.)).scrolls_y().children(
                         options.iter().enumerate().map(|(ix, name)| {
                             let (name, on_choose) = (name.clone(), on_choose.clone());
                             Button::new(("choice", ix))
@@ -504,6 +504,6 @@ pub fn output_box(text: SharedString, height: f32, cx: &App) -> impl IntoElement
         .bg(cx.theme().muted)
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
-        .overflow_y_scrollbar()
+        .scrolls_y()
         .child(div().p_3().child(text))
 }

@@ -15,7 +15,6 @@ use gpui_kit::{
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, ShowContextMenu},
         resizable::{h_resizable, resizable_panel},
-        scroll::Scrollbar,
         v_flex,
     },
     div,
@@ -48,6 +47,7 @@ use crate::{
     },
     commands,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     settings::settings,
     state::{RepoEvent, RepoState},
 };
@@ -972,7 +972,7 @@ impl Render for ChangesView {
                                         }
                                     }))
                                     .child(self.render_files(window, cx))
-                                    .child(Scrollbar::vertical(&self.scroll)),
+                                    .scroll_gutter(&self.scroll),
                             )
                             .children(local_files::bars(&self.repo, cx))
                             .child(self.commit_box.clone()),

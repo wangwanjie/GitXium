@@ -18,7 +18,6 @@ use gpui_kit::{
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
-        scroll::ScrollableElement as _,
         tab::{Tab, TabBar},
         v_flex,
     },
@@ -33,6 +32,7 @@ use crate::{
     dialogs::{self, Confirmation, Field, Prompt, confirm, prompt},
     hosting::{self, Connections},
     icons::IconName,
+    scrolling::Scrolls as _,
     shell::Shell,
     state::{Load, Op, RepoState},
     windows,
@@ -679,7 +679,7 @@ impl ConnectionsView {
                 let (next, account) = (listing.next, listing.account.clone());
                 v_flex()
                     .max_h(rems(26.))
-                    .overflow_y_scrollbar()
+                    .scrolls_y()
                     .when(rows.is_empty(), |this| {
                         this.child(quiet(t!("hosting.repository.none"), cx))
                     })
@@ -768,7 +768,7 @@ impl ConnectionsView {
                 cx,
             ))
             .children(self.keys.error.as_ref().map(|error| problem(error, cx)))
-            .child(v_flex().max_h(rems(18.)).overflow_y_scrollbar().children(rows))
+            .child(v_flex().max_h(rems(18.)).scrolls_y().children(rows))
             .children(self.render_test(cx))
             .child(
                 h_flex()

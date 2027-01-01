@@ -18,9 +18,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::DialogId,
-        h_flex,
-        scroll::Scrollbar,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -36,6 +34,7 @@ use crate::{
     commands::{self, CompareEnd},
     format,
     icons::IconName,
+    scrolling::ScrollGutter as _,
     state::{Load, RepoState, repo::SLOW_AFTER},
 };
 
@@ -349,7 +348,7 @@ impl MissingView {
                 .size_full()
                 .track_scroll(&self.scroll),
             )
-            .child(Scrollbar::vertical(&self.scroll))
+            .scroll_gutter(&self.scroll)
             .into_any_element()
     }
 

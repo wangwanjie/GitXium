@@ -29,7 +29,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
-        scroll::ScrollableElement as _,
         tab::{Tab, TabBar},
         v_flex,
     },
@@ -46,6 +45,7 @@ use crate::{
     format,
     hosting::{self, Connections},
     icons::IconName,
+    scrolling::Scrolls as _,
     state::{Load, RepoEvent, RepoState, repo::SLOW_AFTER},
 };
 
@@ -731,7 +731,7 @@ impl HostingView {
         }
         let list = v_flex()
             .size_full()
-            .overflow_y_scrollbar()
+            .scrolls_y()
             .children(rows)
             .when_some(self.list.error.clone(), |this, error| {
                 this.child(

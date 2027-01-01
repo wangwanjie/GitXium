@@ -10,6 +10,8 @@
   "trouble.earlier.text": "操作記録にすべての手順があり、どの手順の前にも戻れます。",
   "trouble.earlier.title": "もっと前の段階に戻りたい",
   "trouble.filter": "何が起きましたか？例：ブランチ間違い、パスワード、競合",
+  "trouble.gitxium.text": "個人情報を除いた診断パッケージを作ります。保存前にすべて確認でき、報告に添付できます。",
+  "trouble.gitxium.title": "GitXium 自体の不具合を報告したい",
   "trouble.group.branches": "ブランチ、マージ、同期",
   "trouble.group.commits": "コミットを間違えた",
   "trouble.group.files": "余計なファイルが出てくる",

@@ -128,6 +128,7 @@ async fn every_setting_is_within_reach(cx: &mut TestAppContext) {
                 "setting-updates",
                 "check-updates",
                 "open-settings-folder",
+                "open-diagnostics",
                 "open-crash-reports",
             ],
         ),
@@ -516,4 +517,84 @@ async fn a_crash_is_mentioned_once(cx: &mut TestAppContext) {
     ui.click(cx, "crash-remove");
     ui.wait(cx, |_, _| std::fs::read_dir(&folder).unwrap().count() == 0)
         .await;
+}
+
+/// Goes through every part as the user would, and saves what was shown.
+#[gpui_kit::test]
+async fn a_diagnostic_package_is_shown_and_saved_without_names(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    repo.git(&["checkout", "-q", "-b", "quokka-branch"]);
+    repo.git(&[
+        "remote",
+        "add",
+        "quokka-remote",
+        "https://me:pass@quokka.example.com/quokka.git",
+    ]);
+    repo.write("quokka-file.txt", "quokka-content");
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:quokka-file.txt").await;
+    let crashes = ui.config.path().join("crashes");
+    std::fs::create_dir(&crashes).unwrap();
+    std::fs::write(crashes.join("1700000000000-1.txt"), "Place: somewhere.rs:1").unwrap();
+    let failure = gitxium_core::GitError::from_output(
+        "push quokka-remote quokka-branch",
+        "fatal: The current branch quokka-branch has no upstream branch.\nremote: quokka-policy",
+    );
+    ui.act(cx, |window, cx| crate::dialogs::show_error(failure, window, cx));
+    ui.wait_for(cx, "error-diagnostics").await;
+    ui.click(cx, "error-diagnostics");
+    ui.wait_for(cx, "diagnostics-save").await;
+    let mut whole = String::new();
+    for (part, expected) in [
+        ("environment", env!("CARGO_PKG_VERSION")),
+        ("settings", "\"key_scheme\""),
+        ("repository", "\"unstaged\": 4"),
+        ("failures", "The current branch <name> has no upstream branch."),
+        ("crashes", "somewhere.rs:1"),
+    ] {
+        ui.click(cx, &format!("diagnostics:{part}"));
+        let text = ui.act(cx, |window, _| {
+            window.find("diagnostics-text").label().unwrap().to_string()
+        });
+        assert!(text.contains(expected), "{part}: {text}");
+        whole.push_str(&text);
+    }
+    let folder = repo.path().file_name().unwrap().to_string_lossy().into_owned();
+    for secret in ["quokka", "me:pass", &folder] {
+        assert!(!whole.contains(secret), "{secret} in {whole}");
+    }
+
+    ui.click(cx, "diagnostics-save");
+    assert!(cx.did_prompt_for_new_path());
+    let target = ui.config.path().join("package");
+    cx.simulate_new_path_selection(|_| Some(target));
+    ui.wait_for(cx, "show-diagnostics").await;
+    let saved = std::fs::read(ui.config.path().join("package.zip")).unwrap();
+    let saved = String::from_utf8_lossy(&saved);
+    assert!(saved.contains("environment.txt") && saved.contains("somewhere.rs:1"));
+    assert!(!saved.contains("quokka"));
+}
+
+#[gpui_kit::test]
+async fn a_diagnostic_package_needs_no_repository(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.wait_for(cx, "home-open").await;
+    ui.perform(cx, &registry::DIAGNOSTICS);
+    ui.wait_for(cx, "diagnostics:environment").await;
+    ui.act(cx, |window, _| {
+        assert!(window.try_find("diagnostics:repository").is_none());
+        assert!(window.try_find("diagnostics:failures").is_none());
+    });
+    // A place that cannot be written to is told, and nothing is lost
+    ui.click(cx, "diagnostics-save");
+    let target = ui.config.path().join("missing/package.zip");
+    cx.simulate_new_path_selection(|_| Some(target));
+    for _ in 0..3 {
+        cx.run_until_parked();
+        ui.act(cx, |_, _| {});
+    }
+    ui.act(cx, |window, _| {
+        assert!(window.try_find("show-diagnostics").is_none());
+        window.find("diagnostics-save");
+    });
 }

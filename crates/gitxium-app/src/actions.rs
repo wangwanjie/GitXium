@@ -43,6 +43,7 @@ gpui_kit::actions!(
         CloneRepository,
         CreateRepository,
         CloseTab,
+        CloseFront,
         NewWindow,
         ReopenTab,
         CloseWindow,
@@ -131,6 +132,10 @@ pub const LIST_CONTEXT: &str = "GitXiumList";
 /// Key context of the quick preview, whose keys are bound in `keymap`.
 pub const PREVIEW_CONTEXT: &str = "GitXiumPreview";
 pub const APP_CONTEXT: &str = "GitXium";
+/// Key context of the window while something lies in front of the repository; see `Workspace::has_front`.
+pub const FRONT_CONTEXT: &str = "GitXiumFront";
+/// Key context of the window while a terminal has the keyboard.
+pub const TERMINAL_CONTEXT: &str = "GitXiumTerminal";
 
 /// Runs a command that has no action of its own, on the current selection where it needs an object.
 #[derive(Debug, Clone, Action)]

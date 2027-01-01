@@ -30,7 +30,7 @@ use crate::{
     settings::settings,
     views::{
         connections::{self, Section},
-        explain,
+        diagnostics, explain,
     },
     windows,
 };
@@ -409,6 +409,7 @@ pub fn confirm(
 
 /// Localized explanation plus Git's own output, for errors reported by a notification.
 pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
+    crate::diagnostics::note(None, &error, cx);
     let title: SharedString = format::error_title(&error).into();
     let hint: SharedString = format::error_hint(&error).into();
     let details: SharedString = format::error_details(&error).into();
@@ -439,6 +440,11 @@ pub fn show_error(error: GitError, window: &mut Window, cx: &mut App) {
                                         .on_click(move |_, window, cx| explain::error(&asked, window, cx)),
                                 )
                             })
+                            .child(
+                                Button::new("error-diagnostics")
+                                    .label(t!("desktop.diagnostics.command"))
+                                    .on_click(|_, window, cx| diagnostics::open(window, cx)),
+                            )
                             .child(Button::new("copy-error").label(t!("app.common.copy")).on_click(
                                 move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
@@ -487,8 +493,13 @@ fn connection_help(cause: Cause, cx: &App) -> impl IntoElement + use<> {
 
 /// Scrollable box with Git's untranslated output.
 pub fn git_output(text: SharedString, cx: &App) -> impl IntoElement {
+    output_box(text, 14., cx)
+}
+
+/// The same with a height of its own, in rems.
+pub fn output_box(text: SharedString, height: f32, cx: &App) -> impl IntoElement {
     div()
-        .max_h(rems(14.))
+        .max_h(rems(height))
         .rounded(cx.theme().radius)
         .bg(cx.theme().muted)
         .font_family(cx.theme().mono_font_family.clone())

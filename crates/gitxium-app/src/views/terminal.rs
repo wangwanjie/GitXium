@@ -31,8 +31,6 @@ use crate::terminal::{
     layout::{Axis, Divider, Rect},
 };
 
-/// Key context of a screen, where every key belongs to the shell unless it is one of the application's own.
-pub const TERMINAL_CONTEXT: &str = "GitXiumTerminal";
 /// Width of the area around a divider that can be grabbed.
 const GRIP: Pixels = px(6.);
 
@@ -114,7 +112,7 @@ impl TerminalPanel {
                 self.panes.insert(id, pane);
             }
         }
-        if orphaned {
+        if self.state.update(cx, |state, _| state.take_regain()) || orphaned {
             self.focus(window, cx);
         }
         cx.notify();
@@ -124,12 +122,19 @@ impl TerminalPanel {
         self.panes.get(&self.state.read(cx).active_pane()?.id)
     }
 
-    /// Gives the keyboard to the shell in front.
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(pane) = self.active_pane(cx) {
-            let focus = pane.read(cx).focus_handle().clone();
-            focus.focus(window, cx);
-        }
+    /// Gives the keyboard to the shell in front. `false` when there is none.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(pane) = self.active_pane(cx) else {
+            return false;
+        };
+        let focus = pane.read(cx).focus_handle().clone();
+        focus.focus(window, cx);
+        true
+    }
+
+    /// Whether this is the focus of the panel as a whole.
+    pub fn is_around(&self, focus: &FocusHandle) -> bool {
+        self.focus == *focus
     }
 
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {

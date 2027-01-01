@@ -510,6 +510,7 @@ const HELP: &[Node] = &[
     C(&all::GUIDE),
     C(&all::SHORTCUTS),
     C(&all::MENU_BAR),
+    C(&all::DIAGNOSTICS),
     C(&all::CRASH_REPORTS),
     C(&all::CHECK_UPDATES),
     Separator,

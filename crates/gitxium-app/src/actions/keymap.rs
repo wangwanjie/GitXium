@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use super::{
-    APP_CONTEXT, Activate, AltAlone, ClosePreview, Dismiss, PREVIEW_CONTEXT, RunCustom, SelectFirst,
-    SelectLast, SelectNext, SelectPrevious,
+    APP_CONTEXT, Activate, AltAlone, CloseFront, ClosePreview, Dismiss, FRONT_CONTEXT, PREVIEW_CONTEXT,
+    RunCustom, SelectFirst, SelectLast, SelectNext, SelectPrevious, TERMINAL_CONTEXT,
     registry::{self, Command},
     schemes::Scheme,
 };
@@ -166,6 +166,28 @@ pub fn keys(command: &Command, settings: &Settings) -> Vec<String> {
             keys
         }
     }
+}
+
+/// Keys that close a terminal that has the keyboard: those that close a tab elsewhere. Outside macOS the shell needs
+/// plain Ctrl with a letter itself, so there Shift is added, as in other terminals.
+pub fn closing_terminal(settings: &Settings) -> Vec<String> {
+    let mut all = keys(&registry::CLOSE_TAB, settings);
+    if cfg!(target_os = "macos") {
+        return all;
+    }
+    all.retain_mut(|keys| {
+        let Some(mut key) = parse(keys) else {
+            return false;
+        };
+        if key.modifiers == gpui_kit::Modifiers::control() && key.key.chars().count() == 1 {
+            key.modifiers.shift = true;
+            *keys = written(&key);
+            // What the user chose for it comes first
+            return chosen_for(keys, settings).is_none();
+        }
+        true
+    });
+    all
 }
 
 /// Default keys a command does without because the user has given them to something else.
@@ -376,6 +398,11 @@ pub fn apply(cx: &mut App) -> bool {
     for keys in keys(&registry::CLOSE_TAB, settings(cx)) {
         // Dialogs are outside the shell. Taking the way of Escape, they can still refuse or ask first
         bindings.extend(bind(&keys, Box::new(Cancel), Some("Dialog"), cx));
+        // After the command itself, so that it wins while something lies in front of the repository
+        bindings.extend(bind(&keys, Box::new(CloseFront), Some(FRONT_CONTEXT), cx));
+    }
+    for keys in closing_terminal(settings(cx)) {
+        bindings.extend(bind(&keys, Box::new(CloseFront), Some(TERMINAL_CONTEXT), cx));
     }
     bindings.extend(preview_bindings(settings(cx), cx));
     bindings.extend(diff_bindings(settings(cx), cx));
@@ -550,10 +577,10 @@ mod tests {
         let mut settings = Settings::default();
         settings
             .keymap
-            .insert(registry::PALETTE.id.into(), vec!["secondary-p".into()]);
+            .insert(registry::PALETTE.id.into(), vec!["secondary-u".into()]);
         let key = parse("secondary-k").unwrap();
         assert_eq!(check(&registry::SYNC, &key, &settings), Ok(()));
-        assert_eq!(keys(&registry::PALETTE, &settings), ["secondary-p"]);
+        assert_eq!(keys(&registry::PALETTE, &settings), ["secondary-u"]);
         settings.keymap.insert(registry::PALETTE.id.into(), Vec::new());
         assert!(keys(&registry::PALETTE, &settings).is_empty());
     }
@@ -603,7 +630,7 @@ mod tests {
     fn the_users_key_beats_the_scheme_which_beats_the_base() {
         let mut settings = Settings::default();
         assert_eq!(keys(&registry::SHOW_PROJECTS, &settings), ["secondary-0"]);
-        assert_eq!(keys(&registry::PUSH, &settings), ["secondary-shift-p"]);
+        assert_eq!(keys(&registry::PUSH, &settings), ["secondary-p"]);
         settings.key_scheme = Some("gitxium".into());
         assert!(keys(&registry::PUSH, &settings).is_empty());
         settings

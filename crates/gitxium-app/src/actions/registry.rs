@@ -35,7 +35,7 @@ use crate::{
     views::{
         about, annotations, browse,
         connections::{self, Section},
-        crash_reports, custom_actions, explain, guide,
+        crash_reports, custom_actions, diagnostics, explain, guide,
         history::{columns::next_detail_place, scope::toggle_current},
         hosting::Kind as HostingKind,
         release_notes,
@@ -2009,6 +2009,10 @@ commands! {
     CRASH_REPORTS = command("app.crash_reports", "desktop.crash.title", IconName::TriangleAlert,
         "crash report log panic",
         Run::App(|_, window, cx| crash_reports::open(window, cx)))
+        .reads();
+    DIAGNOSTICS = command("app.diagnostics", "desktop.diagnostics.command", IconName::Bug,
+        "diagnostics package support report issue bug debug log export",
+        Run::App(|_, window, cx| diagnostics::open(window, cx)))
         .reads();
     CHECK_UPDATES = command("app.check_updates", "update.command", IconName::CloudDownload,
         "update upgrade new version download",

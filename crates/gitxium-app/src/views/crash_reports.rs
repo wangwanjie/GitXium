@@ -17,6 +17,7 @@ use gpui_kit::{
     rems,
 };
 
+use super::diagnostics;
 use crate::{
     crash::{self, Report},
     dialogs::git_output,
@@ -163,6 +164,11 @@ impl Render for CrashReports {
                     Button::new("crash-remove")
                         .label(t!("desktop.crash.remove"))
                         .on_click(cx.listener(|this, _, _, cx| this.remove_all(cx))),
+                )
+                .child(
+                    Button::new("crash-diagnostics")
+                        .label(t!("desktop.diagnostics.command"))
+                        .on_click(|_, window, cx| diagnostics::open(window, cx)),
                 )
                 .child(
                     Button::new("crash-folder")

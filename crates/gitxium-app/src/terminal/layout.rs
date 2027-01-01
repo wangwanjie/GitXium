@@ -132,10 +132,13 @@ impl Layout {
         true
     }
 
-    /// Takes a pane out and gives its area to the other side. Returns the pane that is next to it now, or `None`
-    /// when it was the last one, which stays.
+    /// Takes a pane out and gives its area to the other side. Returns the pane before it, or after it when it was the
+    /// first, and `None` when it was the last one left, which stays.
     pub fn remove(&mut self, pane: u64) -> Option<u64> {
-        self.0.remove(pane)
+        let panes = self.panes();
+        let ix = panes.iter().position(|known| *known == pane)?;
+        let next = if ix > 0 { ix - 1 } else { 1 };
+        self.0.remove(pane).then(|| panes.get(next).copied())?
     }
 
     /// All panes with their places, from left to right and top to bottom.
@@ -217,16 +220,9 @@ impl Node {
         }
     }
 
-    fn first(&self) -> u64 {
-        match self {
-            Self::Pane(pane) => *pane,
-            Self::Split { sides, .. } => sides.0.first(),
-        }
-    }
-
-    fn remove(&mut self, pane: u64) -> Option<u64> {
+    fn remove(&mut self, pane: u64) -> bool {
         let Self::Split { sides, .. } = self else {
-            return None;
+            return false;
         };
         let (first, second) = &mut **sides;
         let other = if *first == Self::Pane(pane) {
@@ -234,11 +230,11 @@ impl Node {
         } else if *second == Self::Pane(pane) {
             first
         } else {
-            return first.remove(pane).or_else(|| second.remove(pane));
+            return first.remove(pane) || second.remove(pane);
         };
         let other = std::mem::replace(other, Self::Pane(pane));
         *self = other;
-        Some(self.first())
+        true
     }
 
     fn visit(&self, area: Rect, pane: &mut dyn FnMut(u64, Rect), divider: &mut dyn FnMut(Divider)) {
@@ -326,7 +322,7 @@ mod tests {
     fn a_closed_pane_leaves_its_area_to_the_other_side() {
         let mut layout = sample();
         assert_eq!(layout.remove(9), None);
-        assert_eq!(layout.remove(3), Some(4));
+        assert_eq!(layout.remove(3), Some(2));
         assert_eq!(layout.places()[2].1.width, 0.5);
         // What is next to it can be divided itself
         assert_eq!(layout.remove(1), Some(2));

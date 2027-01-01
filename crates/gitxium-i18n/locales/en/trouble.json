@@ -10,6 +10,8 @@
   "trouble.earlier.text": "The journal lists every step, and you can go back to before any of them.",
   "trouble.earlier.title": "I want to go back several steps",
   "trouble.filter": "What happened? For example: wrong branch, password, conflict",
+  "trouble.gitxium.text": "Puts together a package without personal details. You can read all of it before saving and attach it to your report.",
+  "trouble.gitxium.title": "GitXium itself went wrong and I want to report it",
   "trouble.group.branches": "Branches, merging and syncing",
   "trouble.group.commits": "A commit is wrong",
   "trouble.group.files": "Files that should not be there",

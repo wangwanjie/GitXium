@@ -203,6 +203,7 @@ async fn undo_in_text_never_undoes_git(cx: &mut TestAppContext) {
 async fn a_held_key_ticks_once_and_a_check_box_keeps_its_space(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::open(cx, vec![repo.path().to_owned()], |settings| {
+        settings.simple = true;
         settings.space = SpaceKey::Classic;
     })
     .await;
@@ -538,7 +539,7 @@ async fn closed_tabs_come_back_and_the_last_one_leads_home(cx: &mut TestAppConte
 async fn arrows_go_through_the_tabs_but_stay_in_text(cx: &mut TestAppContext) {
     let repos = [changed_repo(), changed_repo(), changed_repo()];
     let paths = repos.iter().map(|repo| repo.path().to_owned()).collect();
-    let ui = Ui::open(cx, paths, |_| {}).await;
+    let ui = Ui::open(cx, paths, |settings| settings.simple = true).await;
     ui.wait_for(cx, "workspace").await;
     let open = |cx: &mut TestAppContext| {
         ui.act(cx, |_, cx| {
@@ -782,20 +783,20 @@ async fn a_key_of_the_user_beats_the_scheme_and_the_overview_says_so(cx: &mut Te
         settings.key_scheme = Some("gitxium".into());
         settings
             .keymap
-            .insert(registry::SHOW_HISTORY.id.into(), vec!["secondary-shift-p".into()]);
+            .insert(registry::SHOW_HISTORY.id.into(), vec!["secondary-p".into()]);
     })
     .await;
     ui.wait_for(cx, "workspace").await;
     ui.act(cx, |_, cx| {
         update_settings(cx, |settings| settings.key_scheme = Some("sourcetree".into()));
     });
-    ui.press(cx, primary!("shift-p"));
+    ui.press(cx, primary!("p"));
     assert_eq!(ui.page(cx), Page::History);
     assert_eq!(shown_key(cx, &ui, &registry::PUSH), None);
     ui.perform(cx, &registry::SHORTCUTS);
     ui.wait_for(cx, "shortcut-filter").await;
     ui.act(cx, |window, cx| window.input("publish", cx));
-    ui.wait_visible(cx, "key-lost:secondary-shift-p").await;
+    ui.wait_visible(cx, "key-lost:secondary-p").await;
 }
 
 /// Whoever knew the old keys hears of the new ones once and can go back with one click.
@@ -870,6 +871,48 @@ async fn the_key_that_closes_a_tab_closes_a_dialog_first(cx: &mut TestAppContext
     }
     ui.press(cx, primary!("w"));
     assert!(!has_tab(cx));
+}
+
+#[gpui_kit::test]
+async fn the_key_that_closes_a_tab_closes_what_covers_it_first(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.wait_for(cx, "diff-body").await;
+    ui.press(cx, "shift-f11");
+    ui.wait_for(cx, "full-diff").await;
+    ui.press(cx, primary!("w"));
+    ui.wait_gone(cx, "full-diff").await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.toggle_preview(cx);
+    ui.wait_for(cx, "quick-preview").await;
+    ui.press(cx, primary!("w"));
+    ui.wait_gone(cx, "quick-preview").await;
+    assert!(ui.act(cx, |_, cx| ui.shell.read(cx).workspace().is_some()));
+    ui.press(cx, primary!("w"));
+    ui.wait_for(cx, "home-open").await;
+}
+
+/// Shift+P opens the palette and P alone pushes; the earlier key of the palette stays.
+#[gpui_kit::test]
+async fn the_palette_has_the_key_known_from_editors(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    assert_eq!(
+        shown_key(cx, &ui, &registry::PALETTE).as_deref(),
+        Some("secondary-shift-p")
+    );
+    assert_eq!(
+        shown_key(cx, &ui, &registry::PUSH).as_deref(),
+        Some("secondary-p")
+    );
+    for key in [primary!("shift-p"), primary!("k")] {
+        ui.press(cx, key);
+        assert!(ui.has_dialog(cx), "{key}");
+        ui.press(cx, "escape");
+        ui.wait_gone(cx, "dialog").await;
+    }
 }
 
 #[gpui_kit::test]

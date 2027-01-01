@@ -1,6 +1,6 @@
 # 贡献指南
 
-欢迎用中文或英文提交 Issue 与 Pull Request。
+欢迎用中文或英文提交 Issue 与 Pull Request。反馈问题时，可以附上 GitXium「帮助 → 诊断包…」生成的文件。
 
 ## 开始之前
 

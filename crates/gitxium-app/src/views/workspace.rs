@@ -54,7 +54,7 @@ use super::{
 };
 use crate::{
     actions::{
-        Dismiss, perform, registry,
+        CloseFront, Dismiss, perform, registry,
         target::{FileSource, Files, Kind, Object, Target},
     },
     closing::{Stop, Work},
@@ -902,6 +902,22 @@ impl Workspace {
         }
     }
 
+    /// Whether something covers the repository that can be closed on its own.
+    pub fn has_front(&self, cx: &App) -> bool {
+        self.preview.is_some() || self.full.is_some() || self.is_terminal(cx)
+    }
+
+    /// Closes what the key that closes tabs is about before the tab itself.
+    fn close_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            self.close_preview(window, cx);
+        } else if self.is_in_terminal(window, cx) || self.is_terminal(cx) {
+            self.close_terminal(window, cx);
+        } else if self.full.is_some() {
+            self.toggle_full_diff(window, cx);
+        }
+    }
+
     /// Finds within the page on show; it never leads to another one.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_terminal(window, cx) {
@@ -1193,12 +1209,18 @@ impl Workspace {
         object.filter(|object| object.kind() == kind)
     }
 
-    /// "Back" is the only command of the workspace that depends on the focus. All others are in the registry.
+    /// "Back" and closing what is in front are the only commands of the workspace that depend on the focus. All others
+    /// are in the registry.
     pub fn attach<E: gpui_kit::InteractiveElement>(this: &Entity<Self>, element: E) -> E {
         let workspace = this.clone();
-        element.on_action(move |_: &Dismiss, window, cx| {
-            workspace.update(cx, |this, cx| this.dismiss(window, cx));
-        })
+        let front = this.clone();
+        element
+            .on_action(move |_: &Dismiss, window, cx| {
+                workspace.update(cx, |this, cx| this.dismiss(window, cx));
+            })
+            .on_action(move |_: &CloseFront, window, cx| {
+                front.update(cx, |this, cx| this.close_front(window, cx));
+            })
     }
 
     fn render_file_page(&self, path: &str, page: &FilePage, cx: &mut Context<Self>) -> AnyElement {

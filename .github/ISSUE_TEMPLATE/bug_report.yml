@@ -1,0 +1,81 @@
+name: 问题反馈 / Bug report
+description: 功能出错、崩溃、卡顿或显示异常 / Something fails, crashes, is slow or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        中文或英文都可以。请先确认[最新版本](https://github.com/wangwanjie/GitXium/releases/latest)里仍有这个问题，一个 Issue 只写一个问题。
+        安全漏洞请[私下报告](https://github.com/wangwanjie/GitXium/security/advisories/new)。
+
+        Chinese or English, whichever you prefer. Please check the [latest version](https://github.com/wangwanjie/GitXium/releases/latest) first, and report one problem per issue.
+        Report vulnerabilities [privately](https://github.com/wangwanjie/GitXium/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么 / What happened
+      description: 实际结果，以及你原本期望的结果。有报错请贴原文。/ What you saw and what you expected. Quote error messages as they are.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 不能稳定复现时，写出大概多久出现一次、当时在做什么。/ If it only happens sometimes, say how often and what you were doing.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GitXium 版本 / Version
+      description: 在「关于 GitXium」里查看 / Shown in "About GitXium"
+      placeholder: 0.3.5
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: 操作系统 / Operating system
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux (deb)
+        - Linux (AppImage)
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统版本和 Git 版本 / System and Git version
+      description: 附上诊断包时可以不填 / Not needed with a diagnostic package
+      placeholder: macOS 26.1, Git 2.52
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断包 / Diagnostic package
+      description: |
+        把 ZIP 文件拖到这里。在 GitXium 的「帮助 → 诊断包…」生成，0.3.5 及更早的版本没有这一项，可以留空。
+        诊断包已去掉路径、名称、地址、密钥和文件内容，保存前能看到全部内容；分享前请再看一遍。
+
+        Drop the ZIP file here. Make it with "Help → Diagnostic package…"; version 0.3.5 and earlier do not have it, so leave this empty there.
+        Paths, names, addresses, keys and file contents are removed, and you see all of it before saving. Please look it over before you share it.
+  - type: textarea
+    id: more
+    attributes:
+      label: 截图或录屏 / Screenshots or recordings
+      description: 请先遮住私有的仓库名、代码和账号。/ Cover private names, code and accounts first.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前 / Before you submit
+      options:
+        - label: 我搜索过，没有相同的 Issue / I searched and found no issue about the same problem
+          required: true
+        - label: 内容和附件里没有密码、令牌或其他不宜公开的信息 / Neither the text nor the attachments hold passwords, tokens or anything else private
+          required: true

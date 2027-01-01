@@ -147,6 +147,7 @@ MCP / CLI 对 Danger 操作要求显式确认参数，缺少时返回预览。
 | local_files / untrack / phantom / lock | 只留在本机的改动、停止跟踪、只有换行符或权限不同的改动、残留的锁（按进程、所在目录和时间判断，看不清就说明，不替用户决定） | local-files 会话 |
 | ai | 模型接入；`ai/explain` 先生成可预览的 `Question`，发送的就是它 | agent 会话 |
 | hosting | 托管平台：识别与网页地址（`address`、`web_only`）、自托管服务器的识别（`detect`）、账号（`account`）、请求（`http`）、各平台接口、写操作（`write`）、检出（`checkout`） | hosting 会话 |
+| facts | 仓库的格式和影响 Git 行为的配置，供诊断包使用；不含名称、路径和地址 | 主会话 |
 | ssh / proxy / diagnose | SSH 密钥、按远端的代理（存在 Git 配置里）、连接失败的原因与对应设置 | hosting 会话 |
 | annotate | 差异批注，存在 `<git-dir>/gitxium/annotations.json` | hosting 会话 |
 | update | 应用自身的在线更新：验签、下载（`update`）和按安装方式替换（`update::install`） | 主会话 |
@@ -212,4 +213,7 @@ core 全部是同步阻塞 API，`Repository: Clone + Send + Sync`。长任务�
   暂存按块的序号定位，所以上下文行数只改变显示，不能传给 git。
 - `views/trouble`：「遇到麻烦？」。每种情况只是一段说明加一个已有的命令，能不能用由命令自己的条件决定；顶部的提示来自 `RepoState` 已读到的状态，只有锁文件和提交身份另外在后台查一次。新增补救类功能时，在 `GROUPS` 里加一行，文案写进 `trouble.json`。
 - `crash`：崩溃报告只写到配置目录的 `crashes/`，消息里引用的内容、登录信息和用户目录都会去掉；原生崩溃（段错误等）不在记录范围内。
+- `diagnostics`：诊断包，只在用户要求时生成，保存前全部显示，不上传。设置按名单挑选（`TOLD`、`COUNTED`），没列入的不会带出；新增设置若对排查有用且不含个人信息，再加进名单。
+  错误由 `diagnostics::note` 记在内存里（最近 30 条），写进诊断包时才经 `scrub` 清理：只留 Git 和 GitXium 自己的话，引用、路径、地址、已知的引用名和人名都去掉，钩子和服务器的输出整行不留。
+  仓库部分来自 `core::facts` 和 `RepoState` 里的数量；`facts` 只读固定名单里的 Git 配置，值不在已知取值里就只写「已设置」。
 - `session`：窗口与标签页的会话文件；`closing`：关闭标签页、窗口和退出前的统一检查。

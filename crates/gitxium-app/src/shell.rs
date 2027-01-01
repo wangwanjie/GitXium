@@ -12,7 +12,7 @@ use gitxium_core::{GitError, Repository};
 use gitxium_i18n::t;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
+    IntoElement, KeyContext, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     WindowId,
     component::{
@@ -33,7 +33,7 @@ use widths::Widths;
 
 use crate::{
     actions::{
-        self, APP_CONTEXT, menus,
+        self, APP_CONTEXT, FRONT_CONTEXT, TERMINAL_CONTEXT, menus,
         registry::{self, Command},
         scene::Scene,
         target::{Kind, Object, Target},
@@ -248,8 +248,16 @@ impl Shell {
         })
         .detach();
         // Removing the focused element would otherwise leave every shortcut without a receiver
-        cx.on_focus_lost(window, |this, window, cx| this.focus_content(window, cx))
-            .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            let workspace = this.active_workspace();
+            let stays = workspace.is_some_and(|workspace| {
+                workspace.update(cx, |workspace, cx| workspace.stay_in_terminal(window, cx))
+            });
+            if !stays {
+                this.focus_content(window, cx);
+            }
+        })
+        .detach();
         // Other windows appear, disappear and change their titles, which this window lists
         cx.observe_global_in::<Windows>(window, |this, window, cx| {
             this.refresh_menus(window, cx);
@@ -308,6 +316,15 @@ impl Shell {
 
     pub fn workspace(&self) -> Option<Entity<Workspace>> {
         self.active_workspace().cloned()
+    }
+
+    /// The repositories of all tabs that are open.
+    pub fn states(&self, cx: &App) -> Vec<Entity<RepoState>> {
+        let open = self.tabs.iter().filter_map(|tab| match &tab.content {
+            Content::Ready(workspace) => Some(workspace.read(cx).state.clone()),
+            _ => None,
+        });
+        open.collect()
     }
 
     /// The tab that shows a repository, whether or not it is in front.
@@ -1269,12 +1286,24 @@ impl Render for Shell {
             .map(|tab| tab.path.clone());
         let opacity = self.swap.sample(front, window, cx);
         self.widths.tidy(self.tabs.len());
+        let workspace = self.active_workspace().cloned();
+        let mut context = KeyContext::default();
+        context.add(APP_CONTEXT);
+        if let Some(workspace) = &workspace {
+            let workspace = workspace.read(cx);
+            if workspace.has_front(cx) {
+                context.add(FRONT_CONTEXT);
+            }
+            if workspace.is_in_terminal(window, cx) {
+                context.add(TERMINAL_CONTEXT);
+            }
+        }
         let root = v_flex()
             .id("shell")
             .test_support()
             .size_full()
             .track_focus(&self.focus)
-            .key_context(APP_CONTEXT)
+            .key_context(context)
             .capture_key_up(|_, _, cx| actions::keymap::released(cx))
             .on_action(cx.listener(|this, _: &actions::AltAlone, window, cx| {
                 if !windows::takes_alt(cx) {
@@ -1284,8 +1313,8 @@ impl Render for Shell {
             .bg(surface::base(cx))
             .text_color(cx.theme().foreground);
         let root = actions::attach(root);
-        let root = match self.active_workspace() {
-            Some(workspace) => Workspace::attach(workspace, root),
+        let root = match workspace {
+            Some(workspace) => Workspace::attach(&workspace, root),
             None => root,
         };
         let root = dragging::attach(&cx.entity(), root);

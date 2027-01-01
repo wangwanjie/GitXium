@@ -11,6 +11,13 @@ use crate::{
     views::terminal::{PaneView, TerminalPanel},
 };
 
+/// The key that closes the terminal it is pressed in. Plain Ctrl with a letter belongs to the shell.
+pub(super) const CLOSE: &str = if cfg!(target_os = "macos") {
+    "cmd-w"
+} else {
+    "ctrl-shift-w"
+};
+
 impl Ui {
     pub(super) fn terminals(&self, cx: &mut TestAppContext) -> Entity<Terminals> {
         self.act(cx, |_, cx| {
@@ -259,14 +266,15 @@ async fn closing_asks_only_while_something_runs_and_leaves_no_process(cx: &mut T
     ui.wait_gone(cx, "dialog").await;
     assert!(second.job().is_some());
 
+    // The key is about the terminal, and asks the same question
+    ui.press(cx, CLOSE);
+    ui.wait_for(cx, "dialog").await;
+    ui.press(cx, "escape");
+    ui.wait_gone(cx, "dialog").await;
+    assert!(second.job().is_some());
+
     // Closing the tab of the repository names the program and can end it
-    ui.press(cx, primary!("w"));
-    if !cfg!(target_os = "macos") {
-        // Plain Ctrl combinations belong to the shell there, so the key must not close anything
-        assert_eq!(cx.update(|cx| ui.shell.read(cx).tab_paths().len()), 1);
-        ui.act(cx, |window, _| assert!(window.try_find("stop-work").is_none()));
-        ui.perform(cx, &registry::CLOSE_TAB);
-    }
+    ui.perform(cx, &registry::CLOSE_TAB);
     ui.wait_for(cx, "stop-work").await;
     ui.click(cx, "stop-work");
     ui.until(cx, "the second shell", || second.wait_gone(Duration::ZERO))

@@ -59,6 +59,7 @@ pub fn notify_finished(source: Source, completion: &Completion, window: &mut Win
         if asked || error.code == ErrorCode::Cancelled {
             return;
         }
+        crate::diagnostics::note(Some(completion.op.name), &error, cx);
         let title = source.title(t!("app.notice.failed", name = name));
         let message = if completion.op.name == WATCHING {
             t!("app.watch.failed")

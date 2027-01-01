@@ -1,0 +1,39 @@
+name: 功能建议 / Feature request
+description: 希望新增或改进的功能 / Something you would like added or improved
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的情况 / The situation
+      description: 你想完成什么，现在哪里不方便。这比具体方案更有帮助。/ What you want to get done and what is in the way. This helps more than a finished design.
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: 希望怎样 / What you would like
+      description: 可以附上草图，或者对应的 Git 命令。/ A sketch or the matching Git commands are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: 目前的做法 / What you do now
+      description: 有没有变通办法，多久会用到一次。/ Any workaround, and how often you need it.
+  - type: dropdown
+    id: system
+    attributes:
+      label: 使用的系统 / Your systems
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前 / Before you submit
+      options:
+        - label: 我搜索过，没有相同的建议 / I searched and found no issue asking for the same
+          required: true

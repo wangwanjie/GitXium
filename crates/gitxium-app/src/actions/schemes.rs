@@ -97,7 +97,12 @@ static SOURCETREE: Scheme = Scheme {
             &registry::COMMIT,
             Keys::same(&["secondary-shift-c", "secondary-enter"]),
         ),
-        (&registry::PUSH, Keys::same(&["secondary-shift-p"])),
+        // Cmd+Shift+P in SourceTree, which opens the palette here as in most editors
+        (&registry::PUSH, Keys::same(&["secondary-p"])),
+        (
+            &registry::PALETTE,
+            Keys::same(&["secondary-shift-p", "secondary-k"]),
+        ),
         (&registry::PULL, Keys::same(&["secondary-shift-l"])),
         (&registry::FETCH, Keys::same(&["secondary-shift-f"])),
         (&registry::CREATE_BRANCH, Keys::same(&["secondary-shift-b"])),
@@ -338,7 +343,11 @@ mod tests {
         assert_eq!(Scheme::of(&settings(Some("from the future"))).id, "sourcetree");
         let mac = |scheme: &Scheme, command| scheme.keys(command).on(OperatingSystem::Mac);
         assert_eq!(mac(&GITXIUM, &registry::PALETTE), ["secondary-k"]);
-        assert_eq!(mac(&SOURCETREE, &registry::PALETTE), ["secondary-k"]);
+        assert_eq!(
+            mac(&SOURCETREE, &registry::PALETTE),
+            ["secondary-shift-p", "secondary-k"]
+        );
+        assert_eq!(mac(&SOURCETREE, &registry::PUSH), ["secondary-p"]);
         assert_eq!(mac(&JETBRAINS, &registry::PALETTE), ["secondary-shift-a"]);
         assert_eq!(mac(&SOURCETREE, &registry::SHOW_PROJECTS), ["secondary-0"]);
         assert!(mac(&GITXIUM, &registry::PUSH).is_empty());

@@ -22,7 +22,7 @@ use crate::{
     state::history_layout::{Column, DetailPlace},
     surface,
     themes::{self, Swatch},
-    views::{connections, crash_reports, shortcuts, updates},
+    views::{connections, crash_reports, diagnostics, shortcuts, updates},
 };
 
 /// Copies everything that `section` shows, to go back to the defaults and to take that back.
@@ -256,6 +256,13 @@ fn general(current: &Settings, cx: &App) -> Vec<Group> {
                     t!("app.settings.folder_hint"),
                     t!("app.settings.open_folder"),
                     |_, cx| open_folder("", cx),
+                ),
+                button(
+                    "open-diagnostics",
+                    t!("desktop.diagnostics.title"),
+                    t!("desktop.diagnostics.hint"),
+                    t!("app.settings.view"),
+                    diagnostics::open,
                 ),
                 button(
                     "open-crash-reports",

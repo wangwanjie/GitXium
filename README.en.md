@@ -225,7 +225,7 @@ gitxium undo
 
 - Access tokens and AI keys are kept in the system keychain.
 - AI features are off by default. Before explaining something, GitXium lists what it would send and waits for your confirmation.
-- Crash reports stay on your computer and contain no file contents or login details.
+- Crash reports stay on your computer and contain no file contents or login details. A diagnostic package is only made when you ask for it, without personal details, and you see all of it before saving.
 
 Please report security problems as described in the [security policy](SECURITY.md).
 

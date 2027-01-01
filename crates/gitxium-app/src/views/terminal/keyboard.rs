@@ -72,7 +72,11 @@ fn meaning(stroke: &Keystroke, mac: bool, settings: &Settings) -> Meaning {
             .filter_map(|keys| keymap::parse(keys))
             .any(|key| key.modifiers == modifiers && key.key == name)
     });
-    if is_own || modifiers.function && !name.starts_with('f') && name.len() == 1 {
+    let closes = keymap::closing_terminal(settings)
+        .iter()
+        .filter_map(|keys| keymap::parse(keys))
+        .any(|key| key.modifiers == modifiers && key.key == name);
+    if is_own || closes || modifiers.function && !name.starts_with('f') && name.len() == 1 {
         return Meaning::Leave;
     }
     let editing = match name {

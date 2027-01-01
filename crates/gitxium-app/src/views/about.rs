@@ -17,6 +17,8 @@ use crate::{actions::perform, actions::registry, icons::IconName};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROJECT: &str = "https://github.com/wangwanjie/GitXium";
+/// Where a problem is reported. The page offers a form for each kind.
+pub const REPORT: &str = "https://github.com/wangwanjie/GitXium/issues/new/choose";
 const WEBSITE: &str = "https://gitxium.vanjay.cn";
 
 struct About {
@@ -195,7 +197,7 @@ impl Render for About {
                 "about-report",
                 IconName::Bug,
                 t!("app.about.report"),
-                format!("{PROJECT}/issues/new"),
+                REPORT.into(),
             ));
         v_flex()
             .id("about")

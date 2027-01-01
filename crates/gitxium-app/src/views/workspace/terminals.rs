@@ -86,13 +86,27 @@ impl Workspace {
         self.terminals(cx).read(cx).is_full()
     }
 
+    /// Whether the keyboard belongs to the terminals.
+    pub fn is_in_terminal(&self, window: &Window, cx: &App) -> bool {
+        let panel = self.terminal.as_ref();
+        panel.is_some_and(|panel| panel.read(cx).has_focus(window, cx))
+    }
+
+    /// Goes on in the terminal in front when the one that had the keyboard is gone. `false` when it was elsewhere or
+    /// none is left. A frame without the closed one may be drawn before the panel hears of it.
+    pub fn stay_in_terminal(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(panel) = &self.terminal else {
+            return false;
+        };
+        let lost_here = window
+            .focus_lost_restore_target(cx)
+            .is_some_and(|around| panel.read(cx).is_around(&around));
+        lost_here && panel.update(cx, |panel, cx| panel.focus(window, cx))
+    }
+
     /// Shows the terminal, gives it the keyboard, or hides it when it has that already.
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self
-            .terminal
-            .as_ref()
-            .is_some_and(|panel| panel.read(cx).has_focus(window, cx));
-        if focused {
+        if self.is_in_terminal(window, cx) {
             self.terminals(cx).update(cx, |terminals, cx| terminals.hide(cx));
         } else {
             self.show_terminal(window, cx);

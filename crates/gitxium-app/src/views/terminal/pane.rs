@@ -21,9 +21,9 @@ use gpui_kit::{
     px, relative,
 };
 
-use super::{TERMINAL_CONTEXT, keyboard, links::Hover, screen};
+use super::{keyboard, links::Hover, screen};
 use crate::{
-    actions::{registry, sure_item},
+    actions::{TERMINAL_CONTEXT, registry, sure_item},
     dialogs::{Confirmation, confirm},
     fonts,
     settings::settings,

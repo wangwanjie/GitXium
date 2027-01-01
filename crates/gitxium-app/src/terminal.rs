@@ -48,6 +48,8 @@ pub struct Terminals {
     shown: Shown,
     /// Tabs and panes share the numbers.
     next: u64,
+    /// The next one in front gets the keyboard, which a question had in the meantime.
+    regain: bool,
     palette: Palette,
     preferences: Preferences,
 }
@@ -72,6 +74,7 @@ impl Terminals {
             active: 0,
             shown: Shown::Hidden,
             next: 0,
+            regain: false,
             palette: Palette::default(),
             preferences: settings(cx).desktop.terminal.preferences(),
         }
@@ -171,6 +174,11 @@ impl Terminals {
         self.set_shown(Shown::Hidden, cx);
     }
 
+    /// Whether the keyboard has to come back after a question. Only once for each.
+    pub fn take_regain(&mut self) -> bool {
+        std::mem::take(&mut self.regain)
+    }
+
     // ---- Tabs ----
 
     pub fn activate(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -239,8 +247,12 @@ impl Terminals {
             // A view that is being painted may hold on to it a little longer
             session.end();
         }
-        if self.active > ix || self.active == self.tabs.len() {
+        // The one before it comes to the front, like with panes
+        if self.active >= ix {
             self.active = self.active.saturating_sub(1);
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.rang &= self.shown == Shown::Hidden;
         }
         if self.tabs.is_empty() {
             self.shown = Shown::Hidden;
@@ -495,7 +507,10 @@ pub fn request_close(terminals: &Entity<Terminals>, part: Part, window: &mut Win
         window,
         cx,
         move |_, cx| {
-            let _ = terminals.update(cx, |terminals, cx| part.close(terminals, cx));
+            let _ = terminals.update(cx, |terminals, cx| {
+                terminals.regain = true;
+                part.close(terminals, cx);
+            });
         },
     );
 }

@@ -19,6 +19,8 @@ gitxium-core.workspace = true
 gitxium-i18n.workspace = true
 gitxium-terminal.workspace = true
 gpui-kit = { workspace = true, features = ["syntect"] }
+# Checksums in the diagnostic package, whose files are stored as they are
+crc32fast = "1"
 futures = "0.3"
 # The same formats GPUI brings along; decoding them ourselves puts a limit on memory
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
@@ -40,7 +42,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 # Icon and version resource of the Windows executable (see build.rs)
 [target.'cfg(windows)'.build-dependencies]

@@ -10,6 +10,8 @@
   "trouble.earlier.text": "操作记录列出每一步，可以整体回到任意一步之前。",
   "trouble.earlier.title": "想回到更早的某一步",
   "trouble.filter": "发生了什么？例如：提交错分支、密钥、冲突",
+  "trouble.gitxium.text": "生成一份去掉个人信息的诊断包，保存前可以逐项查看，再附到反馈里。",
+  "trouble.gitxium.title": "GitXium 本身出错了，想反馈",
   "trouble.group.branches": "分支、合并与同步",
   "trouble.group.commits": "提交错了",
   "trouble.group.files": "不该出现的文件",

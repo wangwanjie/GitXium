@@ -5,7 +5,10 @@ use std::path::Path;
 
 use gpui_kit::{ClipboardItem, Modifiers, test::ClickOptions};
 
-use super::{terminal::shows, *};
+use super::{
+    terminal::{CLOSE, shows},
+    *,
+};
 use crate::{
     actions::{
         perform, registry,
@@ -219,9 +222,15 @@ async fn splits_share_a_tab_and_end_one_by_one(cx: &mut TestAppContext) {
     ui.until(cx, "the second shell", || second.wait_gone(Duration::ZERO))
         .await;
     assert_eq!(ui.pane_ids(cx), [ids[0], ids[2]]);
-    ui.type_line(cx, "echo still-here");
-    ui.until(cx, "the third again", || shows(&third, "still-here"))
-        .await;
+    // The one before it, where a program runs
+    assert_eq!(ui.front_pane(cx), ids[0]);
+    ui.press(cx, "ctrl-c");
+    ui.until(cx, "the interrupt", || first.job().is_none()).await;
+    ui.type_line(cx, "echo still-here; sleep 312");
+    ui.until(cx, "the first again", || {
+        shows(&first, "still-here") && first.job().is_some()
+    })
+    .await;
 
     // The tab as a whole names what runs in any of them, and takes all along
     let terminals = ui.terminals(cx);
@@ -236,6 +245,79 @@ async fn splits_share_a_tab_and_end_one_by_one(cx: &mut TestAppContext) {
     })
     .await;
     ui.wait_gone(cx, "terminal-screen").await;
+}
+
+#[gpui_kit::test]
+async fn the_key_that_closes_tabs_closes_one_terminal_after_the_other_first(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    let mut sessions = vec![ui.open_terminal(cx).await];
+    for command in [&registry::NEW_TERMINAL, &registry::SPLIT_TERMINAL_RIGHT] {
+        ui.perform(cx, command);
+        sessions.push(ui.shell_in_front(cx).await);
+    }
+    let terminals = ui.terminals(cx);
+    let tabs = |cx: &mut TestAppContext| cx.update(|cx| ui.shell.read(cx).tab_paths().len());
+    while let Some(session) = sessions.pop() {
+        ui.press(cx, CLOSE);
+        ui.until(cx, "the shell", || session.wait_gone(Duration::ZERO))
+            .await;
+        assert_eq!(tabs(cx), 1);
+        // The keyboard goes to the one before, without a click
+        if let Some(before) = sessions.last() {
+            assert!(std::rc::Rc::ptr_eq(before, &ui.session(cx).unwrap()));
+            ui.type_line(cx, "echo next-one");
+            ui.until(cx, "the one before", || shows(before, "next-one")).await;
+        }
+    }
+    assert!(cx.update(|cx| !terminals.read(cx).is_visible()));
+    ui.wait_gone(cx, "terminal-screen").await;
+    ui.press(cx, primary!("w"));
+    ui.wait_for(cx, "home-open").await;
+}
+
+/// The question takes the keyboard, which must not end up in the repository afterwards.
+#[gpui_kit::test]
+async fn closing_a_busy_terminal_asks_and_goes_on_in_the_one_before(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    let first = ui.open_terminal(cx).await;
+    ui.perform(cx, &registry::NEW_TERMINAL);
+    let second = ui.shell_in_front(cx).await;
+    ui.type_line(cx, "sleep 314");
+    ui.until(cx, "sleep", || second.job().is_some()).await;
+    ui.press(cx, CLOSE);
+    ui.wait_for(cx, "dialog").await;
+    ui.click(cx, "ok");
+    ui.until(cx, "the second shell", || second.wait_gone(Duration::ZERO))
+        .await;
+    ui.wait_gone(cx, "dialog").await;
+    ui.type_line(cx, "echo went-on");
+    ui.until(cx, "the first", || shows(&first, "went-on")).await;
+}
+
+#[gpui_kit::test]
+async fn a_terminal_without_the_keyboard_does_not_hold_the_tab(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.wait_for(cx, "unstaged:one.txt").await;
+    ui.open_terminal(cx).await;
+    ui.click(cx, "unstaged:one.txt");
+    ui.press(cx, primary!("w"));
+    ui.wait_for(cx, "home-open").await;
+}
+
+#[gpui_kit::test]
+async fn a_pinned_tab_still_lets_its_terminals_be_closed(cx: &mut TestAppContext) {
+    let repo = changed_repo();
+    let ui = Ui::repo(cx, &repo, false).await;
+    ui.perform(cx, &registry::PIN_TAB);
+    ui.perform(cx, &registry::FILL_TERMINAL);
+    ui.wait_for(cx, "full-terminal").await;
+    ui.shell_in_front(cx).await;
+    ui.press(cx, CLOSE);
+    ui.wait_for(cx, "workspace").await;
+    assert_eq!(cx.update(|cx| ui.shell.read(cx).tab_paths().len()), 1);
 }
 
 #[gpui_kit::test]

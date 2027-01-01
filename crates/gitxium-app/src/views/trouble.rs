@@ -76,6 +76,7 @@ const GROUPS: [(&str, &[Situation]); 4] = [
             ("earlier", &registry::SHOW_JOURNAL),
             ("broken", &registry::BISECT),
             ("locked", &registry::CHECK_LOCK),
+            ("gitxium", &registry::DIAGNOSTICS),
         ],
     ),
 ];

@@ -6,6 +6,7 @@ mod closing;
 mod commands;
 mod crash;
 mod desktop;
+mod diagnostics;
 mod dialogs;
 mod fonts;
 #[cfg(feature = "driver")]

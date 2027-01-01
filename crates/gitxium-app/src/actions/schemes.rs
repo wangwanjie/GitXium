@@ -97,7 +97,7 @@ static SOURCETREE: Scheme = Scheme {
             &registry::COMMIT,
             Keys::same(&["secondary-shift-c", "secondary-enter"]),
         ),
-        // Cmd+Shift+P in SourceTree, which opens the palette here as in most editors
+        // Cmd+Shift+P opens the palette, as in most editors
         (&registry::PUSH, Keys::same(&["secondary-p"])),
         (
             &registry::PALETTE,

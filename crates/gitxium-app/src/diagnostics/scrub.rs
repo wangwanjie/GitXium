@@ -1,7 +1,13 @@
 //! Takes out of a text what could belong to the user. The words of Git and of GitXium stay, as they tell what went
 //! wrong; names, paths, addresses and everything quoted go.
 
-use std::{borrow::Cow, collections::HashSet, path::Path, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
 
 use gitxium_core::{ErrorCode, GitError};
 use regex::{Captures, Regex};
@@ -41,6 +47,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"^(\s*! \[[^\]]*\]).*?(\((?:non-fast-forward|fetch first|stale info|already exists|needs force|would clobber existing tag|(?:pre-receive |protected branch )?hook declined)\))?$", "$1 <name> $2"),
         (r"(?i)\b([a-z][a-z0-9+.-]*)://[^\s'\x22<>]*", "<$1-address>"),
         (r"[^\s'\x22<>@]+@[^\s'\x22<>]+", "<address>"),
+        // The title of a commit follows its number
+        (r"(?i)\b(could not (?:apply|revert)) .*$", "$1 <name>"),
         // Quotes that Git puts around names. An apostrophe within a word is none
         (r"(^|[^\w])'[^'<>][^\n]*?'($|[^\w])", "$1'…'$2"),
         (r#""[^"\n]*""#, "\"…\""),
@@ -48,7 +56,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"[“«][^”»\n]*[”»]", "“…”"),
         // Names that follow these words without quotes
         (
-            r"(?i)\b(conflict in|resolve host(?:name)?:?|connect to(?: host)?|host key for|on branch|current branch|upstream branch of|login for|user|as user) +[^\s<'\x22:,]+",
+            r"(?i)\b(conflict in|resolve host(?:name)?:?|connect to(?: host)?|host key for|on branch|current branch|upstream branch of|login for|user|as user|find remote ref|src refspec|invalid reference:|valid object name) +[^\s<'\x22:,]+",
             "$1 <name>",
         ),
         (r"[^\s'\x22<>]*[/\\][^\s'\x22<>]*", "<path>"),
@@ -56,6 +64,17 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     .into_iter()
     .map(|(text, with)| (pattern(text), with))
     .collect()
+});
+
+/// Files that Git names without quotes, spaces and all. A file called "secret notes" looks like a password with its
+/// value, and what is left after that was masked is not recognized, so these go first.
+static FILES: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        pattern(r"(?im)^(\s*error: patch failed:) .*$"),
+        pattern(
+            r"(?m)^(\s*error:) .+(: (?:patch does not apply|needs merge|needs update|already exists in (?:index|working directory)|does not exist in index|does not match index))$",
+        ),
+    ]
 });
 
 static DOTTED: LazyLock<Regex> = LazyLock::new(|| pattern(r"[\w-]*(?:\.[\w-]+)+"));
@@ -67,14 +86,15 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"[^\s'\x22`()<>,;:]+"))
 
 pub(super) struct Scrubber {
     /// Texts that may hold spaces, with what takes their place.
-    texts: Vec<(String, &'static str)>,
+    /// The longest first, or a part of it would be left. Sorted at all times, as there may be very many.
+    texts: BTreeMap<(Reverse<usize>, String), &'static str>,
     names: HashSet<String>,
 }
 
 impl Scrubber {
     pub fn new() -> Self {
         let mut this = Self {
-            texts: Vec::new(),
+            texts: BTreeMap::new(),
             names: HashSet::new(),
         };
         if let Some(home) = std::env::home_dir() {
@@ -91,9 +111,7 @@ impl Scrubber {
 
     fn hide_text(&mut self, text: &str, with: &'static str) {
         if text.chars().count() >= SHORTEST {
-            self.texts.push((text.to_owned(), with));
-            // The longest first, or a part of it would be left
-            self.texts.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+            self.texts.insert((Reverse(text.len()), text.to_owned()), with);
         }
     }
 
@@ -123,7 +141,7 @@ impl Scrubber {
 
     fn without_known(&self, text: &str) -> String {
         let mut text = text.to_owned();
-        for (known, with) in &self.texts {
+        for ((_, known), with) in &self.texts {
             if text.contains(known.as_str()) {
                 text = text.replace(known.as_str(), with);
             }
@@ -165,8 +183,10 @@ impl Scrubber {
     /// The lines of a message that Git or GitXium wrote, without names.
     fn message(&self, error: &GitError) -> Vec<String> {
         let text = cut(&error.message);
+        let text = FILES[0].replace_all(text, "$1 <name>");
+        let text = FILES[1].replace_all(&text, "$1 <name>$2");
         // Tokens have to go before anything that looks at single words
-        let text = gitxium_core::ai::sanitize(text, MAX_TEXT);
+        let text = gitxium_core::ai::sanitize(&text, MAX_TEXT);
         let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
         let is_own = |line: &&&str| OWN_LINES.iter().any(|start| line.trim_start().starts_with(start));
         let mut kept: Vec<&str> = lines.iter().filter(is_own).copied().collect();
@@ -298,7 +318,7 @@ mod tests {
                 "error: Could not read 1234567890123456789012345678901234567890",
                 "error: Could not read <id>",
             ),
-            ("error: src/secret.rs: needs merge", "error: <path> needs merge"),
+            ("error: src/secret.rs: needs merge", "error: <name>: needs merge"),
             ("error: secret.rs: needs merge", "error: <name>: needs merge"),
             (
                 "fatal: cannot open /work/secret place/secret-project/.git",
@@ -307,6 +327,43 @@ mod tests {
             (
                 "fatal: no email was given for Secret Person <secret@example.com>",
                 "fatal: no email was given for <person> <<address>>",
+            ),
+            // Names and titles that Git writes without quotes
+            (
+                "error: could not apply 1234567... Secret plan for launch",
+                "error: could not apply <name>",
+            ),
+            (
+                "error: could not revert 1234567... # Secret plan",
+                "error: could not revert <name>",
+            ),
+            (
+                "fatal: couldn't find remote ref secretbranch",
+                "fatal: couldn't find remote ref <name>",
+            ),
+            (
+                "error: src refspec secretbranch does not match any",
+                "error: src refspec <name> does not match any",
+            ),
+            (
+                "fatal: invalid reference: secretbranch",
+                "fatal: invalid reference: <name>",
+            ),
+            (
+                "fatal: Not a valid object name secretbranch",
+                "fatal: Not a valid object name <name>",
+            ),
+            (
+                "error: patch failed: Secret notes:12",
+                "error: patch failed: <name>",
+            ),
+            (
+                "error: Secret notes: patch does not apply",
+                "error: <name>: patch does not apply",
+            ),
+            (
+                "error: Secret notes: already exists in index",
+                "error: <name>: already exists in index",
             ),
             ("git 2.39 or newer is needed", "git 2.39 or newer is needed"),
             ("there is no 秘密 here", "there is no <text> here"),

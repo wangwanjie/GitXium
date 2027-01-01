@@ -278,12 +278,8 @@ async fn a_push_refused_for_a_file_offers_to_take_it_out(cx: &mut TestAppContext
             repo.push(&options, &gitxium_core::runner::Cancel::new(), &mut |_| {})
         });
     });
-    // The notice slides in
-    ui.wait(cx, |window, _| {
-        let button = window.try_find("take-out-refused");
-        button.is_some_and(|button| button.visible())
-    })
-    .await;
+    // The notice slides in, and a click while it still moves misses
+    ui.wait_visible(cx, "take-out-refused").await;
     ui.click(cx, "take-out-refused");
     ui.wait_for(cx, "take-out-view").await;
     apply(&ui, cx).await;

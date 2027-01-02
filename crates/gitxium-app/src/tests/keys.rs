@@ -744,6 +744,49 @@ async fn the_project_chooser_opens_from_a_repository(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn the_search_key_leads_to_the_filter_of_the_home_page(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx, Vec::new(), |_| {}).await;
+    ui.wait_for(cx, "home-filter").await;
+    assert!(!ui.is_focused(cx, "home-filter"));
+    ui.press(cx, primary!("f"));
+    assert!(ui.is_focused(cx, "home-filter"));
+    // Once more changes nothing, and nothing was refused
+    ui.press(cx, primary!("f"));
+    assert!(ui.is_focused(cx, "home-filter"));
+    assert!(cx.update(|cx| {
+        cx.try_global::<crate::actions::LastRefusal>()
+            .is_none_or(|last| last.0.is_empty())
+    }));
+
+    // The recap has nothing to search, so the key leads back to the repositories
+    ui.click(cx, "home-recap");
+    ui.wait_for(cx, "recap").await;
+    ui.press(cx, primary!("f"));
+    ui.wait_gone(cx, "recap").await;
+    assert!(ui.is_focused(cx, "home-filter"));
+}
+
+#[gpui_kit::test]
+async fn the_search_key_finds_nothing_in_a_tab_that_could_not_be_opened(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    // Restored from the last time, while the folder is gone
+    let ui = Ui::open(cx, Vec::new(), |settings| {
+        settings.open_tabs = vec![folder.path().join("gone")];
+        settings.active_tab = 0;
+    })
+    .await;
+    ui.wait(cx, |window, _| window.try_find(("open-error", 0usize)).is_some())
+        .await;
+    ui.press(cx, primary!("f"));
+    assert!(!ui.shows(cx, "home-filter"));
+    let refusal = cx.update(|cx| {
+        cx.try_global::<crate::actions::LastRefusal>()
+            .map(|last| last.0.clone())
+    });
+    assert_eq!(refusal, Some(gitxium_i18n::t!("app.reason.no_repository")));
+}
+
+#[gpui_kit::test]
 async fn a_scheme_is_chosen_in_the_settings_and_counts_at_once(cx: &mut TestAppContext) {
     let repo = changed_repo();
     let ui = Ui::repo(cx, &repo, false).await;

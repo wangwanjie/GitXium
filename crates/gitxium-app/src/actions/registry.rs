@@ -593,7 +593,7 @@ commands! {
         Run::Workspace(|view, window, cx| view.show_rescue(RescueSection::Storage, window, cx)))
         .on(|| Box::new(ShowStorage)).reads().professional();
     SEARCH = command("view.search", "app.command.search", IconName::Search, "search find",
-        Run::Workspace(Workspace::search))
+        Run::App(Shell::search))
         .on(|| Box::new(Search)).keys(&["secondary-f"]).reads();
     SHOW_HEAD = command("view.head", "app.command.show_head", IconName::GitCommitHorizontal, "go to head current",
         Run::Workspace(Workspace::reveal_head))

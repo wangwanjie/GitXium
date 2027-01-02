@@ -817,6 +817,18 @@ impl Shell {
         self.home.update(cx, |home, cx| home.focus_filter(window, cx));
     }
 
+    /// Finds in what is in front: the page of the repository, or the repositories on the home page.
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_workspace() {
+            Some(workspace) => workspace.update(cx, |workspace, cx| workspace.search(window, cx)),
+            None if self.active.is_none() => {
+                self.home.update(cx, |home, cx| home.focus_filter(window, cx));
+            }
+            // The tab is still opening, or could not be opened
+            None => windows::refuse(t!("app.reason.no_repository"), window, cx),
+        }
+    }
+
     /// What the user did, across all repositories.
     pub fn show_recap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_home(window, cx);
